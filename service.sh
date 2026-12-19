@@ -407,25 +407,24 @@ zram_boot_apply
 # 2% 防超级省电守护：常驻后台，内部按开关状态自行启停伪装
 low_batt_hold_ensure
 
-# 内置 menghua_ace5pro_power_policy.ko 源自一加13 ColorOS16 6.6.118-4k 构建，已在一加 Ace 5 Pro
-# 6.6.118 系列内核（含 17.0.0.101）实测可加载，四类钩子均可用。
-# 闸门放宽为 6.6.118*：加载成功后再用 puc_stat 的 kprobe_ok/poisoned 判定钩子是否真正可用；
+# 内置 menghua_ace5pro_power_policy.ko 取自上游 cvchg v2.2.0 的 6.6-android15-8-4k.ko
+# （GKI KMI 6.6-android15-8-4k，vermagic 6.6.118-4k），已在一加 Ace 5 Pro 6.6.118 系列内核实测可加载。
+# 闸门按 GKI KMI 匹配（不再按内核小版本）：同 KMI 下 6.6.118/6.6.119/... 的 OTA 都能自动加载；
+# 加载成功后再用 puc_stat 的 kprobe_ok/poisoned 判定钩子是否真正可用；
 # 任何不符或加载失败都自动降级纯用户态（PPS<=4480；UFCS<=4500；温控<=43.0°C）。
-KO_KVER_GLOB="6.6.118*"
+KO_KMI_ALLOW="6.6-android15-8-4k"
 if menghua_ace5pro_loaded; then
     echo "[$(log_ts)] menghua_ace5pro already loaded" >> "$LOG"
 else
     _kver=$(uname -r 2>/dev/null)
-    case "$_kver" in
-        $KO_KVER_GLOB)
-            insmod "$MODDIR/bin/menghua_ace5pro_power_policy.ko" >> "$LOG" 2>&1
-            _insmod_rc=$?
-            echo "[$(log_ts)] insmod cvchg rc=$_insmod_rc kver=$_kver" >> "$LOG"
-            ;;
-        *)
-            echo "[$(log_ts)] KO_SKIP: kernel='${_kver:-NA}' not in '$KO_KVER_GLOB' -> userspace-only mode (hooks off, PPS<=4480, thermal<=43.0C)" >> "$LOG"
-            ;;
-    esac
+    _kmi=$(menghua_kmi_key "$_kver" 2>/dev/null)
+    if [ "$_kmi" = "$KO_KMI_ALLOW" ]; then
+        insmod "$MODDIR/bin/menghua_ace5pro_power_policy.ko" >> "$LOG" 2>&1
+        _insmod_rc=$?
+        echo "[$(log_ts)] insmod cvchg rc=$_insmod_rc kver=$_kver kmi=$_kmi" >> "$LOG"
+    else
+        echo "[$(log_ts)] KO_SKIP: kernel='${_kver:-NA}' kmi='${_kmi:-NA}' not '$KO_KMI_ALLOW' -> userspace-only mode (hooks off, PPS<=4480, thermal<=43.0C)" >> "$LOG"
+    fi
     if ! menghua_ace5pro_loaded; then
         echo "[$(log_ts)] KO_UNAVAILABLE: running userspace-only fallback (no hooks; PPS<=4480; UFCS<=4500; thermal<=43.0C)" >> "$LOG"
     fi

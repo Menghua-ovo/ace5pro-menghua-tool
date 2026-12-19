@@ -1,6 +1,6 @@
 # 梦华 Ace 5 Pro 工具箱（Menghua Tool for Ace 5 Pro / MHT）
 
-- **当前版本**：`V2.1.1`（`versionCode=20101`）
+- **当前版本**：`V2.2.0`（`versionCode=20200`）
 - **适用环境**：一加 Ace 5 Pro（`PKR110` / ColorOS 15–17 / KernelSU & Magisk）
 - **作者**：酷安@使一颗心免于哀伤_ / GitHub@Menghua-ovo
 - **致谢**：恒压充电部分基于 [`aapplle/op13-cvchg`](https://github.com/aapplle/op13-cvchg)（原作者 `aapplle`，GPL-2.0）适配；Ace 5 Pro 适配、功率曲线与充电监控、亮屏快充、解容、触控按应用切换、媒体音量、ZRAM、2% 防省电及后续维护由 [酷安@使一颗心免于哀伤_](https://www.coolapk.com/u/2890594) / [GitHub@Menghua-ovo](https://github.com/Menghua-ovo) 完成。
@@ -41,7 +41,7 @@
 
 **两个独立条件决定了你能用到哪些功能** —— 先看这张表判断自己的环境：
 
-1. **内核是否为 `6.6.118*`** → 决定模块自带的 `ko` 能否加载（`service.sh` 自动判断，无需手动操作）
+1. **内核 KMI 是否为 `6.6-android15-8-4k`** → 决定模块自带的 `ko` 能否加载（`service.sh` 按 KMI 自动判断，无需手动操作）
 2. **是否刷了修改版 dtbo** → 决定硬件上限能否放开（需单独刷写，见下方配对项目）
 
 ### 一、环境 × 功能可用性
@@ -82,7 +82,7 @@
 
 ### 三、结论
 
-- **只刷模块**：除「内核钩子 / SuperVOOC 提速」（需 ko，内核 `6.6.118*` 自动加载）与「5A PPS / 屏幕 OC」（需 dtbo）之外，**全部功能可用**。
+- **只刷模块**：除「内核钩子 / SuperVOOC 提速」（需 ko，`6.6-android15-8-4k` KMI 自动加载）与「5A PPS / 屏幕 OC」（需 dtbo）之外，**全部功能可用**。
 - **刷了 dtbo**：额外获得 **5A PPS（原机 3A → 5A）** 与 **屏幕刷新率 OC**。
 - **dtbo 不是必需品** —— 不刷也能正常用，只是 PPS 停在原机 3A。
 - **关于屏幕 OC**：理论上 `ko` 层也能实现刷新率超频，但本模块**没有做**（涉及显示时序，风险高且机型差异大）。目前唯一途径是配合 dtbo 工具。
@@ -113,7 +113,7 @@
 > **一加 Ace 5 Pro 适配说明（必读）**
 > - 本包默认按 Ace 5 Pro 性能档配置：UFCS 目标 `4560mV`、PPS 目标 `4550mV`、`FAILSAFE=4575mV`、`PPS_CAP_MAX=5000mA`、温控目标 `50.0°C`。
 > - **解锁 5A PPS**：原机上限 **3A（约 33W）**；`PPS_5A_ENABLE=1` 时模块允许 PPS 请求 5000mA（**5A，约 55W**），并按原厂温度档限流：电池 `<41.0°C` 5000mA、`41.0–42.9°C` 3000mA、`>=43.0°C` 2000mA；关闭开关则硬封顶 3000mA（约 33W）。**解锁 5A PPS 的硬前提是已刷入修改版 dtbo**（`pps_ibat_over_*=6400`、`pps_full_normal_*_vbat=4560/4580`，并放开 PPS 侧 `curr_max_ma`）。只刷模块时，5A 请求会被原厂 `pps_ibat_over_*`（4400mA）与 `pps_full_normal_*`（4500/4540mV）提前打断，无法稳定 5A。
-> - `bin/menghua_ace5pro_power_policy.ko` 源自一加 13（`PJZ110`）的 `6.6.118-4k` 构建，已在本机 Ace 5 Pro `6.6.118-android15-8-g9bc34d5b0c79-abogki537459655-4k`（`PKR110_17.0.0.101(CN01)`）实测加载成功，`puc_stat` 的 `kprobe_ok=1`、`poisoned=0`，full/ladder/warm/pdo 四类钩子可用。`service.sh` 闸门为 `6.6.118*`，加载后再以 `puc_stat` 判定；其他内核或探针异常会自动降级为纯用户态控充。
+> - `bin/menghua_ace5pro_power_policy.ko` 取自上游 cvchg v2.2.0 的 `6.6-android15-8-4k.ko`（GKI KMI `6.6-android15-8-4k`，vermagic `6.6.118-4k`），已在本机 Ace 5 Pro `6.6.118-android15-8-g9bc34d5b0c79-abogki537459655-4k`（`PKR110_17.0.0.101(CN01)`）实测加载成功，`puc_stat` 的 `kprobe_ok=1`、`poisoned=0`，full/ladder/warm/pdo 四类钩子可用。`service.sh` 按 GKI KMI 匹配（`menghua_kmi_key` 解析 `uname -r`），同 KMI 下不同 6.6.x 小版本 OTA 会自动加载；加载后再以 `puc_stat` 判定；其他 KMI 或探针异常会自动降级为纯用户态控充。
 > - **解容（关机 / 截止电压）**：通过 `/proc/oplus-votable/{GAUGE_SHUTDOWN_VOLTAGE,GAUGE_TERM_VOLTAGE,TARGET_SHUTDOWN_VOLTAGE,TARGET_TERM_VOLTAGE}` 分别写入 `force_val` + `force_active=1`，覆盖原厂 3.1V 投票。`GAUGE_SHUTDOWN_VOLTAGE`（软件关机）与 `GAUGE_TERM_VOLTAGE`（电量计截止）是两个独立可调值，默认均 `2800mV`，下限建议不低于 `2500mV`；`SHUTDOWN_ENABLE=0`、停服或卸载时自动清除 force 恢复原厂。
 > - 无可用 `menghua_ace5pro_power_policy.ko` 时仍保留纯用户态控充：UFCS/PPS 恒压调流、闭环温控、50°C 高温退回、旁路让渡、协议开关、WebUI 与曲线记录；此时自动关闭 5A、把 PPS 压到 `4480mV/3000mA`、UFCS 压到 `<=4500mV`、温控压到 `43.0°C`，不会阻塞充电或写坏原厂节点。
 
@@ -188,7 +188,7 @@
 
 ## 媒体音量总阶数（`media_volume`）
 
-- **作用**：覆盖系统媒体音量总档位数，可按 15 / 30 / 50 档快捷选择，或自定义 5–100 档。
+- **作用**：覆盖系统媒体音量总档位数，可按 15 / 30 / 50 档快捷选择，或自定义 5–100 档。**Ace 5 Pro 手机未改动时原厂是 15 阶**；WebUI 里 15 档显示为「默认」，选「默认」即恢复手机未改动的档位（下方有 TAG 提示）。**模块新装默认是 30 阶**（`MEDIA_VOLUME_STEPS=30`）。
 - **实现方式**：写入模块 `system.prop` 的 `ro.config.media_vol_steps`，属性值 = **总档位 − 1**（例如 30 档 → `29`）。该属性是只读属性，运行期 `setprop` 无效，**修改后必须重启生效**。
 - **不覆盖选项**：`MEDIA_VOLUME_STEPS=0` 表示不覆盖系统默认值，此时不生成 `system.prop`，完全沿用原厂档位。
 - **兼容性**：KernelSU 与 Magisk 均支持 `system.prop` 机制，无需运行期 `setprop`。
@@ -327,8 +327,8 @@ APK（只负责图形界面）
    - **`BUS_DROP` 与熔断恢复**：连续低母线电压 `>= 3500ms` 计一次 `BUS_DROP`（低流尾段做隔离避免误判）；重接管保留温控积分 `ith_cur`；达到 `MAX_REENGAGE` 熔断后，若电池降温 `>= 3.0°C`、SOC 上升 `>= 10` 或满 5 分钟自动衰减/复位，不会一次抖动终身熔断。
    - **满充自动复充**：触发 `TERMINATE`（`done_full=1`）后若未拔线且电量跌至 `< TERM_SOC - 5`（默认 `< 95%`），自动解除终止状态恢复接管。
 
-4. **内核辅助 `menghua_ace5pro_power_policy.ko`（Ace 5 Pro 6.6.118 系列实测可用）**
-   - **兼容性与加载闸门**：本包 `bin/menghua_ace5pro_power_policy.ko` 源自一加 13（`PJZ110`）的 `6.6.118-4k` 构建，已在一加 Ace 5 Pro `6.6.118-android15-8-g9bc34d5b0c79-abogki537459655-4k`（`PKR110_17.0.0.101(CN01)`）实测加载成功，`puc_stat=[600 0 1 0 1 888 0 0]`、四类钩子可用。`service.sh` 闸门放宽为 `uname -r` 匹配 `6.6.118*`；加载成功后再由 `ko_hooks_usable()` 检查 `puc_stat` 的 `kprobe_ok=1` 且 `poisoned=0`，任一不满足即自动关闭钩子并降级。其他内核（如 `6.6.89*`）或探针异常不会强行加载。
+4. **内核辅助 `menghua_ace5pro_power_policy.ko`（Ace 5 Pro 6.6-android15-8-4k KMI 实测可用）**
+   - **兼容性与加载闸门**：本包 `bin/menghua_ace5pro_power_policy.ko` 取自上游 cvchg v2.2.0 的 `6.6-android15-8-4k.ko`（GKI KMI `6.6-android15-8-4k`，vermagic `6.6.118-4k`），已在一加 Ace 5 Pro `6.6.118-android15-8-g9bc34d5b0c79-abogki537459655-4k`（`PKR110_17.0.0.101(CN01)`）实测加载成功，`puc_stat` 的 `kprobe_ok=1`、`poisoned=0`，四类钩子可用。`service.sh` 按 GKI KMI 匹配（`menghua_kmi_key` 解析 `uname -r`），同 KMI 下不同 6.6.x 小版本 OTA 自动加载；加载成功后再由 `ko_hooks_usable()` 检查 `puc_stat` 的 `kprobe_ok=1` 且 `poisoned=0`，任一不满足即自动关闭钩子并降级。其他 KMI 或探针异常不会强行加载。
    - **重编建议（仅在需要改 ko 内部名或新增钩子时）**：使用 OnePlusOSS 对应分支的 `android_kernel_common_oneplus_sm8750` + `android_kernel_oneplus_sm8750` 源码，按 `src/build.sh` 的 `KT/EXTRA_SYMVERS` 方式为目标内核重编，并在实机确认 `cat /sys/module/cvchg/parameters/puc_stat` 首字段 `calls` 会增长、`kprobe_ok=1`、`poisoned=0`。当前 4560mV / 5A / 亮屏限流 / 解容功能均不需要重编 ko。
    - **`vote` kprobe（`full_hook`）**：严格按 `votable->name` 白名单过滤，仅拦截 `PPS_DISABLE` / `PPS_NOT_ALLOW` / `UFCS_DISABLE` / `UFCS_NOT_ALLOW` 下的 `CHG_FULL_VOTER`（`en=0`）、`CHG_FULL_COOL_VOTER` 与 `CHG_FULL_WARM_VOTER`（`en=0, val=0`），防止 44.5°C `WARM` 区间 4130 mV 满充锁死 UFCS。
    - **`puc_strategy_get_data` kprobe（`ladder_hook`）**：通过 `puc2_strategy_register` 自动锚点定位函数与结构偏移，先校验整表再改写末档 `target_vbat`，关钩子或卸载时恢复原值；校验或表满 fail-closed 停写（状态见 `puc_stat`）。
@@ -343,7 +343,7 @@ APK（只负责图形界面）
 
 ---
 
-## 🧬 内核模块（KO）适配指南
+## 🧬 内核模块（KO）
 
 ### ⚠️ 设计原则（必读）
 
@@ -351,137 +351,73 @@ APK（只负责图形界面）
 
 > **宁可降级成纯用户态控流，也不能在不确定的情况下写内核内存。**
 
-这条原则贯穿全部四个钩子的实现，具体体现为：
-
 | 保护措施 | 实现方式 |
 |---|---|
 | **六道递进校验** | 锚点可解析 → 地址合法 → 描述符解码 → 入口指纹 → 结构偏移指纹 → 行步长指纹，**任一步失败即不注册钩子** |
-| **内核闸门** | `uname -r` 不匹配 `6.6.118*` → 直接不加载 KO，不尝试 |
+| **内核闸门** | `menghua_kmi_key` 解析 `uname -r` 得到的 GKI KMI 不是 `6.6-android15-8-4k` → 直接不加载 KO，不尝试 |
 | **运行时探针校验** | `puc_stat` 的 `kprobe_ok=0`（探针注册失败）或 `poisoned=1`（触发保护）→ 自动关闭全部钩子 |
 | **改写前值域校验** | 每处内存改写前做四重连续字段值域校验，不符即停写 |
 | **原子还原** | 停服务、高温交还、拔线、`rmmod` 时把改过的字段原子写回原值 |
 | **失败可诊断** | 失败原因写入 `puc_stat` 的 `skip_reason` 与 `logs/menghua_ace5pro.log` |
 
-**所以「适配新内核」的目标不是「强行跑通」，而是「尽可能多识别、识别不了就安静降级」。**
+**所以目标是「尽可能多识别、识别不了就安静降级」。** 非 `6.6-android15-8-4k` KMI 的内核上依然能正常工作——只是没有内核钩子加持，改走纯用户态控流。
 
-这也是为什么本模块在非 `6.6.118` 内核上依然能正常工作——只是没有内核钩子加持，改走纯用户态控流。
-
----
-
-> 这一节写给**想把这个模块适配到自己机型 / 内核**的人。如果你只是用现成包，可以跳过。
->
-> 📄 **更详细的技术文档**：[docs/KO_ADAPTATION.md](docs/KO_ADAPTATION.md) —— 源码结构、锚点自定位算法、指令指纹常量、模块参数一览、多版本多机型适配所需材料、通用方案推进路线。
-
-### 一、当前支持范围
+### 当前支持范围
 
 | 项 | 值 |
 |---|---|
-| KO 编译来源 | 一加 13（`PJZ110`）`6.6.118-4k` 构建 |
+| KO 来源 | 上游 `aapplle/op13-cvchg` v2.2.0 的 `6.6-android15-8-4k.ko`（GKI KMI `6.6-android15-8-4k`，vermagic `6.6.118-4k`） |
 | 已实机验证的内核 | `6.6.118-android15-8-g9bc34d5b0c79-abogki537459655-4k`（`PKR110_17.0.0.101(CN01)`） |
-| 加载闸门（脚本层） | `uname -r` 匹配 `6.6.118*` |
+| 加载闸门（脚本层） | `menghua_kmi_key` 解析 `uname -r` 得到 GKI KMI，匹配 `6.6-android15-8-4k` |
 | 加载后校验（运行时） | `cat /sys/module/cvchg/parameters/puc_stat` 需满足 `kprobe_ok=1` 且 `poisoned=0` |
 | 不匹配时 | **自动降级**为纯用户态控流，不阻塞充电、不写坏原厂节点 |
 
-**也就是说：只有 `6.6.118` 系列内核、且 `puc_stat` 探针正常的机器，才会启用内核钩子。** 其余内核仍可用除钩子外的全部功能（见[适配性矩阵](#-适配性矩阵)）。
+**只有 KMI 为 `6.6-android15-8-4k` 的内核（含 6.6.118 / 6.6.119 / … 等 6.6.x 小版本）、且 `puc_stat` 探针正常的机器，才会启用内核钩子。** 其他 KMI 的内核仍可用除钩子外的全部功能（见[适配性矩阵](#-适配性矩阵)）。
 
-### 二、为什么它能跨机型用
-
-原版 `aapplle/op13-cvchg` 的 KO 源码（`src/cvchg.c`，约 65 KB）在兼容性上做了四层设计，这是它能从一加 13 移植到 Ace 5 Pro 的原因：
-
-| 设计 | 说明 |
-|---|---|
-| **符号依赖极少** | `cvchg.symvers` 只声明 **2 个**符号：`alt_cb_patch_nops`、`memset`。不依赖任何 oplus 私有导出符号 |
-| **kprobe 按函数名挂载** | 全部用 `.symbol_name = "xxx"`，不硬编码地址：`vote`、`puc_strategy_get_data`、`puc2_strategy_register`、`oplus_chg_adsp_ufcs_pdo_set` |
-| **结构体偏移运行时解析** | 不硬编码。用 `puc2_strategy_register` 作为全局唯一锚点，加载时反推 `copy2` 入口与 `g_desc_off`，再用指纹校验确认 |
-| **写前四重值域校验** | 每处改写前连续校验字段值域，任一不符即 **fail-closed**（停写并把状态写进 `puc_stat`） |
-
-### 三、四个钩子分别改什么
+### 四个钩子分别改什么
 
 | 钩子 | 挂载点 | 作用 |
 |---|---|---|
 | `ladder_hook`（A） | `puc_strategy_get_data` | 把三方 PPS/UFCS 阶梯末档 `target_vbat` 从 4500mV 抬到 `LADDER_MV_MARGIN` 后的值（默认 4565mV），避免策略提前 curve exit 掉回 5V |
 | `full_hook`（B） | `vote` | 只对 `PPS_DISABLE` / `PPS_NOT_ALLOW` / `UFCS_DISABLE` / `UFCS_NOT_ALLOW` 四条 votable 撤销 `CHG_FULL_VOTER` / `CHG_FULL_COOL_VOTER` / `CHG_FULL_WARM_VOTER`，阻止低电流误判满充与 WARM 4130mV 满充锁死；**绝不触碰** `CHG_DISABLE` / `VOOC_DISABLE` / `BATT_TEMP` / `IBAT_OVER` 等安全 voter |
-| `warm_hook`（C） | 动态扫描 `oplus_ufcs_monitor_work` / `oplus_pps_monitor_work` | 把 WARM 门槛 44.0°C → 50.0°C，消除 44.5°C `SWITCH_TEMP_RANGE` 强退与 43.0°C `BATT_TEMP_VOTER` 重入锁死；保留原厂 51.0°C+ 过温强杀（靠 `over_high > 500` 校验） |
-| `pdo_hook`（D） | `oplus_chg_adsp_ufcs_pdo_set` 的 `return -1` 指令 | 自愈 UFCS ADSP PDO 就绪位死锁：ADSP 抢先回推时 `ufcs_power_ready` 被反写为 0 且永不复位，导致 UFCS 电流冻结到 CV 过压掉 5V；此钩子在确认 USB 在线且就绪位确为 0 时把它复位为 1 |
+| `warm_hook`（C） | 动态扫描 `oplus_ufcs_monitor_work` / `oplus_pps_monitor_work` | 把 WARM 门槛 44.0°C → 50.0°C，消除 44.5°C `SWITCH_TEMP_RANGE` 强退与 43.0°C `BATT_TEMP_VOTER` 重入锁死；保留原厂 51.0°C+ 过温强杀 |
+| `pdo_hook`（D） | `oplus_chg_adsp_ufcs_pdo_set` | 自愈 UFCS ADSP PDO 就绪位死锁：ADSP 抢先回推时 `ufcs_power_ready` 被反写为 0 且永不复位，导致 UFCS 电流冻结到 CV 过压掉 5V；此钩子在确认 USB 在线且就绪位确为 0 时把它复位为 1 |
 
-### 四、结构体偏移的版本差异（适配的核心难点）
+> **KO 由上游 [`aapplle/op13-cvchg`](https://github.com/aapplle/op13-cvchg) 维护**（v2.2.0 起原生支持 Ace 5 Pro，内置 5 个 KMI）。本模块不再自己编译 KO，只跟随上游发布同步 `6.6-android15-8-4k.ko`。跨 KMI 的 OTA 等上游更新即可；指纹失配时自动降级纯用户态。
 
-`curve_desc` 的偏移 `g_desc_off` **每个小版本都不同**，源码里记录的实际值：
+---
 
-| ColorOS 版本 | `g_desc_off` |
-|---|---|
-| C15 | `0x2f0` |
-| C16.0.5 | `0x310` |
-| C16.0.10 | `0x378` |
-| C17 | `0x378` |
+## 关于内核 KMI 与上游 Rust 重构（V2.2.0 说明）
 
-原版的处理方式：**不硬编码**，加载时通过 `puc2_strategy_register`（全部已知版本里都是唯一的 36 字节 GLOBAL 函数）做锚点，反推 `copy2` 入口地址与 `g_desc_off`，再用指纹校验（`cv_fingerprint()`）确认。校验不过就 `fail-closed`，状态写进 `puc_stat`。
+### 内核问题：为什么换 KO 后能自动适配同一 KMI 下的系统版本
 
-同时 `puc_strategy_get_data` 有**两份同名 LOCAL 实现**（v1/v2），所以必须靠锚点区分，不能只按名字。
+上游 `aapplle/op13-cvchg` 从 v2.1.0 起把 KO 按 **GKI KMI** 组织（不再按内核小版本号写死），v2.2.0 起把 Ace 5 Pro（`PKR110`）纳入标定机型。
 
-### 五、适配到新内核要做的事
+本模块的 KO 取自上游 v2.2.0 的 `6.6-android15-8-4k.ko`，加载闸门也从 `6.6.118*` 改成 **KMI 匹配**：
 
-**前提**：需要 OnePlusOSS 对应分支的内核源码树
-- `android_kernel_common_oneplus_sm8750`
-- `android_kernel_oneplus_sm8750`
+- `menghua_kmi_key` 从 `uname -r` 解析 KMI：`6.6.118-android15-8-g9bc34d5b0c79-...-4k` → `6.6-android15-8-4k`
+- 只要系统 OTA 后仍在这条 KMI 上（6.6.118 / 6.6.119 / … 等 6.6.x 小版本），同一个 KO 自动加载，不用为每个 ColorOS 版本重编
+- KO 内部靠符号名 + 指令指纹 + 多偏移探测自定位钩子（`ladder` / `warm` / `pdo` 均支持多代内核），不再依赖固定地址
+- 匹配不到 / 探针异常 → fail-closed，自动降级纯用户态控流（PPS≤4480、UFCS≤4500、温控≤43°C），不会写坏内核
 
-**步骤**：
+**仍然需要换 KO 的情况**：
 
-```bash
-# 1) 取内核源码（示例路径，按你的实际内核分支调整）
-KT=/path/to/android_kernel_common_oneplus_sm8750-oneplus-sm8750_<你的分支>
+- OTA 换到其他 KMI（例如 6.12 / android16）：需要对应 KMI 的 KO（上游包内共 5 颗，本模块只内置了 Ace 5 Pro 用的 `6.6-android15-8-4k.ko`）
+- OTA 改了 `oplus_chg_v2.ko` 的指令结构导致指纹失配：KO 会 `kprobe_ok=0` 并降级；需等上游更新指纹或自行重编
 
-# 2) 用目标内核重新生成符号 CRC（关键！）
-#    cvchg.symvers 里是两个符号的 CRC：
-#      0xa65c6def  alt_cb_patch_nops
-#      0xdcb764ad  memset
-#    换内核后这两个 CRC 会变，必须从目标内核的 Module.symvers 里取
+### 为什么没有同步上游的 Rust 重构
 
-# 3) 编译（LLVM=1 走 Clang）
-KT=$KT EXTRA_SYMVERS=./cvchg.symvers ./build.sh
+上游 v2.1.0 起把原来的 shell + `charger_wait.c` 主控整体重写成单个静态 Rust 二进制 `bin/cvchg`（v2.2.0 已支持 59 款机型 / 5 个 KMI）。本模块**只同步了 KO 和 KMI 闸门**，主控仍是自己的 shell 实现，原因：
 
-# 4) 产物部署到 bin/menghua_ace5pro_power_policy.ko
-```
+1. **充电能力没有缺**：本模块的 shell 版已经移植了 `TIMER_RESET`、`BYPASS_FORCE_BUCK`、`SHELL_TEMP_INJECT`、`DERATE_FLOOR_MA`、`ENGAGE_RESUME_TEMP`、`RAMP_COARSE`、`MAX_REENGAGE` 等，恒压 / 温控 / 协议开关 / 5A / 解容 / 亮屏快充都在
+2. **本模块是 Ace 5 Pro 专用**：上游 Rust 版的主要增量是多机型 Profile（59 款）和 1S/2S 自动识别，对本模块没有价值
+3. **Rust 主控与我们的 WebUI / APK / 其他功能耦合**：上游二进制自带 service / WebUI / config 全套，换过去等于重写整个模块
+4. **明确知道会缺的（代价）**：
+   - 性能：上游 Rust 版 WebUI 状态查询 10–19ms、内存约 1.6MB；我们 shell 版约 76ms、约 4.2MB
+   - 健壮性：上游有 cgroup 逃逸 + `oom_score_adj=0`（管理器划掉后服务不被杀）、RAII / catch_unwind 异常退出释放、`.ko_insmod_pending` 防循环守卫；我们只有 `setsid` 和 shell trap
+   - 多机型 Profile、`cvchg recon`、`cvchg init-conf` 这些上游命令没有
 
-**编译要求**：`ARCH=arm64 LLVM=1 M=$BUILD KBUILD_EXTRA_SYMBOLS=$EXTRA_SYMVERS modules`
-
-**改完必须实机验证**：
-
-```bash
-uname -r                                   # 确认内核版本
-cat /sys/module/cvchg/parameters/puc_stat  # 应为 calls>0,pached,kprobe_ok=1,poisoned=0
-```
-
-`puc_stat` 的字段含义：`calls patched kprobe_ok poisoned ladder_src desc_off skipped skip_reason`
-- `desc_off` 会显示运行时解析出的实际偏移，可用来核对是否匹配你的版本
-- `skip_reason` 会说明 fail-closed 的原因
-
-**不需要重编 KO 的情况**：只改恒压目标、5A、亮屏限流、解容这些参数时，纯用户态逻辑就够了，不用动内核模块。
-
-### 六、能不能搞「通杀 KO」
-
-**已经有很好的基础**——按名挂载、动态偏移、指纹校验、fail-closed，这套设计本身就比硬编码地址的模块兼容性好得多。难度主要在以下几个方面：
-
-| 障碍 | 说明 | 可行解法 |
-|---|---|---|
-| **符号 CRC 绑定** | `insmod` 会校验 `Module.symvers` 里的 CRC，内核一换 CRC 就变，加载被拒 | ① 内置多版本 CRC 表；② `insmod --force` 强制加载（有风险）；③ 改成不依赖符号（`alt_cb_patch_nops` 是否可去除待验证） |
-| **锚点函数消失** | 新内核若删除/重命名 `puc2_strategy_register`，锚点失效 | 增加候选锚点列表 + 多指纹匹配 |
-| **指纹失效** | `warm_hook` / `pdo_hook` 靠指令序列指纹（`ldr + add/sub #10 + str`）定位，编译器换版本或优化等级变化会导致失配 | 收集更多内核镜像扩充指纹库；或用 kallsyms 直接解析 |
-| **结构体布局变化** | `curve_desc` / `puc_strategy` 若字段增删，即使偏移对上也可能读错 | 保持四重值域校验，任何不符即 fail-closed（安全性已有保障） |
-
-**我的判断**：做「通杀」是可行的，路子是——
-1. **扩大锚点与指纹库**（把已知的 C15/C16/C17 各子版本镜像都收进来，`pdo_hook` 已经做到 8/8 镜像验证，可以照这个思路扩展）
-2. **CRC 多版本兼容**（在 `insmod` 前用 `--force` 或改写加载逻辑）
-3. **所有写操作保持 fail-closed**（现在已经这样，不匹配就降级而不是乱写）
-
-但要注意：**这是一个「安全优先」的模块，宁可降级也不能写错节点**。所以通杀 KO 的目标应该是「尽可能多识别、识别不了就安静降级」，而不是「强行适配」。
-
-### 七、想适配的话，从哪开始
-
-1. **先确认你的内核是不是 `6.6.118` 系列** —— `uname -r`。是的话，直接就能用，无需任何改动
-2. **不是的话**，先跑一遍看降级是否可用：`cat /sys/module/cvchg/parameters/puc_stat` 和 `logs/menghua_ace5pro.log` 里的 `KO_SKIP` / `KO_HOOKS_DEGRADED`
-3. **想深入**：fork [`aapplle/op13-cvchg`](https://github.com/aapplle/op13-cvchg)，按第五节重编；把你的内核镜像/版本反馈到 issues，帮助扩充指纹库
-4. **需要帮助**：带上 `uname -r`、`puc_stat` 全文、`dmesg | grep cvchg`，以及你的机型与 ColorOS 版本
+**结论**：对 Ace 5 Pro 单机型 + 自带 WebUI/APK 的定位，只跟进 KO 性价比最高；将来若要做多机型通用版，再考虑迁到上游 Rust 主控。
 
 ---
 
@@ -489,7 +425,7 @@ cat /sys/module/cvchg/parameters/puc_stat  # 应为 calls>0,pached,kprobe_ok=1,p
 
 ```text
 梦华 Ace 5 Pro 工具箱/
-├── module.prop         # 模块元信息（梦华 Ace 5 Pro 工具箱 / V2.1.1 / versionCode=20101 / banner）
+├── module.prop         # 模块元信息（梦华 Ace 5 Pro 工具箱 / V2.2.0 / versionCode=20200 / banner）
 ├── banner_custom.jpg   # SukiSU 管理器横幅图
 ├── customize.sh        # 安装权限设置；覆盖升级保留 menghua_ace5pro.conf 与 logs/；合并移除旧模块（触控/音量/ZRAM/解容辅助 DTBO）；生成 system.prop
 ├── service.sh          # 开机自启守护（进程表+锁双防双开、日志轮转、充电主控与触控循环保活、ZRAM 一次性应用、2% 防省电守护）
@@ -570,7 +506,7 @@ cat /sys/module/cvchg/parameters/puc_stat  # 应为 calls>0,pached,kprobe_ok=1,p
 
 ## 安装、日志与 WebUI 操作
 
-1. **安装 / 覆盖升级**：在 KernelSU 或 Magisk 管理器中刷入 `ace5pro-menghua-tool-V2.1.1.zip` 并重启。覆盖升级自动保留已有 `menghua_ace5pro.conf` 与 `logs/`（自动清理旧瞬态锁与状态文件）。**安装脚本会自动迁移旧 `pkr110_menghuaovo` 与更早 `cvchg` 的配置、日志与 CSV，并移除旧模块；若检测到独立触控模块 `OPlusTouchOptimize_ACE5P`，会先合并其 `touch.conf` 采样率设置再移除，避免双服务。** 解锁 5A PPS 另需先刷入修改版 dtbo。
+1. **安装 / 覆盖升级**：在 KernelSU 或 Magisk 管理器中刷入 `ace5pro-menghua-tool-V2.2.0.zip` 并重启。覆盖升级自动保留已有 `menghua_ace5pro.conf` 与 `logs/`（自动清理旧瞬态锁与状态文件）。**安装脚本会自动迁移旧 `pkr110_menghuaovo` 与更早 `cvchg` 的配置、日志与 CSV，并移除旧模块；若检测到独立触控模块 `OPlusTouchOptimize_ACE5P`，会先合并其 `touch.conf` 采样率设置再移除，避免双服务。** 解锁 5A PPS 另需先刷入修改版 dtbo。
 2. **日志与历史记录**：
    - 运行日志：`/data/adb/modules/menghua_ace5pro/logs/menghua_ace5pro.log`（超过 512KB 自动轮转，固定保留 3 份：`menghua_ace5pro.log`、`.1`、`.2`）。
    - 会话记录：`logs/menghua_ace5pro-run-<epoch>.csv`（历史会话自动压缩为 `.csv.gz` 并**永久保留**，不会自动删除；可在 WebUI 总览卡片、会话列表或详情弹窗中手动删除，正在写入的当前会话受保护禁止误删）。
@@ -578,20 +514,116 @@ cat /sys/module/cvchg/parameters/puc_stat  # 应为 calls>0,pached,kprobe_ok=1,p
    - 充电接管运行期间，诊断/操作区的「仅清强控节点/MMI」按钮会自动灰置并拦截，避免与运行中的控制器打架；如需立即恢复原厂，请点击「停用并释放节点」。
    - 卸载模块时 `uninstall.sh` 会自动停止全部后台进程、清零内核钩子、`rmmod cvchg`（内核内部名）、释放全部投票节点，并清除四个关机电压节点的 force。
 4. **刷入后实机验证（Ace 5 Pro 必做）**：
-   - `uname -r` 应为 `6.6.118*`；`logs/menghua_ace5pro.log` 应出现 `insmod cvchg rc=0` 与 `KO_HOOKS_OK`，`cat /sys/module/cvchg/parameters/puc_stat` 应为 `calls patched kprobe_ok=1 poisoned=0 ...`。
-   - 若内核不是 `6.6.118*` 或 `puc_stat` 异常，日志会出现 `KO_SKIP`/`KO_UNAVAILABLE`/`KO_HOOKS_DEGRADED`，模块自动降级为 `PPS 4480mV / UFCS <=4500mV / 温控 <=43.0°C`，不影响正常充电。
+   - `uname -r` 的 GKI KMI 应为 `6.6-android15-8-4k`（`menghua_kmi_key` 解析）；`logs/menghua_ace5pro.log` 应出现 `insmod cvchg rc=0` 与 `KO_HOOKS_OK`，`cat /sys/module/cvchg/parameters/puc_stat` 应为 `calls patched kprobe_ok=1 poisoned=0 ...`。
+   - 若 KMI 不是 `6.6-android15-8-4k` 或 `puc_stat` 异常，日志会出现 `KO_SKIP`/`KO_UNAVAILABLE`/`KO_HOOKS_DEGRADED`，模块自动降级为 `PPS 4480mV / UFCS <=4500mV / 温控 <=43.0°C`，不影响正常充电。
    - 解容：`cat /proc/oplus-votable/GAUGE_SHUTDOWN_VOLTAGE/status` 与 `GAUGE_TERM_VOLTAGE/status` 的 `effective` 行都应显示 `DEBUG_FORCE_CLIENT ... v=2800`（或你设定的值）；两者可不同。关闭 `SHUTDOWN_ENABLE` 后应恢复原厂 `3100` 投票。
    - 触控：`cat /data/adb/modules/menghua_ace5pro/logs/.touch_state` 应显示 `available=1 enabled=1 rate=360 applied=1`；`/odm/bin/touchHidlTest -c ro 0 182` 应返回配置采样率（如 `360`）；`grep 24811 /proc/mounts` 应看到 bind mount 或 overlay。关闭 `TOUCH_ENABLE` 后应恢复 `120`，且下次开机不再挂载 XML。
    - PPS 5A：先在 WebUI 开启「5A PPS 策略」，使用支持 5A PPS PDO 的充电器，在电池 `<41°C`、SOC 较低时观察 `PPS_CURR/effective` 与 `LAST_TARGET_MA` 应接近 `5000`，日志出现 `CAP proto=8 ... pps_cap=5000 pps_5a=1`，且 `dmesg` 中 `normal_current=5000`、`pps_ibat_over_oplus/third=6400`、`pps_full_normal_*_vbat=4560/4580`。若未刷 dtbo，5A 请求会被 `PPS_ERR_IBAT_OVER` 或原厂 4500/4540mV 满充判据打断，停在原机 3A 水平。
    - 5A 关闭时：`PPS_5A_ENABLE=0` 后日志 `CAP ... pps_cap=3000 pps_5a=0`，实际请求上限回落到 3000mA（3A / 33W，即原机水平）。
-    - WebUI 总览应显示 `梦华 Ace 5 Pro 工具箱`、版本 `V2.1.1`，并正确显示钩子/解容电压/协议/触控/亮屏限流状态。
+    - WebUI 总览应显示 `梦华 Ace 5 Pro 工具箱`、版本 `V2.2.0`，并正确显示钩子/解容电压/协议/触控/亮屏限流状态。
     - 媒体音量：改档并重启后 `adb shell getprop ro.config.media_vol_steps` 应等于「总档位 − 1」；设为 `0`（不覆盖）时模块目录下不应存在 `system.prop`。
     - ZRAM：开启后 `cat /sys/block/zram0/disksize` 应等于配置容量（字节），`cat /sys/block/zram0/comp_algorithm` 中 `[]` 括起的应为配置算法，`/proc/swaps` 中 `zram0` 应已挂载。
 
 ---
 
+## ❓ 常见问题（FAQ）
+
+> 以下问题来自酷安评论区，按主题归类。当前公开版为 `V2.1.1`；`V2.2.0` 已本地封包，待 KernelSU 审核通过后发布。
+
+### 机型与兼容性
+
+**Q：能适配不同系统版本吗？内核不一样是不是就用不了？**
+
+- 充电本身照常能用。内核钩子（满充票拦截、阶梯末档改写、WARM 放宽到 50°C）只对匹配的内核生效；匹配不上会自动降级为纯用户态控流（PPS 4480mV / 3A、UFCS ≤4500mV、温控 43°C），充电和其他功能都正常，只是没有温控放宽和 5A。
+- `V2.1.1` 的闸门是 `6.6.118*`；`V2.2.0` 起按 GKI KMI 匹配（`6.6-android15-8-4k`），同一 KMI 下的 6.6.x 小版本（如 `6.6.89-android15-8-c6-...-4k`）会尝试加载新 KO，能否成功以 `puc_stat` 为准，失败仍自动降级。其他 KMI（如 6.12 / android16）需要等上游提供对应 KO。
+- KO 由上游 [`aapplle/op13-cvchg`](https://github.com/aapplle/op13-cvchg) 维护，本模块只跟随上游同步。
+
+**Q：Ace 5 标准版 / Ace 5 / Ace 7 Pro 可以用吗？**
+
+- 本模块只针对一加 Ace 5 Pro（`PKR110`）适配和调参，其他机型没测试、不保证。除内核钩子外的大部分功能逻辑通用，但参数按 Ace 5 Pro（2S 双电芯 / 4560mV）设定，别的机型直接刷风险自担。
+
+**Q：越狱 root / 临时 root 可以用吗？**
+
+- 模块不改系统分区，但依赖 KernelSU / Magisk 的模块加载与开机自启。临时 root 重启即失效，功能也会失效；越狱 root 没测过，理论上支持模块加载就能用，不保证。
+
+**Q：为什么 KSU 里收不到更新？**
+
+- 已提交到 KernelSU 模块仓库，人工审核还没通过（`pending`）。通过后才会出现在 KSU 在线列表。更新以 GitHub Releases 为准，目前最新公开版 `V2.1.1`；`V2.2.0` 待审核通过后发布。
+
+**Q：会和 byby 的电池 / 充电模块冲突吗？**
+
+- 不建议同时用：都改充电 votable / 温控会互相覆盖，谁后写谁生效。要用本模块请先停用其他改充电的模块。
+
+**Q：需要元模块吗？**
+
+- 不需要，普通 KernelSU / Magisk 模块直接刷。
+
+**Q：在哪下载？刷模块失败怎么办？**
+
+- 在 GitHub Releases 下载完整 zip，用 KernelSU / Magisk 管理器刷入并重启。自带浏览器看不到 Releases 就换浏览器。
+- 刷入失败先确认下的是完整 zip（不是解压后的目录），仍失败把管理器报错截图发出来。
+
+### 功能使用
+
+**Q：亮屏满速充电怎么设置？**
+
+- 配置页往下滑 → 打开「亮屏快充」开关。默认亮屏上限 `8000mA`、息屏 `13700mA`，可自行调整。
+
+**Q：解容怎么看生效？**
+
+- WebUI 状态 / 电池卡片里看「截止电压」是否为 `2800mV`（原厂 3100mV）。关机截止与电量计终止两个电压可独立调，默认都是 2800。
+
+**Q：能关掉媒体音量总阶数吗？**
+
+- Ace 5 Pro **手机未改动时**原厂是 15 阶（`ro.config.media_vol_steps=14`）；WebUI 里这个 15 档显示为「默认」，选它即回到手机未改动的状态（模块仍会写 `system.prop`，但值与原厂相同）。
+- 注意：**模块新装默认是 30 阶**（`MEDIA_VOLUME_STEPS=30`），不是 15；想回到手机未改动的状态选「默认」即可。若想完全不覆盖（不生成 `system.prop`），把 `MEDIA_VOLUME_STEPS` 设为 `0`；WebUI 只有 默认 / 30 / 50 / 自定义，选 0 需改配置文件。
+
+**Q：有单独改触控的模块吗？**
+
+- 有，[`Menghua-ovo/Ace5Pro-Touch-Module`](https://github.com/Menghua-ovo/Ace5Pro-Touch-Module)（已停止更新，功能已并入工具箱）。不想用整套工具箱可以只刷它。
+
+**Q：触控 360 能覆盖游戏助手吗？游戏助手会自动切到 280。**
+
+- 模块触控是全局的，也支持按应用规则切换。若游戏助手自己也在切采样率，两者会互相覆盖（以最后写入为准），建议关掉游戏助手里的触控优化，或用模块的按应用规则统一管理。
+
+**Q：能做个顺序切换指定刷新率吗（120-126-138-144）？超频 144 但锁屏回 120。**
+
+- 屏幕刷新率超频 / 切换不在本模块范围，目前没有做 KO 超频的打算；超频请用 DTBO 工具等其他工具。本模块管的是触控采样率，不是屏幕刷新率。
+
+### 充电现象
+
+**Q：电量 80% 以后功率会降低吗？**
+
+- 会，正常。80% 后电池进入恒压阶段，电压接近 4.56V，电流慢慢收。模块在 85% SOC（或端压到 4560mV）进入「只降不升」；75% 以上起步也更保守；温度高了还会限流，50°C 交还原厂。
+
+**Q：怎么冲着冲着自动重启？**
+
+- 模块本身没有自动重启的代码，过压保护也只是写 `CHG_DISABLE` 停充。需要定位请提供：模块版本、充电头类型（PPS / UFCS / SuperVOOC）、重启时电量和电池温度、是否每次充都重启，以及日志：
+  - `cat /sys/module/cvchg/parameters/puc_stat`
+  - `dmesg | grep -i cvchg`
+  - `cat /sys/fs/pstore/console-ramoops-0`（或 `console-ramoops`）
+  - `/data/adb/modules/menghua_ace5pro/logs/menghua_ace5pro.log`
+  - `logcat -b crash`
+- 对比测试：停用模块服务（或禁用模块）再充一次，若仍重启，多半不是模块问题。
+
+### 降级提示与冲突
+
+**Q：出现「用户态安全降级」提示是什么意思？**
+
+- 内核钩子不可用（KMI 不匹配 / KO 未加载 / 探针异常），模块自动降级为纯用户态控流：充电和其他功能都正常，但 5A PPS 回退 3A（约 33W）、PPS 目标 4480mV、UFCS ≤4500mV、温控目标 43°C，没有满充票拦截、阶梯末档改写、WARM 放宽到 50°C。日志里会有 `KO_SKIP` / `KO_UNAVAILABLE` / `KO_HOOKS_DEGRADED`。
+
+**Q：上游原版 cvchg 和这个工具箱能一起刷吗？**
+
+- 不要。两者都接管充电（内部模块名都是 `cvchg`），会互相抢控制权，二选一。
+
+---
+
 ## 近期版本演进
 
+- **`V2.2.0`（`versionCode=20200`，上游 KO 与 KMI 闸门版）**：
+  - **KO 跟进上游 v2.2.0**：`bin/menhua_ace5pro_power_policy.ko` 换为上游 `cvchg-universal-v2.2.0` 的 `6.6-android15-8-4k.ko`（GKI KMI `6.6-android15-8-4k`，vermagic `6.6.118-4k`），四类钩子锚点全部命中（`puc_stat` `kprobe_ok=1`、`poisoned=0`，`full_stat`/`warm_stat`/`pdo_stat` 正常）
+  - **加载闸门改为 KMI 匹配**：新增 `menghua_kmi_key()` 从 `uname -r` 解析 GKI KMI，`KO_KMI_ALLOW="6.6-android15-8-4k"`；同 KMI 下不同 6.6.x 小版本 OTA 自动加载，跨 KMI 或探针异常自动降级纯用户态
+  - **文档**：README 新增「关于内核 KMI 与上游 Rust 重构」说明；移除不再需要的 KO 自行适配文档与编译脚本（KO 已由上游维护）
 - **`V2.1.0`（`versionCode=20100`，亮屏快充与解容版）**
   - **新增「亮屏快充」**：接管 `WIRED_FCC` 投票，解除原厂亮屏 7~9W 限流。亮屏 / 息屏电流上限分别可调（默认 `8000` / `13700` mA），默认关闭；上限设为 `>=13700` 时自动清除 force 交还原厂。需要系统存在 `WIRED_FCC` 节点与 `debug.tracing.screen_state`，缺失时静默跳过、不影响充电。
   - **「2.8V 关机截止」升级为「解容」**：软件关机电压（`GAUGE_SHUTDOWN_VOLTAGE`）与电量计截止电压（`GAUGE_TERM_VOLTAGE`）拆成两个**独立可调**值，可只压低其中一个。原厂均 3100mV，默认 2800mV。旧配置键 `SHUTDOWN_VOLTAGE` 自动迁移为两者同值。电池卡片与「全部数据」弹层同步展示双电压。

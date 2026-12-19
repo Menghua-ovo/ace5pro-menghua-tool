@@ -6,6 +6,26 @@
 
 ---
 
+## V2.2.0
+
+`versionCode=20200`
+
+### 变更
+
+- **内核模块（KO）跟进上游 cvchg v2.2.0**：`bin/menhua_ace5pro_power_policy.ko` 换为上游 `cvchg-universal-v2.2.0` 的 `6.6-android15-8-4k.ko`（GKI KMI `6.6-android15-8-4k`，vermagic `6.6.118-4k`，sha256 `97631930…af529`）。
+  - 新增跨代钩子指纹加固：`WARM_SCAN_MAX_INSNS` 4608→6144、`ladder_hook` 多结构偏移探测、`pdo_hook` 新等待循环兼容、kprobe 带 `oplus_chg_v2:` 前缀回退。
+  - 实机验证（PKR110，`6.6.118-android15-8-g9bc34d5b0c79-…-4k`）：四类钩子锚点全部命中；5A PPS 会话中 `full_hook` / `ladder_hook` / `warm_hook` 正常开启，`puc_stat` 的 `kprobe_ok=1`、`poisoned=0`、`patched=1`，`full_stat` 调用 346 次，`warm_stat` calls=63 / patched=5。
+- **加载闸门改为 GKI KMI 匹配**：`lib/menhua_ace5pro_common.sh` 新增 `menghua_kmi_key()`（从 `uname -r` 解析 KMI），`service.sh` 的 `KO_KVER_GLOB="6.6.118*"` 改为 `KO_KMI_ALLOW="6.6-android15-8-4k"`。
+  - 同 KMI 下 6.6.118 / 6.6.119 / … 等小版本 OTA 自动加载同一 KO，不再因小版本变化被闸门挡住。
+  - 跨 KMI（如 6.12 / android16）或探针异常仍自动降级纯用户态控流（PPS≤4480、UFCS≤4500、温控≤43°C）。
+- **文档**：README 新增「关于内核 KMI 与上游 Rust 重构（V2.2.0 说明）」一节，说明 KMI 闸门原理、仍需换 KO 的情况，以及为什么只同步 KO 而不同步上游 v2.1.0+ 的 Rust 主控重构（充电能力不缺；Ace 5 Pro 专用；与 WebUI/APK 耦合；明确会缺的性能/健壮性/多机型 Profile 等）。
+- **文档清理**：移除不再需要的自行适配文档（`docs/KO_ADAPTATION.md`、`docs/KO_BUILD_NEW_KERNEL.md`）与编译脚本（`tools/build_ko.sh`）——KO 已由上游 `aapplle/op13-cvchg` 维护，本模块只跟随上游发布同步。
+- **WebUI 媒体音量**：配置页「媒体音量总阶数」的 15 档按钮改显示为「默认」（= 手机未改动时的原厂 15 阶），下方新增 TAG 提示「默认 = 手机未改动时的原厂 15 阶（模块新装默认 30 阶）」；状态磁贴/角标/提示文案在 15 档时也显示为「默认」。模块新装默认仍为 30 阶。
+- **FAQ**：README 新增「❓ 常见问题（FAQ）」章节，按机型兼容性 / 功能使用 / 充电现象 / 降级提示归类回答酷安评论区问题（系统版本与 KMI、其他机型、临时 root、KSU 更新、模块冲突、亮屏快充、解容、媒体音量关闭、单独触控模块、游戏助手、刷新率超频、80% 后降功率、充电重启、用户态安全降级、上游原版共存等）。
+- **说明**：本版本为本地封包，未推送 GitHub / 未发布 Release，等 KSU 审核通过后再部署。
+
+---
+
 ## V2.1.1
 
 `versionCode=20101`

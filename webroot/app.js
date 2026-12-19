@@ -662,15 +662,17 @@
     var volCfg = Math.round(num(d.CFG_MEDIA_VOLUME_STEPS, 30));
     var volActive = Math.round(num(d.MEDIA_VOLUME_ACTIVE, 0));
     var volManaged = d.MEDIA_VOLUME_PROP_MANAGED === "1";
+    var volName = volCfg === 15 ? "默认" : volCfg + " 阶";
+    var volDetail = volCfg === 15 ? "手机未改动 · 原厂 15 阶 · 属性值 14" : "属性值 " + (volCfg - 1);
     var vCls, vMain, vSub;
     if (volCfg === 0) {
       vCls = "offline"; vMain = "系统默认"; vSub = "未覆盖音量档位";
     } else if (volActive === volCfg && volManaged) {
-      vCls = "ok"; vMain = volCfg + " 阶"; vSub = "属性值 " + (volCfg - 1) + " · 已生效";
+      vCls = "ok"; vMain = volName; vSub = volDetail + " · 已生效";
     } else if (volActive > 0) {
-      vCls = "warn"; vMain = volCfg + " 阶"; vSub = "当前系统 " + volActive + " 阶 · 待重启";
+      vCls = "warn"; vMain = volName; vSub = "当前系统 " + volActive + " 阶 · 待重启";
     } else {
-      vCls = "warn"; vMain = volCfg + " 阶"; vSub = "重启后生效";
+      vCls = "warn"; vMain = volName; vSub = "重启后生效";
     }
     if (vCls === "ok") okCount++; else if (vCls === "warn") warnCount++;
     setStatusTile("stVolume", vCls, vMain, vSub);
@@ -747,20 +749,20 @@
       if (cfg === 0) {
         pill.textContent = "系统默认";
       } else if (active === cfg && managed) {
-        pill.textContent = cfg + " 阶 · 已生效";
+        pill.textContent = (cfg === 15 ? "默认" : cfg + " 阶") + " · 已生效";
       } else if (active > 0) {
         pill.textContent = "待重启 · 当前 " + active + " 阶";
       } else {
-        pill.textContent = cfg + " 阶 · 待重启";
+        pill.textContent = (cfg === 15 ? "默认" : cfg + " 阶") + " · 待重启";
       }
     }
     if ($("volumeTip")) {
       if (cfg === 0) {
         $("volumeTip").textContent = "当前未覆盖系统音量档位；选择上方档位即可由模块接管。";
       } else if (active === cfg && managed) {
-        $("volumeTip").textContent = "已生效：总档位 " + cfg + "，系统属性 ro.config.media_vol_steps=" + (cfg - 1) + "。修改后需重启才会切换。";
+        $("volumeTip").textContent = "已生效：" + (cfg === 15 ? "默认（手机未改动 15 阶）" : "总档位 " + cfg) + "，系统属性 ro.config.media_vol_steps=" + (cfg - 1) + "。修改后需重启才会切换。";
       } else {
-        $("volumeTip").textContent = "已保存为 " + cfg + " 阶（写入属性值 " + (cfg - 1) + "），重启后生效；当前系统仍为 " + (active > 0 ? active + " 阶" : "未知") + "。";
+        $("volumeTip").textContent = "已保存为 " + (cfg === 15 ? "默认（手机未改动 15 阶）" : cfg + " 阶") + "（写入属性值 " + (cfg - 1) + "），重启后生效；当前系统仍为 " + (active > 0 ? active + " 阶" : "未知") + "。";
       }
     }
   }

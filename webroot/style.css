@@ -1158,6 +1158,26 @@ html, body {
   box-shadow: 0 0 0 2px var(--mx-primary-tint);
 }
 .touch-custom-row .miuix-btn { flex: none; }
+.volume-tag-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--mx-text-sec);
+}
+.volume-tag {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  background: var(--mx-primary-tint);
+  color: var(--mx-primary-text);
+}
 .touch-tip {
   margin: 10px 0 0;
   font-size: 11.5px;

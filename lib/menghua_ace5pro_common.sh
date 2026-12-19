@@ -235,6 +235,47 @@ menghua_ace5pro_loaded() {
     grep -q '^cvchg ' /proc/modules 2>/dev/null
 }
 
+# 从 uname -r 解析 GKI KMI 键，等价于上游 cvchg Rust 的 parse_kmi_key()：
+#   6.6.118-android15-8-g9bc34d5b0c79-abogki537459655-4k -> 6.6-android15-8-4k
+# 非 GKI 内核或解析失败时返回 1（无输出）。
+menghua_kmi_key() {
+    local _rel="$1" _ver _major _minor _page _rest _tok _next
+    [ -n "$_rel" ] || return 1
+    _ver=${_rel%%-*}
+    case "$_ver" in
+        *.*) ;;
+        *) return 1 ;;
+    esac
+    _major=${_ver%%.*}
+    _minor=${_ver#*.}
+    _minor=${_minor%%.*}
+    case "$_major" in ''|*[!0-9]*) return 1 ;; esac
+    case "$_minor" in ''|*[!0-9]*) return 1 ;; esac
+    _page=4k
+    case "$_rel" in
+        *-16k|*-16k-*) _page=16k ;;
+    esac
+    _rest="$_rel"
+    while [ "$_rest" != "${_rest#*-}" ]; do
+        _rest=${_rest#*-}
+        _tok=${_rest%%-*}
+        case "$_tok" in
+            android[0-9]*)
+                _next=${_rest#*-}
+                _next=${_next%%-*}
+                case "$_next" in
+                    ''|*[!0-9]*) ;;
+                    *)
+                        printf '%s.%s-%s-%s-%s\n' "$_major" "$_minor" "$_tok" "$_next" "$_page"
+                        return 0
+                        ;;
+                esac
+                ;;
+        esac
+    done
+    return 1
+}
+
 menghua_ace5pro_armed() {
     # LCF kretprobe 已于 v1.7.0 移除；现在"armed"= 模块已加载且钩子参数可写
     menghua_ace5pro_loaded || return 1
@@ -242,7 +283,7 @@ menghua_ace5pro_armed() {
 }
 
 # 内核钩子是否真正可用：模块已加载 + 参数可写 + 阶梯 kprobe 已注册且未 poison。
-# 一加 Ace 5 Pro 若沿用一加 13 的 menghua_ace5pro_power_policy.ko，可能因 vermagic 或锚点差异不可用；
+# 内置 menghua_ace5pro_power_policy.ko 为上游 cvchg v2.2.0 的 6.6-android15-8-4k.ko；若因 OTA 导致锚点差异或探针异常，
 # 此判定用于自动降级到纯用户态控充，避免 PPS/UFCS 目标电压撞原厂满充/阶梯阈值。
 ko_hooks_usable() {
     # 零 fork 判定：模块卸载后 /sys/module/cvchg 目录即刻消失；参数可写才说明钩子可控。

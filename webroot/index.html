@@ -27,8 +27,8 @@
     })();
   </script>
   <link rel="stylesheet" href="https://mui.kernelsu.org/internal/insets.css">
-  <link rel="stylesheet" href="style.css?v=1796881453">
-  <link rel="stylesheet" href="material.css?v=1796881453">
+  <link rel="stylesheet" href="style.css?v=1797660198">
+  <link rel="stylesheet" href="material.css?v=1797660198">
 </head>
 <body>
   <div class="busybar" id="busyBar" hidden><span></span></div>
@@ -417,7 +417,7 @@
             <small id="volumeCurrent">—</small>
           </div>
           <div class="touch-rate-group" id="volumeStepsGroup" role="group" aria-label="媒体音量总档位数">
-            <button type="button" class="chip-btn" data-vol-steps="15">15 阶</button>
+            <button type="button" class="chip-btn" data-vol-steps="15">默认</button>
             <button type="button" class="chip-btn" data-vol-steps="30">30 阶</button>
             <button type="button" class="chip-btn" data-vol-steps="50">50 阶</button>
             <button type="button" class="chip-btn" data-vol-steps="custom">自定义</button>
@@ -426,7 +426,11 @@
             <input id="inVolumeSteps" type="number" inputmode="numeric" min="5" max="100" step="1" placeholder="5–100">
             <button class="miuix-btn primary small" id="volumeApplyBtn" type="button">应用</button>
           </div>
-          <p class="touch-tip" id="volumeTip">15 / 30 / 50 阶可一键切换；自定义范围 5–100 阶。写入属性值为总档位减 1（如 30 阶写 29）。</p>
+          <div class="volume-tag-row">
+            <span class="volume-tag">TAG</span>
+            <span>默认 = 手机未改动时的原厂 15 阶（模块新装默认 30 阶）</span>
+          </div>
+          <p class="touch-tip" id="volumeTip">「默认」= 手机未改动时的原厂 15 阶；模块新装默认 30 阶。30 / 50 阶可一键切换；自定义范围 5–100 阶。写入属性值为总档位减 1（如 30 阶写 29）。</p>
         </div>
       </section>
 
@@ -1199,6 +1203,6 @@
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="app.js?v=1796881453"></script>
+  <script src="app.js?v=1797660198"></script>
 </body>
 </html>
