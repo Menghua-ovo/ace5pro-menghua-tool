@@ -1005,10 +1005,10 @@ conf_parse_file() {
         : "${GAUGE_SHUTDOWN_VOLTAGE:=$SHUTDOWN_VOLTAGE}"
         : "${GAUGE_TERM_VOLTAGE:=$SHUTDOWN_VOLTAGE}"
     fi
-    if ! is_num "$GAUGE_SHUTDOWN_VOLTAGE" || [ "$GAUGE_SHUTDOWN_VOLTAGE" -lt 2500 ] || [ "$GAUGE_SHUTDOWN_VOLTAGE" -gt 3100 ]; then
+    if ! is_num "$GAUGE_SHUTDOWN_VOLTAGE" || [ "$GAUGE_SHUTDOWN_VOLTAGE" -lt 2600 ] || [ "$GAUGE_SHUTDOWN_VOLTAGE" -gt 3100 ]; then
         GAUGE_SHUTDOWN_VOLTAGE=2800
     fi
-    if ! is_num "$GAUGE_TERM_VOLTAGE" || [ "$GAUGE_TERM_VOLTAGE" -lt 2500 ] || [ "$GAUGE_TERM_VOLTAGE" -gt 3100 ]; then
+    if ! is_num "$GAUGE_TERM_VOLTAGE" || [ "$GAUGE_TERM_VOLTAGE" -lt 2600 ] || [ "$GAUGE_TERM_VOLTAGE" -gt 3100 ]; then
         GAUGE_TERM_VOLTAGE=$GAUGE_SHUTDOWN_VOLTAGE
     fi
 
@@ -1098,8 +1098,14 @@ conf_validate_vars() {
         0|1) ;;
         *) _conf_err_code=invalid_value; _conf_err_detail=SHUTDOWN_ENABLE; return 1 ;;
     esac
-    if ! is_num "$SHUTDOWN_VOLTAGE" || [ "$SHUTDOWN_VOLTAGE" -lt 2500 ] || [ "$SHUTDOWN_VOLTAGE" -gt 3000 ]; then
+    if ! is_num "$SHUTDOWN_VOLTAGE" || [ "$SHUTDOWN_VOLTAGE" -lt 2600 ] || [ "$SHUTDOWN_VOLTAGE" -gt 3000 ]; then
         _conf_err_code=invalid_value; _conf_err_detail=SHUTDOWN_VOLTAGE; return 1
+    fi
+    if ! is_num "$GAUGE_SHUTDOWN_VOLTAGE" || [ "$GAUGE_SHUTDOWN_VOLTAGE" -lt 2600 ] || [ "$GAUGE_SHUTDOWN_VOLTAGE" -gt 3100 ]; then
+        _conf_err_code=invalid_value; _conf_err_detail=GAUGE_SHUTDOWN_VOLTAGE; return 1
+    fi
+    if ! is_num "$GAUGE_TERM_VOLTAGE" || [ "$GAUGE_TERM_VOLTAGE" -lt 2600 ] || [ "$GAUGE_TERM_VOLTAGE" -gt 3100 ]; then
+        _conf_err_code=invalid_value; _conf_err_detail=GAUGE_TERM_VOLTAGE; return 1
     fi
     case "$TOUCH_ENABLE" in
         0|1) ;;

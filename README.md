@@ -339,7 +339,8 @@ APK（只负责图形界面）
 5. **解容：关机电压与电量计截止电压（不改系统分区）**
    - 原厂 `GAUGE_SHUTDOWN_VOLTAGE` 由 `SPEC_VOTER=3000`、`DEEP_COUNT_VOTER=3100`、`SUPER_ENDURANCE_MODE_VOTER=3100` 投票，实际生效 `3100mV`。模块对 `GAUGE_SHUTDOWN_VOLTAGE`、`GAUGE_TERM_VOLTAGE`、`TARGET_SHUTDOWN_VOLTAGE`、`TARGET_TERM_VOLTAGE` 四个 votable 写入 `force_val` + `force_active=1`，实测 `effective=DEBUG_FORCE_CLIENT type=Max`，从而压低关机 / 终止门限。
    - **两个电压相互独立**：`GAUGE_SHUTDOWN_VOLTAGE` 是系统关机判据（`TARGET_SHUTDOWN_VOLTAGE` 同名跟随），`GAUGE_TERM_VOLTAGE` 是电量计放电截止（`TARGET_TERM_VOLTAGE` 同名跟随）。可以只压低其中一个——例如关机电压保持 `2800` 而截止电压降到 `2750`，以榨干末段电量又不过度加深放电。
-   - `service.sh` 开机、`menghua_ace5pro_power_policy.sh` 热重载与插电时都会调用 `sync_shutdown_voltage()` 重建 force；`SHUTDOWN_ENABLE=0`、停服、卸载时写 `force_active=0`、`force_val=0`，恢复原厂 3.1V 投票。调低会减少低电量提前关机，但过度放电加速电池老化，**不建议低于 `2500mV`**，日常 `2700–2800mV` 已足够。
+   - `service.sh` 开机、`menghua_ace5pro_power_policy.sh` 热重载与插电时都会调用 `sync_shutdown_voltage()` 重建 force；`SHUTDOWN_ENABLE=0`、停服、卸载时写 `force_active=0`、`force_val=0`，恢复原厂 3.1V 投票。调低会减少低电量提前关机，但过度放电加速电池老化，**建议不低于 `2800mV`**（最低允许 `2600mV`），日常 `2800mV` 已足够。
+   - **「电量计截止电压」是高级选项**：它参与电量计 SOC 计算，建议保持与软件关机电压一致；不确定时只改软件关机电压即可。
 
 ---
 
@@ -481,8 +482,8 @@ APK（只负责图形界面）
 | CV_ONLY | `SOC_CV_ONLY` | `85` | `0..100`（`%`） |
 | CV_ONLY | `VBAT_CV_ONLY` | `4560` | `4000..4600`（mV） |
 | 解容 | `SHUTDOWN_ENABLE` | `1` | `0` / `1`（默认开启；`0`=恢复原厂 3100mV） |
-| 解容 | `GAUGE_SHUTDOWN_VOLTAGE` | `2800` | `2500..3100`（mV，软件关机电压；写入 gauge+target 两组节点） |
-| 解容 | `GAUGE_TERM_VOLTAGE` | `2800` | `2500..3100`（mV，电量计截止电压；可与上一项独立设置） |
+| 解容 | `GAUGE_SHUTDOWN_VOLTAGE` | `2800` | `2600..3100`（mV，软件关机电压；写入 gauge+target 两组节点；建议不低于 2800） |
+| 解容 | `GAUGE_TERM_VOLTAGE` | `2800` | `2600..3100`（mV，电量计截止电压；高级选项，可与上一项独立设置，建议与关机电压一致） |
 | 亮屏快充 | `BRIGHT_SCREEN_CAP_ENABLE` | `0` | `0` / `1`（开启后按亮灭屏切换 `WIRED_FCC` 上限） |
 | 亮屏快充 | `BRIGHT_SCREEN_CAP_MAX` | `8000` | `500..13700`（mA，亮屏时的电流上限） |
 | 亮屏快充 | `SCREEN_OFF_CAP_MAX` | `13700` | `500..13700`（mA，息屏时的电流上限） |
@@ -571,7 +572,7 @@ APK（只负责图形界面）
 
 **Q：解容怎么看生效？**
 
-- WebUI 状态 / 电池卡片里看「截止电压」是否为 `2800mV`（原厂 3100mV）。关机截止与电量计终止两个电压可独立调，默认都是 2800。
+- WebUI 状态 / 电池卡片里看「截止电压」是否为 `2800mV`（原厂 3100mV）。关机截止与电量计终止两个电压可独立调（高级选项），默认都是 2800；允许范围 `2600–3100mV`，建议不低于 `2800mV`。
 
 **Q：能关掉媒体音量总阶数吗？**
 

@@ -27,8 +27,8 @@
     })();
   </script>
   <link rel="stylesheet" href="https://mui.kernelsu.org/internal/insets.css">
-  <link rel="stylesheet" href="style.css?v=1797660437">
-  <link rel="stylesheet" href="material.css?v=1797660437">
+  <link rel="stylesheet" href="style.css?v=1797661230">
+  <link rel="stylesheet" href="material.css?v=1797661230">
 </head>
 <body>
   <div class="busybar" id="busyBar" hidden><span></span></div>
@@ -503,16 +503,16 @@
         <div class="form-grid" id="jierongBlock">
           <label class="field">
             <span>软件关机电压 GAUGE_SHUTDOWN_VOLTAGE (mV)</span>
-            <input id="inShutdownVolt" type="number" step="10" min="2500" max="3100">
+            <input id="inShutdownVolt" type="number" step="10" min="2600" max="3100">
           </label>
           <label class="field">
-            <span>电量计截止电压 GAUGE_TERM_VOLTAGE (mV)</span>
-            <input id="inTermVolt" type="number" step="10" min="2500" max="3100">
+            <span>电量计截止电压 GAUGE_TERM_VOLTAGE (mV) <small class="node-pill">高级选项</small></span>
+            <input id="inTermVolt" type="number" step="10" min="2600" max="3100">
           </label>
         </div>
         <p class="touch-tip" id="jierongTip" style="margin-top:10px">
-          <b>两个电压一般相同</b>，可独立设置。关机或进入超级省电<b>可能取决于「电量计截止电压」</b>。
-          原厂 3100mV，压到 2800mV 可多榨出约 2~3% 电量；压得更低有概率在低电量时随机掉电，建议不低于 2600mV。
+          <b>两个电压一般相同</b>，可独立设置；<b>「电量计截止电压」是高级选项</b>，会参与电量计 SOC 计算，建议保持与软件关机电压一致，不确定时只改上面的软件关机电压。
+          原厂 3100mV，压到 2800mV 可多榨出约 2~3% 电量；压得更低有概率在低电量时随机掉电，<b>建议不低于 2800mV</b>（最低允许 2600mV）。
         </p>
       </section>
 
@@ -1203,6 +1203,6 @@
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="app.js?v=1797660437"></script>
+  <script src="app.js?v=1797661230"></script>
 </body>
 </html>
