@@ -24,7 +24,7 @@
 | | 重接管熔断 | `MAX_REENGAGE` 0–10 次（0 = 首次掉线即熔断） |
 | | 槽位保护 | `SOC_CV_ONLY` / `VBAT_CV_ONLY` 双条件 |
 | 🔋 **电源** | 解容（关机 / 截止电压） | 默认只改软件关机电压 `GAUGE_SHUTDOWN_VOLTAGE`（2800，原厂 3100），电量计截止电压 `GAUGE_TERM_VOLTAGE` 默认释放投票、保持原厂；高级选项 `SHUTDOWN_TERM_ENABLE=1` 才同时改 TERM。可开关，走 votable 动态下发，随时可回收 |
-| | 2% 防超级省电 | 分档轮询 3s / 10s / 120s / 240s，自动恢复；**配合解容使用**（压低关机门限后再锁 2% 显示，避免系统强制超级省电） |
+| | 防超级省电 | 可选**原生策略**（`oplusdevicepolicy` 关闭超级省电，自动备份/恢复策略 XML）或**电量伪装**（≤2% 时 dumpsys 锁定 2%）；默认关闭 |
 | 👆 **触控** | 采样率 | 120 / 240 / 360 快捷 + 60–1000 Hz 自定义 |
 | | 全局 + 按应用切换 | 可设全局档（`TOUCH_RATE_GLOBAL`），也可按应用指定；前台应用命中规则时自动切换，规则可增删改，应用名可搜索 |
 | | 触控 XML | 4 个文件 bind mount，失败回退 overlayfs |
@@ -57,7 +57,7 @@
 | 应用选择器 / 名称映射 | ✅ | ✅ | — | 需 `pm list packages`，为空时可手输包名 |
 | 媒体音量总阶数 | ✅ | ✅ | — | 需重启生效 |
 | ZRAM 内存压缩 | ✅ | ✅ | — | 算法自动检测，不支持则回退 |
-| 2% 防超级省电 | ✅ | ✅ | — | — |
+| 防超级省电（原生策略 / 电量伪装） | ✅ | ✅ | — | 原生策略依赖 `oplusdevicepolicy` 服务 |
 | 多页 WebUI / 实时功率曲线 | ✅ | ✅ | — | — |
 | **内核钩子**（满充票 / 阶梯末档 / WARM / PDO） | ✅ | ❌ | — | **必须 ko**；无 ko 自动关闭全部钩子 |
 | **SuperVOOC 提速** | ✅ | ❌ | — | **必须 ko**（`warm_hook` 把 WARM 门槛 44→50°C）；**与 dtbo 无关** |
@@ -70,14 +70,14 @@
 |---|---|
 | 恒压充电 / 温控 / 协议开关 | `/proc/oplus-votable/*`（`UFCS_CURR` / `PPS_CURR` / `WIRED_FCC` / `VOOC_CURR`） |
 | **亮屏快充** | `/proc/oplus-votable/WIRED_FCC`、`debug.tracing.screen_state` |
-| **解容** | `GAUGE_SHUTDOWN_VOLTAGE` / `GAUGE_TERM_VOLTAGE` / `TARGET_SHUTDOWN_VOLTAGE` / `TARGET_TERM_VOLTAGE` |
+| **解容** | 默认 `GAUGE_SHUTDOWN_VOLTAGE` / `TARGET_SHUTDOWN_VOLTAGE`；高级选项再加 `GAUGE_TERM_VOLTAGE` / `TARGET_TERM_VOLTAGE` |
 | **5A PPS** | DT `curr_max_ma`、`pps_ibat_over_*`、`pps_full_normal_*_vbat` |
 | 触控采样率 | `touchHidlTest` 寄存器 |
 | **触控按应用切换** | `dumpsys activity activities`（`ResumedActivity`） |
 | 应用选择器 | `pm list packages` + `pm path` |
 | 媒体音量 | `system.prop` 的 `ro.config.media_vol_steps` |
 | ZRAM | `/sys/block/zram0`（`comp_algorithm` / `disksize`） |
-| 2% 防超级省电 | `dumpsys battery set/reset` |
+| 防超级省电 | `oplusdevicepolicy` 服务（原生策略）/ `dumpsys battery set/reset`（电量伪装） |
 | 内核钩子 | `/sys/module/cvchg/parameters/puc_stat` |
 
 ### 三、结论
@@ -211,7 +211,7 @@
 
 - **四页导航**：
   - **状态**：实时功率曲线、模块生效总览、电池（实时 + 健康度）、充电（协议与电流包络）、智能温控
-  - **配置**：协议与 5A PPS、触控采样率、媒体音量、ZRAM、2.8V 关机、2% 防省电、温控与进阶参数
+  - **配置**：协议与 5A PPS、触控采样率、媒体音量、ZRAM、解容、防超级省电、温控与进阶参数
   - **诊断**：充电会话管理（选择/导出/删除/详细分析）、进程与内核钩子、Votable 节点、运行日志
   - **设置**：外观（主题/风格/强调色）、维护操作、关于信息
 - **实时功率曲线**：嵌在状态页 hero 卡片内，复用已有 2.5 秒轮询，浏览器内存保留最近 10 分钟（240 点）。带渐变填充、末端圆点与峰值/跨度标注；未插电时显示「最后一段走势」。不新增后端请求。
@@ -225,7 +225,7 @@
 - **液态玻璃底栏**：底部导航为悬浮胶囊（320dp 宽、64dp 高、全圆角），半透明底 + `backdrop-filter: blur(30px)` 背景模糊 + 顶部高光描边。**形态由基础样式统一定义，双风格只覆盖配色**，因此切换主题时底栏形状完全一致。
 - **返回顶部**：滚动超过 320px 时右下角出现悬浮按钮，点击平滑回到当前页顶部；切换页签自动重新判断。
 - **外链跳转**：GitHub 与酷安按钮优先唤起本机 App（`github://`、`coolmarket://`），1.2 秒内未响应则回退浏览器并提示。
-- **折叠卡片**：配置页的「高温退回原厂」「内核钩子开关」「2% 防超级省电」等次要卡片默认折叠，点击展开。
+- **折叠卡片**：配置页的「高温退回原厂」「内核钩子开关」等次要卡片默认折叠，点击展开。
 - **数据注释**：各数据项带 `title` 说明，长按或悬停可看到字段含义与取值范围。
 - **预览模式**：在普通浏览器中打开 `webroot/index.html` 时无 `ksu` 环境，界面显示"预览模式"并渲染空态，可直接查看双风格的实际观感。
 
@@ -245,7 +245,7 @@ APK 只是个壳，**所有实际执行仍由模块完成**：
 
 ```
 模块（负责实际执行）
-  ↕  文件系统 + bin/menhua_ace5pro_webui.sh
+  ↕  文件系统 + bin/menghua_ace5pro_webui.sh
 APK（只负责图形界面）
 ```
 
@@ -289,14 +289,15 @@ APK（只负责图形界面）
 
 ---
 
-## 2% 防超级省电（`LOW_BATT_HOLD_ENABLE`）
+## 防超级省电（`LOW_BATT_HOLD_ENABLE` + `LOW_BATT_HOLD_MODE`）
 
-- **作用**：电量跌到 2% 时用 `dumpsys battery set level 2` 把显示电量锁在 2%，避免系统强制进入超级省电模式。
-- **默认关闭**：`LOW_BATT_HOLD_ENABLE=0`。开启后由 `service.sh` 的常驻守护执行，WebUI 开关切换即时生效。
-- **分档轮询**：电量 `<5%` 每 3 秒、`<20%` 每 10 秒、`<80%` 每 120 秒、其他每 240 秒，低电量时更密。
-- **自动恢复**：充电中或电量回血到 `>2%` 时立即 `dumpsys battery reset`，不会卡在 2%。
-- **注意事项**：伪装期间所有读电量的应用都会看到 2%，**包括本 WebUI 的电量显示**。这是 `dumpsys` 的全局行为，不是模块 bug。
-- **卸载行为**：卸载脚本会停止守护进程并执行 `dumpsys battery reset`，不会残留伪装。
+- **作用**：电量极低时避免系统强制进入超级省电。两种方式可自选：
+  - `LOW_BATT_HOLD_MODE=native`（默认）：原生策略。通过 `service call oplusdevicepolicy` 设置 `oplus_diable_super_power_saving_mode=true`，系统级关闭超级省电；开启前自动备份 `/data/system/oplus_devicepolicy_data_customize.xml`，关闭/恢复/卸载时回写原厂策略并清除 key。
+  - `LOW_BATT_HOLD_MODE=dumpsys`：电量伪装。电量 ≤2% 时用 `dumpsys battery set level 2` 把显示电量锁在 2%（分档轮询 3/10/120/240 秒），充电或回血自动恢复。
+- **默认关闭**：`LOW_BATT_HOLD_ENABLE=0`。WebUI 开关与方式切换即时生效。
+- **备份/恢复**：WebUI 提供「备份」与「恢复原厂」按钮；原生策略启用前也会自动备份。恢复原厂会回写策略 XML、清除 key 并关闭本功能。
+- **注意事项**：电量伪装期间所有读电量的应用都会看到 2%（包括本 WebUI）；原生策略是系统级关闭超级省电，不改变显示电量。
+- **卸载行为**：卸载脚本会恢复原生策略、停止守护并执行 `dumpsys battery reset`。
 
 ---
 
@@ -429,9 +430,9 @@ APK（只负责图形界面）
 ├── module.prop         # 模块元信息（梦华 Ace 5 Pro 工具箱 / V2.2.0 / versionCode=20200 / banner）
 ├── banner_custom.jpg   # SukiSU 管理器横幅图
 ├── customize.sh        # 安装权限设置；覆盖升级保留 menghua_ace5pro.conf 与 logs/；合并移除旧模块（触控/音量/ZRAM/解容辅助 DTBO）；生成 system.prop
-├── service.sh          # 开机自启守护（进程表+锁双防双开、日志轮转、充电主控与触控循环保活、ZRAM 一次性应用、2% 防省电守护）
+├── service.sh          # 开机自启守护（进程表+锁双防双开、日志轮转、充电主控与触控循环保活、ZRAM 一次性应用、防超级省电守护）
 ├── post-fs-data.sh     # 启动早期清理残留实例/强控节点/锁，并挂载触控 XML
-├── uninstall.sh        # 停服、清钩子、rmmod cvchg（内核内部名）、释放节点与关机电压 force、恢复 120Hz、归还 ZRAM/音量/2% 伪装
+├── uninstall.sh        # 停服、清钩子、rmmod cvchg（内核内部名）、释放节点与关机电压 force、恢复 120Hz、归还 ZRAM/音量/防超级省电策略与伪装
 ├── menghua_ace5pro.conf         # 主配置文件
 ├── README.md           # 本文档
 ├── LICENSE             # GPL-2.0
@@ -443,7 +444,7 @@ APK（只负责图形界面）
 │   ├── menghua_ace5pro_touch_policy.sh              # 触控采样率服务（touch_policy：--loop/--once/--restore，含按应用切换）
 │   └── menghua_ace5pro_webui.sh        # WebUI 后端 CLI（webui_config）
 ├── touch/odm/firmware/tp/24811/         # 4 个触控 XML（开机 bind mount，失败回退 overlayfs）
-├── logs/                                # 运行日志、充电 CSV、触控挂载/状态、2% 防省电守护日志
+├── logs/                                # 运行日志、充电 CSV、触控挂载/状态、防超级省电日志与策略备份
 └── webroot/            # WebUI（index.html / app.js / style.css / material.css）
 ```
 
@@ -485,6 +486,8 @@ APK（只负责图形界面）
 | 解容 | `SHUTDOWN_TERM_ENABLE` | `0` | `0` / `1`（高级选项：默认 `0` 只强制软件关机电压；`1` 才同时强制电量计截止电压） |
 | 解容 | `GAUGE_SHUTDOWN_VOLTAGE` | `2800` | `2600..3100`（mV，软件关机电压；写入 gauge+target 两组节点；建议不低于 2800） |
 | 解容 | `GAUGE_TERM_VOLTAGE` | `2800` | `2600..3100`（mV，电量计截止电压；需 `SHUTDOWN_TERM_ENABLE=1` 才生效，建议与关机电压一致） |
+| 防超级省电 | `LOW_BATT_HOLD_ENABLE` | `0` | `0` / `1`（默认关闭） |
+| 防超级省电 | `LOW_BATT_HOLD_MODE` | `native` | `native` / `dumpsys`（原生策略 / 电量伪装） |
 | 亮屏快充 | `BRIGHT_SCREEN_CAP_ENABLE` | `0` | `0` / `1`（开启后按亮灭屏切换 `WIRED_FCC` 上限） |
 | 亮屏快充 | `BRIGHT_SCREEN_CAP_MAX` | `8000` | `500..13700`（mA，亮屏时的电流上限） |
 | 亮屏快充 | `SCREEN_OFF_CAP_MAX` | `13700` | `500..13700`（mA，息屏时的电流上限） |
@@ -514,7 +517,7 @@ APK（只负责图形界面）
    - 会话记录：`logs/menghua_ace5pro-run-<epoch>.csv`（历史会话自动压缩为 `.csv.gz` 并**永久保留**，不会自动删除；可在 WebUI 总览卡片、会话列表或详情弹窗中手动删除，正在写入的当前会话受保护禁止误删）。
 3. **WebUI 安全约束**：
    - 充电接管运行期间，诊断/操作区的「仅清强控节点/MMI」按钮会自动灰置并拦截，避免与运行中的控制器打架；如需立即恢复原厂，请点击「停用并释放节点」。
-   - 卸载模块时 `uninstall.sh` 会自动停止全部后台进程、清零内核钩子、`rmmod cvchg`（内核内部名）、释放全部投票节点，并清除四个关机电压节点的 force。
+   - 卸载模块时 `uninstall.sh` 会自动停止全部后台进程、清零内核钩子、`rmmod cvchg`（内核内部名）、释放全部投票节点，并清除关机电压节点的 force（默认 2 个，开启高级选项时 4 个），同时恢复原生防超级省电策略。
 4. **刷入后实机验证（Ace 5 Pro 必做）**：
    - `uname -r` 的 GKI KMI 应为 `6.6-android15-8-4k`（`menghua_kmi_key` 解析）；`logs/menghua_ace5pro.log` 应出现 `insmod cvchg rc=0` 与 `KO_HOOKS_OK`，`cat /sys/module/cvchg/parameters/puc_stat` 应为 `calls patched kprobe_ok=1 poisoned=0 ...`。
    - 若 KMI 不是 `6.6-android15-8-4k` 或 `puc_stat` 异常，日志会出现 `KO_SKIP`/`KO_UNAVAILABLE`/`KO_HOOKS_DEGRADED`，模块自动降级为 `PPS 4480mV / UFCS <=4500mV / 温控 <=43.0°C`，不影响正常充电。
@@ -623,7 +626,7 @@ APK（只负责图形界面）
 ## 近期版本演进
 
 - **`V2.2.0`（`versionCode=20200`，上游 KO 与 KMI 闸门版）**：
-  - **KO 跟进上游 v2.2.0**：`bin/menhua_ace5pro_power_policy.ko` 换为上游 `cvchg-universal-v2.2.0` 的 `6.6-android15-8-4k.ko`（GKI KMI `6.6-android15-8-4k`，vermagic `6.6.118-4k`），四类钩子锚点全部命中（`puc_stat` `kprobe_ok=1`、`poisoned=0`，`full_stat`/`warm_stat`/`pdo_stat` 正常）
+  - **KO 跟进上游 v2.2.0**：`bin/menghua_ace5pro_power_policy.ko` 换为上游 `cvchg-universal-v2.2.0` 的 `6.6-android15-8-4k.ko`（GKI KMI `6.6-android15-8-4k`，vermagic `6.6.118-4k`），四类钩子锚点全部命中（`puc_stat` `kprobe_ok=1`、`poisoned=0`，`full_stat`/`warm_stat`/`pdo_stat` 正常）
   - **加载闸门改为 KMI 匹配**：新增 `menghua_kmi_key()` 从 `uname -r` 解析 GKI KMI，`KO_KMI_ALLOW="6.6-android15-8-4k"`；同 KMI 下不同 6.6.x 小版本 OTA 自动加载，跨 KMI 或探针异常自动降级纯用户态
   - **文档**：README 新增「关于内核 KMI 与上游 Rust 重构」说明；移除不再需要的 KO 自行适配文档与编译脚本（KO 已由上游维护）
 - **`V2.1.0`（`versionCode=20100`，亮屏快充与解容版）**

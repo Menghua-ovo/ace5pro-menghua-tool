@@ -27,8 +27,8 @@
     })();
   </script>
   <link rel="stylesheet" href="https://mui.kernelsu.org/internal/insets.css">
-  <link rel="stylesheet" href="style.css?v=1797661936">
-  <link rel="stylesheet" href="material.css?v=1797661936">
+  <link rel="stylesheet" href="style.css?v=1797663097">
+  <link rel="stylesheet" href="material.css?v=1797663097">
 </head>
 <body>
   <div class="busybar" id="busyBar" hidden><span></span></div>
@@ -505,47 +505,60 @@
             <span>软件关机电压 GAUGE_SHUTDOWN_VOLTAGE (mV)</span>
             <input id="inShutdownVolt" type="number" step="10" min="2600" max="3100">
           </label>
-          <label class="field">
-            <span>电量计截止电压 GAUGE_TERM_VOLTAGE (mV) <small class="node-pill">高级选项</small></span>
-            <input id="inTermVolt" type="number" step="10" min="2600" max="3100">
-          </label>
-        </div>
-        <div class="miuix-row compact" id="shutdownTermRow">
-          <div class="row-text">
-            <div class="row-title-line">
-              <b>高级：同时修改电量计截止电压 (SHUTDOWN_TERM_ENABLE)</b>
-              <small class="node-pill" id="shutdownTermPill">—</small>
+          <div class="field">
+            <span>电量计截止电压 GAUGE_TERM_VOLTAGE (mV) <small class="node-pill">高级</small> <small class="node-pill" id="shutdownTermPill">—</small></span>
+            <div class="field-switch-row">
+              <input id="inTermVolt" type="number" step="10" min="2600" max="3100">
+              <button class="miuix-switch mini" id="shutdownTermSwitch" type="button" role="switch" aria-checked="false" aria-label="同时修改电量计截止电压" title="同时修改电量计截止电压 (SHUTDOWN_TERM_ENABLE)"><span></span></button>
             </div>
-            <span>默认关闭：只改软件关机电压，电量计截止电压释放投票、保持原厂</span>
           </div>
-          <button class="miuix-switch" id="shutdownTermSwitch" type="button" role="switch" aria-checked="false"><span></span></button>
         </div>
         <p class="touch-tip" id="jierongTip" style="margin-top:10px">
-          <b>默认只改软件关机电压</b>，电量计截止电压释放投票、保持原厂。<b>「电量计截止电压」是高级选项</b>：需打开上面的高级开关才会强制生效，它参与电量计 SOC 计算，建议与软件关机电压一致，不确定时不要动。
+          <b>默认只改软件关机电压</b>，电量计截止电压释放投票、保持原厂。<b>「电量计截止电压」是高级选项</b>：需打开右侧的小开关才会强制生效，它参与电量计 SOC 计算，建议与软件关机电压一致，不确定时不要动。
           原厂 3100mV，压到 2800mV 可多榨出约 2~3% 电量；压得更低有概率在低电量时随机掉电，<b>建议不低于 2800mV</b>（最低允许 2600mV）。
         </p>
       </section>
 
-      <!-- 2% 防超级省电 -->
+      <!-- 防超级省电 -->
       <section class="miuix-card">
         <div class="card-head">
           <div>
-            <h2>2% 防超级省电</h2>
-            <p>电量跌到 2% 时伪装为 2% 显示，避免系统强制进入超级省电；默认关闭</p>
+            <h2>防超级省电</h2>
+            <p>电量极低时避免系统强制进入超级省电；可选「原生策略」或「电量伪装」</p>
           </div>
         </div>
         <div>
           <div class="miuix-row compact">
             <div class="row-text">
               <div class="row-title-line">
-                <b>启用 2% 电量伪装 (LOW_BATT_HOLD_ENABLE)</b>
+                <b>启用防超级省电 (LOW_BATT_HOLD_ENABLE)</b>
                 <small class="node-pill" id="lowBattPill">—</small>
               </div>
-              <span>开启后由后台服务按电量分档轮询（&lt;5% 每 3 秒、&lt;20% 每 10 秒、其他每 2–4 分钟），检测到电量 ≤2% 时用 dumpsys 把显示电量锁在 2%，充电或回血到 2% 以上即自动恢复。伪装期间所有读电量的应用都会看到 2%，包括本 WebUI 的电量显示。</span>
+              <span id="lowBattDesc">原生策略：通过系统 oplusdevicepolicy 关闭超级省电（推荐，自动备份/恢复策略 XML）；电量伪装：电量 ≤2% 时用 dumpsys 把显示电量锁在 2%。</span>
             </div>
             <button class="miuix-switch" id="lowBattSwitch" type="button" role="switch" aria-checked="false"><span></span></button>
           </div>
-          <p class="touch-tip" id="lowBattTip">默认关闭。开启后需重启或重启控制服务生效；关闭时立即恢复真实电量显示。</p>
+          <div class="touch-rate-block">
+            <div class="touch-rate-label"><span>方式</span><small id="superPsModeHint">—</small></div>
+            <div class="touch-rate-group" id="superPsModeGroup" role="group" aria-label="防超级省电方式">
+              <button type="button" class="chip-btn" data-super-mode="native">原生策略</button>
+              <button type="button" class="chip-btn" data-super-mode="dumpsys">电量伪装</button>
+            </div>
+          </div>
+          <div class="miuix-row compact">
+            <div class="row-text">
+              <div class="row-title-line">
+                <b>原生策略备份 / 恢复</b>
+                <small class="node-pill" id="superPsBackupPill">—</small>
+              </div>
+              <span>开启原生策略前会自动备份；也可手动备份当前策略，或一键恢复原厂策略并关闭本功能。</span>
+            </div>
+            <div class="inline-btn-row">
+              <button class="miuix-btn small neutral" id="superPsBackupBtn" type="button">备份</button>
+              <button class="miuix-btn small neutral" id="superPsRestoreBtn" type="button">恢复原厂</button>
+            </div>
+          </div>
+          <p class="touch-tip" id="lowBattTip">原生策略：自动备份策略 XML 后通过 oplusdevicepolicy 关闭超级省电；电量伪装：≤2% 时 dumpsys 伪装，插电或回血自动恢复。关闭或卸载时都会恢复原厂策略/真实电量。</p>
         </div>
       </section>
 
@@ -1213,6 +1226,6 @@
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="app.js?v=1797661936"></script>
+  <script src="app.js?v=1797663097"></script>
 </body>
 </html>

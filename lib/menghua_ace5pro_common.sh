@@ -558,6 +558,85 @@ sync_shutdown_voltage() {
     done
 }
 
+# ---- 防超级省电：原生策略（oplusdevicepolicy）备份/恢复 ----
+: "${SUPER_PS_POLICY_XML:=/data/system/oplus_devicepolicy_data_customize.xml}"
+: "${SUPER_PS_POLICY_KEY:=oplus_diable_super_power_saving_mode}"
+
+super_ps_backup_file() { printf '%s\n' "${MODDIR:-}/logs/devicepolicy.orig.xml"; }
+super_ps_orig_state_file() { printf '%s\n' "${MODDIR:-}/logs/.devicepolicy.orig"; }
+super_ps_applied_file() { printf '%s\n' "${MODDIR:-}/logs/.devicepolicy.applied"; }
+
+super_ps_policy_get() {
+    local out
+    out=$(su 1000 -c "service call oplusdevicepolicy 4 s16 $SUPER_PS_POLICY_KEY i32 1" 2>/dev/null)
+    printf '%s\n' "$out" | grep -q 't\.r\.u\.e'
+}
+
+super_ps_policy_set() {
+    local val=$1
+    su 1000 -c "service call oplusdevicepolicy 1 s16 $SUPER_PS_POLICY_KEY s16 $val i32 1" >/dev/null 2>&1 || return 1
+    return 0
+}
+
+super_ps_policy_backup() {
+    local bf sf
+    bf=$(super_ps_backup_file); sf=$(super_ps_orig_state_file)
+    mkdir -p "${MODDIR}/logs" 2>/dev/null || true
+    if [ -f "$SUPER_PS_POLICY_XML" ]; then
+        cp -af "$SUPER_PS_POLICY_XML" "$bf" 2>/dev/null || return 1
+        printf 'existed\n' > "$sf" 2>/dev/null
+    else
+        rm -f "$bf" 2>/dev/null
+        printf 'absent\n' > "$sf" 2>/dev/null
+    fi
+    return 0
+}
+
+super_ps_native_applied() {
+    [ -f "$(super_ps_applied_file)" ]
+}
+
+super_ps_native_apply() {
+    local af
+    af=$(super_ps_applied_file)
+    [ -f "$(super_ps_orig_state_file)" ] || super_ps_policy_backup || return 1
+    super_ps_policy_set true || return 1
+    sleep 1
+    super_ps_policy_get || return 1
+    : > "$af" 2>/dev/null
+    return 0
+}
+
+super_ps_native_restore() {
+    local sf bf af orig
+    sf=$(super_ps_orig_state_file); bf=$(super_ps_backup_file); af=$(super_ps_applied_file)
+    super_ps_policy_set false >/dev/null 2>&1 || true
+    sleep 1
+    if [ -f "$sf" ]; then
+        orig=$(cat "$sf" 2>/dev/null)
+        if [ "$orig" = "existed" ] && [ -f "$bf" ]; then
+            cp -af "$bf" "$SUPER_PS_POLICY_XML" 2>/dev/null || true
+            chown system:system "$SUPER_PS_POLICY_XML" 2>/dev/null || true
+            chmod 0600 "$SUPER_PS_POLICY_XML" 2>/dev/null || true
+        elif [ "$orig" = "absent" ]; then
+            rm -f "$SUPER_PS_POLICY_XML" 2>/dev/null || true
+        fi
+        rm -f "$sf" "$bf" 2>/dev/null || true
+    fi
+    rm -f "$af" 2>/dev/null || true
+    return 0
+}
+
+super_ps_sync() {
+    local en=${LOW_BATT_HOLD_ENABLE:-0} mode=${LOW_BATT_HOLD_MODE:-native}
+    if [ "$en" = "1" ] && [ "$mode" = "native" ]; then
+        super_ps_native_apply || true
+    elif super_ps_native_applied; then
+        super_ps_native_restore || true
+    fi
+    return 0
+}
+
 mmi_restore() {
     [ "$DRY_RUN" = "1" ] && return 0
     [ -e "$MMI" ] || return 1
@@ -894,6 +973,8 @@ conf_set_defaults() {
     SHUTDOWN_TERM_ENABLE=0
     GAUGE_SHUTDOWN_VOLTAGE=2800
     GAUGE_TERM_VOLTAGE=2800
+    LOW_BATT_HOLD_ENABLE=0
+    LOW_BATT_HOLD_MODE=native
     TOUCH_ENABLE=1
     TOUCH_RATE=360
     # 按应用切换：0 = 关闭（沿用 TOUCH_RATE 固定档）；1 = 按 touch_rules.conf 匹配前台应用。
@@ -920,6 +1001,12 @@ conf_set_var() {
             case "$v" in
                 0) eval "$k=0"; return 0 ;;
                 1) eval "$k=1"; return 0 ;;
+                *) _conf_err_code=invalid_value; _conf_err_detail=$k; return 1 ;;
+            esac
+            ;;
+        LOW_BATT_HOLD_MODE)
+            case "$v" in
+                native|dumpsys) eval "$k=\$v"; return 0 ;;
                 *) _conf_err_code=invalid_value; _conf_err_detail=$k; return 1 ;;
             esac
             ;;
@@ -1123,6 +1210,14 @@ conf_validate_vars() {
     case "$SHUTDOWN_TERM_ENABLE" in
         0|1) ;;
         *) _conf_err_code=invalid_value; _conf_err_detail=SHUTDOWN_TERM_ENABLE; return 1 ;;
+    esac
+    case "$LOW_BATT_HOLD_ENABLE" in
+        0|1) ;;
+        *) _conf_err_code=invalid_value; _conf_err_detail=LOW_BATT_HOLD_ENABLE; return 1 ;;
+    esac
+    case "$LOW_BATT_HOLD_MODE" in
+        native|dumpsys) ;;
+        *) _conf_err_code=invalid_value; _conf_err_detail=LOW_BATT_HOLD_MODE; return 1 ;;
     esac
     if ! is_num "$SHUTDOWN_VOLTAGE" || [ "$SHUTDOWN_VOLTAGE" -lt 2600 ] || [ "$SHUTDOWN_VOLTAGE" -gt 3000 ]; then
         _conf_err_code=invalid_value; _conf_err_detail=SHUTDOWN_VOLTAGE; return 1
@@ -1440,11 +1535,12 @@ SHUTDOWN_ENABLE=1
 SHUTDOWN_VOLTAGE=2800
 SHUTDOWN_TERM_ENABLE=0
 
-# ---- 2% 防超级省电 ----
-# 1 = 电量 ≤2% 时用 dumpsys battery set level 2 伪装显示，避免系统强制进入超级省电；
-# 0 = 不干预（默认）。伪装期间所有读电量的应用都会看到 2%。
-# 由 service.sh 的分档轮询执行，充电或回血到 >2% 自动 dumpsys battery reset。
+# ---- 防超级省电 ----
+# 1 = 启用；0 = 关闭（默认）。
+# LOW_BATT_HOLD_MODE=native（默认）使用原生策略 oplus_diable_super_power_saving_mode（自动备份/恢复策略 XML）；
+# LOW_BATT_HOLD_MODE=dumpsys 使用 dumpsys battery set level 2 伪装（电量 ≤2% 时，插电或回血自动恢复）。
 LOW_BATT_HOLD_ENABLE=0
+LOW_BATT_HOLD_MODE=native
 
 # ---- 触控优化 ----
 # 1 = 启用触控采样率写入与游戏增强位；0 = 恢复原厂 120Hz 并关闭增强位。

@@ -12,14 +12,15 @@
 
 ### 变更
 
-- **内核模块（KO）跟进上游 cvchg v2.2.0**：`bin/menhua_ace5pro_power_policy.ko` 换为上游 `cvchg-universal-v2.2.0` 的 `6.6-android15-8-4k.ko`（GKI KMI `6.6-android15-8-4k`，vermagic `6.6.118-4k`，sha256 `97631930…af529`）。
+- **内核模块（KO）跟进上游 cvchg v2.2.0**：`bin/menghua_ace5pro_power_policy.ko` 换为上游 `cvchg-universal-v2.2.0` 的 `6.6-android15-8-4k.ko`（GKI KMI `6.6-android15-8-4k`，vermagic `6.6.118-4k`，sha256 `97631930…af529`）。
   - 新增跨代钩子指纹加固：`WARM_SCAN_MAX_INSNS` 4608→6144、`ladder_hook` 多结构偏移探测、`pdo_hook` 新等待循环兼容、kprobe 带 `oplus_chg_v2:` 前缀回退。
   - 实机验证（PKR110，`6.6.118-android15-8-g9bc34d5b0c79-…-4k`）：四类钩子锚点全部命中；5A PPS 会话中 `full_hook` / `ladder_hook` / `warm_hook` 正常开启，`puc_stat` 的 `kprobe_ok=1`、`poisoned=0`、`patched=1`，`full_stat` 调用 346 次，`warm_stat` calls=63 / patched=5。
-- **加载闸门改为 GKI KMI 匹配**：`lib/menhua_ace5pro_common.sh` 新增 `menghua_kmi_key()`（从 `uname -r` 解析 KMI），`service.sh` 的 `KO_KVER_GLOB="6.6.118*"` 改为 `KO_KMI_ALLOW="6.6-android15-8-4k"`。
+- **加载闸门改为 GKI KMI 匹配**：`lib/menghua_ace5pro_common.sh` 新增 `menghua_kmi_key()`（从 `uname -r` 解析 KMI），`service.sh` 的 `KO_KVER_GLOB="6.6.118*"` 改为 `KO_KMI_ALLOW="6.6-android15-8-4k"`。
   - 同 KMI 下 6.6.118 / 6.6.119 / … 等小版本 OTA 自动加载同一 KO，不再因小版本变化被闸门挡住。
   - 跨 KMI（如 6.12 / android16）或探针异常仍自动降级纯用户态控流（PPS≤4480、UFCS≤4500、温控≤43°C）。
 - **文档**：README 新增「关于内核 KMI 与上游 Rust 重构（V2.2.0 说明）」一节，说明 KMI 闸门原理、仍需换 KO 的情况，以及为什么只同步 KO 而不同步上游 v2.1.0+ 的 Rust 主控重构（充电能力不缺；Ace 5 Pro 专用；与 WebUI/APK 耦合；明确会缺的性能/健壮性/多机型 Profile 等）。
 - **文档清理**：移除不再需要的自行适配文档（`docs/KO_ADAPTATION.md`、`docs/KO_BUILD_NEW_KERNEL.md`）与编译脚本（`tools/build_ko.sh`）——KO 已由上游 `aapplle/op13-cvchg` 维护，本模块只跟随上游发布同步。
+- **防超级省电改版**：`LOW_BATT_HOLD_ENABLE` + 新增 `LOW_BATT_HOLD_MODE`（`native` 原生策略 / `dumpsys` 电量伪装，默认 `native`）；原生策略通过 `oplusdevicepolicy` 设置 `oplus_diable_super_power_saving_mode`，自动备份/恢复策略 XML，WebUI 提供「备份」「恢复原厂」按钮；卸载时恢复原厂策略。
 - **解容默认行为对齐 uvctl Mode A1**：默认只强制 `GAUGE/TARGET_SHUTDOWN_VOLTAGE`（2800mV），`GAUGE/TARGET_TERM_VOLTAGE` 释放投票、保持原厂；新增 `SHUTDOWN_TERM_ENABLE`（默认 `0`）与 WebUI「高级：同时修改电量计截止电压」开关，打开后才同时强制 TERM。
 - **解容**：电压允许范围改为 `2600–3100mV`（输入框 min 与 `conf_parse_file` / `conf_validate_vars` 校验同步）；提示文案改为「建议不低于 2800mV（最低允许 2600mV）」；「电量计截止电压」标注为「高级选项」并补充提醒（参与 SOC 计算，建议与软件关机电压一致）。
 - **WebUI 媒体音量**：预设按钮改为「原厂 / 适中 / 均衡 / 自定义」——原厂 = `MEDIA_VOLUME_STEPS=0`（不做修改、不写 `system.prop`，沿用系统默认 15 阶），适中 = 30 阶（模块默认），均衡 = 50 阶；下方 TAG 提示同步更新为「原厂 = 不做修改（沿用系统默认 15 阶）· 模块默认「适中」30 阶」。状态磁贴/角标/提示文案按新档位名称显示。
@@ -43,7 +44,7 @@
 模块本身保持不变，APK 只是给 WebUI 套一层原生壳，**纯体验优化，不改变任何功能**。
 
 - **解决什么**：原先必须打开 KernelSU/SukiSU 管理器 → 模块列表 → 点「打开」才能进 WebUI，每次操作绕三层。现在桌面直接点图标进入，可加桌面快捷方式、可后台常驻。
-- **怎么工作**：APK 启动时检查 root，把模块的 `webroot/` 复制到应用私有目录，用系统 WebView 加载；同时注入 `window.ksu` 的等价实现（`su` 驱动），**WebUI 源码一行未改**。所有实际执行仍由模块的 `bin/menhua_ace5pro_webui.sh` 完成，APK 不参与任何控制逻辑。
+- **怎么工作**：APK 启动时检查 root，把模块的 `webroot/` 复制到应用私有目录，用系统 WebView 加载；同时注入 `window.ksu` 的等价实现（`su` 驱动），**WebUI 源码一行未改**。所有实际执行仍由模块的 `bin/menghua_ace5pro_webui.sh` 完成，APK 不参与任何控制逻辑。
 - **前置条件**：需先在 SukiSU/KernelSU 中给「梦华工具箱」授予 root。SukiSU 的 root 隐藏会让未授权应用完全看不到 `su`，这是正常行为。
 - **技术实现**：复用单个 `su` 进程（非每条命令 fork），哨兵字符串分隔输出与退出码，看门狗线程负责超时强杀；系统栏 insets 注入、返回键接管（优先关弹层）、外链跳浏览器。无 Gradle 构建，`aapt2 + javac + d8 + zipalign + apksigner` 直出，体积 173 KB。
 - **实机验证**（一加 Ace 5 Pro / ColorOS 17）：状态页实时功率、SOC、温区、触控 240Hz、ZRAM、后台服务 PID 全部正常刷新；配置页、诊断页、设置页导航正常。

@@ -607,6 +607,9 @@ echo "EFF_GAUGE_TERM_VOLTAGE=${GAUGE_TERM_VOLTAGE:-2800}"
     echo "CFG_GAUGE_SHUTDOWN_VOLTAGE=${GAUGE_SHUTDOWN_VOLTAGE:-2800}"
     echo "CFG_GAUGE_TERM_VOLTAGE=${GAUGE_TERM_VOLTAGE:-2800}"
     echo "CFG_LOW_BATT_HOLD_ENABLE=$LOW_BATT_HOLD_ENABLE"
+    echo "CFG_LOW_BATT_HOLD_MODE=${LOW_BATT_HOLD_MODE:-native}"
+    if super_ps_native_applied; then echo "SUPER_PS_NATIVE_APPLIED=1"; else echo "SUPER_PS_NATIVE_APPLIED=0"; fi
+    if [ -f "$(super_ps_orig_state_file)" ]; then echo "SUPER_PS_BACKUP_EXISTS=1"; else echo "SUPER_PS_BACKUP_EXISTS=0"; fi
     # 运行态：守护是否真在跑（pid 存活且 cmdline 指向本模块，避免重启后 pid 复用误判）
     if [ -r "$LOGDIR/.low_batt.pid" ]; then
         read -r _lbpid < "$LOGDIR/.low_batt.pid" 2>/dev/null
@@ -839,7 +842,7 @@ cmd_set_conf() {
     conf_parse_file "$CONF"
     local old_ufcs=$UFCS_ENABLE old_vooc=$VOOC_ENABLE old_pps=$PPS_ENABLE old_pps5a=$PPS_5A_ENABLE
     local old_shutdown_en=$SHUTDOWN_ENABLE old_shutdown_v=${GAUGE_SHUTDOWN_VOLTAGE:-2800} old_shutdown_t=${GAUGE_TERM_VOLTAGE:-2800} old_shutdown_term=${SHUTDOWN_TERM_ENABLE:-0}
-    local old_low_batt=$LOW_BATT_HOLD_ENABLE
+    local old_low_batt=$LOW_BATT_HOLD_ENABLE old_low_batt_mode=${LOW_BATT_HOLD_MODE:-native}
     local old_touch_en=$TOUCH_ENABLE old_touch_rate=$TOUCH_RATE
     local old_media=$MEDIA_VOLUME_STEPS
     local old_zram_en=$ZRAM_ENABLE old_zram_algo=$ZRAM_ALGO old_zram_size=$ZRAM_SIZE_MB
@@ -928,11 +931,12 @@ cmd_set_conf() {
         sync_shutdown_voltage "$SHUTDOWN_ENABLE" "${GAUGE_SHUTDOWN_VOLTAGE:-2800}" "${GAUGE_TERM_VOLTAGE:-2800}" "${SHUTDOWN_TERM_ENABLE:-0}" || true
     fi
 
-    # 2% 防省电：关闭时立即恢复真实电量，避免残留伪装
-    if [ "$LOW_BATT_HOLD_ENABLE" != "$old_low_batt" ]; then
+    # 防超级省电：开关/方式变化时同步原生策略或恢复真实电量
+    if [ "$LOW_BATT_HOLD_ENABLE" != "$old_low_batt" ] || [ "${LOW_BATT_HOLD_MODE:-native}" != "$old_low_batt_mode" ]; then
         if [ "$LOW_BATT_HOLD_ENABLE" != "1" ]; then
             dumpsys battery reset >/dev/null 2>&1 || true
         fi
+        super_ps_sync || true
     fi
 
     webui_lock_release
@@ -963,6 +967,8 @@ cmd_reset_conf() {
         sync_media_volume_prop "$MODDIR/system.prop" >/dev/null 2>&1 || true
     fi
     sync_shutdown_voltage "$SHUTDOWN_ENABLE" "${GAUGE_SHUTDOWN_VOLTAGE:-2800}" "${GAUGE_TERM_VOLTAGE:-2800}" "${SHUTDOWN_TERM_ENABLE:-0}" || true
+    super_ps_sync || true
+    dumpsys battery reset >/dev/null 2>&1 || true
     [ -f "$MODDIR/bin/menghua_ace5pro_touch_policy.sh" ] && sh "$MODDIR/bin/menghua_ace5pro_touch_policy.sh" --once >/dev/null 2>&1 || true
     find_module_pids "$MODDIR"
     [ "$ZW_PID" != "0" ] && read_log_phase_flags
@@ -992,7 +998,9 @@ stop_services_only() {
     [ -f "$MODDIR/bin/menghua_ace5pro_touch_policy.sh" ] && sh "$MODDIR/bin/menghua_ace5pro_touch_policy.sh" --restore >/dev/null 2>&1 || true
     clear_all_forces
     plc_force_buck_clear || true
-    sync_shutdown_voltage 0 3100 3100 0 || true; 
+    sync_shutdown_voltage 0 3100 3100 0 || true;
+    if super_ps_native_applied; then super_ps_native_restore; fi
+    dumpsys battery reset >/dev/null 2>&1 || true
 }
 
 cmd_stop_and_clear() {
@@ -1477,6 +1485,34 @@ cmd_touch_names() {
     esac
 }
 
+cmd_super_ps_backup() {
+    webui_lock_acquire || { printf 'RESULT=err\nCODE=lock_busy\nERR=lock_busy\n'; return 1; }
+    conf_parse_file "$CONF"
+    if super_ps_native_applied; then
+        webui_lock_release
+        printf 'RESULT=err\nCODE=already_applied\nERR=already_applied\nDETAIL=restore_first\n'
+        return 1
+    fi
+    if super_ps_policy_backup; then
+        webui_lock_release
+        printf 'RESULT=ok\nCODE=ok\n'
+    else
+        webui_lock_release
+        printf 'RESULT=err\nCODE=backup_failed\nERR=backup_failed\n'
+        return 1
+    fi
+}
+
+cmd_super_ps_restore() {
+    webui_lock_acquire || { printf 'RESULT=err\nCODE=lock_busy\nERR=lock_busy\n'; return 1; }
+    super_ps_native_restore
+    conf_parse_file "$CONF"
+    conf_update_keys "LOW_BATT_HOLD_ENABLE=0" >/dev/null 2>&1 || true
+    dumpsys battery reset >/dev/null 2>&1 || true
+    webui_lock_release
+    printf 'RESULT=ok\nCODE=ok\n'
+}
+
 sub=$1
 [ $# -gt 0 ] && shift
 case "$sub" in
@@ -1485,6 +1521,8 @@ case "$sub" in
     diag)            cmd_diag ;;
     set_conf)        cmd_set_conf "$@" ;;
     reset_conf)      cmd_reset_conf ;;
+    super_ps_backup) cmd_super_ps_backup ;;
+    super_ps_restore) cmd_super_ps_restore ;;
     stop_and_clear)  cmd_stop_and_clear ;;
     clear_forces)    cmd_clear_forces ;;
     restart_service) cmd_restart_service ;;

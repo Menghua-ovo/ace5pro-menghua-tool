@@ -12,7 +12,7 @@
 
 ```
 模块（负责实际执行）
-  ↕  文件系统 + bin/menhua_ace5pro_webui.sh
+  ↕  文件系统 + bin/menghua_ace5pro_webui.sh
 APK（只负责图形界面）
 ```
 

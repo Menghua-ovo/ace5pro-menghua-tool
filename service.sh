@@ -119,19 +119,47 @@ zram_boot_apply() {
 #   - 插电立即恢复真实电量，防止充电时 UI 卡在 2%
 #   - 关闭开关或服务退出时无条件 reset，保证不残留伪装
 low_batt_hold_loop() {
-    local uisoc=0 interval=240 faked=0 chg=0
+    local uisoc=0 interval=240 faked=0 chg=0 mode=native
     echo "[$(log_ts)] low_batt_hold loop start (parent=$$)" >> "$LOG"
     while true; do
         # 每次循环重新读配置，支持 WebUI 热切换而无需重启
         conf_parse_file "$MODDIR/menghua_ace5pro.conf"
+        mode=${LOW_BATT_HOLD_MODE:-native}
         if [ "$LOW_BATT_HOLD_ENABLE" != "1" ]; then
             if [ "$faked" = "1" ]; then
                 dumpsys battery reset >/dev/null 2>&1 || true
                 echo "[$(log_ts)] low_batt_hold reset (disabled)" >> "$LOG"
                 faked=0
             fi
+            if super_ps_native_applied; then
+                super_ps_native_restore
+                echo "[$(log_ts)] super_ps native restored (disabled)" >> "$LOG"
+            fi
             sleep 30
             continue
+        fi
+
+        # 原生策略模式：系统级关闭超级省电，不轮询电量
+        if [ "$mode" = "native" ]; then
+            if [ "$faked" = "1" ]; then
+                dumpsys battery reset >/dev/null 2>&1 || true
+                faked=0
+            fi
+            if ! super_ps_native_applied; then
+                if super_ps_native_apply; then
+                    echo "[$(log_ts)] super_ps native applied" >> "$LOG"
+                else
+                    echo "[$(log_ts)] super_ps native apply failed" >> "$LOG"
+                fi
+            fi
+            sleep 60
+            continue
+        fi
+
+        # 电量伪装模式：先释放原生策略（如有）
+        if super_ps_native_applied; then
+            super_ps_native_restore
+            echo "[$(log_ts)] super_ps native restored (switch to dumpsys)" >> "$LOG"
         fi
 
         read_num_val "$LOW_BATT_SOC_NODE"; uisoc=$_rv
@@ -212,6 +240,9 @@ low_batt_hold_stop() {
         kill -9 "$opid" 2>/dev/null
     fi
     rm -f "$pidfile" 2>/dev/null
+    if command -v super_ps_native_applied >/dev/null 2>&1 && super_ps_native_applied; then
+        super_ps_native_restore
+    fi
     # 无条件恢复真实电量，避免残留伪装
     dumpsys battery reset >/dev/null 2>&1 || true
     return 0

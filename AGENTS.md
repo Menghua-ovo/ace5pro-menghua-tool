@@ -57,7 +57,7 @@ python apk/build.py
 
 ### KO（内核钩子）
 
-KO 由上游 `aapplle/op13-cvchg` 维护，本仓库只同步其 `bin/ko/6.6-android15-8-4k.ko`（重命名为 `bin/menhua_ace5pro_power_policy.ko`）。
+KO 由上游 `aapplle/op13-cvchg` 维护，本仓库只同步其 `bin/ko/6.6-android15-8-4k.ko`（重命名为 `bin/menghua_ace5pro_power_policy.ko`）。
 不要自行编译或跨 KMI 搬运 KO；KO 内部模块名必须是 `cvchg`。加载闸门为 `KO_KMI_ALLOW="6.6-android15-8-4k"`（`menghua_kmi_key` 解析 `uname -r`）。
 
 ### 语法检查

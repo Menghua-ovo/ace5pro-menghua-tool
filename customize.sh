@@ -308,9 +308,12 @@ if [ -f "$_new_conf" ]; then
     grep -q '^ZRAM_SIZE_MB=' "$_new_conf" 2>/dev/null || {
         printf 'ZRAM_SIZE_MB=16384\n' >> "$_new_conf"
     }
-    # V2.0.0 新增：2% 防超级省电（默认关闭）
+    # 防超级省电（默认关闭）
     grep -q '^LOW_BATT_HOLD_ENABLE=' "$_new_conf" 2>/dev/null || {
-        printf '\n# ---- 2%% 防超级省电 ----\n# 1 = 电量 <=2%% 时伪装显示为 2%%，避免系统强制进入超级省电；0 = 不干预（默认）\nLOW_BATT_HOLD_ENABLE=0\n' >> "$_new_conf"
+        printf '\n# ---- 防超级省电 ----\n# 1 = 启用；0 = 关闭（默认）\nLOW_BATT_HOLD_ENABLE=0\n' >> "$_new_conf"
+    }
+    grep -q '^LOW_BATT_HOLD_MODE=' "$_new_conf" 2>/dev/null || {
+        printf '# LOW_BATT_HOLD_MODE=native（原生策略）/ dumpsys（电量伪装）\nLOW_BATT_HOLD_MODE=native\n' >> "$_new_conf"
     }
 fi
 

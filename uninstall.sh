@@ -88,6 +88,28 @@ un_low_batt_restore() {
     return 0
 }
 
+# 卸载时恢复原生防超级省电策略（还原策略 XML 并清除策略 key）
+un_super_ps_restore() {
+    if command -v super_ps_native_restore >/dev/null 2>&1; then
+        super_ps_native_restore
+        return 0
+    fi
+    su 1000 -c "service call oplusdevicepolicy 1 s16 oplus_diable_super_power_saving_mode s16 false i32 1" >/dev/null 2>&1 || true
+    local sf="$MODDIR/logs/.devicepolicy.orig" bf="$MODDIR/logs/devicepolicy.orig.xml" xml=/data/system/oplus_devicepolicy_data_customize.xml
+    if [ -f "$sf" ]; then
+        if [ "$(cat "$sf" 2>/dev/null)" = "existed" ] && [ -f "$bf" ]; then
+            cp -af "$bf" "$xml" 2>/dev/null || true
+            chown system:system "$xml" 2>/dev/null || true
+            chmod 0600 "$xml" 2>/dev/null || true
+        elif [ "$(cat "$sf" 2>/dev/null)" = "absent" ]; then
+            rm -f "$xml" 2>/dev/null || true
+        fi
+        rm -f "$sf" "$bf" 2>/dev/null || true
+    fi
+    rm -f "$MODDIR/logs/.devicepolicy.applied" 2>/dev/null || true
+    return 0
+}
+
 if [ -f "$MODDIR/lib/menghua_ace5pro_common.sh" ]; then
     . "$MODDIR/lib/menghua_ace5pro_common.sh"
     kill_module_procs all "$MODDIR"
@@ -100,7 +122,8 @@ if [ -f "$MODDIR/lib/menghua_ace5pro_common.sh" ]; then
     ht_hold_clear
     un_zram_restore
     un_media_volume_restore
-un_low_batt_restore
+    un_low_batt_restore
+    un_super_ps_restore
 else
     pids=$( { ps -A -o pid,cmdline 2>/dev/null || ps -A -o pid,args 2>/dev/null; } | awk -v md="$MODDIR" '
         index($0, md "/service.sh") ||
@@ -136,6 +159,7 @@ else
     un_zram_restore
     un_media_volume_restore
     un_low_batt_restore
+    un_super_ps_restore
 fi
 
 rm -rf "$MODDIR/logs/.menghua_ace5pro.lock" \

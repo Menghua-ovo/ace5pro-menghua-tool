@@ -1234,6 +1234,7 @@
     d.CFG_PPS_5A_ENABLE     = d.CFG_PPS_5A_ENABLE     === "0" ? "0" : "1";
     d.CFG_SHUTDOWN_ENABLE    = d.CFG_SHUTDOWN_ENABLE    === "0" ? "0" : "1";
     d.CFG_SHUTDOWN_TERM_ENABLE = d.CFG_SHUTDOWN_TERM_ENABLE === "1" ? "1" : "0";
+    d.CFG_LOW_BATT_HOLD_MODE = d.CFG_LOW_BATT_HOLD_MODE === "dumpsys" ? "dumpsys" : "native";
     d.CFG_TOUCH_ENABLE       = d.CFG_TOUCH_ENABLE       === "0" ? "0" : "1";
     var isHt = d.CTL_PHASE === "high_temp" || d.HT_HOLD === "1";
     var isBypass = d.CTL_PHASE === "bypass" || d.PLC_BYPASS === "1";
@@ -1389,23 +1390,42 @@
       }
     }
 
-    // 2% 防超级省电
+    // 防超级省电（原生策略 / 电量伪装）
     var lowBattOn = d.CFG_LOW_BATT_HOLD_ENABLE === "1";
     var lowBattPid = num(d.LOW_BATT_PID, 0);
+    var superMode = d.CFG_LOW_BATT_HOLD_MODE === "dumpsys" ? "dumpsys" : "native";
+    var nativeApplied = d.SUPER_PS_NATIVE_APPLIED === "1";
+    var backupExists = d.SUPER_PS_BACKUP_EXISTS === "1";
     setSwitch("lowBattSwitch", lowBattOn);
+    if ($("superPsModeHint")) {
+      $("superPsModeHint").textContent = superMode === "native" ? "原生策略" : "电量伪装";
+    }
+    var smBtns = $("superPsModeGroup") ? $("superPsModeGroup").querySelectorAll(".chip-btn") : [];
+    for (var _si = 0; _si < smBtns.length; _si++) {
+      smBtns[_si].classList.toggle("active", smBtns[_si].getAttribute("data-super-mode") === superMode);
+    }
     if ($("lowBattPill")) {
       var lbEl = $("lowBattPill");
       lbEl.className = "node-pill";
       if (!lowBattOn) {
         lbEl.classList.add("offline");
         lbEl.textContent = "已关闭";
+      } else if (superMode === "native") {
+        if (nativeApplied) { lbEl.classList.add("ok"); lbEl.textContent = "原生策略已生效"; }
+        else { lbEl.classList.add("warn"); lbEl.textContent = "原生策略待生效"; }
       } else if (lowBattPid > 1) {
         lbEl.classList.add("ok");
-        lbEl.textContent = "守护运行中";
+        lbEl.textContent = "伪装守护运行中";
       } else {
         lbEl.classList.add("warn");
         lbEl.textContent = "待重启生效";
       }
+    }
+    if ($("superPsBackupPill")) {
+      var sbEl = $("superPsBackupPill");
+      sbEl.className = "node-pill";
+      if (backupExists) { sbEl.classList.add("ok"); sbEl.textContent = "已备份"; }
+      else { sbEl.classList.add("offline"); sbEl.textContent = "未备份"; }
     }
 
     // Tab 2 触控优化
@@ -3347,12 +3367,13 @@
       });
     });
 
-    // 2% 防超级省电开关：写入配置，后端守护按开关状态自行启停
+    // 防超级省电开关：写入配置，后端按开关与方式自行启停
     onEl("lowBattSwitch", "click", function () {
       enqueueMutation(async function () {
         if (!state.status) return;
         var prevVal = state.status.CFG_LOW_BATT_HOLD_ENABLE === "1" ? "1" : "0";
         var next = prevVal === "1" ? "0" : "1";
+        var mode = state.status.CFG_LOW_BATT_HOLD_MODE === "dumpsys" ? "dumpsys" : "native";
         setSwitch("lowBattSwitch", next === "1");
         state.status.CFG_LOW_BATT_HOLD_ENABLE = next;
         await applyConfPairs(["LOW_BATT_HOLD_ENABLE=" + next], {
@@ -3364,7 +3385,53 @@
             setSwitch("lowBattSwitch", prevVal === "1");
           }
         });
-        toast(next === "1" ? "已开启 2% 防省电，守护将自动接管" : "已关闭，已恢复真实电量显示");
+        toast(next === "1" ? (mode === "native" ? "已开启防超级省电（原生策略）" : "已开启防超级省电（电量伪装）") : "已关闭防超级省电");
+      });
+    });
+
+    (function bindSuperPsMode() {
+      var group = $("superPsModeGroup");
+      if (!group) return;
+      group.addEventListener("click", function (e) {
+        var btn = e.target && e.target.closest ? e.target.closest("[data-super-mode]") : null;
+        if (!btn || !group.contains(btn)) return;
+        var mode = btn.getAttribute("data-super-mode");
+        if (!mode || !state.status || mode === (state.status.CFG_LOW_BATT_HOLD_MODE === "dumpsys" ? "dumpsys" : "native")) return;
+        enqueueMutation(async function () {
+          var prev = state.status.CFG_LOW_BATT_HOLD_MODE === "dumpsys" ? "dumpsys" : "native";
+          state.status.CFG_LOW_BATT_HOLD_MODE = mode;
+          renderStatus(state.status);
+          await applyConfPairs(["LOW_BATT_HOLD_MODE=" + mode], {
+            quiet: true,
+            revertOnFail: true,
+            keepDirty: true,
+            onRollback: function () {
+              if (state.status) state.status.CFG_LOW_BATT_HOLD_MODE = prev;
+              renderStatus(state.status);
+            }
+          });
+          toast(mode === "native" ? "已切换为原生策略" : "已切换为电量伪装");
+        });
+      });
+    })();
+
+    onEl("superPsBackupBtn", "click", function () {
+      enqueueMutation(async function () {
+        var res = await execAsync(sh("super_ps_backup"));
+        var kv = parseKV(res.out);
+        if (!isCmdOk(res, kv)) { toast(formatCmdError(res, kv, "备份策略失败")); return; }
+        toast("已备份当前策略");
+        loadStatus(true);
+      });
+    });
+
+    onEl("superPsRestoreBtn", "click", function () {
+      enqueueMutation(async function () {
+        var res = await execAsync(sh("super_ps_restore"));
+        var kv = parseKV(res.out);
+        if (!isCmdOk(res, kv)) { toast(formatCmdError(res, kv, "恢复原厂策略失败")); return; }
+        toast("已恢复原厂策略并关闭防超级省电");
+        loadStatus(true);
       });
     });
 
