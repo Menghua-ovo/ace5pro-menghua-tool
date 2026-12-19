@@ -1,6 +1,6 @@
 # 梦华 Ace 5 Pro 工具箱（Menghua Tool for Ace 5 Pro / MHT）
 
-- **当前版本**：`V2.2.1`（`versionCode=20201`）
+- **当前版本**：`V2.2.2`（`versionCode=20202`）
 - **适用环境**：一加 Ace 5 Pro（`PKR110` / ColorOS 15–17 / KernelSU & Magisk）
 - **作者**：酷安@使一颗心免于哀伤_ / GitHub@Menghua-ovo
 - **致谢**：恒压充电部分基于 [`aapplle/op13-cvchg`](https://github.com/aapplle/op13-cvchg)（GPL-2.0）适配
@@ -8,6 +8,7 @@
 
 ## 版本说明（近期更新）
 
+- **`V2.2.2`（`versionCode=20202`）**：新增在线更新——管理器原生更新提示（`updateJson`）+ WebUI / APK 设置页「检查更新」与一键下载安装；`update.json` 随发布自动更新。
 - **`V2.2.1`（`versionCode=20201`）**：文档优化版——精简 README，更新日志沿用 V2.2.0，功能与代码无变化。
 - **`V2.2.0`（`versionCode=20200`）**：KO 跟进上游 v2.2.0、加载闸门改 GKI KMI 匹配、防超级省电双模式、解容默认行为调整、媒体音量新预设。
 - **`V2.1.0`（`versionCode=20100`）**：亮屏快充、解容双电压独立可调、触控按应用切换、应用选择器。
@@ -61,7 +62,7 @@
 
 ## 安装与升级
 
-1. 在 KernelSU / Magisk 中刷入 `ace5pro-menghua-tool-V2.2.1.zip` 并重启。
+1. 在 KernelSU / Magisk 中刷入 `ace5pro-menghua-tool-V2.2.2.zip` 并重启；也可以在 WebUI / APK 设置页点「检查更新」一键安装。
 2. 覆盖升级会保留 `menghua_ace5pro.conf` 与 `logs/`；安装脚本会迁移旧模块配置并合并旧触控模块。
 3. 解锁 5A PPS / 公版 UFCS 7A 需先刷修改版 dtbo。
 4. 刷完可检查：`uname -r`、`cat /sys/module/cvchg/parameters/puc_stat`、`logs/menghua_ace5pro.log`。
@@ -118,7 +119,7 @@
 
 ## ❓ 常见问题（FAQ）
 
-> 以下问题整理自酷安评论区、群聊和近期实机反馈，按主题归类。当前公开版 `V2.2.1`（`versionCode=20201`）。
+> 以下问题整理自酷安评论区、群聊和近期实机反馈，按主题归类。当前公开版 `V2.2.2`（`versionCode=20202`）。
 
 | 问题 | 简答 |
 |---|---|
@@ -138,6 +139,6 @@
 | 别人发的 c17 dtbo 能直接刷吗？ | 不推荐。实测拆包：entry 0 还是 33W/3A，entry 1 改了阶梯但 third 阈值仍是 5400mA、PPS 阈值仍是 4400mA；建议用工具箱按本机读取后生成 |
 | 刷了 dtbo 会不会影响官方 100W？ | 不会，工具不动 oplus 路径 |
 | 为什么 90% 以后只有 0.3–0.6A，还会瞬间掉到 0？ | 低温 + 恒压末段 + 充电头重协商共同作用；19°C 左右 90%+ 很常见，可看 CSV 日志确认，不是模块故障 |
-| 2.2.0 / 2.2.1 怎么升级？ | 直接覆盖刷入对应 zip 并重启；同 KMI 自动加载，其他 KMI 自动降级 |
+| 怎么升级到新版本？ | WebUI / APK 设置页「检查更新」→「下载并安装」，或管理器里检测更新；也可手动刷入对应 zip 并重启。同 KMI 自动加载，其他 KMI 自动降级 |
 | 防超级省电 native 和 dumpsys 有什么区别？ | native 改系统策略（自动备份 / 恢复原厂 XML）；dumpsys 只在 ≤2% 时伪装电量。默认关闭 |
 | 日志在哪，怎么反馈？ | `/data/adb/modules/menghua_ace5pro/logs/menghua_ace5pro.log` 和同目录 CSV；另附 `cat /sys/module/cvchg/parameters/puc_stat`、`dmesg | grep -i cvchg` |

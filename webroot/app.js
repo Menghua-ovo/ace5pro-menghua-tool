@@ -3245,6 +3245,175 @@
     }
   }
 
+  /* ================= 在线更新 ================= */
+  var UPDATE_URLS = [
+    "https://raw.githubusercontent.com/Menghua-ovo/ace5pro-menghua-tool/main/update.json",
+    "https://cdn.jsdelivr.net/gh/Menghua-ovo/ace5pro-menghua-tool@main/update.json"
+  ];
+  var updateInfo = { localVersion: "", localCode: 0, remote: null, busy: false };
+
+  function parseModulePropText(t) {
+    var out = { version: "", versionCode: 0, updateJson: "" };
+    var lines = String(t || "").split(/\r?\n/);
+    for (var i = 0; i < lines.length; i++) {
+      var m = /^([A-Za-z0-9_]+)=(.*)$/.exec(lines[i].trim());
+      if (!m) continue;
+      if (m[1] === "version") out.version = m[2].trim();
+      else if (m[1] === "versionCode") out.versionCode = parseInt(m[2], 10) || 0;
+      else if (m[1] === "updateJson") out.updateJson = m[2].trim();
+    }
+    return out;
+  }
+
+  function readLocalModuleProp() {
+    return execAsync("cat " + moduleDir + "/module.prop", 8000).then(function (r) {
+      if (r.code !== 0) return null;
+      return parseModulePropText(r.out);
+    });
+  }
+
+  function setUpdateStatus(text, isErr) {
+    var el = $("updateStatus");
+    if (!el) return;
+    el.textContent = text;
+    if (isErr) el.classList.add("err"); else el.classList.remove("err");
+  }
+
+  function fetchUpdateJson(urls) {
+    var i = 0;
+    function next() {
+      if (i >= urls.length) return Promise.reject(new Error("fetch_failed"));
+      var u = urls[i++];
+      return fetch(u, { cache: "no-store" }).then(function (r) {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      }).catch(function () { return next(); });
+    }
+    return next();
+  }
+
+  function bytesToBase64(bytes) {
+    var s = "";
+    var CH = 0x8000;
+    for (var i = 0; i < bytes.length; i += CH) {
+      s += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + CH, bytes.length)));
+    }
+    return btoa(s);
+  }
+
+  function uploadZipToTmp(buf) {
+    var bytes = new Uint8Array(buf);
+    var CHUNK = 24 * 1024;
+    var target = "/data/local/tmp/menghua_update.zip";
+    var chain = execAsync("rm -f " + target, 8000);
+    for (var off = 0; off < bytes.length; off += CHUNK) {
+      (function (start) {
+        chain = chain.then(function () {
+          var sub = bytes.subarray(start, Math.min(start + CHUNK, bytes.length));
+          var b64 = bytesToBase64(sub);
+          return execAsync("printf '%s' '" + b64 + "' | base64 -d >> " + target, 20000)
+            .then(function (r) {
+              if (r.code !== 0) throw new Error("write_chunk_failed");
+              return r;
+            });
+        });
+      })(off);
+    }
+    return chain;
+  }
+
+  function checkForUpdates() {
+    if (updateInfo.busy) return;
+    updateInfo.busy = true;
+    var checkBtn = $("updateCheckBtn");
+    if (checkBtn) checkBtn.disabled = true;
+    setUpdateStatus("正在检查更新…", false);
+    readLocalModuleProp().then(function (local) {
+      if (!local) throw new Error("read_prop_failed");
+      updateInfo.localVersion = local.version || "";
+      updateInfo.localCode = local.versionCode || 0;
+      if ($("updateCurrent")) {
+        $("updateCurrent").textContent = local.version + "（" + local.versionCode + "）";
+      }
+      return fetchUpdateJson(UPDATE_URLS);
+    }).then(function (remote) {
+      if (!remote || typeof remote.versionCode !== "number" || !remote.version) {
+        throw new Error("bad_manifest");
+      }
+      updateInfo.remote = remote;
+      var hasNew = remote.versionCode > updateInfo.localCode;
+      if ($("updateInstallBtn")) $("updateInstallBtn").hidden = !hasNew;
+      if (hasNew) {
+        setUpdateStatus("发现新版本 " + remote.version + "（" + remote.versionCode + "）", false);
+        if ($("updateTip")) {
+          $("updateTip").textContent = remote.changelog
+            ? "更新说明：" + remote.changelog
+            : "更新会下载官方 Release ZIP 并校验 SHA-256，安装后需重启生效。";
+        }
+      } else {
+        setUpdateStatus("已是最新版本 " + updateInfo.localVersion + "（" + updateInfo.localCode + "）", false);
+      }
+    }).catch(function (e) {
+      setUpdateStatus("检查更新失败，请检查网络或稍后重试", true);
+    }).then(function () {
+      updateInfo.busy = false;
+      if (checkBtn) checkBtn.disabled = false;
+    });
+  }
+
+  function installUpdate() {
+    var remote = updateInfo.remote;
+    if (updateInfo.busy || !remote || !remote.zipUrl) return;
+    updateInfo.busy = true;
+    var btn = $("updateInstallBtn");
+    if (btn) btn.disabled = true;
+    setUpdateStatus("正在下载 " + remote.version + "…", false);
+    fetch(remote.zipUrl, { cache: "no-store" }).then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.arrayBuffer();
+    }).then(function (buf) {
+      setUpdateStatus("下载完成，正在写入…", false);
+      return uploadZipToTmp(buf);
+    }).then(function () {
+      return execAsync("sha256sum /data/local/tmp/menghua_update.zip", 15000);
+    }).then(function (r) {
+      if (r.code !== 0) throw new Error("sha_failed");
+      var actual = String(r.out || "").trim().split(/\s+/)[0].toLowerCase();
+      if (remote.sha256 && actual !== String(remote.sha256).toLowerCase()) {
+        throw new Error("sha_mismatch");
+      }
+      setUpdateStatus("校验通过，正在安装…", false);
+      return execAsync(
+        "if [ -x /data/adb/ksu/bin/ksud ]; then /data/adb/ksu/bin/ksud module install /data/local/tmp/menghua_update.zip; " +
+        "elif command -v ksud >/dev/null 2>&1; then ksud module install /data/local/tmp/menghua_update.zip; " +
+        "elif command -v magisk >/dev/null 2>&1; then magisk --install-module /data/local/tmp/menghua_update.zip; " +
+        "else echo NO_INSTALLER; exit 3; fi", 120000);
+    }).then(function (r) {
+      if (r.code !== 0) throw new Error("install_failed");
+      setUpdateStatus("安装完成，重启手机后生效", false);
+      if ($("updateTip")) $("updateTip").textContent = "已安装 " + remote.version + "，请重启手机生效。";
+      if (btn) btn.hidden = true;
+    }).catch(function (e) {
+      setUpdateStatus("更新失败：" + ((e && e.message) || e), true);
+    }).then(function () {
+      updateInfo.busy = false;
+      if (btn) btn.disabled = false;
+    });
+  }
+
+  function bindUpdate() {
+    onEl("updateCheckBtn", "click", checkForUpdates);
+    onEl("updateInstallBtn", "click", installUpdate);
+    readLocalModuleProp().then(function (local) {
+      if (!local) return;
+      updateInfo.localVersion = local.version || "";
+      updateInfo.localCode = local.versionCode || 0;
+      if ($("updateCurrent")) {
+        $("updateCurrent").textContent = local.version + "（" + local.versionCode + "）";
+      }
+    }).catch(function () {});
+  }
+
   function bindEvents() {
     // Tab 2 表单输入级事件委托：实时与 formBaseline 比对更新 dirty 状态
     (function bindDirtyDelegation() {
@@ -4312,6 +4481,7 @@
   bindSwipe();
   bindBackTop();
   bindAboutLinks();
+  bindUpdate();
   loadStatus(true).catch(function () {});
   loadTouchRules().catch(function () {});
   loadAppNames().then(function () { loadTouchRules().catch(function () {}); }).catch(function () {});

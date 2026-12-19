@@ -6,6 +6,18 @@
 
 ---
 
+## V2.2.2
+
+`versionCode=20202`
+
+### 新增
+
+- **在线更新**：`module.prop` 新增 `updateJson`，KernelSU / Magisk 管理器可直接检测更新；WebUI 与 APK 的「设置」页新增「检查更新」，可查看新版本与更新说明，一键下载 Release ZIP、校验 SHA-256 后调用 `ksud module install` 安装，安装后提示重启。
+- **update.json 自动维护**：release workflow 在发布后自动生成并提交 `update.json`（version / versionCode / zipUrl / changelog / sha256）。
+- **其他**：功能与 V2.2.1 一致（文档优化、精简 README、版本说明置顶）。
+
+---
+
 ## V2.2.1
 
 `versionCode=20201`
