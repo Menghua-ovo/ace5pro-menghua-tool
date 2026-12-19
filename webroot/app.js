@@ -3292,36 +3292,6 @@
     return next();
   }
 
-  function bytesToBase64(bytes) {
-    var s = "";
-    var CH = 0x8000;
-    for (var i = 0; i < bytes.length; i += CH) {
-      s += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + CH, bytes.length)));
-    }
-    return btoa(s);
-  }
-
-  function uploadZipToTmp(buf) {
-    var bytes = new Uint8Array(buf);
-    var CHUNK = 24 * 1024;
-    var target = "/data/local/tmp/menghua_update.zip";
-    var chain = execAsync("rm -f " + target, 8000);
-    for (var off = 0; off < bytes.length; off += CHUNK) {
-      (function (start) {
-        chain = chain.then(function () {
-          var sub = bytes.subarray(start, Math.min(start + CHUNK, bytes.length));
-          var b64 = bytesToBase64(sub);
-          return execAsync("printf '%s' '" + b64 + "' | base64 -d >> " + target, 20000)
-            .then(function (r) {
-              if (r.code !== 0) throw new Error("write_chunk_failed");
-              return r;
-            });
-        });
-      })(off);
-    }
-    return chain;
-  }
-
   function checkForUpdates() {
     if (updateInfo.busy) return;
     updateInfo.busy = true;
@@ -3368,13 +3338,21 @@
     var btn = $("updateInstallBtn");
     if (btn) btn.disabled = true;
     setUpdateStatus("正在下载 " + remote.version + "…", false);
-    fetch(remote.zipUrl, { cache: "no-store" }).then(function (r) {
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      return r.arrayBuffer();
-    }).then(function (buf) {
-      setUpdateStatus("下载完成，正在写入…", false);
-      return uploadZipToTmp(buf);
-    }).then(function () {
+    var zipUrl = String(remote.zipUrl || "");
+    if (!/^https:\/\//.test(zipUrl) || /['"`\s$]/.test(zipUrl)) {
+      setUpdateStatus("更新地址无效", true);
+      updateInfo.busy = false;
+      if (btn) btn.disabled = false;
+      return;
+    }
+    var dlCmd =
+      "rm -f /data/local/tmp/menghua_update.zip; " +
+      "if command -v curl >/dev/null 2>&1; then " +
+      "curl -fL --connect-timeout 20 --max-time 300 -o /data/local/tmp/menghua_update.zip '" + zipUrl + "'; " +
+      "else /data/adb/ksu/bin/busybox wget -O /data/local/tmp/menghua_update.zip '" + zipUrl + "'; fi";
+    execAsync(dlCmd, 330000).then(function (r) {
+      if (r.code !== 0) throw new Error("download_failed");
+      setUpdateStatus("下载完成，正在校验…", false);
       return execAsync("sha256sum /data/local/tmp/menghua_update.zip", 15000);
     }).then(function (r) {
       if (r.code !== 0) throw new Error("sha_failed");

@@ -6,6 +6,17 @@
 
 ---
 
+## V2.2.3
+
+`versionCode=20203`
+
+### 修复
+
+- **WebUI / APK 一键更新下载失败**：改为在 root shell 用 `curl`（回退 `busybox wget`）下载 Release ZIP 到 `/data/local/tmp/menghua_update.zip`，避免 WebView 内 `fetch` 跨域下载被拦截；下载后仍校验 SHA-256 再调用 `ksud module install`。
+- **其他**：功能与 V2.2.2 一致（新增在线更新、update.json 自动维护）。
+
+---
+
 ## V2.2.2
 
 `versionCode=20202`
