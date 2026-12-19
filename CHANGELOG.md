@@ -21,7 +21,7 @@
 - **文档**：README 新增「关于内核 KMI 与上游 Rust 重构（V2.2.0 说明）」一节，说明 KMI 闸门原理、仍需换 KO 的情况，以及为什么只同步 KO 而不同步上游 v2.1.0+ 的 Rust 主控重构（充电能力不缺；Ace 5 Pro 专用；与 WebUI/APK 耦合；明确会缺的性能/健壮性/多机型 Profile 等）。
 - **文档清理**：移除不再需要的自行适配文档（`docs/KO_ADAPTATION.md`、`docs/KO_BUILD_NEW_KERNEL.md`）与编译脚本（`tools/build_ko.sh`）——KO 已由上游 `aapplle/op13-cvchg` 维护，本模块只跟随上游发布同步。
 - **防超级省电改版**：`LOW_BATT_HOLD_ENABLE` + 新增 `LOW_BATT_HOLD_MODE`（`native` 原生策略 / `dumpsys` 电量伪装，默认 `native`）；原生策略通过 `oplusdevicepolicy` 设置 `oplus_diable_super_power_saving_mode`，自动备份/恢复策略 XML，WebUI 提供「备份」「恢复原厂」按钮；卸载时恢复原厂策略。
-- **解容默认行为对齐 uvctl Mode A1**：默认只强制 `GAUGE/TARGET_SHUTDOWN_VOLTAGE`（2800mV），`GAUGE/TARGET_TERM_VOLTAGE` 释放投票、保持原厂；新增 `SHUTDOWN_TERM_ENABLE`（默认 `0`）与 WebUI「高级：同时修改电量计截止电压」开关，打开后才同时强制 TERM。
+- **解容默认行为调整**：默认只强制 `GAUGE/TARGET_SHUTDOWN_VOLTAGE`（2800mV），`GAUGE/TARGET_TERM_VOLTAGE` 释放投票、保持原厂；新增 `SHUTDOWN_TERM_ENABLE`（默认 `0`）与 WebUI「高级：同时修改电量计截止电压」开关，打开后才同时强制 TERM。
 - **解容**：电压允许范围改为 `2600–3100mV`（输入框 min 与 `conf_parse_file` / `conf_validate_vars` 校验同步）；提示文案改为「建议不低于 2800mV（最低允许 2600mV）」；「电量计截止电压」标注为「高级选项」并补充提醒（参与 SOC 计算，建议与软件关机电压一致）。
 - **WebUI 媒体音量**：预设按钮改为「原厂 / 适中 / 均衡 / 自定义」——原厂 = `MEDIA_VOLUME_STEPS=0`（不做修改、不写 `system.prop`，沿用系统默认 15 阶），适中 = 30 阶（模块默认），均衡 = 50 阶；下方 TAG 提示同步更新为「原厂 = 不做修改（沿用系统默认 15 阶）· 模块默认「适中」30 阶」。状态磁贴/角标/提示文案按新档位名称显示。
 - **FAQ 整理与扩充**：README 的「❓ 常见问题（FAQ）」重新归类（机型兼容 / 充电、低温与 DTBO / 功能使用 / 充电现象 / 降级冲突）。保留并整理酷安评论区回复（系统版本与 KMI、其他机型、临时 root、KSU 更新、模块冲突、亮屏快充、解容、媒体音量、触控、刷新率、80% 后降功率、充电重启、用户态安全降级、上游原版共存等），并新增近期反馈预测问题：低温慢充与 SuperVOOC、官方 100W 私有 UFCS 9.1A 与公版 7A UFCS 的区别、dtbo 工具与本模块的分工、第三方 c17/204 dtbo 镜像风险、充电末段掉流掉压排查、2.2.0 升级方式、防超级省电 native/dumpsys 区别等。

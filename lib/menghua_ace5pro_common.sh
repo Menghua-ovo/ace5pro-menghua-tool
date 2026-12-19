@@ -526,7 +526,7 @@ shutdown_volt_clear_node() {
 }
 
 # 应用关机/截止电压：$1=SHUTDOWN_ENABLE(0/1) $2=关机电压(mV) $3=电量计截止电压(mV，缺省同 $2) $4=SHUTDOWN_TERM_ENABLE(0/1，默认 0)
-# 默认只强制 GAUGE/TARGET_SHUTDOWN_VOLTAGE，并释放 GAUGE/TARGET_TERM_VOLTAGE 的 force（对齐 uvctl Mode A1）；
+# 默认只强制 GAUGE/TARGET_SHUTDOWN_VOLTAGE，并释放 GAUGE/TARGET_TERM_VOLTAGE 的 force；
 # 只有 $4=1 时才把 TERM 也强制到 $3。
 sync_shutdown_voltage() {
     local en=${1:-0} sval=${2:-2800} tval=${3:-$2} term_en=${4:-0} node v

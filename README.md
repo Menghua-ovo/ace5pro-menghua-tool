@@ -117,7 +117,7 @@
 > - 本包默认按 Ace 5 Pro 性能档配置：UFCS 目标 `4560mV`、PPS 目标 `4550mV`、`FAILSAFE=4575mV`、`PPS_CAP_MAX=5000mA`、温控目标 `50.0°C`。
 > - **解锁 5A PPS**：原机上限 **3A（约 33W）**；`PPS_5A_ENABLE=1` 时模块允许 PPS 请求 5000mA（**5A，约 55W**），并按原厂温度档限流：电池 `<41.0°C` 5000mA、`41.0–42.9°C` 3000mA、`>=43.0°C` 2000mA；关闭开关则硬封顶 3000mA（约 33W）。**解锁 5A PPS 的硬前提是已刷入修改版 dtbo**（`pps_ibat_over_*=6400`、`pps_full_normal_*_vbat=4560/4580`，并放开 PPS 侧 `curr_max_ma`）。只刷模块时，5A 请求会被原厂 `pps_ibat_over_*`（4400mA）与 `pps_full_normal_*`（4500/4540mV）提前打断，无法稳定 5A。
 > - `bin/menghua_ace5pro_power_policy.ko` 取自上游 cvchg v2.2.0 的 `6.6-android15-8-4k.ko`（GKI KMI `6.6-android15-8-4k`，vermagic `6.6.118-4k`），已在本机 Ace 5 Pro `6.6.118-android15-8-g9bc34d5b0c79-abogki537459655-4k`（`PKR110_17.0.0.101(CN01)`）实测加载成功，`puc_stat` 的 `kprobe_ok=1`、`poisoned=0`，full/ladder/warm/pdo 四类钩子可用。`service.sh` 按 GKI KMI 匹配（`menghua_kmi_key` 解析 `uname -r`），同 KMI 下不同 6.6.x 小版本 OTA 会自动加载；加载后再以 `puc_stat` 判定；其他 KMI 或探针异常会自动降级为纯用户态控充。
-> - **解容（关机 / 截止电压）**：默认只对 `GAUGE_SHUTDOWN_VOLTAGE` / `TARGET_SHUTDOWN_VOLTAGE` 写入 `force_val` + `force_active=1`，压低软件关机门限（默认 2800mV，原厂 3100mV），并释放 `GAUGE_TERM_VOLTAGE` / `TARGET_TERM_VOLTAGE` 的 force（保持原厂，对齐 uvctl Mode A1）。打开高级选项 `SHUTDOWN_TERM_ENABLE=1` 才同时强制电量计截止电压。允许范围 `2600–3100mV`，建议不低于 `2800mV`；`SHUTDOWN_ENABLE=0`、停服或卸载时自动清除 force 恢复原厂。
+> - **解容（关机 / 截止电压）**：默认只对 `GAUGE_SHUTDOWN_VOLTAGE` / `TARGET_SHUTDOWN_VOLTAGE` 写入 `force_val` + `force_active=1`，压低软件关机门限（默认 2800mV，原厂 3100mV），并释放 `GAUGE_TERM_VOLTAGE` / `TARGET_TERM_VOLTAGE` 的 force（保持原厂）。打开高级选项 `SHUTDOWN_TERM_ENABLE=1` 才同时强制电量计截止电压。允许范围 `2600–3100mV`，建议不低于 `2800mV`；`SHUTDOWN_ENABLE=0`、停服或卸载时自动清除 force 恢复原厂。
 > - 无可用 `menghua_ace5pro_power_policy.ko` 时仍保留纯用户态控充：UFCS/PPS 恒压调流、闭环温控、50°C 高温退回、旁路让渡、协议开关、WebUI 与曲线记录；此时自动关闭 5A、把 PPS 压到 `4480mV/3000mA`、UFCS 压到 `<=4500mV`、温控压到 `43.0°C`，不会阻塞充电或写坏原厂节点。
 
 ---
@@ -341,7 +341,7 @@ APK（只负责图形界面）
    - **统一生命周期**：`full_hook`/`ladder_hook` 仅在 `ENGAGE` 接管期开启，`pdo_hook` 仅在 UFCS 接管期开启，`warm_hook` 在插电在线、`< 50°C`、非 `FAILSAFE`、非满充且非 SVOOC 时开启；待机、拔线、切 SVOOC、高温、停服务、卸载一律清 `0`。
 
 5. **解容：关机电压与电量计截止电压（不改系统分区）**
-   - 原厂 `GAUGE_SHUTDOWN_VOLTAGE` 由 `SPEC_VOTER=3000`、`DEEP_COUNT_VOTER=3100`、`SUPER_ENDURANCE_MODE_VOTER=3100` 投票，实际生效 `3100mV`。模块对 `GAUGE_SHUTDOWN_VOLTAGE` 与 `TARGET_SHUTDOWN_VOLTAGE` 写入 `force_val` + `force_active=1`，实测 `effective=DEBUG_FORCE_CLIENT type=Max`，从而压低关机门限（对齐上游 uvctl Mode A1）。
+   - 原厂 `GAUGE_SHUTDOWN_VOLTAGE` 由 `SPEC_VOTER=3000`、`DEEP_COUNT_VOTER=3100`、`SUPER_ENDURANCE_MODE_VOTER=3100` 投票，实际生效 `3100mV`。模块对 `GAUGE_SHUTDOWN_VOLTAGE` 与 `TARGET_SHUTDOWN_VOLTAGE` 写入 `force_val` + `force_active=1`，实测 `effective=DEBUG_FORCE_CLIENT type=Max`，从而压低关机门限。
    - **默认只改软件关机电压**：`GAUGE_SHUTDOWN_VOLTAGE` 是系统关机判据（`TARGET_SHUTDOWN_VOLTAGE` 同名跟随），默认 `2800mV`；`GAUGE_TERM_VOLTAGE` / `TARGET_TERM_VOLTAGE` 默认**释放投票**（保持原厂，不强制）。
    - **「电量计截止电压」是高级选项**：需把 `SHUTDOWN_TERM_ENABLE=1`（WebUI 里「高级：同时修改电量计截止电压」开关）打开，才会同时强制 `GAUGE_TERM_VOLTAGE` / `TARGET_TERM_VOLTAGE` 到设定值（可与关机电压独立设置，范围 `2600–3100mV`）。它参与电量计 SOC 计算，建议保持与软件关机电压一致，不确定时不要动。
    - `service.sh` 开机、`menghua_ace5pro_power_policy.sh` 热重载与插电时都会调用 `sync_shutdown_voltage()` 重建 force；`SHUTDOWN_ENABLE=0`、停服、卸载时写 `force_active=0`、`force_val=0`，恢复原厂 3.1V 投票。调低会减少低电量提前关机，但过度放电加速电池老化，**建议不低于 `2800mV`**（最低允许 `2600mV`），日常 `2800mV` 已足够。
