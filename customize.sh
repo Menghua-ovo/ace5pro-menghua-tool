@@ -19,7 +19,7 @@ ui_print "- 内置组件: power_policy / charge_monitor / touch_policy / webui_c
 ui_print "- power_policy: UFCS/PPS 恒压、5A PPS、解容、亮屏快充、智能温控与协议控制"
 ui_print "- charge_monitor: 充电曲线 CSV 记录、会话历史与 WebUI 图表"
 ui_print "- touch_policy: 触控 XML 覆盖 + 120/240/360Hz 或 60–1000Hz 自定义采样率"
-ui_print "- media_volume: 媒体音量 15/30/50 或 5–100 自定义总档位（重启生效；新装默认 30 阶，15 = 手机未改动时的原厂档位）"
+ui_print "- media_volume: 媒体音量 原厂(不做修改)/适中(30，默认)/均衡(50) 或 5–100 自定义总档位（重启生效）"
 ui_print "- zram: 开机按配置重建 zram0，容量 10–24G 预设/自定义，算法自动检测内核支持"
 ui_print "- webui_config: KernelSU/Magisk WebUI 配置、状态与监控"
 ui_print "- 5A PPS 的硬前提是已刷入修改版 dtbo；未刷时 5A 请求会被原厂过流/满充判据打断"

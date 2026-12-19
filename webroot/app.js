@@ -662,11 +662,11 @@
     var volCfg = Math.round(num(d.CFG_MEDIA_VOLUME_STEPS, 30));
     var volActive = Math.round(num(d.MEDIA_VOLUME_ACTIVE, 0));
     var volManaged = d.MEDIA_VOLUME_PROP_MANAGED === "1";
-    var volName = volCfg === 15 ? "默认" : volCfg + " 阶";
-    var volDetail = volCfg === 15 ? "手机未改动 · 原厂 15 阶 · 属性值 14" : "属性值 " + (volCfg - 1);
+    var volName = volCfg === 0 ? "原厂" : volCfg === 30 ? "适中" : volCfg === 50 ? "均衡" : volCfg + " 阶";
+    var volDetail = volCfg === 30 ? "30 阶 · 属性值 29" : volCfg === 50 ? "50 阶 · 属性值 49" : "属性值 " + (volCfg - 1);
     var vCls, vMain, vSub;
     if (volCfg === 0) {
-      vCls = "offline"; vMain = "系统默认"; vSub = "未覆盖音量档位";
+      vCls = "offline"; vMain = "原厂"; vSub = "不做修改 · 沿用系统默认 15 阶";
     } else if (volActive === volCfg && volManaged) {
       vCls = "ok"; vMain = volName; vSub = volDetail + " · 已生效";
     } else if (volActive > 0) {
@@ -723,8 +723,9 @@
     var cfg = Math.round(num(d.CFG_MEDIA_VOLUME_STEPS, 30));
     var active = Math.round(num(d.MEDIA_VOLUME_ACTIVE, 0));
     var managed = d.MEDIA_VOLUME_PROP_MANAGED === "1";
-    var presets = [15, 30, 50];
+    var presets = [0, 30, 50];
     var isPreset = presets.indexOf(cfg) >= 0;
+    var volName = cfg === 0 ? "原厂" : cfg === 30 ? "适中" : cfg === 50 ? "均衡" : cfg + " 阶";
 
     var btns = $("volumeStepsGroup") ? $("volumeStepsGroup").querySelectorAll(".chip-btn") : [];
     for (var i = 0; i < btns.length; i++) {
@@ -747,22 +748,22 @@
       var pill = $("volumePill");
       pill.className = "badge";
       if (cfg === 0) {
-        pill.textContent = "系统默认";
+        pill.textContent = "原厂";
       } else if (active === cfg && managed) {
-        pill.textContent = (cfg === 15 ? "默认" : cfg + " 阶") + " · 已生效";
+        pill.textContent = volName + " · 已生效";
       } else if (active > 0) {
         pill.textContent = "待重启 · 当前 " + active + " 阶";
       } else {
-        pill.textContent = (cfg === 15 ? "默认" : cfg + " 阶") + " · 待重启";
+        pill.textContent = volName + " · 待重启";
       }
     }
     if ($("volumeTip")) {
       if (cfg === 0) {
-        $("volumeTip").textContent = "当前未覆盖系统音量档位；选择上方档位即可由模块接管。";
+        $("volumeTip").textContent = "当前为原厂：不做修改（不写 system.prop），沿用系统默认 15 阶；选择下方档位即由模块接管。";
       } else if (active === cfg && managed) {
-        $("volumeTip").textContent = "已生效：" + (cfg === 15 ? "默认（手机未改动 15 阶）" : "总档位 " + cfg) + "，系统属性 ro.config.media_vol_steps=" + (cfg - 1) + "。修改后需重启才会切换。";
+        $("volumeTip").textContent = "已生效：" + (cfg === 30 || cfg === 50 ? volName + "（" + cfg + " 阶）" : "总档位 " + cfg) + "，系统属性 ro.config.media_vol_steps=" + (cfg - 1) + "。修改后需重启才会切换。";
       } else {
-        $("volumeTip").textContent = "已保存为 " + (cfg === 15 ? "默认（手机未改动 15 阶）" : cfg + " 阶") + "（写入属性值 " + (cfg - 1) + "），重启后生效；当前系统仍为 " + (active > 0 ? active + " 阶" : "未知") + "。";
+        $("volumeTip").textContent = "已保存为 " + (cfg === 30 || cfg === 50 ? volName + "（" + cfg + " 阶）" : cfg + " 阶") + "（写入属性值 " + (cfg - 1) + "），重启后生效；当前系统仍为 " + (active > 0 ? active + " 阶" : "未知") + "。";
       }
     }
   }
@@ -3580,10 +3581,10 @@
       if (!state.status) return;
       var prev = Math.round(num(state.status.CFG_MEDIA_VOLUME_STEPS, 30));
       if (steps === prev) {
-        toast("媒体音量已是 " + steps + " 阶");
+        toast(steps === 0 ? "媒体音量已是原厂" : "媒体音量已是 " + steps + " 阶");
         return;
       }
-      var isPreset = steps === 15 || steps === 30 || steps === 50;
+      var isPreset = steps === 0 || steps === 30 || steps === 50;
       state.volumeCustomOpen = !isPreset;
       state.status.CFG_MEDIA_VOLUME_STEPS = String(steps);
       renderVolumeControls(state.status);
@@ -3615,7 +3616,7 @@
           return;
         }
         var steps = Number(v);
-        if (!isFinite(steps) || steps < 5 || steps > 100) return;
+        if (!isFinite(steps) || (steps !== 0 && (steps < 5 || steps > 100))) return;
         applyVolumeSteps(steps);
       });
     })();

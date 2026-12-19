@@ -27,8 +27,8 @@
     })();
   </script>
   <link rel="stylesheet" href="https://mui.kernelsu.org/internal/insets.css">
-  <link rel="stylesheet" href="style.css?v=1797660198">
-  <link rel="stylesheet" href="material.css?v=1797660198">
+  <link rel="stylesheet" href="style.css?v=1797660437">
+  <link rel="stylesheet" href="material.css?v=1797660437">
 </head>
 <body>
   <div class="busybar" id="busyBar" hidden><span></span></div>
@@ -407,7 +407,7 @@
         <div class="card-head">
           <div>
             <h2>媒体音量总阶数</h2>
-            <p>通过模块 system.prop 写入 ro.config.media_vol_steps = 总档位 − 1；修改后需重启生效</p>
+            <p>原厂 = 不做修改（不写 system.prop）；其他档位写入 ro.config.media_vol_steps = 总档位 − 1，修改后需重启生效</p>
           </div>
           <span class="badge" id="volumePill">—</span>
         </div>
@@ -417,9 +417,9 @@
             <small id="volumeCurrent">—</small>
           </div>
           <div class="touch-rate-group" id="volumeStepsGroup" role="group" aria-label="媒体音量总档位数">
-            <button type="button" class="chip-btn" data-vol-steps="15">默认</button>
-            <button type="button" class="chip-btn" data-vol-steps="30">30 阶</button>
-            <button type="button" class="chip-btn" data-vol-steps="50">50 阶</button>
+            <button type="button" class="chip-btn" data-vol-steps="0">原厂</button>
+            <button type="button" class="chip-btn" data-vol-steps="30">适中</button>
+            <button type="button" class="chip-btn" data-vol-steps="50">均衡</button>
             <button type="button" class="chip-btn" data-vol-steps="custom">自定义</button>
           </div>
           <div class="touch-custom-row" id="volumeCustomRow" hidden>
@@ -428,9 +428,9 @@
           </div>
           <div class="volume-tag-row">
             <span class="volume-tag">TAG</span>
-            <span>默认 = 手机未改动时的原厂 15 阶（模块新装默认 30 阶）</span>
+            <span>原厂 = 不做修改（沿用系统默认 15 阶）· 模块默认「适中」30 阶</span>
           </div>
-          <p class="touch-tip" id="volumeTip">「默认」= 手机未改动时的原厂 15 阶；模块新装默认 30 阶。30 / 50 阶可一键切换；自定义范围 5–100 阶。写入属性值为总档位减 1（如 30 阶写 29）。</p>
+          <p class="touch-tip" id="volumeTip">原厂 = 不做修改（不写 system.prop，沿用系统默认 15 阶）；适中 = 30 阶（模块默认）；均衡 = 50 阶；自定义范围 5–100 阶。写入属性值为总档位减 1（如 30 阶写 29）。</p>
         </div>
       </section>
 
@@ -1203,6 +1203,6 @@
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="app.js?v=1797660198"></script>
+  <script src="app.js?v=1797660437"></script>
 </body>
 </html>
