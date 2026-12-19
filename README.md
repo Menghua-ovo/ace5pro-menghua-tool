@@ -4,7 +4,7 @@
 - **适用环境**：一加 Ace 5 Pro（`PKR110` / ColorOS 15–17 / KernelSU & Magisk）
 - **作者**：酷安@使一颗心免于哀伤_ / GitHub@Menghua-ovo
 - **致谢**：恒压充电部分基于 [`aapplle/op13-cvchg`](https://github.com/aapplle/op13-cvchg)（原作者 `aapplle`，GPL-2.0）适配；Ace 5 Pro 适配、功率曲线与充电监控、亮屏快充、解容、触控按应用切换、媒体音量、ZRAM、2% 防省电及后续维护由 [酷安@使一颗心免于哀伤_](https://www.coolapk.com/u/2890594) / [GitHub@Menghua-ovo](https://github.com/Menghua-ovo) 完成。
-- **快速跳转**：[功能一览](#功能一览) · [适配性矩阵](#-适配性矩阵) · [dtbo 配对](#-配对项目ace5pro-dtbo-tweaker) · [APK 外壳](#-apk-外壳可选commenghuaace5pro) · [配置说明](#配置说明menghua_ace5proconf) · [版本演进](#近期版本演进)
+- **快速跳转**：[功能一览](#功能一览) · [适配性矩阵](#-适配性矩阵) · [dtbo 配对](#-配对项目ace5pro-dtbo-tweaker) · [APK 外壳](#-apk-外壳可选commenghuaace5pro) · [配置说明](#配置说明menghua_ace5proconf) · [常见问题 FAQ](#-常见问题faq) · [版本演进](#近期版本演进)
 
 ## 功能一览
 
@@ -14,6 +14,7 @@
 |---|---|---|
 | ⚡ **充电** | 闭环恒压充电 | `SETPOINT` 4300–4585 mV，PID 三参各 0–100 |
 | | 解锁 5A PPS 快充 | **原机 3A / 约 33W** → **解锁 5A / 约 55W**（`PPS_CAP_MAX` 500–5000 mA）—— **硬前提：需刷入修改版 dtbo** |
+| | 公版 UFCS 7A | 第三方 UFCS 路径：配合修改版 dtbo（`ufcs_ibat_over_third=7500`、third 阶梯 7000mA 起）可放开到 7A；模块 `CAP_MAX=13700` 不主动封顶，实际受充电头、温度、线材与原厂策略限制。**官方 100W 走私有 UFCS（11V/9.1A），原厂已放开，与本项无关** |
 | | 亮屏快充 | `BRIGHT_SCREEN_CAP_MAX` 亮屏上限 / `SCREEN_OFF_CAP_MAX` 息屏上限，接管 `WIRED_FCC` 投票，解除原厂亮屏 7~9W 限流 |
 | | 闭环温控 | `THERMAL_TARGET` 30.0–50.0 ℃；最低电流 300–2000 mA |
 | | 高温交还原厂 | `ENGAGE_MAX_TEMP` 35.0–50.0 ℃，带滞回恢复 |
@@ -62,6 +63,7 @@
 | **内核钩子**（满充票 / 阶梯末档 / WARM / PDO） | ✅ | ❌ | — | **必须 ko**；无 ko 自动关闭全部钩子 |
 | **SuperVOOC 提速** | ✅ | ❌ | — | **必须 ko**（`warm_hook` 把 WARM 门槛 44→50°C）；**与 dtbo 无关** |
 | **5A PPS 快充** | ✅ 5A | ⚠️ 仅 3A | **必需** | 无 dtbo 停在原机 3A（约 33W） |
+| **公版 UFCS 7A** | ✅ 可用 | ⚠️ 受限 | **必需** | 无 dtbo 停在原厂 third 路径（阈值 5400mA / 阶梯 3000mA 起） |
 | **屏幕刷新率 OC** | ❌ 未实现 | ❌ 未实现 | **必需** | 本模块不涉及；技术上 `ko` 层亦可实现，但未纳入本模块（风险较高），当前只能靠 dtbo |
 
 ### 二、系统节点依赖明细
@@ -82,29 +84,30 @@
 
 ### 三、结论
 
-- **只刷模块**：除「内核钩子 / SuperVOOC 提速」（需 ko，`6.6-android15-8-4k` KMI 自动加载）与「5A PPS / 屏幕 OC」（需 dtbo）之外，**全部功能可用**。
-- **刷了 dtbo**：额外获得 **5A PPS（原机 3A → 5A）** 与 **屏幕刷新率 OC**。
+- **只刷模块**：除「内核钩子 / SuperVOOC 提速」（需 ko，`6.6-android15-8-4k` KMI 自动加载）与「5A PPS / 公版 UFCS 7A / 屏幕 OC」（需 dtbo）之外，**全部功能可用**。
+- **刷了 dtbo**：额外获得 **5A PPS（原机 3A → 5A）**、**公版 UFCS 7A（third 路径）** 与 **屏幕刷新率 OC**。官方 100W 充电头的私有 UFCS 9.1A 路径原厂就是放开的，不依赖 dtbo 补丁。
 - **dtbo 不是必需品** —— 不刷也能正常用，只是 PPS 停在原机 3A。
 - **关于屏幕 OC**：理论上 `ko` 层也能实现刷新率超频，但本模块**没有做**（涉及显示时序，风险高且机型差异大）。目前唯一途径是配合 dtbo 工具。
 
 ## 🔗 配对项目：ace5pro-dtbo-tweaker
 
-> **想解锁 5A PPS 快充、或自定义屏幕刷新率（OC），必须刷这个 dtbo 工具。**
+> **想解锁 5A PPS 快充、公版 UFCS 7A、或自定义屏幕刷新率（OC），必须刷这个 dtbo 工具。**
 >
 > 👉 **<https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker>**
 
-**它做两件事：**
+**它做三件事：**
 
 - **PPS 3A → 5A**：在 DTBO 层放开 `curr_max_ma`、`pps_strategy_normal_current`、`pps_ibat_over_*`、`pps_full_normal_*_vbat` 等硬件上限。原机非认证头限 3A（约 33W），放开后配合本模块可跑 5A（约 55W）。
+- **公版 UFCS 3A → 7A**：改的是第三方 UFCS 路径（`ufcs_charge_third_strategy`），把 `oplus,ufcs_ibat_over_third` 提到 7500mA、起手阶梯提到 7000mA。**官方 100W 头走的是另一条私有 UFCS 路径**（`ufcs_charge_oplus_strategy`，原厂已是 9100mA / `ibat_over_oplus=10500`，约 11V/9.1A），工具不改它，也不依赖它；两条路径互不影响。
 - **屏幕刷新率 OC**：解锁自定义屏幕刷新率上限，可在原厂档位之外设定（具体档位与风险见该项目说明）。**本模块不做屏幕 OC** —— 虽然 `ko` 层理论上也能实现，但涉及显示时序、机型差异大，未纳入模块范围，目前只能靠 dtbo 实现。
 
-**✅ 全程不需要禁用 AVB 验证。** 该工具只做**原地属性值替换**，保持 FDT 结构、条目顺序与容器大小不变；修改后用设备端 `obk` 以自定义 AVB key 重签，DTBO 自身 AVB footer / hash 自洽。当前 `PKR110` 固件的顶层 `vbmeta` 不包含 DTBO hash，因此**无需** `fastboot --disable-verity` / `--disable-verification`，也不用刷空 `vbmeta`。
+**✅ 全程不需要禁用 AVB 验证。** 工具修改属性后会重建 FDT 树，并把镜像内的 `vbmeta` 重摆到按 4096 对齐的新位置、同步 AVB footer。Bootloader 已解锁时可直接刷入；当前 `PKR110` 固件的顶层 `vbmeta_a` 不包含 DTBO hash，因此**无需** `fastboot --disable-verity` / `--disable-verification`，也不用刷空 `vbmeta`。（本仓库 `dtbo/` 里的 `build_final_dtbo.mjs` 只是早期 PPS 原地补丁辅助脚本，不含 7A UFCS 与屏幕 OC，完整功能请用上面的工具。）
 
 支持 ColorOS 15 / 16 / 17，可直接从 OTA 包提取 `dtbo` 修改，不必等第三方镜像。
 
-本模块负责运行时控流与温度保护，两者分工不重叠 —— **配合使用才能稳定跑满 5A**。
+本模块负责运行时控流与温度保护，两者分工不重叠 —— **配合使用才能稳定跑满 5A PPS 与公版 UFCS 7A**。
 
-> **关于 UFCS**：修改版 dtbo 目前只放开了 PPS 侧。UFCS 侧模块虽然不做主动封顶（`CAP_MAX=13700mA`），但原厂 DT 限制仍在，所以公版 UFCS 实际仍按原机水平运行，不承诺更高电流。只有**官方原装 100W 头**（私有 UFCS，约 11V/9.1A）能跑满，它靠的是认证协议、与本模块和 dtbo 都无关。
+> **关于 UFCS 的两条路径**：① **官方 100W 头**走私有 UFCS（`ufcs_charge_oplus_strategy`，原厂 9100mA / 阈值 10500mA，约 11V/9.1A），不刷 dtbo 也照常能用，模块只是按自己的恒压/温控规则接管；② **普通第三方 UFCS 头**走公版路径（`ufcs_charge_third_strategy`，原厂 `ibat_over_third=5400`、阶梯 3000mA 起），需要刷工具箱生成的 dtbo（阈值 7500mA、阶梯 7000mA 起）才能放开到 7A。本模块 UFCS 不主动封顶（`CAP_MAX=13700mA`），实际电流仍受充电头、线材、温度和原厂策略限制。
 >
 > **关于 SuperVOOC**：提速与 dtbo 无关，靠模块 `ko` 的 `warm_hook` 把 WARM 门槛从 44°C 抬到 50°C。
 
@@ -126,9 +129,9 @@
 | 型号 | PJZ110 | PKR110 |
 | 电池 | 2×3000mAh / 7.64V / 6000mAh 等效 | 2×3050mAh / 7.66V / 6100mAh 等效 |
 | 有线快充 | 100W SUPERVOOC | 100W SUPERVOOC |
-| 三方 UFCS/PPS 原厂策略 | 非认证头最高 44W | **PPS 3A（约 33W）/ 公版 UFCS 约 5A** |
+| 三方 UFCS/PPS 原厂策略 | 非认证头最高 44W | **PPS 3A（约 33W）；公版 UFCS 阈值 5400mA、阶梯 3000mA 起** |
 | 本模块 PPS 默认 | — | `PPS_CAP_MAX=5000mA`（**5A / 约 55W**）+ `PPS_5A_ENABLE=1`；原机 3A，已刷修改版 dtbo 后可稳定 5A |
-| 本模块 UFCS 默认 | — | `CAP_MAX=13700mA` 不主动封顶，但**修改版 dtbo 只放开了 PPS，UFCS 侧原厂限制仍在**，公版 UFCS 实际按原机水平运行；**官方原装 100W 头走私有 UFCS 约 11V/9.1A**，模块照常接管 |
+| 本模块 UFCS 默认 | — | `CAP_MAX=13700mA` 不主动封顶；**官方原装 100W 头走私有 UFCS（约 11V/9.1A，原厂 oplus 路径已放开）**；**第三方公版 UFCS** 走 third 路径，需刷工具箱生成的 dtbo（阈值 7500mA / 阶梯 7000mA 起）才能放开到 7A |
 | 原厂 PPS 满充参考 | 三方组 4500mV | 原 DT `pps_full_normal_hw_vbat=4540mV`；修改版 dtbo 已改为 `sw/hw=4560/4580` |
 | 旁路供电 | 支持 | 支持 |
 | 内核 | 6.6.118 系列 | 6.6.118 系列（`PKR110_17.0.0.101` 实测通过） |
@@ -309,7 +312,7 @@ APK（只负责图形界面）
    - **5A PPS 的 dtbo 硬前提**：本机修改版 dtbo 已将 `oplus,curr_max_ma` 与 `pps_strategy_normal_current` 提至 `5000`、`pps_ibat_over_oplus/third` 提至 `6400`，并把 `pps_full_normal_sw/hw_vbat` 同步到 `4560/4580`（third 同值），否则模块 force 会被原厂满充判据和电池过流保护提前打断。**只刷模块不刷 DTBO 时，5A 开关不会真正生效**；修改版 dtbo 刷写与 AVB 风险见下文。模块开关只控制策略与运行期电流上限，不能替代 DTBO。
    - **UFCS 说明（公版 vs 官方私有）**：
      - **官方原装 100W 头**：走 OPPO 私有 UFCS，约 `11V / 9.1A = 100W`。它落在 `charge_type=15`，所以**模块照常接管**——`UFCS_CURR` / `WIRED_FCC` 都能压，恒压目标与温控、过压保护全部生效。模块不会主动限制电流，9.1A 由充电器自己给。
-     - **公版 UFCS（第三方通用协议）**：模块侧 `CAP_MAX=13700 mA` **不做主动封顶**，但因为**修改版 dtbo 目前只放开了 PPS 侧**，UFCS 的原厂 DT 限制仍然存在，所以公版 UFCS 实际仍按原机水平运行。**本模块不承诺、也不宣传公版 UFCS 的更高电流**，等 dtbo 侧真正放开后再更新说明。
+     - **公版 UFCS（第三方通用协议）**：模块侧 `CAP_MAX=13700 mA` **不做主动封顶**。原厂 third 路径阈值只有 `5400mA`、阶梯 3000mA 起；用 DTBO 工具箱生成并刷入（`ufcs_ibat_over_third=7500`、阶梯 7000mA 起）后，公版 UFCS 才能按 7A 档位请求，实际仍受充电头、线材、温度与原厂策略限制。**这不影响官方 100W 的私有 oplus 路径**（原厂 9100mA / 阈值 10500mA，已放开）。
      - 高电流下**温度先成为瓶颈**：`THERMAL_TARGET` 与高温交还原厂逻辑对两条路线都生效，实际功率视电池温度与 SOC 而定。
    - **SVOOC（`14`）/ PD（`6`）/ 未知功率**：主控直接旁路交还原厂，不写入 `VOOC_CURR` / `WIRED_FCC` / `WIRED_ICL`。
    - **系统旁路充电（ColorOS PLC）自动让渡**：主控实时监测 `/sys/class/oplus_chg/common/plc`（缺节点时回退检查 `WIRED_CHARGING_DISABLE` 的 `PLC_VOTER`）；一旦检测到系统/游戏助手开启旁路供电（`status=3 enable` 或 `4 wait`），立即释放全部强控 votable（避免 `force_active=1` 覆盖内核 `PLC_VOTER`）、关闭 4 个内核钩子，完整交还原厂；内置 180s Watchdog（`status=5 timeout -> 3`）续期防抖，关闭旁路后连续确证退出即平滑恢复接管。
@@ -533,7 +536,29 @@ APK（只负责图形界面）
 
 ## ❓ 常见问题（FAQ）
 
-> 以下问题来自酷安评论区，按主题归类。当前公开版为 `V2.1.1`；`V2.2.0` 已本地封包，待 KernelSU 审核通过后发布。
+> 以下问题整理自酷安评论区、群聊和近期实机反馈，按主题归类。当前公开版 `V2.2.0`（`versionCode=20200`）。
+
+| 问题 | 简答 |
+|---|---|
+| 适配其他机型 / 系统版本吗？ | 仅一加 Ace 5 Pro（`PKR110`）适配调参；ColorOS 15–17 可试。KO 按 GKI KMI `6.6-android15-8-4k` 自动匹配，不匹配时自动降级为纯用户态，充电不受影响 |
+| 越狱 root / 临时 root 能用吗？ | 依赖 KernelSU / Magisk 模块加载；临时 root 重启即失效，越狱 root 未测试 |
+| 为什么 KSU 里搜不到 / 没有在线更新？ | 已提交 KernelSU 模块仓库，需人工审核通过后才会出现在在线列表；最新版以 GitHub Releases 为准。本次 `V2.2.0` 沿用原模块 ID 和仓库地址，不重新提交，不改 `module.yaml` 结构 |
+| 会和 byby 的电池 / 充电模块冲突吗？ | 会，都改充电 votable / 温控，二选一 |
+| 需要元模块吗？ | 不需要，普通 KernelSU / Magisk 模块直接刷 |
+| 亮屏快充怎么开？ | 配置页往下滑 →「亮屏快充」；默认亮屏上限 8000mA、息屏 13700mA |
+| 解容到底改哪两个电压？ | 默认只改软件关机电压（2800mV）；打开「高级：同时修改电量计截止电压」才同时改电量计截止电压（TERM）。范围 2600–3100mV |
+| 媒体音量怎么恢复原厂？ | 选「原厂」= `MEDIA_VOLUME_STEPS=0`，不做修改，沿用系统默认 15 阶 |
+| 触控和游戏助手打架？ | 模块全局 / 按应用规则都会写采样率，和游戏助手同时写时后写生效；建议关掉游戏助手的触控优化，用模块统一管理 |
+| 屏幕刷新率能超频吗？ | 本模块不做，用 DTBO 工具箱 |
+| 80% 以后变慢正常吗？ | 正常。进入恒压阶段电流自然收；85% 后模块只降不升，50°C 交还原厂 |
+| 低温和 SuperVOOC 充得慢，是模块限流吗？ | SuperVOOC 默认交还原厂，模块不参与；低温下电池内阻升高、恒压点提前，电流自然掉。模块的 50°C 温控目标不是这里瓶颈 |
+| 官方 100W 9.1A 和公版 7A UFCS 是一回事吗？ | 不是。官方走私有 UFCS（oplus 路径，原厂 9100mA）；公版 7A 走 third 路径，要工具箱改 dtbo（阈值 7500mA、阶梯 7000mA 起） |
+| 别人发的 c17 dtbo 能直接刷吗？ | 不推荐。实测拆包：entry 0 还是 33W/3A，entry 1 改了阶梯但 third 阈值仍是 5400mA、PPS 阈值仍是 4400mA；建议用工具箱按本机读取后生成 |
+| 刷了 dtbo 会不会影响官方 100W？ | 不会，工具不动 oplus 路径 |
+| 为什么 90% 以后只有 0.3–0.6A，还会瞬间掉到 0？ | 低温 + 恒压末段 + 充电头重协商共同作用；19°C 左右 90%+ 很常见，可看 CSV 日志确认，不是模块故障 |
+| 2.2.0 换 KO 后怎么升级？ | 直接覆盖刷入 `ace5pro-menghua-tool-V2.2.0.zip` 并重启；同 KMI 自动加载，其他 KMI 自动降级 |
+| 防超级省电 native 和 dumpsys 有什么区别？ | native 改系统策略（自动备份 / 恢复原厂 XML）；dumpsys 只在 ≤2% 时伪装电量。默认关闭 |
+| 日志在哪，怎么反馈？ | `/data/adb/modules/menghua_ace5pro/logs/menghua_ace5pro.log` 和同目录 CSV；另附 `cat /sys/module/cvchg/parameters/puc_stat`、`dmesg \| grep -i cvchg` |
 
 ### 机型与兼容性
 
@@ -553,7 +578,8 @@ APK（只负责图形界面）
 
 **Q：为什么 KSU 里收不到更新？**
 
-- 已提交到 KernelSU 模块仓库，人工审核还没通过（`pending`）。通过后才会出现在 KSU 在线列表。更新以 GitHub Releases 为准，目前最新公开版 `V2.1.1`；`V2.2.0` 待审核通过后发布。
+- 已提交 KernelSU 模块仓库，人工审核通过后才会出现在在线列表。更新以 GitHub Releases 为准，当前最新为 `V2.2.0`。本次发布沿用原模块 ID（`menghua_ace5pro`）和原仓库地址，只更新仓库文件、tag 与 Release，不修改 `module.yaml` 的结构，因此不会重新提交审核、也不影响排队位置和 30 天计时。
+- 如果 KSU 在线列表仍显示旧版，属于门户侧还没同步，直接去 GitHub Releases 下载即可。
 
 **Q：会和 byby 的电池 / 充电模块冲突吗？**
 
@@ -568,6 +594,58 @@ APK（只负责图形界面）
 - 在 GitHub Releases 下载完整 zip，用 KernelSU / Magisk 管理器刷入并重启。自带浏览器看不到 Releases 就换浏览器。
 - 刷入失败先确认下的是完整 zip（不是解压后的目录），仍失败把管理器报错截图发出来。
 
+### 充电、低温与 DTBO
+
+**Q：为什么低温下充电很慢？是模块把电流压了吗？**
+
+- 先分清协议：`SuperVOOC`（`chgtype=14`）默认交还原厂，模块 CSV 里通常只有一行 `start`，不走模块控流。低温慢主要来自电芯本身和原厂策略：温度低 → 内阻高 → 端电压更早顶到恒压点 → 电流提前下降；90% 以后本来就进入 CV 末段，电流更小。
+- 模块接管的 `UFCS`（`chgtype=15`）在 18–27°C 夜充时也能看到同样现象：`SOC 27%/37%/45%` 就提前触发 `CV_ONLY`（`vbat≈4560mV`），之后电流从约 4A 一路降到 0.5A；85→95% 可能花 20 分钟以上。此时温度远低于 50°C 目标，不是 `THERMAL_TARGET` 在限流。
+- 23:07 左右若出现 `vbus` 9.0V → 8.5V 抖动、`ibat` 多次掉到 0，是末段小电流下充电器 / 协议重协商或掉压，模块侧只是被动记录；可在 WebUI 诊断页查看 CSV 和 `note` 列（`CV_ONLY` / `EMERG` / `HIGH_TEMP_RELEASE`）。
+
+**Q：官方 100W 9.1A UFCS 和公版 7A UFCS 有什么区别？**
+
+- 两条独立路径，参数表、阈值都不同：
+
+| 项目 | 官方 100W 私有 UFCS | 公版 / 第三方 UFCS 7A |
+|---|---|---|
+| DTBO 策略表 | `ufcs_charge_oplus_strategy` | `ufcs_charge_third_strategy` |
+| 过流阈值 | `ufcs_ibat_over_oplus=10500` | `ufcs_ibat_over_third`（原厂 5400，工具箱改 7500） |
+| 电流 / 阶梯 | 原厂已是 9100mA 起手、`curr_max_ma=9100` | 原厂 3000mA 起手；工具箱改 7000mA 起 |
+| 满充阈值 | `ufcs_full_normal_sw_vbat=4600` / `hw=4610` | `..._third`：`sw=4500` / `hw=4540` |
+| 是否需要改 dtbo | 不需要，原厂已放开 | 需要，改 third 阈值 + third 阶梯 |
+| 常见场景 | 原装 100W 充电头，约 11V/9.1A | 第三方 UFCS 充电头 / 充电宝 |
+
+- 所以「解锁 7A UFCS」和「用原装 100W 跑 9.1A」不冲突：工具箱只改 third 路径，不碰 oplus 路径。
+- 注意：官方 100W 头插上后是否由模块接管，取决于系统上报的协议类型和模块开关；`SuperVOOC`/原厂路径默认让渡，充电仍会按原厂逻辑进行。
+
+**Q：模块和 `ace5pro-dtbo-tweaker` 是什么关系？必须都刷吗？**
+
+- 模块是「运行时控流 + 温控 + 各种系统功能」；DTBO 工具箱是「改硬件充电上限 + 屏幕刷新率档位」。两者分工不重叠。
+- 只刷模块：充电、解容、触控、媒体音量、ZRAM、防超级省电都能用，但 5A PPS / 公版 7A UFCS / 屏幕 OC 不生效（PPS 会停原机 3A）。
+- 想跑 5A PPS 或公版 7A UFCS，先用工具箱从本机读取 dtbo（或从 OTA 包提取）生成并刷入修改版 dtbo，再配合模块使用。
+- 本仓库 `dtbo/` 里的 `build_final_dtbo.mjs` 只是早期 PPS 5A 原地补丁辅助脚本，不含 7A UFCS、也不会动 vbmeta 重摆；完整功能请用 [`ace5pro-dtbo-tweaker`](https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker)。
+
+**Q：网上发的 c17 / 204 等修改版 dtbo 能直接刷吗？**
+
+- 不建议直接套用别人的镜像。实测拆过一份 `100dtbo_ACE5PRO(60-144解锁公版7AUFCS+5APPS)c17.img`：entry 0 仍是 33W PPS / 3A UFCS；entry 1 虽把 third 阶梯拉到 9100mA，但 `ufcs_ibat_over_third` 仍 5400、`pps_ibat_over_third` 仍 4400，与阶梯不匹配，实际会被阈值拦住或触发过流保护。且本机 `ro.boot.dtbo_idx=0`，bootloader 若按索引选 entry 0，改的更大可能是没生效的那份。
+- 更稳的做法：用工具箱读取本机当前 dtbo / OTA 全量包，生成后备份原镜像再刷；`dtbo_a`/`dtbo_b` 都要按同流程处理。
+
+**Q：SuperVOOC 提速和 dtbo 有关吗？**
+
+- 无关。靠模块 KO 的 `warm_hook` 把 WARM 门槛从 44°C 抬到 50°C；dtbo 只影响充电协议上限表和屏幕 OC。SuperVOOC 会话默认让渡原厂，模块日志里通常只有 `start`。
+
+**Q：温控 50°C 会不会伤电池？**
+
+- 模块 `THERMAL_TARGET=500`（50.0°C），到 `ENGAGE_MAX_TEMP=500` 会交还原厂并打 `HIGH_TEMP_RELEASE`，回落到 `ENGAGE_RESUME_TEMP=480` 再接管；50°C 以上仍有原厂过温保护。高温段模块会自动降流，不会无脑顶满。
+
+**Q：怎么确认现在走的是 PPS / UFCS 还是 SuperVOOC？**
+
+- 看 WebUI 状态页协议，或日志 CSV 的 `chgtype`：`8`=PPS、`15`=UFCS、`14`=SuperVOOC。`PPS` 5A 还需 dtbo 已改 + 模块 `PPS_5A_ENABLE=1`；`UFCS` 公版 7A 需 dtbo third 已改；官方 100W 9.1A 看原厂 oplus 路径。
+
+**Q：充电时掉流 / 掉压怎么排查？**
+
+- 先看是否低温（<25°C）或高 SOC；再看日志 `note` 有 `CV_ONLY`（提前恒压）、`EMERG`（端压超限紧急降流）、`HIGH_TEMP_RELEASE`（高温交还原厂）、`BUS_DROP`（母线掉压）。记录 `vbus` / `vbat` / `ibat` / `temp` 即可判断是充电头重协商还是模块主动限流。
+
 ### 功能使用
 
 **Q：亮屏满速充电怎么设置？**
@@ -577,6 +655,11 @@ APK（只负责图形界面）
 **Q：解容怎么看生效？**
 
 - WebUI 状态 / 电池卡片里看「截止电压」是否为 `2800mV`（原厂 3100mV）。默认只改软件关机电压；电量计截止电压默认释放投票、保持原厂，需打开「高级：同时修改电量计截止电压」开关（`SHUTDOWN_TERM_ENABLE=1`）才会同时强制。允许范围 `2600–3100mV`，建议不低于 `2800mV`。
+
+**Q：防超级省电的 native 和 dumpsys 怎么选？**
+
+- `native`（默认）：通过 `oplusdevicepolicy` 设置 `oplus_diable_super_power_saving_mode`，会先备份原厂策略 XML，WebUI 有「备份 / 恢复原厂」按钮，卸载时也恢复原厂。适合想真正关掉超级省电策略的人。
+- `dumpsys`：仅在电量 ≤2% 时用 `dumpsys battery set level 2` 伪装，轻量但可能被系统其他逻辑覆盖。想省心选 native，想零系统策略改动选 dumpsys；不需要就关掉。
 
 **Q：能关掉媒体音量总阶数吗？**
 

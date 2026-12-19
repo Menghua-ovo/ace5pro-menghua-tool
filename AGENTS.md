@@ -5,7 +5,7 @@
 ## 项目一句话
 
 **梦华 Ace 5 Pro 工具箱**（`menghua_ace5pro`）：一加 Ace 5 Pro（PKR110）的 KernelSU/Magisk 模块。
-提供充电恒压控制、5A PPS、亮屏快充、解容、触控采样率、媒体音量、ZRAM、2% 防省电，以及可选的 APK 外壳。
+提供充电恒压控制、5A PPS、公版 UFCS 7A（需修改版 dtbo）、亮屏快充、解容、触控采样率、媒体音量、ZRAM、2% 防省电，以及可选的 APK 外壳。
 
 ## 硬约束（红线，不要破）
 

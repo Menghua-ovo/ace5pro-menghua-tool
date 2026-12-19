@@ -1,6 +1,22 @@
 # DTBO
 
-本目录只放 5A PPS 与屏幕 OC 的 dtbo 补丁工具与说明，不包含任何分区镜像。
+本目录只放 5A PPS 的早期 dtbo 补丁脚本与说明，不包含任何分区镜像。
+
+> 完整功能（5A PPS、公版 UFCS 7A、屏幕刷新率 OC、AVB 重摆）请使用独立项目
+> [`ace5pro-dtbo-tweaker`](https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker)。
+> 本目录的 `tools/build_final_dtbo.mjs` 只做 PPS 侧 8 个属性的原地替换，
+> 不包含 `ufcs_charge_third_strategy` 改动，也不会重摆 vbmeta。
+
+## 关于 UFCS 两条路径
+
+- **官方 100W 私有 UFCS**（`ufcs_charge_oplus_strategy`）：原厂已是 9100mA /
+  `ufcs_ibat_over_oplus=10500`（约 11V/9.1A），**不需要修改 dtbo**，本目录脚本也不碰它。
+- **公版 / 第三方 UFCS**（`ufcs_charge_third_strategy`）：原厂
+  `ufcs_ibat_over_third=5400`、阶梯 3000mA 起；可放开到 7A（阈值 7500、阶梯
+  7000mA 起）。这一项由 `ace5pro-dtbo-tweaker` 完成，**本目录脚本不包含**。
+- 不要把网上来源不明的「公版 7A + 5A PPS」镜像直接当成品刷入：不同镜像的
+  entry 0 / entry 1、阈值与阶梯可能不匹配，应以本机提取 / OTA 提取后重新生成、
+  备份原镜像再进行。
 
 完整的 dtbo 说明、AVB 风险与恢复命令见仓库根目录 `README.md` 的
 「dtbo 前置条件、AVB 与恢复」一节。
