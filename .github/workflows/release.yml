@@ -177,8 +177,7 @@ jobs:
               flag { print }
             ' CHANGELOG.md
             printf '\n---\n\n'
-            printf '**完整文档**：[README](https://github.com/%s#readme) · ' "${{ github.repository }}"
-            printf '**KO 适配指南**：[docs/KO_ADAPTATION.md](https://github.com/%s/blob/main/docs/KO_ADAPTATION.md)\n' "${{ github.repository }}"
+            printf '**完整文档**：[README](https://github.com/%s#readme)\n' "${{ github.repository }}"
           } > release_body.md
           echo "=== 提取结果（前 20 行）==="
           head -20 release_body.md
