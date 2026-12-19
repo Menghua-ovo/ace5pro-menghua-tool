@@ -513,9 +513,23 @@ shutdown_volt_write_node() {
 shutdown_nodes_gauge="GAUGE_SHUTDOWN_VOLTAGE GAUGE_TERM_VOLTAGE"
 shutdown_nodes_target="TARGET_SHUTDOWN_VOLTAGE TARGET_TERM_VOLTAGE"
 
-# 应用关机/截止电压：$1=SHUTDOWN_ENABLE(0/1) $2=关机电压(mV) $3=电量计截止电压(mV，缺省同 $2)
+# 清单个 shutdown volt votable 的 force（释放投票，回到原厂/其他 voter 决定）
+shutdown_volt_clear_node() {
+    local node=$1
+    [ "$DRY_RUN" = "1" ] && return 0
+    [ -e "$VOT/$node/force_active" ] && [ -e "$VOT/$node/force_val" ] || return 0
+    chmod 0644 "$VOT/$node/force_active" "$VOT/$node/force_val" 2>/dev/null
+    echo 0 > "$VOT/$node/force_active" 2>/dev/null
+    echo 0 > "$VOT/$node/force_val" 2>/dev/null
+    chmod 0444 "$VOT/$node/force_active" "$VOT/$node/force_val" 2>/dev/null
+    return 0
+}
+
+# 应用关机/截止电压：$1=SHUTDOWN_ENABLE(0/1) $2=关机电压(mV) $3=电量计截止电压(mV，缺省同 $2) $4=SHUTDOWN_TERM_ENABLE(0/1，默认 0)
+# 默认只强制 GAUGE/TARGET_SHUTDOWN_VOLTAGE，并释放 GAUGE/TARGET_TERM_VOLTAGE 的 force（对齐 uvctl Mode A1）；
+# 只有 $4=1 时才把 TERM 也强制到 $3。
 sync_shutdown_voltage() {
-    local en=${1:-0} sval=${2:-2800} tval=${3:-$2} node v
+    local en=${1:-0} sval=${2:-2800} tval=${3:-$2} term_en=${4:-0} node v
     [ "$DRY_RUN" = "1" ] && return 0
     [ -n "$tval" ] || tval=$sval
 
@@ -526,13 +540,20 @@ sync_shutdown_voltage() {
             *)                                              v=$sval ;;
         esac
         if [ "$en" = "1" ]; then
-            shutdown_volt_write_node "$node" "$v" || true
+            case "$node" in
+                GAUGE_TERM_VOLTAGE|TARGET_TERM_VOLTAGE)
+                    if [ "$term_en" = "1" ]; then
+                        shutdown_volt_write_node "$node" "$v" || true
+                    else
+                        shutdown_volt_clear_node "$node"
+                    fi
+                    ;;
+                *)
+                    shutdown_volt_write_node "$node" "$v" || true
+                    ;;
+            esac
         else
-            [ -e "$VOT/$node/force_active" ] && [ -e "$VOT/$node/force_val" ] || continue
-            chmod 0644 "$VOT/$node/force_active" "$VOT/$node/force_val" 2>/dev/null
-            echo 0 > "$VOT/$node/force_active" 2>/dev/null
-            echo 0 > "$VOT/$node/force_val" 2>/dev/null
-            chmod 0444 "$VOT/$node/force_active" "$VOT/$node/force_val" 2>/dev/null
+            shutdown_volt_clear_node "$node"
         fi
     done
 }
@@ -869,7 +890,8 @@ conf_set_defaults() {
     GAUGE_RATE=1000
     VOTABLE_DIV=${DEFAULT_VOTABLE_DIV:-1}
     SHUTDOWN_ENABLE=1
-    # 解容：关机电压与电量计截止电压分开设置（一般相同）
+    # 解容：默认只强制软件关机电压；SHUTDOWN_TERM_ENABLE=1 才同时强制电量计截止电压
+    SHUTDOWN_TERM_ENABLE=0
     GAUGE_SHUTDOWN_VOLTAGE=2800
     GAUGE_TERM_VOLTAGE=2800
     TOUCH_ENABLE=1
@@ -894,7 +916,7 @@ conf_set_var() {
     _conf_err_code=""
     _conf_err_detail=""
     case "$k" in
-        UFCS_ENABLE|VOOC_ENABLE|PPS_ENABLE|PPS_5A_ENABLE|FULL_HOOK_ENABLE|LADDER_HOOK_ENABLE|SHUTDOWN_ENABLE|TOUCH_ENABLE|TOUCH_AUTO_SWITCH|BRIGHT_SCREEN_CAP_ENABLE|ZRAM_ENABLE|LOW_BATT_HOLD_ENABLE)
+        UFCS_ENABLE|VOOC_ENABLE|PPS_ENABLE|PPS_5A_ENABLE|FULL_HOOK_ENABLE|LADDER_HOOK_ENABLE|SHUTDOWN_ENABLE|SHUTDOWN_TERM_ENABLE|TOUCH_ENABLE|TOUCH_AUTO_SWITCH|BRIGHT_SCREEN_CAP_ENABLE|ZRAM_ENABLE|LOW_BATT_HOLD_ENABLE)
             case "$v" in
                 0) eval "$k=0"; return 0 ;;
                 1) eval "$k=1"; return 0 ;;
@@ -1097,6 +1119,10 @@ conf_validate_vars() {
     case "$SHUTDOWN_ENABLE" in
         0|1) ;;
         *) _conf_err_code=invalid_value; _conf_err_detail=SHUTDOWN_ENABLE; return 1 ;;
+    esac
+    case "$SHUTDOWN_TERM_ENABLE" in
+        0|1) ;;
+        *) _conf_err_code=invalid_value; _conf_err_detail=SHUTDOWN_TERM_ENABLE; return 1 ;;
     esac
     if ! is_num "$SHUTDOWN_VOLTAGE" || [ "$SHUTDOWN_VOLTAGE" -lt 2600 ] || [ "$SHUTDOWN_VOLTAGE" -gt 3000 ]; then
         _conf_err_code=invalid_value; _conf_err_detail=SHUTDOWN_VOLTAGE; return 1
@@ -1406,12 +1432,13 @@ FAILSAFE=4575
 FAILSAFE_RECOVER_MV=4200
 FV_TARGET=4560
 
-# ---- 2.8V 关机/终止电压（单芯 mV；固定 2800，覆盖原厂 3100）----
-# 通过 /proc/oplus-votable/{GAUGE_SHUTDOWN_VOLTAGE,GAUGE_TERM_VOLTAGE,
-# TARGET_SHUTDOWN_VOLTAGE,TARGET_TERM_VOLTAGE} 的 force_val + force_active=1 生效。
-# WebUI 开关关闭、停服或卸载时会清 force_active，恢复原厂 3.1V。
+# ---- 2.8V 关机/截止电压（单芯 mV；默认只改软件关机电压 2800，覆盖原厂 3100）----
+# 默认只强制 GAUGE/TARGET_SHUTDOWN_VOLTAGE；GAUGE/TARGET_TERM_VOLTAGE 的 force 会被释放（保持原厂）。
+# SHUTDOWN_TERM_ENABLE=1（高级选项）时才同时强制 GAUGE/TARGET_TERM_VOLTAGE 到 GAUGE_TERM_VOLTAGE。
+# 通过 force_val + force_active=1 生效；WebUI 开关关闭、停服或卸载时会清 force_active，恢复原厂 3.1V。
 SHUTDOWN_ENABLE=1
 SHUTDOWN_VOLTAGE=2800
+SHUTDOWN_TERM_ENABLE=0
 
 # ---- 2% 防超级省电 ----
 # 1 = 电量 ≤2% 时用 dumpsys battery set level 2 伪装显示，避免系统强制进入超级省电；
@@ -1426,8 +1453,7 @@ TOUCH_ENABLE=1
 TOUCH_RATE=360
 
 # ---- 媒体音量总阶数 ----
-# 支持 15 / 30 / 50 及 5..100 自定义；实际写入 ro.config.media_vol_steps = 总阶数 - 1
-# （15/30/50 档分别写入 14/29/49）。0 = 不覆盖系统默认值（移除模块 system.prop）。
+# 0 = 原厂（不做修改，不覆盖系统默认值，移除模块 system.prop）；30 = 适中（默认）；50 = 均衡；5..100 = 自定义（写入 总档位-1）。
 # 通过模块 system.prop 在开机时由 resetprop 写入，修改后需重启生效。
 MEDIA_VOLUME_STEPS=30
 

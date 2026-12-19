@@ -1221,7 +1221,8 @@
       var _cutEn = d.CFG_SHUTDOWN_ENABLE === "1";
       var _cutS = num(d.CFG_GAUGE_SHUTDOWN_VOLTAGE, num(d.CFG_SHUTDOWN_VOLTAGE, 2800));
       var _cutT = num(d.CFG_GAUGE_TERM_VOLTAGE, _cutS);
-      $("healthCutoff").textContent = _cutEn ? (_cutS + " / " + _cutT) : ("3100 / 3100");
+      var _cutTermEn = d.CFG_SHUTDOWN_TERM_ENABLE === "1";
+      $("healthCutoff").textContent = _cutEn ? (_cutS + " / " + (_cutTermEn ? _cutT : "原厂")) : ("3100 / 3100");
     }
   }
 
@@ -1232,6 +1233,7 @@
     d.CFG_LADDER_HOOK_ENABLE = d.CFG_LADDER_HOOK_ENABLE === "1" ? "1" : "0";
     d.CFG_PPS_5A_ENABLE     = d.CFG_PPS_5A_ENABLE     === "0" ? "0" : "1";
     d.CFG_SHUTDOWN_ENABLE    = d.CFG_SHUTDOWN_ENABLE    === "0" ? "0" : "1";
+    d.CFG_SHUTDOWN_TERM_ENABLE = d.CFG_SHUTDOWN_TERM_ENABLE === "1" ? "1" : "0";
     d.CFG_TOUCH_ENABLE       = d.CFG_TOUCH_ENABLE       === "0" ? "0" : "1";
     var isHt = d.CTL_PHASE === "high_temp" || d.HT_HOLD === "1";
     var isBypass = d.CTL_PHASE === "bypass" || d.PLC_BYPASS === "1";
@@ -1358,15 +1360,32 @@
     updateProtoRowNodeState("voocNodePill", voocOn, d.VOOC_DIS_ACTIVE, d.VOOC_DIS_VAL, isHt);
     updateProtoRowNodeState("ppsNodePill",  ppsOn,  d.PPS_DIS_ACTIVE,  d.PPS_DIS_VAL,  isHt);
     setSwitch("shutdownSwitch", d.CFG_SHUTDOWN_ENABLE === "1");
+    var _sdV = num(d.CFG_GAUGE_SHUTDOWN_VOLTAGE, 2800);
     if ($("shutdownPill")) {
       var sdEl = $("shutdownPill");
       sdEl.className = "node-pill";
       if (d.CFG_SHUTDOWN_ENABLE === "1") {
         sdEl.classList.add("ok");
-        sdEl.textContent = "2800 mV";
+        sdEl.textContent = _sdV + " mV";
       } else {
         sdEl.classList.add("offline");
         sdEl.textContent = "原厂 3100 mV";
+      }
+    }
+    var _termEn = d.CFG_SHUTDOWN_TERM_ENABLE === "1";
+    setSwitch("shutdownTermSwitch", _termEn);
+    if ($("shutdownTermPill")) {
+      var stEl = $("shutdownTermPill");
+      stEl.className = "node-pill";
+      if (_termEn && d.CFG_SHUTDOWN_ENABLE === "1") {
+        stEl.classList.add("ok");
+        stEl.textContent = num(d.CFG_GAUGE_TERM_VOLTAGE, 2800) + " mV";
+      } else if (_termEn) {
+        stEl.classList.add("offline");
+        stEl.textContent = "解容未启用";
+      } else {
+        stEl.classList.add("offline");
+        stEl.textContent = "未强制（原厂）";
       }
     }
 
@@ -1951,9 +1970,10 @@
     var cutEn = d.EFF_SHUTDOWN_ENABLE === "1" || d.CFG_SHUTDOWN_ENABLE === "1";
     var cutS = num(d.CFG_GAUGE_SHUTDOWN_VOLTAGE, cut || 2800);
     var cutT = num(d.CFG_GAUGE_TERM_VOLTAGE, cutS);
+    var cutTermEn = d.CFG_SHUTDOWN_TERM_ENABLE === "1";
     setv("hsCutoff", cutEn ? (cutS + " mV") : "原厂 3100 mV");
-    setv("hsTerm", cutEn ? (cutT + " mV") : "原厂 3100 mV");
-    setv("hsJierong", cutEn ? ("已启用 · 门限 " + Math.min(cutS, cutT) + " mV") : "未启用");
+    setv("hsTerm", (cutEn && cutTermEn) ? (cutT + " mV") : "原厂 3100 mV（未强制）");
+    setv("hsJierong", cutEn ? ("已启用 · 门限 " + cutS + " mV") : "未启用");
   }
 
   function openHealthSheet() {
@@ -3304,6 +3324,26 @@
             setSwitch("shutdownSwitch", prevVal === "1");
           }
         });
+      });
+    });
+
+    onEl("shutdownTermSwitch", "click", function () {
+      enqueueMutation(async function () {
+        if (!state.status) return;
+        var prevVal = state.status.CFG_SHUTDOWN_TERM_ENABLE === "1" ? "1" : "0";
+        var next = prevVal === "1" ? "0" : "1";
+        setSwitch("shutdownTermSwitch", next === "1");
+        state.status.CFG_SHUTDOWN_TERM_ENABLE = next;
+        await applyConfPairs(["SHUTDOWN_TERM_ENABLE=" + next], {
+          quiet: true,
+          revertOnFail: true,
+          keepDirty: true,
+          onRollback: function () {
+            if (state.status) state.status.CFG_SHUTDOWN_TERM_ENABLE = prevVal;
+            setSwitch("shutdownTermSwitch", prevVal === "1");
+          }
+        });
+        toast(next === "1" ? "已开启高级：同时修改电量计截止电压" : "已关闭：电量计截止电压释放回原厂");
       });
     });
 

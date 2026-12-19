@@ -311,7 +311,7 @@ apply_protocol_modes() {
     fi
     sync_protocol_disables "$UFCS_ENABLE" "$VOOC_ENABLE" "$PPS_ENABLE"
     sync_plc_force_buck "$BYPASS_FORCE_BUCK" || true
-    sync_shutdown_voltage "$SHUTDOWN_ENABLE" "$SHUTDOWN_VOLTAGE" || true
+    sync_shutdown_voltage "$SHUTDOWN_ENABLE" "${GAUGE_SHUTDOWN_VOLTAGE:-2800}" "${GAUGE_TERM_VOLTAGE:-2800}" "${SHUTDOWN_TERM_ENABLE:-0}" || true
 }
 
 service_sync_lifecycle() {

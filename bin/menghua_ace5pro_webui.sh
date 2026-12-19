@@ -602,6 +602,7 @@ echo "EFF_GAUGE_TERM_VOLTAGE=${GAUGE_TERM_VOLTAGE:-2800}"
     echo "CFG_FULL_HOOK_MAX_TEMP=$FULL_HOOK_MAX_TEMP"
     echo "CFG_LADDER_MV_MARGIN=$LADDER_MV_MARGIN"
     echo "CFG_SHUTDOWN_ENABLE=$SHUTDOWN_ENABLE"
+    echo "CFG_SHUTDOWN_TERM_ENABLE=${SHUTDOWN_TERM_ENABLE:-0}"
     echo "CFG_SHUTDOWN_VOLTAGE=${GAUGE_SHUTDOWN_VOLTAGE:-2800}"
     echo "CFG_GAUGE_SHUTDOWN_VOLTAGE=${GAUGE_SHUTDOWN_VOLTAGE:-2800}"
     echo "CFG_GAUGE_TERM_VOLTAGE=${GAUGE_TERM_VOLTAGE:-2800}"
@@ -837,7 +838,7 @@ cmd_set_conf() {
 
     conf_parse_file "$CONF"
     local old_ufcs=$UFCS_ENABLE old_vooc=$VOOC_ENABLE old_pps=$PPS_ENABLE old_pps5a=$PPS_5A_ENABLE
-    local old_shutdown_en=$SHUTDOWN_ENABLE old_shutdown_v=${GAUGE_SHUTDOWN_VOLTAGE:-2800} old_shutdown_t=${GAUGE_TERM_VOLTAGE:-2800}
+    local old_shutdown_en=$SHUTDOWN_ENABLE old_shutdown_v=${GAUGE_SHUTDOWN_VOLTAGE:-2800} old_shutdown_t=${GAUGE_TERM_VOLTAGE:-2800} old_shutdown_term=${SHUTDOWN_TERM_ENABLE:-0}
     local old_low_batt=$LOW_BATT_HOLD_ENABLE
     local old_touch_en=$TOUCH_ENABLE old_touch_rate=$TOUCH_RATE
     local old_media=$MEDIA_VOLUME_STEPS
@@ -923,8 +924,8 @@ cmd_set_conf() {
     fi
 
     # 关机电压与充电接管/高温状态无关，保存后立即生效；运行中的 menghua_ace5pro_power_policy.sh 也会热重载同值。
-    if [ "$SHUTDOWN_ENABLE" != "$old_shutdown_en" ] || [ "${GAUGE_SHUTDOWN_VOLTAGE:-2800}" != "$old_shutdown_v" ] || [ "${GAUGE_TERM_VOLTAGE:-2800}" != "$old_shutdown_t" ]; then
-        sync_shutdown_voltage "$SHUTDOWN_ENABLE" "${GAUGE_SHUTDOWN_VOLTAGE:-2800}" "${GAUGE_TERM_VOLTAGE:-2800}" || true
+    if [ "$SHUTDOWN_ENABLE" != "$old_shutdown_en" ] || [ "${GAUGE_SHUTDOWN_VOLTAGE:-2800}" != "$old_shutdown_v" ] || [ "${GAUGE_TERM_VOLTAGE:-2800}" != "$old_shutdown_t" ] || [ "${SHUTDOWN_TERM_ENABLE:-0}" != "$old_shutdown_term" ]; then
+        sync_shutdown_voltage "$SHUTDOWN_ENABLE" "${GAUGE_SHUTDOWN_VOLTAGE:-2800}" "${GAUGE_TERM_VOLTAGE:-2800}" "${SHUTDOWN_TERM_ENABLE:-0}" || true
     fi
 
     # 2% 防省电：关闭时立即恢复真实电量，避免残留伪装
@@ -961,7 +962,7 @@ cmd_reset_conf() {
         vol_changed=1
         sync_media_volume_prop "$MODDIR/system.prop" >/dev/null 2>&1 || true
     fi
-    sync_shutdown_voltage "$SHUTDOWN_ENABLE" "${GAUGE_SHUTDOWN_VOLTAGE:-2800}" "${GAUGE_TERM_VOLTAGE:-2800}" || true
+    sync_shutdown_voltage "$SHUTDOWN_ENABLE" "${GAUGE_SHUTDOWN_VOLTAGE:-2800}" "${GAUGE_TERM_VOLTAGE:-2800}" "${SHUTDOWN_TERM_ENABLE:-0}" || true
     [ -f "$MODDIR/bin/menghua_ace5pro_touch_policy.sh" ] && sh "$MODDIR/bin/menghua_ace5pro_touch_policy.sh" --once >/dev/null 2>&1 || true
     find_module_pids "$MODDIR"
     [ "$ZW_PID" != "0" ] && read_log_phase_flags
@@ -991,7 +992,7 @@ stop_services_only() {
     [ -f "$MODDIR/bin/menghua_ace5pro_touch_policy.sh" ] && sh "$MODDIR/bin/menghua_ace5pro_touch_policy.sh" --restore >/dev/null 2>&1 || true
     clear_all_forces
     plc_force_buck_clear || true
-    sync_shutdown_voltage 0 3100 3100 || true; 
+    sync_shutdown_voltage 0 3100 3100 0 || true; 
 }
 
 cmd_stop_and_clear() {

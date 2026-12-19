@@ -787,7 +787,7 @@ update_gauge_freshness() {
 apply_protocol_switches() {
     sync_protocol_disables "$UFCS_ENABLE" "$VOOC_ENABLE" "$PPS_ENABLE"
     sync_plc_force_buck "$BYPASS_FORCE_BUCK" || true
-    sync_shutdown_voltage "$SHUTDOWN_ENABLE" "${GAUGE_SHUTDOWN_VOLTAGE:-2800}" "${GAUGE_TERM_VOLTAGE:-2800}" || true
+    sync_shutdown_voltage "$SHUTDOWN_ENABLE" "${GAUGE_SHUTDOWN_VOLTAGE:-2800}" "${GAUGE_TERM_VOLTAGE:-2800}" "${SHUTDOWN_TERM_ENABLE:-0}" || true
 }
 restore_vooc_temp_disable() {
     if [ "$vooc_temp_disabled" = "1" ]; then
@@ -1485,6 +1485,7 @@ pps_last=$PPS_ENABLE
 shutdown_en_last=$SHUTDOWN_ENABLE
 shutdown_v_last=${GAUGE_SHUTDOWN_VOLTAGE:-2800}
 shutdown_t_last=${GAUGE_TERM_VOLTAGE:-2800}
+shutdown_term_last=${SHUTDOWN_TERM_ENABLE:-0}
 pps5a_last=$PPS_5A_ENABLE
 fv_last=$FV_TARGET
 gauge_last=$GAUGE_RATE
@@ -1567,12 +1568,13 @@ while true; do
         pps_cap_logged=0
         log "PPS_5A_ENABLE=$PPS_5A_ENABLE hot-applied (runtime PPS cap $([ "$PPS_5A_ENABLE" = "1" ] && echo 5000 || echo 3000)mA, stock temp tiers still enforced)"
     fi
-    if [ "$SHUTDOWN_ENABLE" != "$shutdown_en_last" ] || [ "${GAUGE_SHUTDOWN_VOLTAGE:-2800}" != "$shutdown_v_last" ] || [ "${GAUGE_TERM_VOLTAGE:-2800}" != "$shutdown_t_last" ]; then
+    if [ "$SHUTDOWN_ENABLE" != "$shutdown_en_last" ] || [ "${GAUGE_SHUTDOWN_VOLTAGE:-2800}" != "$shutdown_v_last" ] || [ "${GAUGE_TERM_VOLTAGE:-2800}" != "$shutdown_t_last" ] || [ "${SHUTDOWN_TERM_ENABLE:-0}" != "$shutdown_term_last" ]; then
         shutdown_en_last=$SHUTDOWN_ENABLE
         shutdown_v_last=${GAUGE_SHUTDOWN_VOLTAGE:-2800}
         shutdown_t_last=${GAUGE_TERM_VOLTAGE:-2800}
-        sync_shutdown_voltage "$SHUTDOWN_ENABLE" "$shutdown_v_last" "$shutdown_t_last" || true
-        log "SHUTDOWN en=$SHUTDOWN_ENABLE shutdown=${shutdown_v_last}mV term=${shutdown_t_last}mV hot-applied"
+        shutdown_term_last=${SHUTDOWN_TERM_ENABLE:-0}
+        sync_shutdown_voltage "$SHUTDOWN_ENABLE" "$shutdown_v_last" "$shutdown_t_last" "$shutdown_term_last" || true
+        log "SHUTDOWN en=$SHUTDOWN_ENABLE shutdown=${shutdown_v_last}mV term=${shutdown_t_last}mV term_en=${shutdown_term_last} hot-applied"
     fi
     if [ "$FV_TARGET" != "$fv_last" ]; then
         fv_last=$FV_TARGET

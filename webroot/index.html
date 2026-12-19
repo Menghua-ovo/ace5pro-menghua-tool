@@ -27,8 +27,8 @@
     })();
   </script>
   <link rel="stylesheet" href="https://mui.kernelsu.org/internal/insets.css">
-  <link rel="stylesheet" href="style.css?v=1797661230">
-  <link rel="stylesheet" href="material.css?v=1797661230">
+  <link rel="stylesheet" href="style.css?v=1797661936">
+  <link rel="stylesheet" href="material.css?v=1797661936">
 </head>
 <body>
   <div class="busybar" id="busyBar" hidden><span></span></div>
@@ -487,7 +487,7 @@
         <div class="card-head">
           <div>
             <h2>解容</h2>
-            <p>把原厂 3100mV 的关机/截止门限压低，榨干电池最后一点容量。通过 4 个 votable 节点 force 生效，关闭或卸载时自动恢复原厂投票。</p>
+            <p>默认只压低软件关机门限（2 个 votable 节点）；高级选项可同时压低电量计截止电压。关闭或卸载时自动恢复原厂投票。</p>
           </div>
         </div>
         <div class="miuix-row compact">
@@ -496,7 +496,7 @@
               <b>启用解容 (SHUTDOWN_ENABLE)</b>
               <small class="node-pill" id="shutdownPill">—</small>
             </div>
-            <span id="shutdownHint">只改关机/截止判定，不参与充电电流控制</span>
+            <span id="shutdownHint">默认只改软件关机电压；高级选项可同时改电量计截止电压</span>
           </div>
           <button class="miuix-switch" id="shutdownSwitch" type="button" role="switch" aria-checked="true"><span></span></button>
         </div>
@@ -510,8 +510,18 @@
             <input id="inTermVolt" type="number" step="10" min="2600" max="3100">
           </label>
         </div>
+        <div class="miuix-row compact" id="shutdownTermRow">
+          <div class="row-text">
+            <div class="row-title-line">
+              <b>高级：同时修改电量计截止电压 (SHUTDOWN_TERM_ENABLE)</b>
+              <small class="node-pill" id="shutdownTermPill">—</small>
+            </div>
+            <span>默认关闭：只改软件关机电压，电量计截止电压释放投票、保持原厂</span>
+          </div>
+          <button class="miuix-switch" id="shutdownTermSwitch" type="button" role="switch" aria-checked="false"><span></span></button>
+        </div>
         <p class="touch-tip" id="jierongTip" style="margin-top:10px">
-          <b>两个电压一般相同</b>，可独立设置；<b>「电量计截止电压」是高级选项</b>，会参与电量计 SOC 计算，建议保持与软件关机电压一致，不确定时只改上面的软件关机电压。
+          <b>默认只改软件关机电压</b>，电量计截止电压释放投票、保持原厂。<b>「电量计截止电压」是高级选项</b>：需打开上面的高级开关才会强制生效，它参与电量计 SOC 计算，建议与软件关机电压一致，不确定时不要动。
           原厂 3100mV，压到 2800mV 可多榨出约 2~3% 电量；压得更低有概率在低电量时随机掉电，<b>建议不低于 2800mV</b>（最低允许 2600mV）。
         </p>
       </section>
@@ -1203,6 +1213,6 @@
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="app.js?v=1797661230"></script>
+  <script src="app.js?v=1797661936"></script>
 </body>
 </html>
