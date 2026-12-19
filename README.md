@@ -1,6 +1,6 @@
 # 梦华 Ace 5 Pro 工具箱（Menghua Tool for Ace 5 Pro / MHT）
 
-- **当前版本**：`V2.2.3`（`versionCode=20203`）
+- **当前版本**：`V2.2.4`（`versionCode=20204`）
 - **适用环境**：一加 Ace 5 Pro（`PKR110` / ColorOS 15–17 / KernelSU & Magisk）
 - **作者**：酷安@使一颗心免于哀伤_ / GitHub@Menghua-ovo
 - **致谢**：恒压充电部分基于 [`aapplle/op13-cvchg`](https://github.com/aapplle/op13-cvchg)（GPL-2.0）适配
@@ -8,6 +8,7 @@
 
 ## 版本说明（近期更新）
 
+- **`V2.2.4`（`versionCode=20204`）**：设置页精简，检查更新合并进关于卡片。
 - **`V2.2.3`（`versionCode=20203`）**：修复 WebUI / APK 一键更新下载（改用 root shell curl，避免 WebView 跨域拦截）。
 - **`V2.2.2`（`versionCode=20202`）**：新增在线更新——管理器原生更新提示（`updateJson`）+ WebUI / APK 设置页「检查更新」与一键下载安装；`update.json` 随发布自动更新。
 - **`V2.2.1`（`versionCode=20201`）**：文档优化版——精简 README，更新日志沿用 V2.2.0，功能与代码无变化。
@@ -63,7 +64,7 @@
 
 ## 安装与升级
 
-1. 在 KernelSU / Magisk 中刷入 `ace5pro-menghua-tool-V2.2.3.zip` 并重启；也可以在 WebUI / APK 设置页点「检查更新」一键安装。
+1. 在 KernelSU / Magisk 中刷入 `ace5pro-menghua-tool-V2.2.4.zip` 并重启；也可以在 WebUI / APK 设置页点「检查更新」一键安装。
 2. 覆盖升级会保留 `menghua_ace5pro.conf` 与 `logs/`；安装脚本会迁移旧模块配置并合并旧触控模块。
 3. 解锁 5A PPS / 公版 UFCS 7A 需先刷修改版 dtbo。
 4. 刷完可检查：`uname -r`、`cat /sys/module/cvchg/parameters/puc_stat`、`logs/menghua_ace5pro.log`。
@@ -120,7 +121,7 @@
 
 ## ❓ 常见问题（FAQ）
 
-> 以下问题整理自酷安评论区、群聊和近期实机反馈，按主题归类。当前公开版 `V2.2.3`（`versionCode=20203`）。
+> 以下问题整理自酷安评论区、群聊和近期实机反馈，按主题归类。当前公开版 `V2.2.4`（`versionCode=20204`）。
 
 | 问题 | 简答 |
 |---|---|
