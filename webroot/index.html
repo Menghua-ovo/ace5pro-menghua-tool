@@ -1002,24 +1002,23 @@
           </div>
         </div>
         <div class="about-meta">
+          <div><span>当前版本</span><b id="updateCurrent">—</b></div>
           <div><span>适配设备</span><b>一加 Ace 5 Pro · PKR110</b></div>
           <div><span>作者</span><b>酷安@使一颗心免于哀伤_ / GitHub@Menghua-ovo</b></div>
           <div><span>运行环境</span><b>KernelSU / Magisk</b></div>
         </div>
-        <div class="setting-block" id="updateBlock">
-          <div class="setting-label">
-            <b>当前版本</b>
-            <small id="updateCurrent">—</small>
+        <div class="about-update" id="updateBlock">
+          <div class="about-update-head">
+            <div>
+              <b>检查更新</b>
+              <small id="updateStatus">点击「检查更新」获取最新版本</small>
+            </div>
+            <div class="about-update-actions">
+              <button class="miuix-btn neutral small" id="updateCheckBtn" type="button">检查更新</button>
+              <button class="miuix-btn primary small" id="updateInstallBtn" type="button" hidden>下载并安装</button>
+            </div>
           </div>
-          <div class="setting-label">
-            <b>检查更新</b>
-            <small id="updateStatus">点击「检查更新」获取最新版本</small>
-          </div>
-          <div class="accent-btn-pair">
-            <button class="miuix-btn neutral small" id="updateCheckBtn" type="button">检查更新</button>
-            <button class="miuix-btn primary small" id="updateInstallBtn" type="button" hidden>下载并安装</button>
-          </div>
-          <p class="touch-tip" id="updateTip">更新会下载官方 Release ZIP 并校验 SHA-256，安装后需重启生效。</p>
+          <p class="about-update-tip" id="updateTip">更新会下载官方 Release ZIP 并校验 SHA-256，安装后需重启生效。</p>
         </div>
         <div class="about-links">
           <button class="about-link" id="openGithubBtn" type="button"

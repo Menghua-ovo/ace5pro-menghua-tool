@@ -1922,6 +1922,36 @@ body.modal-open {
 }
 .about-meta span { color: var(--mx-text-sec); flex: none; }
 .about-meta b { text-align: right; font-weight: 600; }
+.about-update {
+  padding: 14px 18px;
+  border-top: 0.5px solid var(--mx-divider);
+}
+.about-update-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.about-update-head b {
+  display: block;
+  font-size: 14.5px;
+  font-weight: 500;
+}
+.about-update-head small {
+  display: block;
+  margin-top: 3px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--mx-text-sec);
+}
+.about-update-head small.err { color: var(--mx-red); }
+.about-update-actions { display: flex; gap: 8px; flex: none; }
+.about-update-tip {
+  margin: 9px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--mx-text-muted);
+}
 .about-links {
   display: grid;
   grid-template-columns: 1fr 1fr;

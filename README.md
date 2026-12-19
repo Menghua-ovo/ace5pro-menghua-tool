@@ -1,6 +1,6 @@
 # 梦华 Ace 5 Pro 工具箱（Menghua Tool for Ace 5 Pro / MHT）
 
-- **当前版本**：`V2.2.5`（`versionCode=20205`）
+- **当前版本**：`V2.3.0`（`versionCode=20300`）
 - **适用环境**：一加 Ace 5 Pro（`PKR110` / ColorOS 15–17 / KernelSU & Magisk）
 - **作者**：酷安@使一颗心免于哀伤_ / GitHub@Menghua-ovo
 - **致谢**：恒压充电部分基于 [`aapplle/op13-cvchg`](https://github.com/aapplle/op13-cvchg)（GPL-2.0）适配
@@ -8,11 +8,18 @@
 
 ## 版本说明（近期更新）
 
+- **`V2.3.0`（`versionCode=20300`）**：设置页界面优化——当前版本归位信息列表，检查更新独立成区（留白、分隔线、状态与按钮左右排布），双风格一致。
 - **`V2.2.5`（`versionCode=20205`）**：相对 V2.2.1 新增在线更新（管理器 `updateJson` 提示 + WebUI / APK 设置页「检查更新」与一键下载安装，下载走 root shell 后台 curl 并校验 SHA-256）；设置页精简，检查更新并入关于卡片，版本显示统一。
+- **`V2.2.4`（`versionCode=20204`）**：设置页精简，检查更新合并进关于卡片。
+- **`V2.2.3`（`versionCode=20203`）**：修复 WebUI / APK 一键更新下载（改用 root shell curl，避免 WebView 跨域拦截）。
+- **`V2.2.2`（`versionCode=20202`）**：新增在线更新——管理器原生更新提示（`updateJson`）+ WebUI / APK 设置页「检查更新」与一键下载安装；`update.json` 随发布自动更新。
 - **`V2.2.1`（`versionCode=20201`）**：相对 V2.1.1：KO 跟进上游 v2.2.0、加载闸门改 GKI KMI 匹配、防超级省电双模式、解容默认行为调整、媒体音量新预设；文档优化（README 精简、FAQ 重新归类、版本说明置顶）。
+- **`V2.2.0`（`versionCode=20200`）**：KO 跟进上游 v2.2.0、加载闸门改 GKI KMI 匹配、防超级省电双模式、解容默认行为调整、媒体音量新预设。
+- **`V2.1.1`（`versionCode=20101`）**：配置键 `PPS_55W_ENABLE` 改名 `PPS_5A_ENABLE`（自动迁移）；新增可选 APK 外壳（`com.menghua.ace5pro`）。
 - **`V2.1.0`（`versionCode=20100`）**：亮屏快充、解容双电压独立可调、触控按应用切换、应用选择器。
 - **`V2.0.0`（`versionCode=20000`）**：四页 WebUI、双风格、实时功率曲线、媒体音量、ZRAM、防超级省电。
-- **`V1.x`**：5A PPS、4560mV 性能档、温控与旁路让渡、触控整合。
+- **`V1.1.0`（`versionCode=10100`）**：MHT 品牌与触控整合。
+- **`V1.0.0`（`versionCode=10000`）**：首个发布版。
 
 完整历史见 [CHANGELOG.md](CHANGELOG.md) 与 git log。
 
