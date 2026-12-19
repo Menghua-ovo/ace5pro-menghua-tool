@@ -3346,12 +3346,14 @@
       return;
     }
     var dlCmd =
-      "rm -f /data/local/tmp/menghua_update.zip; " +
-      "if command -v curl >/dev/null 2>&1; then " +
-      "curl -fL --connect-timeout 20 --max-time 300 -o /data/local/tmp/menghua_update.zip '" + zipUrl + "'; " +
-      "else /data/adb/ksu/bin/busybox wget -O /data/local/tmp/menghua_update.zip '" + zipUrl + "'; fi";
-    execAsync(dlCmd, 330000).then(function (r) {
-      if (r.code !== 0) throw new Error("download_failed");
+      "rm -f /data/local/tmp/menghua_update.zip /data/local/tmp/menghua_dl.rc; " +
+      "( if command -v curl >/dev/null 2>&1; then " +
+      "curl -fL --connect-timeout 20 --max-time 600 -o /data/local/tmp/menghua_update.zip '" + zipUrl + "'; " +
+      "else /data/adb/ksu/bin/busybox wget -O /data/local/tmp/menghua_update.zip '" + zipUrl + "'; fi; " +
+      "echo $? > /data/local/tmp/menghua_dl.rc ) >/dev/null 2>&1 &";
+    execAsync(dlCmd, 15000).then(function () {
+      return waitForDownload(600000);
+    }).then(function () {
       setUpdateStatus("下载完成，正在校验…", false);
       return execAsync("sha256sum /data/local/tmp/menghua_update.zip", 15000);
     }).then(function (r) {
@@ -3376,6 +3378,28 @@
     }).then(function () {
       updateInfo.busy = false;
       if (btn) btn.disabled = false;
+    });
+  }
+
+  function waitForDownload(maxMs) {
+    var start = Date.now();
+    return new Promise(function (resolve, reject) {
+      function poll() {
+        execAsync("cat /data/local/tmp/menghua_dl.rc 2>/dev/null", 5000).then(function (r) {
+          var rc = String(r.out || "").trim();
+          if (rc !== "") {
+            if (rc === "0") resolve();
+            else reject(new Error("download_failed"));
+            return;
+          }
+          if (Date.now() - start > maxMs) { reject(new Error("download_timeout")); return; }
+          setTimeout(poll, 1500);
+        }).catch(function () {
+          if (Date.now() - start > maxMs) { reject(new Error("download_timeout")); return; }
+          setTimeout(poll, 1500);
+        });
+      }
+      setTimeout(poll, 1000);
     });
   }
 
