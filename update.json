@@ -1,7 +1,7 @@
 {
-  "version": "V2.3.2",
-  "versionCode": 20302,
-  "zipUrl": "https://github.com/Menghua-ovo/ace5pro-menghua-tool/releases/download/V2.3.2/ace5pro-menghua-tool-V2.3.2.zip",
-  "changelog": "https://raw.githubusercontent.com/Menghua-ovo/ace5pro-menghua-tool/main/changelog/V2.3.2.md",
-  "sha256": "ae0972a11649d261cf4811a09e8e64df06796f0cc1fa41a0c045df6270cc391e"
+  "version": "V2.3.3",
+  "versionCode": 20303,
+  "zipUrl": "https://github.com/Menghua-ovo/ace5pro-menghua-tool/releases/download/V2.3.3/ace5pro-menghua-tool-V2.3.3.zip",
+  "changelog": "https://raw.githubusercontent.com/Menghua-ovo/ace5pro-menghua-tool/main/changelog/V2.3.3.md",
+  "sha256": "bdde1deddf574db64cd291dc6cbc9e47414a5193da2519c0aad4b0fdc60ac3f9"
 }
