@@ -500,6 +500,10 @@ fi
 export MODDIR
 export LOG_DIR="$LOGDIR"
 export CONF="$MODDIR/menghua_ace5pro.conf"
+# 看门狗状态：控制器连续异常退出时回退原厂并冷却，避免反复拉起
+rm -f "$LOGDIR/.watchdog" 2>/dev/null
+_wd_streak=0
+_wd_last_ts=0
 while true; do
     touch_loop_ensure
     low_batt_hold_ensure
@@ -570,6 +574,32 @@ while true; do
         done
         echo "[$(log_ts)] FAILSAFE_LATCH_ENDED -> release forces" >> "$LOG"
         service_sync_lifecycle 1 || true
+        rotate_log_if_large
+        continue
+    fi
+
+    # 看门狗：10 分钟内连续 3 次异常退出（非 0 / 非 42）→ 清空强控回退原厂并冷却 300s
+    _wd_now=$(date +%s 2>/dev/null)
+    is_num "$_wd_now" || _wd_now=0
+    if [ "$rc" -ne 0 ] && [ "$rc" -ne 42 ] && [ "$_wd_now" -gt 0 ]; then
+        if [ "$_wd_last_ts" -gt 0 ] && [ $((_wd_now - _wd_last_ts)) -le 600 ]; then
+            _wd_streak=$((_wd_streak + 1))
+        else
+            _wd_streak=1
+        fi
+        _wd_last_ts=$_wd_now
+    else
+        _wd_streak=0
+    fi
+    if [ "$_wd_streak" -ge 3 ]; then
+        echo "[$(log_ts)] WATCHDOG_TRIP fail_streak=$_wd_streak rc=$rc -> clear forces, cooldown 300s" >> "$LOG"
+        service_clear_hooks
+        clear_all_forces
+        printf 'tripped_at=%s\nrc=%s\nstreak=%s\ncooldown=%s\n' "$_wd_now" "$rc" "$_wd_streak" "300" > "$LOGDIR/.watchdog"
+        _wd_streak=0
+        _wd_last_ts=0
+        sleep 300
+        rm -f "$LOGDIR/.watchdog" 2>/dev/null
         rotate_log_if_large
         continue
     fi

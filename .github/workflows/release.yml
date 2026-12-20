@@ -10,7 +10,80 @@ permissions:
   contents: write
 
 jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Read version from module.prop
+        id: ver
+        run: |
+          VERSION=$(grep '^version=' module.prop | cut -d= -f2-)
+          VCODE=$(grep '^versionCode=' module.prop | cut -d= -f2-)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "versionCode=$VCODE" >> "$GITHUB_OUTPUT"
+          echo "Detected: $VERSION ($VCODE)"
+
+      - name: Validate version, tag and changelog
+        run: |
+          set -e
+          VERSION="${{ steps.ver.outputs.version }}"
+          VCODE="${{ steps.ver.outputs.versionCode }}"
+          case "$VERSION" in
+            V[0-9]*) ;;
+            *) echo "::error::module.prop version 格式异常: $VERSION"; exit 1 ;;
+          esac
+          case "$VCODE" in
+            ''|*[!0-9]*) echo "::error::versionCode 不是数字: $VCODE"; exit 1 ;;
+          esac
+          grep -q "^## $VERSION\$" CHANGELOG.md || { echo "::error::CHANGELOG.md 缺少 ## $VERSION 段落"; exit 1; }
+          if [ "${GITHUB_REF#refs/tags/}" != "$GITHUB_REF" ] && [ "${GITHUB_REF#refs/tags/}" != "$VERSION" ]; then
+            echo "::error::Tag (${GITHUB_REF#refs/tags/}) 与 module.prop version ($VERSION) 不一致"
+            exit 1
+          fi
+          echo "版本校验通过: $VERSION ($VCODE)"
+
+      - name: Shell syntax check
+        run: |
+          set -e
+          for f in $(git ls-files '*.sh'); do
+            echo "sh -n $f"
+            sh -n "$f"
+          done
+
+      - name: JavaScript syntax check
+        run: node --check webroot/app.js
+
+      - name: WebUI asset and module layout check
+        run: |
+          python3 - <<'PY'
+          import io, os, re, sys
+          errors = []
+          html = io.open('webroot/index.html', encoding='utf-8').read()
+          for asset in ['style.css', 'material.css', 'app.js']:
+              if not os.path.isfile(os.path.join('webroot', asset)):
+                  errors.append('缺少 webroot/' + asset)
+              if not re.search(r'["\']' + re.escape(asset) + r'(\?v=[^"\']*)?["\']', html):
+                  errors.append('index.html 未引用 ' + asset)
+          required = ['module.prop', 'service.sh', 'post-fs-data.sh', 'uninstall.sh',
+                      'customize.sh', 'lib/menghua_ace5pro_common.sh',
+                      'bin/menghua_ace5pro_webui.sh', 'bin/menghua_ace5pro_power_policy.sh']
+          for rel in required:
+              if not os.path.isfile(rel):
+                  errors.append('缺少必需文件 ' + rel)
+          forbidden = ['update.json', 'CHANGELOG.md', 'module.yaml', 'SHA256SUMS.txt']
+          for rel in forbidden:
+              if not os.path.isfile(rel):
+                  errors.append('缺少发布必需文件 ' + rel)
+          if errors:
+              print('\n'.join('::error::' + e for e in errors))
+              sys.exit(1)
+          print('布局校验通过')
+          PY
+
   build:
+    needs: validate
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -176,6 +249,11 @@ jobs:
               flag && /^## V[0-9]/ { exit }
               flag { print }
             ' CHANGELOG.md
+            printf '\n### 兼容与回退\n\n'
+            printf -- '- **破坏性变更**：以更新日志标注为准；无标注则为兼容更新（保留配置与日志）。\n'
+            printf -- '- **需要重新生成 DTBO**：仅当更新日志提到 DTBO 阈值/阶梯变更时需要；普通版本无需重刷。\n'
+            printf -- '- **回退步骤**：管理器内刷回上一版本 ZIP（保留 conf 与 logs）→ 重启；或卸载模块恢复原厂。\n'
+            printf -- '- **诊断**：WebUI / APK 诊断页「导出快照」可一键打包版本、KMI、配置与日志。\n'
             printf '\n---\n\n'
             printf '**完整文档**：[README](https://github.com/%s#readme)\n' "${{ github.repository }}"
           } > release_body.md

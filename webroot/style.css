@@ -616,7 +616,9 @@ html, body {
 .health-kv span {
   color: var(--mx-text-sec);
   min-width: 0;
+  flex: 0 0 auto;
 }
+.health-kv b { flex: 1 1 auto; min-width: 0; }
 .health-kv b {
   color: var(--mx-text);
   font-weight: 600;
@@ -624,6 +626,7 @@ html, body {
   text-align: right;
   white-space: nowrap;
 }
+.health-kv.advice b { white-space: normal; line-height: 1.5; }
 
 /* 卡片内的小分组标题（如“实时”/“健康度”） */
 .stat-group-label {
@@ -939,6 +942,7 @@ html, body {
   min-width: 0;
   overflow: hidden;
 }
+.kv-cell.wide { grid-column: 1 / -1; }
 .kv-cell span {
   display: block;
   font-size: 11px;
@@ -1732,6 +1736,16 @@ body.modal-open {
   transition: border-color .18s ease;
 }
 .status-tile.wide { grid-column: span 2; }
+.status-tile.is-tappable { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.status-tile.is-tappable:active { opacity: .7; }
+.miuix-card.is-tappable { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.miuix-card.is-tappable:active { opacity: .85; }
+@keyframes jumpFlash {
+  0% { box-shadow: 0 0 0 0 var(--mx-primary-tint); }
+  30% { box-shadow: 0 0 0 4px var(--mx-primary-tint); }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+.jump-flash { animation: jumpFlash 1.6s ease-out; }
 .status-tile-head {
   display: flex;
   align-items: center;

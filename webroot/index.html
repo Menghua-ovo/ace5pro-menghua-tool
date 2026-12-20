@@ -178,7 +178,7 @@
             <span title="剩余容量 / 满充容量（电量计实测）">容量 剩余/满充</span>
             <b class="tele-val"><span id="healthCap">—</span> <small>mAh</small></b>
           </div>
-          <div class="tele-item">
+          <div class="tele-item" id="cutoffItem">
             <span title="左侧为软件关机电压，右侧为电量计截止电压（解容）；原厂均为 3100mV">电压 截止/关机</span>
             <b class="tele-val"><span id="healthCutoff">—</span> <small>mV</small></b>
           </div>
@@ -186,7 +186,7 @@
       </section>
 
       <!-- 充电：协议与电流包络 -->
-      <section class="miuix-card">
+      <section class="miuix-card" id="chargeCard">
         <div class="card-head">
           <div>
             <h2>充电</h2>
@@ -219,7 +219,7 @@
       </section>
 
       <!-- 温控：闭环状态 -->
-      <section class="miuix-card">
+      <section class="miuix-card" id="thermalCard">
         <div class="card-head">
           <div>
             <h2>智能温控</h2>
@@ -250,7 +250,7 @@
     <!-- TAB 2: 参数调优 -->
     <main class="tab-panel" id="tab-tuning">
 
-      <section class="miuix-card list-card">
+      <section class="miuix-card list-card" id="protoCard">
         <div class="card-head">
           <div>
             <h2>协议与 5A PPS</h2>
@@ -483,7 +483,7 @@
         </div>
       </section>
 
-      <section class="miuix-card">
+      <section class="miuix-card" id="jierongCard">
         <div class="card-head">
           <div>
             <h2>解容</h2>
@@ -517,6 +517,7 @@
           <b>默认只改软件关机电压</b>，电量计截止电压释放投票、保持原厂。<b>「电量计截止电压」是高级选项</b>：需打开右侧的小开关才会强制生效，它参与电量计 SOC 计算，建议与软件关机电压一致，不确定时不要动。
           原厂 3100mV，压到 2800mV 可多榨出约 2~3% 电量；压得更低有概率在低电量时随机掉电，<b>建议不低于 2800mV</b>（最低允许 2600mV）。
         </p>
+        <p class="touch-tip" id="jierongAdvice" style="margin-top:6px"></p>
       </section>
 
       <!-- 防超级省电 -->
@@ -562,7 +563,7 @@
         </div>
       </section>
 
-      <section class="miuix-card">
+      <section class="miuix-card" id="thermalTargetCard">
         <div class="card-head">
           <div>
             <h2>智能温控目标</h2>
@@ -869,7 +870,7 @@
         </button>
       </section>
 
-      <section class="miuix-card">
+      <section class="miuix-card" id="diagHookCard">
         <div class="card-head">
           <div>
             <h2>进程与内核钩子</h2>
@@ -877,6 +878,7 @@
           </div>
         </div>
         <div class="kv-grid">
+          <div class="kv-cell wide"><span>运行模式</span><b id="runModeState">—</b></div>
           <div class="kv-cell"><span>service.sh PID</span><b id="pidSvc">—</b></div>
           <div class="kv-cell"><span>menghua_ace5pro_power_policy.sh PID</span><b id="pidZw">—</b></div>
           <div class="kv-cell"><span>menghua_ace5pro_charger_wait PID</span><b id="pidCw">—</b></div>
@@ -908,6 +910,7 @@
             <p>charge_monitor · menghua_ace5pro.log</p>
           </div>
           <div class="head-btns">
+            <button class="text-btn" id="exportSnapshotBtn" type="button">导出快照</button>
             <button class="text-btn" id="exportLogBtn" type="button">导出</button>
             <button class="text-btn" id="reloadLogBtn" type="button">刷新</button>
           </div>
@@ -1151,6 +1154,7 @@
         <div class="health-kv"><span>软件关机电压 GAUGE_SHUTDOWN</span><b id="hsCutoff">—</b></div>
         <div class="health-kv"><span>电量计截止电压 GAUGE_TERM</span><b id="hsTerm">—</b></div>
         <div class="health-kv"><span>解容状态</span><b id="hsJierong">—</b></div>
+        <div class="health-kv advice"><span>解容建议</span><b id="hsAdvice">—</b></div>
 
         <div class="health-sheet-group">其他</div>
         <div class="health-kv"><span>生产日期</span><b id="hsManu">—</b></div>

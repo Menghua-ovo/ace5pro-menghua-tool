@@ -235,6 +235,8 @@ cmd_status() {
     local csv_sessions=0
     local health_cycle="" health_soh="" health_rm="" health_fcc="" health_vdiff="" health_manu="" health_notify="" health_ttf=""
     local low_batt_pid=0
+    local run_mode="user_fallback" run_reason="" watchdog=0 wd_ts="" wd_rc="" wd_streak="" wd_cool="" _now=0
+    local prot_failsafe=0 prot_drop=0 prot_last=""
 
     if [ -f "$PROP" ]; then
         while IFS='=' read -r k v || [ -n "$k" ]; do
@@ -511,6 +513,53 @@ EOF
         ctl_phase="boot_delay"
     fi
 
+    # 运行模式（诊断页展示）：ko / user_fallback / failsafe / watchdog
+    if [ "$hook_ld" = "1" ]; then
+        run_mode="ko"
+        run_reason="内核钩子已加载（KMI 匹配）"
+    else
+        run_mode="user_fallback"
+        run_reason="KO 未加载（KMI 不匹配或加载失败），已降级用户态控流"
+    fi
+    if [ "$ko_fb" = "1" ] && [ "$hook_ld" = "1" ]; then
+        run_mode="user_fallback"
+        run_reason="内核钩子探针未命中，已降级用户态控流"
+    fi
+    if [ "$ctl_phase" = "failsafe" ]; then
+        run_mode="failsafe"
+        run_reason="FAILSAFE 锁存：CHG_DISABLE=1，等待重新插拔"
+    fi
+    if [ -r "$LOGDIR/.watchdog" ]; then
+        while IFS='=' read -r _wk _wv || [ -n "$_wk" ]; do
+            case "$_wk" in
+                tripped_at) wd_ts=$_wv ;;
+                rc)         wd_rc=$_wv ;;
+                streak)     wd_streak=$_wv ;;
+                cooldown)   wd_cool=$_wv ;;
+            esac
+        done < "$LOGDIR/.watchdog"
+        _now=$(date +%s 2>/dev/null)
+        if is_num "$_now" && is_num "$wd_ts" && is_num "$wd_cool" && [ "$_now" -lt $((wd_ts + wd_cool)) ]; then
+            watchdog=1
+        elif ! is_num "$_now" || ! is_num "$wd_ts" || ! is_num "$wd_cool"; then
+            watchdog=1
+        fi
+        if [ "$watchdog" = "1" ]; then
+            run_mode="watchdog"
+            run_reason="看门狗熔断：控制器连续异常退出（rc=$wd_rc 连续 $wd_streak 次），已回退原厂并冷却中"
+        fi
+    fi
+    # 保护事件统计（当前日志；日志已轮转，最多 512KB）
+    if [ -f "$LOGFILE" ]; then
+        prot_failsafe=$(grep -c 'FAILSAFE' "$LOGFILE" 2>/dev/null || true)
+        prot_drop=$(grep -c -E 'DROP_LATCH|drop_latched|BUS_DROP' "$LOGFILE" 2>/dev/null || true)
+        prot_last=$(grep -E 'FAILSAFE|DROP_LATCH|WATCHDOG|HARD_RED|EMERG' "$LOGFILE" 2>/dev/null | tail -n 1)
+        trim_str "$prot_failsafe"; prot_failsafe=${_ts:-0}
+        trim_str "$prot_drop"; prot_drop=${_ts:-0}
+        case "$prot_failsafe" in ''|*[!0-9]*) prot_failsafe=0 ;; esac
+        case "$prot_drop" in ''|*[!0-9]*) prot_drop=0 ;; esac
+    fi
+
     echo 'RESULT=ok'
     echo "MOD_VERSION=${mod_ver:-unknown}"
     echo "MOD_DISABLED=$mod_dis"
@@ -574,6 +623,12 @@ echo "EFF_GAUGE_TERM_VOLTAGE=${GAUGE_TERM_VOLTAGE:-2800}"
     echo "LAST_TARGET_MA=${last_target:-0}"
     echo "TIMER_COUNT=${timer_count:-0}"
     echo "DROP_COUNT=${st_drop_count:-0}"
+    echo "RUN_MODE=$run_mode"
+    echo "RUN_MODE_REASON=${run_reason:-}"
+    echo "WATCHDOG_ACTIVE=$watchdog"
+    echo "PROT_FAILSAFE_COUNT=$prot_failsafe"
+    echo "PROT_DROP_COUNT=$prot_drop"
+    echo "PROT_LAST_EVENT=${prot_last:-}"
 
     echo "CFG_THERMAL_TARGET=$THERMAL_TARGET"
     echo "CFG_DERATE_FLOOR_MA=$DERATE_FLOOR_MA"
@@ -1283,6 +1338,67 @@ cmd_export() {
     fi
 }
 
+cmd_snapshot() {
+    local dstdir="/sdcard/Download/梦华 Ace 5 Pro 工具箱"
+    local ts tmp name out
+    mkdir -p "$dstdir" 2>/dev/null || { printf 'RESULT=err\nCODE=mkdir_failed\nERR=mkdir_failed\n'; return 1; }
+    ts=$(date +%Y%m%d-%H%M%S 2>/dev/null)
+    tmp="$LOGDIR/.snapshot.$$"
+    rm -rf "$tmp" 2>/dev/null
+    mkdir -p "$tmp" 2>/dev/null || { printf 'RESULT=err\nCODE=mkdir_failed\nERR=mkdir_failed\n'; return 1; }
+
+    {
+        echo "=== module.prop ==="
+        cat "$PROP" 2>/dev/null
+        echo
+        echo "=== uname ==="
+        uname -a 2>/dev/null
+        echo
+        echo "=== KMI ==="
+        menghua_kmi_key "$(uname -r 2>/dev/null)" 2>/dev/null || true
+        echo
+        echo "=== build props ==="
+        getprop ro.build.display.id 2>/dev/null
+        getprop ro.build.version.release 2>/dev/null
+        getprop ro.product.model 2>/dev/null
+        echo
+        echo "=== uptime ==="
+        cat /proc/uptime 2>/dev/null
+        echo
+        echo "=== config ==="
+        cat "$CONF" 2>/dev/null
+        echo
+        echo "=== status ==="
+        cmd_status 2>/dev/null
+        echo
+        echo "=== nodes ==="
+        emit_nodes_body 2>/dev/null
+    } > "$tmp/summary.txt" 2>/dev/null
+
+    if [ -f "$LOGFILE" ]; then
+        tail -n 400 "$LOGFILE" > "$tmp/log-tail.txt" 2>/dev/null
+    fi
+    [ -f "$LOGDIR/.state" ] && cp -f "$LOGDIR/.state" "$tmp/state.txt" 2>/dev/null
+    [ -f "$LOGDIR/.thermal" ] && cp -f "$LOGDIR/.thermal" "$tmp/thermal.txt" 2>/dev/null
+    [ -f "$LOGDIR/.watchdog" ] && cp -f "$LOGDIR/.watchdog" "$tmp/watchdog.txt" 2>/dev/null
+    [ -f "$LOGDIR/.touch_state" ] && cp -f "$LOGDIR/.touch_state" "$tmp/touch_state.txt" 2>/dev/null
+    cp -f "$CONF" "$tmp/menghua_ace5pro.conf" 2>/dev/null
+
+    name="menghua_ace5pro-snapshot-$ts"
+    out="$dstdir/$name.tar.gz"
+    if tar -czf "$out" -C "$tmp" . >/dev/null 2>&1; then
+        :
+    elif tar -cf "$dstdir/$name.tar" -C "$tmp" . >/dev/null 2>&1; then
+        out="$dstdir/$name.tar"
+    else
+        rm -rf "$tmp" 2>/dev/null
+        printf 'RESULT=err\nCODE=archive_failed\nERR=archive_failed\n'
+        return 1
+    fi
+    rm -rf "$tmp" 2>/dev/null
+    printf 'RESULT=ok\nCODE=ok\nPATH=%s\n' "$out"
+}
+
 cmd_touch_rules() {
     local act=$1 rules="$MODDIR/touch_rules.conf" k v pkg rate n=0
     case "$act" in
@@ -1535,6 +1651,7 @@ case "$sub" in
     csv_sessions)    cmd_csv_sessions "$1" ;;
     csv_delete)      cmd_csv_delete "$1" ;;
     export)          cmd_export "$1" "$2" ;;
+    snapshot)        cmd_snapshot ;;
     *)
         printf 'RESULT=err\nCODE=unknown_cmd\nERR=unknown_cmd\nDETAIL=%s\n' "$sub"
         exit 1

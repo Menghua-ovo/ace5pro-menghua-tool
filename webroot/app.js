@@ -1037,7 +1037,9 @@
       d.ZRAM_SUPPORTED || "",
       d.ZRAM_ACTIVE || "",
       d.ZRAM_MANAGED || "",
-      d.ZRAM_ALGO_ACTIVE || ""
+      d.ZRAM_ALGO_ACTIVE || "",
+      d.RUN_MODE || "",
+      d.WATCHDOG_ACTIVE || ""
     ].join("|");
     if (key === lastNoticeKey) return;
     lastNoticeKey = key;
@@ -1090,6 +1092,9 @@
     if (d.CTL_PHASE === "failsafe") {
       var recMv = num(d.CFG_FAILSAFE_RECOVER_MV, 4200);
       addNotice("danger", "已触发 FAILSAFE 过压锁存保护（CHG_DISABLE=1），需单芯电压回落至 " + recMv + "mV 以下或物理拔线恢复。");
+    }
+    if (d.RUN_MODE === "watchdog" || d.WATCHDOG_ACTIVE === "1") {
+      addNotice("danger", d.RUN_MODE_REASON || "看门狗熔断：控制器连续异常退出，已回退原厂并冷却中。");
     }
     var protoConflict = d.WIRED_ONLINE === "1" && (
       (d.CHARGE_TYPE === "15" && d.CFG_UFCS_ENABLE === "0") ||
@@ -1224,6 +1229,20 @@
       var _cutTermEn = d.CFG_SHUTDOWN_TERM_ENABLE === "1";
       $("healthCutoff").textContent = _cutEn ? (_cutS + " / " + (_cutTermEn ? _cutT : "原厂")) : ("3100 / 3100");
     }
+  }
+
+  // 解容建议：按电量计健康度给出关机电压参考，仅提示不写配置
+  function jierongAdviceText(d) {
+    var soh = num(d.HEALTH_SOH, num(d.BATT_SOH, 0));
+    if (!(soh > 0)) return "";
+    var termEn = d.CFG_SHUTDOWN_TERM_ENABLE === "1";
+    if (soh < 80) {
+      return "电量计健康度 " + Math.round(soh) + "%，电池老化明显：建议软件关机电压不低于 2900mV，并保持「电量计截止电压」原厂（关闭高级开关）。";
+    }
+    if (soh < 90) {
+      return "电量计健康度 " + Math.round(soh) + "%：建议软件关机电压 2800–2900mV，不建议低于 2800mV" + (termEn ? "；如非必要，关闭「电量计截止电压」高级开关更稳妥。" : "。");
+    }
+    return "电量计健康度 " + Math.round(soh) + "%，状态良好：2800mV 为常用推荐值，仍不建议低于 2800mV。";
   }
 
   function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "0" ? "0" : "1";
@@ -1389,6 +1408,7 @@
         stEl.textContent = "未强制（原厂）";
       }
     }
+    if ($("jierongAdvice")) $("jierongAdvice").textContent = jierongAdviceText(d);
 
     // 防超级省电（原生策略 / 电量伪装）
     var lowBattOn = d.CFG_LOW_BATT_HOLD_ENABLE === "1";
@@ -1509,6 +1529,18 @@
     if (clearHint) clearHint.hidden = !zwUp;
 
     // Tab 3 诊断指标（8 格：3 进程 + 电池 + 3 内核钩子 + 掉压保护）
+    var runMode = d.RUN_MODE || (koDegraded ? "user_fallback" : (hookLoaded ? "ko" : "user_fallback"));
+    var runModeText = ({
+      ko: "内核钩子 (KO)",
+      user_fallback: "用户态降级",
+      failsafe: "FAILSAFE 锁存",
+      watchdog: "看门狗熔断"
+    })[runMode] || runMode;
+    var protSub = d.RUN_MODE_REASON || "";
+    var pfCnt = num(d.PROT_FAILSAFE_COUNT, 0);
+    var pdCnt = num(d.PROT_DROP_COUNT, 0);
+    if (!protSub && (pfCnt > 0 || pdCnt > 0)) protSub = "保护触发 FAILSAFE " + pfCnt + " · 掉压 " + pdCnt;
+    renderKvTwoLine($("runModeState"), runModeText, protSub);
     $("pidSvc").textContent = svcUp ? d.SVC_PID : "未运行";
     $("pidZw").textContent = zwUp ? d.ZW_PID : "未运行";
     $("pidCw").textContent = cwUp ? d.CW_PID : "空闲";
@@ -1994,6 +2026,7 @@
     setv("hsCutoff", cutEn ? (cutS + " mV") : "原厂 3100 mV");
     setv("hsTerm", (cutEn && cutTermEn) ? (cutT + " mV") : "原厂 3100 mV（未强制）");
     setv("hsJierong", cutEn ? ("已启用 · 门限 " + cutS + " mV") : "未启用");
+    setv("hsAdvice", jierongAdviceText(d) || "—");
   }
 
   function openHealthSheet() {
@@ -3416,6 +3449,74 @@
     }).catch(function () {});
   }
 
+  // 状态页卡片 → 对应详情设置卡片：切页并把目标卡片滚到屏幕垂直居中
+  function jumpToCard(tab, cardId) {
+    var scrollToCard = function () {
+      var panel = $("tab-" + tab);
+      var card = $(cardId);
+      if (!panel || !card) return;
+      var prect = panel.getBoundingClientRect();
+      var rect = card.getBoundingClientRect();
+      var target = panel.scrollTop + (rect.top - prect.top) - Math.max(0, (panel.clientHeight - rect.height) / 2);
+      if (!(target > 0)) target = 0;
+      try {
+        panel.scrollTo({ top: target, behavior: "smooth" });
+      } catch (e) {
+        panel.scrollTop = target;
+      }
+      card.classList.remove("jump-flash");
+      void card.offsetWidth;
+      card.classList.add("jump-flash");
+      setTimeout(function () { card.classList.remove("jump-flash"); }, 1800);
+    };
+    if (state.tab !== tab) {
+      switchTab(tab);
+      afterSlide(scrollToCard);
+    } else {
+      scrollToCard();
+    }
+  }
+
+  function bindCardJumps() {
+    var tileJumps = {
+      stCharge: ["tuning", "protoCard"],
+      stTouch: ["tuning", "touchCard"],
+      stVolume: ["tuning", "volumeCard"],
+      stZram: ["tuning", "zramCard"],
+      stService: ["diag", "diagHookCard"]
+    };
+    Object.keys(tileJumps).forEach(function (id) {
+      var el = $(id);
+      if (!el) return;
+      el.classList.add("is-tappable");
+      el.setAttribute("role", "button");
+      el.setAttribute("tabindex", "0");
+      el.addEventListener("click", function () {
+        jumpToCard(tileJumps[id][0], tileJumps[id][1]);
+      });
+      el.addEventListener("keydown", function (e) {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          jumpToCard(tileJumps[id][0], tileJumps[id][1]);
+        }
+      });
+    });
+
+    var cardJumps = [
+      ["chargeCard", "tuning", "protoCard"],
+      ["thermalCard", "tuning", "thermalTargetCard"],
+      ["cutoffItem", "tuning", "jierongCard"]
+    ];
+    cardJumps.forEach(function (item) {
+      var el = $(item[0]);
+      if (!el) return;
+      el.classList.add("is-tappable");
+      el.addEventListener("click", function () {
+        jumpToCard(item[1], item[2]);
+      });
+    });
+  }
+
   function bindEvents() {
     // Tab 2 表单输入级事件委托：实时与 formBaseline 比对更新 dirty 状态
     (function bindDirtyDelegation() {
@@ -4447,6 +4548,16 @@
       } finally { setBusy(false); }
     });
 
+    onEl("exportSnapshotBtn", "click", async function () {
+      if (state.busy) return;
+      setBusy(true);
+      try {
+        var res3 = await execAsync(sh("snapshot"));
+        var kv3 = parseKV(res3.out);
+        toast(isCmdOk(res3, kv3) ? ("已导出诊断快照: " + kv3.PATH) : formatCmdError(res3, kv3, "导出快照失败"));
+      } finally { setBusy(false); }
+    });
+
     var fBtns = $("logFilters").querySelectorAll(".chip-btn");
     for (var fi = 0; fi < fBtns.length; fi++) {
       fBtns[fi].addEventListener("click", function () {
@@ -4484,6 +4595,7 @@
   bindBackTop();
   bindAboutLinks();
   bindUpdate();
+  bindCardJumps();
   loadStatus(true).catch(function () {});
   loadTouchRules().catch(function () {});
   loadAppNames().then(function () { loadTouchRules().catch(function () {}); }).catch(function () {});

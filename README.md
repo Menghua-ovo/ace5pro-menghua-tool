@@ -1,6 +1,6 @@
 # 梦华 Ace 5 Pro 工具箱（Menghua Tool for Ace 5 Pro / MHT）
 
-- **当前版本**：`V2.3.0`（`versionCode=20300`）
+- **当前版本**：`V2.3.2`（`versionCode=20302`）
 - **适用环境**：一加 Ace 5 Pro（`PKR110` / ColorOS 15–17 / KernelSU & Magisk）
 - **作者**：酷安@使一颗心免于哀伤_ / GitHub@Menghua-ovo
 - **致谢**：恒压充电部分基于 [`aapplle/op13-cvchg`](https://github.com/aapplle/op13-cvchg)（GPL-2.0）适配
@@ -8,6 +8,7 @@
 
 ## 版本说明（近期更新）
 
+- **`V2.3.2`（`versionCode=20302`）**：状态页卡片/磁贴点击直达对应设置卡片（居中显示并闪烁提示）；诊断页新增运行模式与「导出快照」；控制器连续异常退出时看门狗自动回退原厂并冷却；解容按电池健康度给出建议；发布前增加 CI 校验与固定回退说明。
 - **`V2.3.0`（`versionCode=20300`）**：设置页界面优化——当前版本归位信息列表，检查更新独立成区（留白、分隔线、状态与按钮左右排布），双风格一致。
 - **`V2.2.5`（`versionCode=20205`）**：相对 V2.2.1 新增在线更新（管理器 `updateJson` 提示 + WebUI / APK 设置页「检查更新」与一键下载安装，下载走 root shell 后台 curl 并校验 SHA-256）；设置页精简，检查更新并入关于卡片，版本显示统一。
 - **`V2.2.1`（`versionCode=20201`）**：相对 V2.1.1：KO 跟进上游 v2.2.0、加载闸门改 GKI KMI 匹配、防超级省电双模式、解容默认行为调整、媒体音量新预设；文档优化（README 精简、FAQ 重新归类、版本说明置顶）。
@@ -42,14 +43,48 @@
 
 ## 环境与适配
 
+兼容性矩阵（PKR110 / 一加 Ace 5 Pro）：
+
+| ColorOS | 内核 KMI | Root 方案 | 运行形态 | 说明 |
+|---|---|---|---|---|
+| 15 / 16 / 17 | `6.6-android15-8-4k` | KernelSU 或 Magisk | KO 全功能 | 自动加载内置 KO，启用满充票拦截、阶梯末档改写、WARM 放宽、PDO 自愈 |
+| 15 / 16 / 17 | 同 KMI 的 6.6.x 小版本 OTA | KernelSU 或 Magisk | KO 全功能 | 按 KMI 匹配，小版本变化无需换 KO；探针异常时自动降级 |
+| 15 / 16 / 17 | 同 KMI，但 `puc_stat` 探针异常（`kprobe_ok=0` / `poisoned=1`） | KernelSU 或 Magisk | 用户态降级 | 钩子关闭，按用户态包络控流；诊断页「运行模式」显示降级原因 |
+| 其他 KMI（如 6.12 / android16） | 任意 | KernelSU 或 Magisk | 用户态降级 | 不加载 KO，PPS 4480mV / 3A、UFCS ≤4500mV、温控 43°C，充电照常 |
+| 任意 | 任意 | 临时 root | 不支持 | 依赖模块加载，重启失效 |
+
+模块版本与功能：
+
+| 功能 | 起始版本 | 说明 |
+|---|---|---|
+| 在线更新（管理器 `updateJson` + WebUI / APK「检查更新」） | V2.2.2（下载修复见 V2.2.5） | 下载走 root shell 后台 `curl` 并校验 SHA-256 |
+| 设置页精简（检查更新并入关于卡片） | V2.3.0 | 双风格一致 |
+| 状态页卡片直达设置 | V2.3.2 | 点击磁贴 / 卡片切页并居中显示目标卡片 |
+| 诊断页运行模式、诊断快照导出 | V2.3.2 | 运行模式区分 KO / 用户态降级 / FAILSAFE / 看门狗熔断 |
+| 看门狗熔断（连续异常退出回退原厂） | V2.3.2 | 10 分钟内 3 次异常退出 → 回退并冷却 300 秒 |
+| 解容按健康度给出建议 | V2.3.2 | 仅提示，不写配置 |
+
+DTBO 相关：
+
 | 条件 | 影响 |
 |---|---|
-| 内核 KMI = `6.6-android15-8-4k` | 自动加载 KO，启用满充票拦截、阶梯末档改写、WARM 放宽、PDO 自愈 |
-| 其他 KMI / 探针异常 | 自动降级纯用户态控流（PPS 4480mV / 3A、UFCS ≤4500mV、温控 43°C），充电照常 |
-| 已刷修改版 dtbo | 解锁 5A PPS、公版 UFCS 7A、屏幕刷新率 OC |
+| 已刷修改版 dtbo（DTBO 工具箱生成） | 解锁 5A PPS、公版 UFCS 7A、屏幕刷新率 OC |
 | 未刷 dtbo | PPS 停原机 3A；其余功能正常 |
+| 官方 100W 私有 UFCS | 原厂 9100mA，不依赖 dtbo |
+
+> 已知雷区：ColorOS 小版本或内核节点路径变更后，KO 可能加载失败或探针不命中，此时会自动降级（诊断页「运行模式」显示用户态降级）；不要直接刷来源不明的 c17 / 204 dtbo 镜像。
 
 > 仅适配一加 Ace 5 Pro（PKR110），其他机型未测试，风险自担。
+
+## 仓库与职责
+
+| 仓库 | 职责 |
+|---|---|
+| `ace5pro-menghua-tool`（本仓库） | 模块本体：KO、脚本、WebUI、APK 外壳、Release 与更新日志 |
+| [`ace5pro-dtbo-tweaker`](https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker) | 修改 dtbo：5A PPS / 公版 UFCS 7A 阈值与阶梯、刷新率 OC |
+| 归档目录（本地，不入库） | 历史版本的 ZIP / APK 与 CI 产物备份 |
+
+版本对应：模块版本号见 `module.prop`；每个 Release 的资产名带版本号；`update.json` 始终指向最新发布版本。
 
 ## 配对项目：ace5pro-dtbo-tweaker
 
@@ -64,7 +99,7 @@
 
 ## 安装与升级
 
-1. 在 KernelSU / Magisk 中刷入 `ace5pro-menghua-tool-V2.2.5.zip` 并重启；也可以在 WebUI / APK 设置页点「检查更新」一键安装。
+1. 在 KernelSU / Magisk 中刷入 `ace5pro-menghua-tool-V2.3.2.zip` 并重启；也可以在 WebUI / APK 设置页点「检查更新」一键安装。
 2. 覆盖升级会保留 `menghua_ace5pro.conf` 与 `logs/`；安装脚本会迁移旧模块配置并合并旧触控模块。
 3. 解锁 5A PPS / 公版 UFCS 7A 需先刷修改版 dtbo。
 4. 刷完可检查：`uname -r`、`cat /sys/module/cvchg/parameters/puc_stat`、`logs/menghua_ace5pro.log`。
@@ -99,6 +134,7 @@
 - **温控**：闭环 PI 控温，目标 50°C；到 `ENGAGE_MAX_TEMP` 完整交还原厂并清空投票，回落到 `ENGAGE_RESUME_TEMP` 再接管。
 - **CV**：SOC ≥ `SOC_CV_ONLY`（85%）或端压 ≥ `VBAT_CV_ONLY`（4560mV）进入只降不升。
 - **过压**：`FAILSAFE` 触发降流并锁存 `CHG_DISABLE`，回落到 `FAILSAFE_RECOVER_MV` 或拔线解锁。
+- **看门狗**：控制器 10 分钟内连续 3 次异常退出（非 0 / 非 42）时自动清空强控、回退原厂并冷却 300 秒，诊断页「运行模式」显示「看门狗熔断」。
 - **降级**：KO 不可用时关闭全部钩子，PPS 4480mV / 3A、UFCS ≤4500mV、温控 43°C，不改配置文件。
 - **解容**：默认只强制 `GAUGE/TARGET_SHUTDOWN_VOLTAGE`；`SHUTDOWN_TERM_ENABLE=1` 才同时强制 `TERM`。
 - **防超级省电**：`native` 通过 `oplusdevicepolicy` 关闭超级省电并备份/恢复策略 XML；`dumpsys` 仅在 ≤2% 时伪装电量。
@@ -118,10 +154,11 @@
 - **防超级省电**：默认关闭；WebUI 有「备份 / 恢复原厂」；卸载时恢复原厂策略。
 - **APK 外壳**：可选；启动时复制 `webroot/` 并注入 `window.ksu` 等价实现；需在管理器给「梦华工具箱」授权 root。
 - **WebUI**：状态 / 配置 / 诊断 / 设置四页；实时功率曲线、电池卡片、双风格、自定义强调色。
+- **诊断**：诊断页显示运行模式（内核钩子 / 用户态降级 / FAILSAFE 锁存 / 看门狗熔断）与保护触发次数；「导出快照」把版本、KMI、配置、节点状态与最近日志打包到 Download。
 
 ## ❓ 常见问题（FAQ）
 
-> 以下问题整理自酷安评论区、群聊和近期实机反馈，按主题归类。当前公开版 `V2.2.5`（`versionCode=20205`）。
+> 以下问题整理自酷安评论区、群聊和近期实机反馈，按主题归类。当前公开版 `V2.3.2`（`versionCode=20302`）。
 
 | 问题 | 简答 |
 |---|---|
