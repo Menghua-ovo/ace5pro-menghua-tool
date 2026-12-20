@@ -433,7 +433,10 @@ public final class MainActivity extends Activity {
                 + "var m=document.querySelector('.csv-modal-backdrop:not([hidden])');"
                 + "if(m){var b=m.querySelector('[data-close],.mx-sheet__close,.mx-btn');"
                 + "if(b){b.click();return 'closed';}}"
-                + "if(window.history.length>1){history.back();return 'back';}"
+                + "var g=document.querySelector('.modal-backdrop:not([hidden])');"
+                + "if(g){var gb=g.querySelector('[data-close],#modalCancel');"
+                + "if(gb){gb.click();return 'closed';}}"
+                + "if(history.state&&history.state.mhtLayer){history.back();return 'back';}"
                 + "return 'exit';"
                 + "})()";
         try {

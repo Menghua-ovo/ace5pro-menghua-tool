@@ -197,6 +197,31 @@
   var lastNoticeKey = null;
   var lastCsvListKey = null;
 
+  // ---- 弹层返回键：打开时压入历史记录，硬件返回先关弹层而不是退出页面 ----
+  var layerBackStack = [];
+  function layerBackPush(id) {
+    layerBackStack.push(id);
+    try { history.pushState({ mhtLayer: id }, ""); } catch (e) {}
+  }
+  function layerBackRequestClose(id) {
+    if (layerBackStack.length && layerBackStack[layerBackStack.length - 1] === id) {
+      try { history.back(); return true; } catch (e) {}
+    }
+    return false;
+  }
+  function bindLayerBack() {
+    window.addEventListener("popstate", function () {
+      var id = layerBackStack.pop();
+      if (!id) return;
+      if (id === "healthSheet") closeHealthSheet();
+      else if (id === "csvSheet") closeCsvSheet();
+      else if (id === "csvModal") closeCsvModal();
+      else if (id === "modal") closeModal();
+      else if (id === "appPicker") closeAppPicker();
+      else if (id === "ruleEdit") closeRuleEdit();
+    });
+  }
+
   function dSvgRect(svg) { try { return svg.getBoundingClientRect(); } catch (e) { return { left: 0, width: 0 }; } }
 
   function hasKsu() {
@@ -399,11 +424,16 @@
     $("modalTitle").textContent = title;
     $("modalBody").textContent = body;
     modalCallback = onConfirm || null;
+    var wasHidden = $("modalBackdrop").hidden;
     $("modalBackdrop").hidden = false;
+    if (wasHidden) layerBackPush("modal");
     syncScrollLock();
   }
 
   function closeModal() {
+    var mb = $("modalBackdrop");
+    if (!mb || mb.hidden) { modalCallback = null; return; }
+    if (layerBackRequestClose("modal")) return;
     $("modalBackdrop").hidden = true;
     modalCallback = null;
     syncScrollLock();
@@ -2035,9 +2065,11 @@
     if (state.status) fillHealthSheet(state.status);
     var sheet = layer.querySelector(".mx-sheet");
     if (!sheet) return;
+    var wasHidden = layer.hidden;
     layer.classList.remove("is-open");
     sheet.classList.remove("is-in", "is-out");
     layer.hidden = false;
+    if (wasHidden) layerBackPush("healthSheet");
     syncScrollLock();
     var started = false;
     function startAnim() {
@@ -2053,6 +2085,7 @@
   function closeHealthSheet() {
     var layer = $("healthSheet");
     if (!layer || layer.hidden) return;
+    if (layerBackRequestClose("healthSheet")) return;
     var sheet = layer.querySelector(".mx-sheet");
     if (sheet) {
       sheet.classList.remove("is-in");
@@ -2071,11 +2104,13 @@
     var layer = $("csvSheet");
     if (!layer || !$("csvOptions").children.length) { toast("暂无充电会话记录"); return; }
     var sheet = layer.querySelector(".mx-sheet");
+    var wasHidden = layer.hidden;
     if (csvSheetTimer) { clearTimeout(csvSheetTimer); csvSheetTimer = null; }
     layer.classList.remove("is-open");
     sheet.classList.remove("is-in", "is-out");
     markCsvSelected();
     layer.hidden = false;
+    if (wasHidden) layerBackPush("csvSheet");
     $("csvSelectTrigger").setAttribute("aria-expanded", "true");
     syncScrollLock();
     var started = false;
@@ -2094,6 +2129,7 @@
   function closeCsvSheet() {
     var layer = $("csvSheet");
     if (!layer || layer.hidden || csvSheetBusy) return;
+    if (layerBackRequestClose("csvSheet")) return;
     csvSheetBusy = true;
     if (csvSheetTimer) { clearTimeout(csvSheetTimer); csvSheetTimer = null; }
     var sheet = layer.querySelector(".mx-sheet");
@@ -2653,12 +2689,16 @@
     syncSeriesChipsUi();
     renderCsvDetailKpis(kv, detail.points);
     try { renderCsvDetailChart(); } catch (e) { csvDetailPlot = null; }
+    var wasHidden = $("csvModalBackdrop").hidden;
     $("csvModalBackdrop").hidden = false;
+    if (wasHidden) layerBackPush("csvModal");
     syncScrollLock();
   }
 
   function closeCsvModal() {
     var bd = $("csvModalBackdrop");
+    if (!bd || bd.hidden) return;
+    if (layerBackRequestClose("csvModal")) return;
     if (bd) bd.hidden = true;
     csvScrubbing = false;
     scrubPending = false;
@@ -4596,6 +4636,7 @@
   bindAboutLinks();
   bindUpdate();
   bindCardJumps();
+  bindLayerBack();
   loadStatus(true).catch(function () {});
   loadTouchRules().catch(function () {});
   loadAppNames().then(function () { loadTouchRules().catch(function () {}); }).catch(function () {});
@@ -4914,9 +4955,11 @@
     if (box) box.innerHTML = '<div class="sess-empty">加载中…</div>';
     var inp = $("appPickerSearch");
     if (inp) inp.value = "";
+    var wasHidden = layer.hidden;
     layer.classList.remove("is-open");
     sheet.classList.remove("is-in", "is-out");
     layer.hidden = false;
+    if (wasHidden) layerBackPush("appPicker");
     if (typeof syncScrollLock === "function") syncScrollLock();
     var started = false;
     function anim() {
@@ -4933,6 +4976,7 @@
   function closeAppPicker() {
     var layer = $("appPickerSheet");
     if (!layer || layer.hidden) return;
+    if (layerBackRequestClose("appPicker")) return;
     var sheet = layer.querySelector(".mx-sheet");
     if (sheet) {
       sheet.classList.remove("is-in");
@@ -4981,9 +5025,11 @@
       }
     }
 
+    var wasHidden = layer.hidden;
     layer.classList.remove("is-open");
     sheet.classList.remove("is-in", "is-out");
     layer.hidden = false;
+    if (wasHidden) layerBackPush("ruleEdit");
     if (typeof syncScrollLock === "function") syncScrollLock();
     var started = false;
     function anim2() {
@@ -4999,6 +5045,7 @@
   function closeRuleEdit() {
     var layer = $("ruleEditSheet");
     if (!layer || layer.hidden) return;
+    if (layerBackRequestClose("ruleEdit")) return;
     var sheet = layer.querySelector(".mx-sheet");
     if (sheet) {
       sheet.classList.remove("is-in");
