@@ -284,7 +284,7 @@ jobs:
             "version": "$VERSION",
             "versionCode": ${{ steps.ver.outputs.versionCode }},
             "zipUrl": "https://github.com/$REPO/releases/download/$VERSION/$ZIP",
-            "changelog": "https://github.com/$REPO/releases/tag/$VERSION",
+            "changelog": "https://raw.githubusercontent.com/$REPO/main/changelog/$VERSION.md",
             "sha256": "$SHA"
           }
           EOF
@@ -292,11 +292,21 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git fetch origin main
           git checkout -f -B main origin/main
+          mkdir -p changelog
+          # KSU / Magisk 管理器按 Markdown 渲染 changelog，不能指向 Release 页面 HTML。
+          # 优先使用仓库里手写的简短 changelog/<版本>.md；缺失时从 CHANGELOG 段落回退生成。
+          if [ ! -f "changelog/$VERSION.md" ]; then
+            awk -v ver="## $VERSION" '
+              $0 == ver { flag=1; next }
+              flag && /^## V[0-9]/ { exit }
+              flag { print }
+            ' CHANGELOG.md | sed '1{/^$/d;}' > "changelog/$VERSION.md"
+          fi
           cp /tmp/update.json update.json
-          git add update.json
+          git add update.json "changelog/$VERSION.md"
           if git diff --cached --quiet; then
             echo "update.json unchanged"
           else
-            git commit -m "chore: update update.json for $VERSION"
+            git commit -m "chore: update update.json and changelog for $VERSION"
             git push origin main
           fi
