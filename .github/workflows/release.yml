@@ -247,6 +247,7 @@ jobs:
             awk -v ver="## $VERSION" '
               $0 == ver { flag=1; next }
               flag && /^## V[0-9]/ { exit }
+              flag && /^`versionCode=/ { next }
               flag { print }
             ' CHANGELOG.md
             printf '\n### 兼容与回退\n\n'
