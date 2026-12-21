@@ -292,19 +292,7 @@
           })["catch"](function (e) { finish(-1, "", String(e)); });
         }
       } catch (e) {
-        try {
-          var out = window.ksu.exec(cmd);
-          if (out && typeof out.then === "function") {
-            out.then(function (r) {
-              if (r && typeof r === "object") finish(r.errno, r.stdout, r.stderr);
-              else finish(0, r, "");
-            })["catch"](function (e2) { finish(-1, "", String(e2)); });
-          } else {
-            finish(0, String(out == null ? "" : out), "");
-          }
-        } catch (e2) {
-          finish(-1, "", String((e2 && e2.message) || e2));
-        }
+        finish(-1, "", String((e && e.message) || e));
       }
     });
   }
@@ -3323,7 +3311,32 @@
     "https://raw.githubusercontent.com/Menghua-ovo/ace5pro-menghua-tool/main/update.json",
     "https://cdn.jsdelivr.net/gh/Menghua-ovo/ace5pro-menghua-tool@main/update.json"
   ];
-  var updateInfo = { localVersion: "", localCode: 0, remote: null, busy: false };
+  var UPDATE_HOSTS = ["github.com", "raw.githubusercontent.com", "objects.githubusercontent.com", "cdn.jsdelivr.net"];
+  var updateInfo = {
+    localVersion: "", localCode: 0, remote: null, busy: false, cancelled: false,
+    apkUrl: "", apkSha256: "", apkCode: 0, dlGen: 0
+  };
+
+  var UPDATE_ERR = {
+    cancelled: "已取消更新",
+    download_failed: "下载失败（网络或服务器返回错误）",
+    download_timeout: "下载超时",
+    sha_failed: "校验失败（无法计算 SHA-256）",
+    sha_mismatch: "校验失败（SHA-256 不匹配）",
+    install_failed: "安装失败（ksud / magisk 返回错误）",
+    apk_sha_failed: "APK 校验失败（无法计算 SHA-256）",
+    apk_sha_mismatch: "APK 校验失败（SHA-256 不匹配）",
+    apk_install_failed: "APK 安装失败（pm install 返回错误）",
+    manifest_no_sha256: "更新清单缺少有效的 SHA-256，已拒绝更新",
+    manifest_bad_url: "更新地址不在允许的域名内",
+    read_prop_failed: "读取模块版本失败",
+    bad_manifest: "更新清单格式错误",
+    no_downloader: "设备上没有 curl 或 busybox，无法下载"
+  };
+  function updateErrText(e) {
+    var msg = (e && e.message) || String(e || "");
+    return UPDATE_ERR[msg] || msg;
+  }
 
   function parseModulePropText(t) {
     var out = { version: "", versionCode: 0, updateJson: "" };
@@ -3352,12 +3365,76 @@
     if (isErr) el.classList.add("err"); else el.classList.remove("err");
   }
 
+  function isSha256Hex(s) { return /^[a-fA-F0-9]{64}$/.test(String(s || "")); }
+
+  function isAllowedUpdateUrl(u) {
+    try {
+      var url = new URL(String(u || ""));
+      if (url.protocol !== "https:") return false;
+      if (url.username || url.password) return false;
+      if (url.port && url.port !== "443") return false;
+      return UPDATE_HOSTS.indexOf(url.hostname.toLowerCase()) >= 0;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function fmtBytes(n) {
+    n = Number(n) || 0;
+    if (n >= 1048576) return (n / 1048576).toFixed(1) + " MB";
+    if (n >= 1024) return Math.round(n / 1024) + " KB";
+    return n + " B";
+  }
+
+  function copyText(text) {
+    function fallback() {
+      try {
+        var ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        var ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+        toast(ok ? "已复制" : "复制失败，请手动选择");
+      } catch (e) {
+        toast("复制失败，请手动选择");
+      }
+    }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () { toast("已复制"); }, fallback);
+        return;
+      }
+    } catch (e) {}
+    fallback();
+  }
+
+  function fetchWithTimeout(url, ms) {
+    if (typeof AbortController === "function") {
+      var ctrl = new AbortController();
+      var timer = setTimeout(function () { ctrl.abort(); }, ms);
+      return fetch(url, { cache: "no-store", signal: ctrl.signal }).then(function (r) {
+        clearTimeout(timer);
+        return r;
+      }, function (e) {
+        clearTimeout(timer);
+        throw e;
+      });
+    }
+    return Promise.race([
+      fetch(url, { cache: "no-store" }),
+      new Promise(function (_, reject) { setTimeout(function () { reject(new Error("timeout")); }, ms); })
+    ]);
+  }
+
   function fetchUpdateJson(urls) {
     var i = 0;
     function next() {
       if (i >= urls.length) return Promise.reject(new Error("fetch_failed"));
       var u = urls[i++];
-      return fetch(u, { cache: "no-store" }).then(function (r) {
+      return fetchWithTimeout(u, 15000).then(function (r) {
         if (!r.ok) throw new Error("HTTP " + r.status);
         return r.json();
       }).catch(function () { return next(); });
@@ -3365,9 +3442,111 @@
     return next();
   }
 
+  function hideUpdateChangelog() {
+    var box = $("updateChangelog");
+    if (box) { box.hidden = true; box.textContent = ""; }
+  }
+
+  function loadUpdateChangelog(remote) {
+    var box = $("updateChangelog");
+    if (!box) return;
+    var u = remote && remote.changelog ? String(remote.changelog) : "";
+    if (!u) { hideUpdateChangelog(); return; }
+    box.hidden = false;
+    if (!isAllowedUpdateUrl(u)) { box.textContent = "更新说明：" + u; return; }
+    box.textContent = "正在读取更新说明…";
+    fetchWithTimeout(u, 10000).then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.text();
+    }).then(function (t) {
+      t = String(t || "").trim();
+      if (t.length > 3000) t = t.slice(0, 3000) + "\n…";
+      box.textContent = t || ("更新说明：" + u);
+    }).catch(function () {
+      box.textContent = "更新说明：" + u;
+    });
+  }
+
+  function dlPaths(gen) {
+    var b = "/data/local/tmp";
+    return {
+      bin: b + "/menghua_dl_" + gen + ".bin",
+      rc: b + "/menghua_dl_" + gen + ".rc",
+      pid: b + "/menghua_dl_" + gen + ".pid",
+      job: b + "/menghua_dl_" + gen + ".job",
+      total: b + "/menghua_dl_" + gen + ".total"
+    };
+  }
+
+  function buildDownloadScript(url, p) {
+    var q = "'" + url + "'";
+    return [
+      "rm -f " + p.bin + " " + p.rc + " " + p.pid + " " + p.job + " " + p.total + "; ",
+      "( DL=''; ",
+      "if command -v curl >/dev/null 2>&1; then DL=curl; ",
+      "elif command -v busybox >/dev/null 2>&1; then DL=busybox; ",
+      "elif [ -x /data/adb/ksu/bin/busybox ]; then DL=/data/adb/ksu/bin/busybox; ",
+      "elif [ -x /data/adb/magisk/busybox ]; then DL=/data/adb/magisk/busybox; fi; ",
+      "if [ \"$DL\" = curl ]; then ",
+      "TOT=$(curl -fsIL --proto '=https' --proto-redir '=https' --max-redirs 5 --connect-timeout 20 --max-time 30 " + q + " 2>/dev/null | tr 'A-Z' 'a-z' | awk '/^content-length:/{v=$2} END{gsub(/\\r/,\"\",v);print v}'); ",
+      "echo \"$TOT\" > " + p.total + "; ",
+      "curl -fL --proto '=https' --proto-redir '=https' --max-redirs 5 --connect-timeout 20 --max-time 600 -o " + p.bin + " " + q + " & CPID=$!; ",
+      "elif [ -n \"$DL\" ]; then ",
+      "\"$DL\" wget -O " + p.bin + " " + q + " & CPID=$!; ",
+      "else echo 127 > " + p.rc + "; exit 127; fi; ",
+      "echo \"$CPID\" > " + p.pid + "; ",
+      "wait \"$CPID\"; echo $? > " + p.rc + " ) >/dev/null 2>&1 & ",
+      "echo $! > " + p.job
+    ].join("");
+  }
+
+  function killDownloadProcess(gen) {
+    var p = dlPaths(gen);
+    return execAsync(
+      "J=$(cat " + p.job + " 2>/dev/null); P=$(cat " + p.pid + " 2>/dev/null); " +
+      "for X in \"$P\" \"$J\"; do [ -n \"$X\" ] && kill \"$X\" 2>/dev/null; done; " +
+      "sleep 0.2 2>/dev/null || sleep 1; " +
+      "for X in \"$P\" \"$J\"; do [ -n \"$X\" ] && kill -9 \"$X\" 2>/dev/null; done; " +
+      "pkill -f \"menghua_dl_" + gen + "\\.bin\" 2>/dev/null; " +
+      "rm -f " + p.bin + " " + p.rc + " " + p.pid + " " + p.job + " " + p.total + "; true", 8000);
+  }
+
+  function checkApkUpdate(remote) {
+    var btn = $("updateApkBtn");
+    var hashEl = $("updateApkHash");
+    var appCode = 0;
+    try {
+      if (window.ksu && typeof window.ksu.appVersionCode === "function") {
+        appCode = Number(window.ksu.appVersionCode()) || 0;
+      }
+    } catch (e) { appCode = 0; }
+    updateInfo.apkUrl = "";
+    updateInfo.apkSha256 = "";
+    updateInfo.apkCode = 0;
+    if (btn) { btn.hidden = true; btn.title = ""; }
+    if (hashEl) { hashEl.hidden = true; hashEl.textContent = ""; }
+    if (!appCode || !remote || !remote.apkUrl || !remote.apkSha256) return false;
+    if (!isSha256Hex(remote.apkSha256) || !isAllowedUpdateUrl(remote.apkUrl)) return false;
+    var apkCode = Number(remote.apkVersionCode) || Number(remote.versionCode) || 0;
+    if (!(apkCode > appCode)) return false;
+    updateInfo.apkUrl = String(remote.apkUrl);
+    updateInfo.apkSha256 = String(remote.apkSha256).toLowerCase();
+    updateInfo.apkCode = apkCode;
+    if (btn) {
+      btn.hidden = false;
+      btn.title = "APK SHA-256: " + updateInfo.apkSha256;
+    }
+    if (hashEl) {
+      hashEl.hidden = false;
+      hashEl.textContent = "APK SHA-256: " + updateInfo.apkSha256 + "（点击复制）";
+    }
+    return true;
+  }
+
   function checkForUpdates() {
     if (updateInfo.busy) return;
     updateInfo.busy = true;
+    updateInfo.cancelled = false;
     var checkBtn = $("updateCheckBtn");
     if (checkBtn) checkBtn.disabled = true;
     setUpdateStatus("正在检查更新…", false);
@@ -3383,63 +3562,87 @@
       if (!remote || typeof remote.versionCode !== "number" || !remote.version) {
         throw new Error("bad_manifest");
       }
+      if (!isSha256Hex(remote.sha256)) throw new Error("manifest_no_sha256");
+      if (!isAllowedUpdateUrl(remote.zipUrl)) throw new Error("manifest_bad_url");
       updateInfo.remote = remote;
       var hasNew = remote.versionCode > updateInfo.localCode;
       if ($("updateInstallBtn")) $("updateInstallBtn").hidden = !hasNew;
+      var apkNew = checkApkUpdate(remote);
       if (hasNew) {
         setUpdateStatus("发现新版本 " + remote.version + "（" + remote.versionCode + "）", false);
+        loadUpdateChangelog(remote);
         if ($("updateTip")) {
-          $("updateTip").textContent = remote.changelog
-            ? "更新说明：" + remote.changelog
-            : "更新会下载官方 Release ZIP 并校验 SHA-256，安装后需重启生效。";
+          $("updateTip").textContent = "更新会下载官方 Release ZIP 并校验 SHA-256，安装后需重启生效。";
+        }
+      } else if (apkNew) {
+        setUpdateStatus("模块已是最新 " + updateInfo.localVersion + "（" + updateInfo.localCode + "），APK 可更新", false);
+        loadUpdateChangelog(remote);
+        if ($("updateTip")) {
+          $("updateTip").textContent = "APK 版本落后于模块，可点「下载 APK」更新外壳；不影响模块功能。";
         }
       } else {
         setUpdateStatus("已是最新版本 " + updateInfo.localVersion + "（" + updateInfo.localCode + "）", false);
+        hideUpdateChangelog();
       }
     }).catch(function (e) {
-      setUpdateStatus("检查更新失败，请检查网络或稍后重试", true);
+      setUpdateStatus(updateErrText(e), true);
     }).then(function () {
       updateInfo.busy = false;
       if (checkBtn) checkBtn.disabled = false;
     });
   }
 
+  function beginUpdateOp() {
+    updateInfo.busy = true;
+    updateInfo.cancelled = false;
+    updateInfo.dlGen = (updateInfo.dlGen || 0) + 1;
+    var cancelBtn = $("updateCancelBtn");
+    if (cancelBtn) { cancelBtn.hidden = false; cancelBtn.disabled = false; }
+    return updateInfo.dlGen;
+  }
+
+  function endUpdateOp(gen, btn) {
+    if (updateInfo.dlGen !== gen) return;
+    updateInfo.busy = false;
+    updateInfo.cancelled = false;
+    if (btn) btn.disabled = false;
+    var cancelBtn = $("updateCancelBtn");
+    if (cancelBtn) { cancelBtn.hidden = true; cancelBtn.disabled = false; }
+  }
+
   function installUpdate() {
     var remote = updateInfo.remote;
     if (updateInfo.busy || !remote || !remote.zipUrl) return;
-    updateInfo.busy = true;
-    var btn = $("updateInstallBtn");
-    if (btn) btn.disabled = true;
-    setUpdateStatus("正在下载 " + remote.version + "…", false);
-    var zipUrl = String(remote.zipUrl || "");
-    if (!/^https:\/\//.test(zipUrl) || /['"`\s$]/.test(zipUrl)) {
-      setUpdateStatus("更新地址无效", true);
-      updateInfo.busy = false;
-      if (btn) btn.disabled = false;
+    if (!isSha256Hex(remote.sha256)) {
+      setUpdateStatus(updateErrText(new Error("manifest_no_sha256")), true);
       return;
     }
-    var dlCmd =
-      "rm -f /data/local/tmp/menghua_update.zip /data/local/tmp/menghua_dl.rc; " +
-      "( if command -v curl >/dev/null 2>&1; then " +
-      "curl -fL --connect-timeout 20 --max-time 600 -o /data/local/tmp/menghua_update.zip '" + zipUrl + "'; " +
-      "else /data/adb/ksu/bin/busybox wget -O /data/local/tmp/menghua_update.zip '" + zipUrl + "'; fi; " +
-      "echo $? > /data/local/tmp/menghua_dl.rc ) >/dev/null 2>&1 &";
-    execAsync(dlCmd, 15000).then(function () {
-      return waitForDownload(600000);
+    if (!isAllowedUpdateUrl(remote.zipUrl)) {
+      setUpdateStatus(updateErrText(new Error("manifest_bad_url")), true);
+      return;
+    }
+    var gen = beginUpdateOp();
+    var btn = $("updateInstallBtn");
+    var cancelBtn = $("updateCancelBtn");
+    if (btn) btn.disabled = true;
+    setUpdateStatus("正在下载 " + remote.version + "…", false);
+    var p = dlPaths(gen);
+    execAsync(buildDownloadScript(String(remote.zipUrl), p), 15000).then(function () {
+      return waitForDownload(600000, gen, remote.version);
     }).then(function () {
+      if (cancelBtn) cancelBtn.hidden = true;
       setUpdateStatus("下载完成，正在校验…", false);
-      return execAsync("sha256sum /data/local/tmp/menghua_update.zip", 15000);
+      return execAsync("sha256sum " + p.bin, 15000);
     }).then(function (r) {
       if (r.code !== 0) throw new Error("sha_failed");
       var actual = String(r.out || "").trim().split(/\s+/)[0].toLowerCase();
-      if (remote.sha256 && actual !== String(remote.sha256).toLowerCase()) {
-        throw new Error("sha_mismatch");
-      }
+      if (actual !== String(remote.sha256).toLowerCase()) throw new Error("sha_mismatch");
       setUpdateStatus("校验通过，正在安装…", false);
       return execAsync(
-        "if [ -x /data/adb/ksu/bin/ksud ]; then /data/adb/ksu/bin/ksud module install /data/local/tmp/menghua_update.zip; " +
-        "elif command -v ksud >/dev/null 2>&1; then ksud module install /data/local/tmp/menghua_update.zip; " +
-        "elif command -v magisk >/dev/null 2>&1; then magisk --install-module /data/local/tmp/menghua_update.zip; " +
+        "if [ -x /data/adb/ksu/bin/ksud ]; then /data/adb/ksu/bin/ksud module install " + p.bin + "; " +
+        "elif command -v ksud >/dev/null 2>&1; then ksud module install " + p.bin + "; " +
+        "elif [ -x /data/adb/magisk/magisk ]; then /data/adb/magisk/magisk --install-module " + p.bin + "; " +
+        "elif command -v magisk >/dev/null 2>&1; then magisk --install-module " + p.bin + "; " +
         "else echo NO_INSTALLER; exit 3; fi", 120000);
     }).then(function (r) {
       if (r.code !== 0) throw new Error("install_failed");
@@ -3447,28 +3650,108 @@
       if ($("updateTip")) $("updateTip").textContent = "已安装 " + remote.version + "，请重启手机生效。";
       if (btn) btn.hidden = true;
     }).catch(function (e) {
-      setUpdateStatus("更新失败：" + ((e && e.message) || e), true);
+      if (updateInfo.dlGen !== gen) return;
+      setUpdateStatus(updateErrText(e), true);
     }).then(function () {
-      updateInfo.busy = false;
-      if (btn) btn.disabled = false;
+      return execAsync("rm -f " + p.bin + " " + p.rc + " " + p.pid + " " + p.job + " " + p.total, 8000).catch(function () {});
+    }).then(function () {
+      endUpdateOp(gen, btn);
     });
   }
 
-  function waitForDownload(maxMs) {
+  function installApkUpdate() {
+    if (updateInfo.busy) return;
+    var url = updateInfo.apkUrl;
+    var sha = updateInfo.apkSha256;
+    if (!url || !isSha256Hex(sha) || !isAllowedUpdateUrl(url)) {
+      setUpdateStatus("APK 更新信息无效", true);
+      return;
+    }
+    if (!hasKsu()) {
+      openExternal(url, url, "APK");
+      return;
+    }
+    var gen = beginUpdateOp();
+    var btn = $("updateApkBtn");
+    if (btn) btn.disabled = true;
+    setUpdateStatus("正在下载 APK…", false);
+    var p = dlPaths(gen);
+    execAsync(buildDownloadScript(url, p), 15000).then(function () {
+      return waitForDownload(600000, gen, "APK");
+    }).then(function () {
+      setUpdateStatus("APK 下载完成，正在校验…", false);
+      return execAsync("sha256sum " + p.bin, 15000);
+    }).then(function (r) {
+      if (r.code !== 0) throw new Error("apk_sha_failed");
+      var actual = String(r.out || "").trim().split(/\s+/)[0].toLowerCase();
+      if (actual !== sha.toLowerCase()) throw new Error("apk_sha_mismatch");
+      setUpdateStatus("APK 校验通过，正在安装…", false);
+      return execAsync("pm install -r " + p.bin, 120000);
+    }).then(function (r) {
+      if (r.code !== 0) throw new Error("apk_install_failed");
+      setUpdateStatus("APK 安装完成，重新打开即可生效", false);
+      if (btn) btn.hidden = true;
+    }).catch(function (e) {
+      if (updateInfo.dlGen !== gen) return;
+      setUpdateStatus(updateErrText(e), true);
+    }).then(function () {
+      return execAsync("rm -f " + p.bin + " " + p.rc + " " + p.pid + " " + p.job + " " + p.total, 8000).catch(function () {});
+    }).then(function () {
+      endUpdateOp(gen, btn);
+    });
+  }
+
+  function cancelUpdate() {
+    if (!updateInfo.busy) return;
+    var gen = updateInfo.dlGen;
+    updateInfo.cancelled = true;
+    var cancelBtn = $("updateCancelBtn");
+    if (cancelBtn) cancelBtn.disabled = true;
+    setUpdateStatus("正在取消…", false);
+    killDownloadProcess(gen);
+  }
+
+  function waitForDownload(maxMs, gen, label) {
     var start = Date.now();
+    var p = dlPaths(gen);
     return new Promise(function (resolve, reject) {
+      function stopped() { return updateInfo.cancelled || gen !== updateInfo.dlGen; }
+      function failStopped() { reject(new Error("cancelled")); }
       function poll() {
-        execAsync("cat /data/local/tmp/menghua_dl.rc 2>/dev/null", 5000).then(function (r) {
-          var rc = String(r.out || "").trim();
+        if (stopped()) { failStopped(); return; }
+        execAsync(
+          "R=''; [ -f " + p.rc + " ] && R=$(cat " + p.rc + " 2>/dev/null); " +
+          "S=0; [ -f " + p.bin + " ] && S=$(wc -c < " + p.bin + " 2>/dev/null); " +
+          "T=''; [ -f " + p.total + " ] && T=$(cat " + p.total + " 2>/dev/null); " +
+          "printf '%s|%s|%s\\n' \"$R\" \"$S\" \"$T\"",
+          5000).then(function (r) {
+          if (stopped()) { failStopped(); return; }
+          var parts = String(r.out || "").trim().split("|");
+          var rc = parts[0] ? parts[0].trim() : "";
+          var done = parseInt(parts[1], 10) || 0;
+          var total = parseInt(parts[2], 10) || 0;
           if (rc !== "") {
             if (rc === "0") resolve();
+            else if (rc === "127") reject(new Error("no_downloader"));
             else reject(new Error("download_failed"));
             return;
           }
-          if (Date.now() - start > maxMs) { reject(new Error("download_timeout")); return; }
+          if (done > 0) {
+            var text = "正在下载 " + (label || "") + "… " + fmtBytes(done);
+            if (total > 0) text += " / " + fmtBytes(total) + "（" + Math.min(100, Math.round(done * 100 / total)) + "%）";
+            setUpdateStatus(text, false);
+          }
+          if (Date.now() - start > maxMs) {
+            killDownloadProcess(gen).then(function () { reject(new Error("download_timeout")); });
+            return;
+          }
           setTimeout(poll, 1500);
         }).catch(function () {
-          if (Date.now() - start > maxMs) { reject(new Error("download_timeout")); return; }
+          if (stopped()) { failStopped(); return; }
+          if (Date.now() - start > maxMs) {
+            killDownloadProcess(gen).then(function () { reject(new Error("download_timeout")); });
+            return;
+          }
           setTimeout(poll, 1500);
         });
       }
@@ -3479,6 +3762,11 @@
   function bindUpdate() {
     onEl("updateCheckBtn", "click", checkForUpdates);
     onEl("updateInstallBtn", "click", installUpdate);
+    onEl("updateCancelBtn", "click", cancelUpdate);
+    onEl("updateApkBtn", "click", installApkUpdate);
+    onEl("updateApkHash", "click", function () {
+      if (updateInfo.apkSha256) copyText(updateInfo.apkSha256);
+    });
     readLocalModuleProp().then(function (local) {
       if (!local) return;
       updateInfo.localVersion = local.version || "";

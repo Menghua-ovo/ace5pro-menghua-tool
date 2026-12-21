@@ -1019,9 +1019,13 @@
             <div class="about-update-actions">
               <button class="miuix-btn neutral small" id="updateCheckBtn" type="button">检查更新</button>
               <button class="miuix-btn primary small" id="updateInstallBtn" type="button" hidden>下载并安装</button>
+              <button class="miuix-btn neutral small" id="updateCancelBtn" type="button" hidden>取消</button>
+              <button class="miuix-btn neutral small" id="updateApkBtn" type="button" hidden>下载 APK</button>
             </div>
           </div>
           <p class="about-update-tip" id="updateTip">更新会下载官方 Release ZIP 并校验 SHA-256，安装后需重启生效。</p>
+          <p class="about-update-tip copyable" id="updateApkHash" hidden></p>
+          <pre class="about-update-changelog" id="updateChangelog" hidden></pre>
         </div>
         <div class="about-links">
           <button class="about-link" id="openGithubBtn" type="button"

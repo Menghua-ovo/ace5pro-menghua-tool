@@ -6,6 +6,33 @@
 
 ---
 
+## V2.3.4
+
+`versionCode=20304`
+
+### 安全与可靠性
+
+- **在线更新校验加严**：`update.json` 必须包含 64 位 SHA-256，缺失或格式不对直接拒绝更新；`zipUrl` / `apkUrl` 仅允许 `github.com`、`raw.githubusercontent.com`、`objects.githubusercontent.com`、`cdn.jsdelivr.net`；下载与安装结束（成功或失败）都会清理 `/data/local/tmp` 下的临时文件。
+- **下载器与安装器兼容**：自动探测 `curl` → `busybox` → `/data/adb/ksu/bin/busybox` → `/data/adb/magisk/busybox`；`curl` 加 `--proto '=https' --proto-redir '=https' --max-redirs 5` 限制重定向；安装阶段同时支持 `/data/adb/magisk/magisk --install-module`。
+- **APK 更新真正校验**：APK 更新改为由 root shell 下载并校验 SHA-256 后用 `pm install -r` 安装；更新区块显示 APK 的 SHA-256，点击可复制。
+- **APK 壳**：root shell 每次调用使用随机哨兵，超时改用 `destroyForcibly` 并用 shell 代次避免旧超时线程误杀新 shell；移除未使用的 `execSync`；WebUI 资源按模块版本缓存，不再每次冷启动全量删拷；路径前缀校验补分隔符。
+
+### 新增
+
+- **下载进度与取消**：更新下载时显示已下载大小 / 总量与百分比，新增「取消」按钮；下载临时文件按代次命名，取消只清理本次下载的文件与进程。
+- **更新说明正文预览**：设置页检查更新后会拉取 changelog 的 Markdown 文本并显示（不再只显示 URL），拉取带 10 秒超时。
+- **APK 更新提示**：`update.json` 新增 `apkVersionCode` / `apkUrl` / `apkSha256`；模块已是最新但 APK 版本落后时也会显示「下载 APK」按钮。
+
+### 变更
+
+- **错误提示中文化**：下载失败、超时、校验失败、安装失败等错误统一映射为中文提示。
+- **模块包瘦身**：ZIP 不再包含 `.mailmap`、`tools/`、`dtbo/README.md`；`banner_custom.jpg` 压缩（865 KB → 约 140 KB）。
+- **发布自动化**：`update.json` 同步写入 `apkVersionCode` / `apkUrl` / `apkSha256` 与 `SHA256SUMS.txt`；APK 路径改用构建步骤输出；推送 main 增加重试；发布前校验 `changelog/<版本>.md` 存在。
+- **APK 构建**：始终使用临时工作目录，不再改动仓库内的 `AndroidManifest.xml` / `res`；`KS_PASS` 改为必填环境变量，移除写死的默认密码。
+- **文档修正**：README `TOUCH_RATE` 默认值改为 360；补充更新下载器依赖与信任边界说明；conf 去除重复注释并更新 dtbo / UFCS 说明；`dtbo/README.md` 失效章节引用修正；`apk/README.md` 同步随机哨兵与 webroot 缓存；移除旧 `RELEASE_NOTES_V2.0.0.md`。
+
+---
+
 ## V2.3.3
 
 `versionCode=20303`

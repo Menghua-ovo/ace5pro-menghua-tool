@@ -38,6 +38,7 @@ jobs:
             ''|*[!0-9]*) echo "::error::versionCode 不是数字: $VCODE"; exit 1 ;;
           esac
           grep -q "^## $VERSION\$" CHANGELOG.md || { echo "::error::CHANGELOG.md 缺少 ## $VERSION 段落"; exit 1; }
+          [ -f "changelog/$VERSION.md" ] || { echo "::error::缺少简短更新日志 changelog/$VERSION.md"; exit 1; }
           if [ "${GITHUB_REF#refs/tags/}" != "$GITHUB_REF" ] && [ "${GITHUB_REF#refs/tags/}" != "$VERSION" ]; then
             echo "::error::Tag (${GITHUB_REF#refs/tags/}) 与 module.prop version ($VERSION) 不一致"
             exit 1
@@ -72,8 +73,8 @@ jobs:
           for rel in required:
               if not os.path.isfile(rel):
                   errors.append('缺少必需文件 ' + rel)
-          forbidden = ['update.json', 'CHANGELOG.md', 'module.yaml', 'SHA256SUMS.txt']
-          for rel in forbidden:
+          required_portal = ['update.json', 'CHANGELOG.md', 'module.yaml', 'SHA256SUMS.txt']
+          for rel in required_portal:
               if not os.path.isfile(rel):
                   errors.append('缺少发布必需文件 ' + rel)
           if errors:
@@ -124,7 +125,7 @@ jobs:
           SKIP_EXT  = {'.zip', '.idsig', '.bak', '.orig', '.tmp', '.md'}
           # README 保留（模块内可查阅）；其余 .md 与门户专用文件不进 ZIP
           KEEP_MD   = {'README.md'}
-          SKIP_FILES = {'module.yaml', 'SHA256SUMS.txt', '.gitignore', '.gitattributes', 'CHANGELOG.md', 'update.json'}
+          SKIP_FILES = {'module.yaml', 'SHA256SUMS.txt', '.gitignore', '.gitattributes', '.mailmap', 'CHANGELOG.md', 'update.json'}
 
           # 刷新资源版本号，避免 WebView 缓存
           hp = os.path.join(BASE, 'webroot', 'index.html')
@@ -152,7 +153,8 @@ jobs:
                       continue
                   full = os.path.join(root, n)
                   rel = os.path.relpath(full, BASE).replace('\\', '/')
-                  if rel.startswith('.github/') or rel.startswith('docs/') or rel.startswith('assets/') or rel.startswith('apk/'):
+                  if (rel.startswith('.github/') or rel.startswith('docs/') or rel.startswith('assets/')
+                          or rel.startswith('apk/') or rel.startswith('tools/') or rel.startswith('dtbo/')):
                       continue
                   files.append((full, rel))
 
@@ -168,6 +170,9 @@ jobs:
           with zipfile.ZipFile(out_name) as zf:
               bad = [n for n in zf.namelist() if '\\' in n]
               assert not bad, '发现反斜杠路径: %s' % bad[:3]
+              for banned in ['.mailmap', 'tools/', 'dtbo/']:
+                  hit = [n for n in zf.namelist() if n == banned or n.startswith(banned)]
+                  assert not hit, 'ZIP 不应包含: %s' % hit[:3]
               assert 'module.prop' in zf.namelist(), '缺少 module.prop'
               assert 'banner_custom.jpg' in zf.namelist(), '缺少 banner'
 
@@ -279,14 +284,21 @@ jobs:
           VERSION="${GITHUB_REF#refs/tags/}"
           ZIP="${{ steps.build.outputs.zip }}"
           SHA=$(sha256sum "$ZIP" | cut -d' ' -f1)
+          APK="apk/${{ steps.apk.outputs.apk }}"
+          [ -f "$APK" ] || APK=$(ls apk/menghua-ace5pro-toolbox-*.apk | head -1)
+          APK_NAME=$(basename "$APK")
+          APK_SHA=$(sha256sum "$APK" | cut -d' ' -f1)
           REPO="${{ github.repository }}"
           cat > /tmp/update.json <<EOF
           {
             "version": "$VERSION",
             "versionCode": ${{ steps.ver.outputs.versionCode }},
+            "apkVersionCode": ${{ steps.ver.outputs.versionCode }},
             "zipUrl": "https://github.com/$REPO/releases/download/$VERSION/$ZIP",
             "changelog": "https://raw.githubusercontent.com/$REPO/main/changelog/$VERSION.md",
-            "sha256": "$SHA"
+            "sha256": "$SHA",
+            "apkUrl": "https://github.com/$REPO/releases/download/$VERSION/$APK_NAME",
+            "apkSha256": "$APK_SHA"
           }
           EOF
           git config user.name "github-actions[bot]"
@@ -304,10 +316,22 @@ jobs:
             ' CHANGELOG.md | sed '1{/^$/d;}' > "changelog/$VERSION.md"
           fi
           cp /tmp/update.json update.json
-          git add update.json "changelog/$VERSION.md"
+          printf '%s  %s\n%s  %s\n' "$SHA" "$ZIP" "$APK_SHA" "$APK_NAME" > SHA256SUMS.txt
+          git add update.json "changelog/$VERSION.md" SHA256SUMS.txt
           if git diff --cached --quiet; then
             echo "update.json unchanged"
           else
             git commit -m "chore: update update.json and changelog for $VERSION"
-            git push origin main
+            PUSHED=0
+            for i in 1 2 3; do
+              if git push origin main; then PUSHED=1; break; fi
+              echo "push 失败，第 $i 次重试…"
+              git fetch origin main || true
+              git rebase origin/main || true
+              sleep 5
+            done
+            if [ "$PUSHED" != "1" ]; then
+              echo "::error::update.json 推送 main 失败，请手动更新 update.json 与 SHA256SUMS.txt"
+              exit 1
+            fi
           fi

@@ -100,30 +100,42 @@ public final class MainActivity extends Activity {
             return;
         }
 
-        deleteRecursive(webrootDir);
-        if (!webrootDir.isDirectory() && !webrootDir.mkdirs()) {
-            postError("无法创建资源目录");
-            return;
-        }
+        // 按模块版本缓存 webroot：版本未变且文件完整时跳过删拷，加快冷启动
+        ShellExecutor.Result verRes = shell.exec(
+                "grep -E '^(version|versionCode)=' " + KsuBridge.MODULE_DIR + "/module.prop; "
+                        + "stat -c %Y " + KsuBridge.MODULE_DIR + "/webroot/index.html 2>/dev/null");
+        String modVer = verRes.out.trim();
+        android.content.SharedPreferences prefs = getSharedPreferences("menghua_apk", MODE_PRIVATE);
+        boolean needCopy = !modVer.equals(prefs.getString("webroot_key", ""))
+                || !new File(webrootDir, "index.html").isFile();
 
-        String dst = webrootDir.getAbsolutePath();
-        // 以 root 复制后必须把属主改回本应用，否则 700 权限下应用自己读不到
-        int uid = android.os.Process.myUid();
-        ShellExecutor.Result cp = shell.exec(
-                "cp -rf " + KsuBridge.MODULE_DIR + "/webroot/. '" + dst + "'"
-                        + " && chown -R " + uid + ":" + uid + " '" + dst + "'"
-                        + " && chmod -R 700 '" + dst + "'"
-                        + " && echo __COPIED__");
-        if (!cp.out.contains("__COPIED__")) {
-            String detail = cp.out.trim();
-            if (detail.isEmpty()) {
-                detail = cp.err.trim();
+        if (needCopy) {
+            deleteRecursive(webrootDir);
+            if (!webrootDir.isDirectory() && !webrootDir.mkdirs()) {
+                postError("无法创建资源目录");
+                return;
             }
-            if (detail.isEmpty()) {
-                detail = "未知错误";
+
+            String dst = webrootDir.getAbsolutePath();
+            // 以 root 复制后必须把属主改回本应用，否则 700 权限下应用自己读不到
+            int uid = android.os.Process.myUid();
+            ShellExecutor.Result cp = shell.exec(
+                    "cp -rf " + KsuBridge.MODULE_DIR + "/webroot/. '" + dst + "'"
+                            + " && chown -R " + uid + ":" + uid + " '" + dst + "'"
+                            + " && chmod -R 700 '" + dst + "'"
+                            + " && echo __COPIED__");
+            if (!cp.out.contains("__COPIED__")) {
+                String detail = cp.out.trim();
+                if (detail.isEmpty()) {
+                    detail = cp.err.trim();
+                }
+                if (detail.isEmpty()) {
+                    detail = "未知错误";
+                }
+                postError("复制 WebUI 资源失败\n\n" + detail);
+                return;
             }
-            postError("复制 WebUI 资源失败\n\n" + detail);
-            return;
+            prefs.edit().putString("webroot_key", modVer).apply();
         }
 
         runOnUiThread(new Runnable() {
@@ -235,14 +247,14 @@ public final class MainActivity extends Activity {
         }
 
         File f = new File(webrootDir, path.substring(1));
-        if (!f.isFile()) {
-            // 返回空 404，避免 WebView 去真实解析 appassets.local
-            return notFound();
-        }
-
         try {
+            String root = webrootDir.getCanonicalPath();
             String abs = f.getCanonicalPath();
-            if (!abs.startsWith(webrootDir.getCanonicalPath())) {
+            if (!abs.startsWith(root + File.separator)) {
+                return notFound();
+            }
+            if (!f.isFile()) {
+                // 返回空 404，避免 WebView 去真实解析 appassets.local
                 return notFound();
             }
             Map<String, String> headers = new HashMap<String, String>();

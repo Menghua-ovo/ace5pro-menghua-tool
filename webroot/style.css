@@ -1945,6 +1945,7 @@ body.modal-open {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  flex-wrap: wrap;
 }
 .about-update-head b {
   display: block;
@@ -1959,12 +1960,32 @@ body.modal-open {
   color: var(--mx-text-sec);
 }
 .about-update-head small.err { color: var(--mx-red); }
-.about-update-actions { display: flex; gap: 8px; flex: none; }
+.about-update-actions { display: flex; gap: 8px; flex: none; flex-wrap: wrap; justify-content: flex-end; }
 .about-update-tip {
   margin: 9px 0 0;
   font-size: 11px;
   line-height: 1.5;
   color: var(--mx-text-muted);
+}
+.about-update-tip.copyable {
+  cursor: pointer;
+  user-select: text;
+  word-break: break-all;
+  -webkit-tap-highlight-color: transparent;
+}
+.about-update-changelog {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--mx-surface-2);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--mx-text-sec);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 240px;
+  overflow: auto;
 }
 .about-links {
   display: grid;

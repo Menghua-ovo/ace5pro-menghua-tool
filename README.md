@@ -1,6 +1,6 @@
 # 梦华 Ace 5 Pro 工具箱（Menghua Tool for Ace 5 Pro / MHT）
 
-- **当前版本**：`V2.3.3`（`versionCode=20303`）
+- **当前版本**：`V2.3.4`（`versionCode=20304`）
 - **适用环境**：一加 Ace 5 Pro（`PKR110` / ColorOS 15–17 / KernelSU & Magisk）
 - **作者**：酷安@使一颗心免于哀伤_ / GitHub@Menghua-ovo
 - **致谢**：恒压充电部分基于 [`aapplle/op13-cvchg`](https://github.com/aapplle/op13-cvchg)（GPL-2.0）适配
@@ -8,6 +8,7 @@
 
 ## 版本说明（近期更新）
 
+- **`V2.3.4`（`versionCode=20304`）**：更新校验加严（强制 SHA-256、域名白名单、临时文件清理）；下载进度与取消、更新说明正文预览、APK 更新提示；模块包瘦身（移除无关文件、压缩 banner）；APK 随机哨兵与 webroot 版本缓存。
 - **`V2.3.3`（`versionCode=20303`）**：相对 V2.3.0 汇总——状态页卡片/磁贴点击直达设置（居中显示并闪烁提示）、诊断页运行模式与「导出快照」、看门狗熔断、解容健康度建议、发布前 CI 校验；修复充电详情等弹层返回键直接退出模块的问题。
 - **`V2.3.0`（`versionCode=20300`）**：设置页界面优化——当前版本归位信息列表，检查更新独立成区（留白、分隔线、状态与按钮左右排布），双风格一致。
 - **`V2.2.5`（`versionCode=20205`）**：相对 V2.2.1 新增在线更新（管理器 `updateJson` 提示 + WebUI / APK 设置页「检查更新」与一键下载安装，下载走 root shell 后台 curl 并校验 SHA-256）；设置页精简，检查更新并入关于卡片，版本显示统一。
@@ -57,13 +58,14 @@
 
 | 功能 | 起始版本 | 说明 |
 |---|---|---|
-| 在线更新（管理器 `updateJson` + WebUI / APK「检查更新」） | V2.2.2（下载修复见 V2.2.5） | 下载走 root shell 后台 `curl` 并校验 SHA-256 |
+| 在线更新（管理器 `updateJson` + WebUI / APK「检查更新」） | V2.2.2（下载修复见 V2.2.5） | 下载走 root shell 后台 `curl`（无 curl 时回退 `busybox wget`）并校验 SHA-256 |
 | 设置页精简（检查更新并入关于卡片） | V2.3.0 | 双风格一致 |
 | 状态页卡片直达设置 | V2.3.2 | 点击磁贴 / 卡片切页并居中显示目标卡片 |
 | 诊断页运行模式、诊断快照导出 | V2.3.2 | 运行模式区分 KO / 用户态降级 / FAILSAFE / 看门狗熔断 |
 | 看门狗熔断（连续异常退出回退原厂） | V2.3.2 | 10 分钟内 3 次异常退出 → 回退并冷却 300 秒 |
 | 解容按健康度给出建议 | V2.3.2 | 仅提示，不写配置 |
 | 弹层返回键（先关弹层再退出） | V2.3.3 | 充电详情 / 电池详情 / 会话选择 / 确认弹窗 |
+| 更新校验加严 / 进度取消 / 说明预览 / APK 提示 | V2.3.4 | 强制 SHA-256、域名白名单、临时文件清理 |
 
 DTBO 相关：
 
@@ -100,10 +102,12 @@ DTBO 相关：
 
 ## 安装与升级
 
-1. 在 KernelSU / Magisk 中刷入 `ace5pro-menghua-tool-V2.3.3.zip` 并重启；也可以在 WebUI / APK 设置页点「检查更新」一键安装。
+1. 在 KernelSU / Magisk 中刷入 `ace5pro-menghua-tool-V2.3.4.zip` 并重启；也可以在 WebUI / APK 设置页点「检查更新」一键安装。
 2. 覆盖升级会保留 `menghua_ace5pro.conf` 与 `logs/`；安装脚本会迁移旧模块配置并合并旧触控模块。
 3. 解锁 5A PPS / 公版 UFCS 7A 需先刷修改版 dtbo。
 4. 刷完可检查：`uname -r`、`cat /sys/module/cvchg/parameters/puc_stat`、`logs/menghua_ace5pro.log`。
+
+> 在线更新依赖设备上的 `curl` 或 `busybox wget`（KernelSU 自带 busybox；Magisk 的 busybox 在 `/data/adb/magisk/busybox`）。`update.json` 里的 SHA-256 与下载地址来自同一份文件，可防传输 / CDN 篡改，但不能防仓库账号被攻破；介意的话请只信任官方 Release 并自行核对 SHA-256。
 
 ## 常用配置
 
@@ -125,7 +129,7 @@ DTBO 相关：
 | `SHUTDOWN_TERM_ENABLE` | `0` | 高级：同时改电量计截止电压 |
 | `GAUGE_TERM_VOLTAGE` | `2800` | 电量计截止电压（需上一项为 1） |
 | `LOW_BATT_HOLD_ENABLE` / `_MODE` | `0` / `native` | 防超级省电开关 / 方式 |
-| `TOUCH_ENABLE` / `TOUCH_RATE` | `1` / `240` | 触控开关 / 基础采样率 |
+| `TOUCH_ENABLE` / `TOUCH_RATE` | `1` / `360` | 触控开关 / 基础采样率 |
 | `MEDIA_VOLUME_STEPS` | `30` | 媒体音量档数（0=原厂） |
 | `ZRAM_ENABLE` | `0` | ZRAM 接管开关 |
 
@@ -159,7 +163,7 @@ DTBO 相关：
 
 ## ❓ 常见问题（FAQ）
 
-> 以下问题整理自酷安评论区、群聊和近期实机反馈，按主题归类。当前公开版 `V2.3.3`（`versionCode=20303`）。
+> 以下问题整理自酷安评论区、群聊和近期实机反馈，按主题归类。当前公开版 `V2.3.4`（`versionCode=20304`）。
 
 | 问题 | 简答 |
 |---|---|

@@ -65,10 +65,26 @@ public final class KsuBridge {
         return "{\"moduleDir\":\"" + MODULE_DIR + "\"}";
     }
 
-    /** 同步执行（少数场景前端可能直接取返回值）。 */
+    /** APK 自身版本号（供前端判断是否需要提示更新 APK）。 */
     @JavascriptInterface
-    public String execSync(String cmd) {
-        return shell.exec(cmd).out;
+    public int appVersionCode() {
+        try {
+            return activity.getPackageManager()
+                    .getPackageInfo(activity.getPackageName(), 0).versionCode;
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    /** APK 自身版本名。 */
+    @JavascriptInterface
+    public String appVersionName() {
+        try {
+            return activity.getPackageManager()
+                    .getPackageInfo(activity.getPackageName(), 0).versionName;
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     private void deliver(String callbackName, int code, String out, String err) {

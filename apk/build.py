@@ -210,25 +210,32 @@ def main():
         log('  %-12s %s' % (n, p))
 
     # ---- 工作目录 ----
-    tmp = pick_work_dir()
-    if tmp:
-        log('\n=== 使用 ASCII 临时目录 ===')
-        log('  %s' % tmp)
-        if os.path.isdir(tmp):
-            shutil.rmtree(tmp, ignore_errors=True)
-        os.makedirs(tmp, exist_ok=True)
-        work = tmp
-        src_dir = os.path.join(work, 'src')
-        res_dir = os.path.join(work, 'res')
-        shutil.copytree(os.path.join(HERE, 'src'), src_dir)
-        shutil.copytree(os.path.join(HERE, 'res'), res_dir)
-        manifest = os.path.join(work, 'AndroidManifest.xml')
-        shutil.copy2(os.path.join(HERE, 'AndroidManifest.xml'), manifest)
-    else:
-        work = HERE
-        src_dir = os.path.join(HERE, 'src')
-        res_dir = os.path.join(HERE, 'res')
-        manifest = os.path.join(HERE, 'AndroidManifest.xml')
+    # 始终使用系统临时目录：aapt2 不支持中文路径，且避免构建时改动仓库内的 manifest / res
+    tmp = pick_work_dir() or os.path.join(tempfile.gettempdir(), 'menghua_apk_build')
+    log('\n=== 使用临时工作目录 ===')
+    log('  %s' % tmp)
+    if os.path.isdir(tmp):
+        shutil.rmtree(tmp, ignore_errors=True)
+    os.makedirs(tmp, exist_ok=True)
+    work = tmp
+    src_dir = os.path.join(work, 'src')
+    res_dir = os.path.join(work, 'res')
+    shutil.copytree(os.path.join(HERE, 'src'), src_dir)
+    shutil.copytree(os.path.join(HERE, 'res'), res_dir)
+    manifest = os.path.join(work, 'AndroidManifest.xml')
+    shutil.copy2(os.path.join(HERE, 'AndroidManifest.xml'), manifest)
+
+    # 把 module.prop 的版本号同步进 manifest（避免 aapt2 以 manifest 旧值为准）
+    try:
+        import re
+        with open(manifest, encoding='utf-8') as mf:
+            mtext = mf.read()
+        mtext = re.sub(r'android:versionCode="[^"]*"', 'android:versionCode="%s"' % version_code, mtext)
+        mtext = re.sub(r'android:versionName="[^"]*"', 'android:versionName="%s"' % version, mtext)
+        with open(manifest, 'w', encoding='utf-8', newline='\n') as mf:
+            mf.write(mtext)
+    except Exception as e:
+        log('  [warn] manifest 版本写入失败: %s' % e)
 
     build = os.path.join(work, 'build')
     if os.path.isdir(build):
@@ -304,7 +311,9 @@ def main():
 
     # ---- 签名 ----
     log('\n=== 对齐与签名 ===')
-    ks_pass = os.environ.get('KS_PASS', 'menghua2024')
+    ks_pass = os.environ.get('KS_PASS', '')
+    if not ks_pass:
+        raise SystemExit('缺少环境变量 KS_PASS（签名密钥密码），请先设置后再构建')
     ks_alias = os.environ.get('KS_ALIAS', 'menghua')
     ks_path = os.environ.get('KS_PATH', os.path.join(HERE, 'menghua.jks'))
 

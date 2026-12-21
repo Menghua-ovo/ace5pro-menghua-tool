@@ -7,6 +7,8 @@ import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 持久的 root shell 执行器。
@@ -20,7 +22,7 @@ import java.io.OutputStreamWriter;
 public final class ShellExecutor {
 
     private static final String TAG = "MenghuaShell";
-    private static final String MARKER = "__MENGHUA_DONE__";
+    private static final String MARKER_PREFIX = "__MENGHUA_DONE_";
     private static final long DEFAULT_TIMEOUT_MS = 25000L;
 
     /** 按优先级依次尝试的 su 位置。 */
@@ -40,6 +42,7 @@ public final class ShellExecutor {
     private BufferedWriter stdin;
     private BufferedReader stdout;
     private String suPath;
+    private int shellGen = 0;
     private final Object lock = new Object();
 
     public Result exec(String command) {
@@ -53,7 +56,9 @@ public final class ShellExecutor {
             }
 
             final Process p = process;
-            final boolean[] finished = new boolean[]{false};
+            final int gen = shellGen;
+            final AtomicBoolean finished = new AtomicBoolean(false);
+            final String marker = MARKER_PREFIX + UUID.randomUUID().toString().replace("-", "") + "__";
 
             Thread watchdog = new Thread(new Runnable() {
                 @Override
@@ -63,10 +68,13 @@ public final class ShellExecutor {
                     } catch (InterruptedException e) {
                         return;
                     }
-                    if (!finished[0]) {
+                    if (!finished.get()) {
                         Log.w(TAG, "命令超时，强杀 shell");
                         try {
-                            p.destroy();
+                            // 仅当仍是同一个 shell 实例时才杀，避免旧超时线程误杀新 shell
+                            if (shellGen == gen) {
+                                p.destroyForcibly();
+                            }
                         } catch (Exception ignored) {
                         }
                     }
@@ -77,18 +85,18 @@ public final class ShellExecutor {
 
             try {
                 stdin.write("(" + command + ") 2>&1\n");
-                stdin.write("echo \"" + MARKER + "${?}\"\n");
+                stdin.write("echo '" + marker + "'\"${?}\"\n");
                 stdin.flush();
 
                 StringBuilder sb = new StringBuilder();
                 String line;
                 while ((line = stdout.readLine()) != null) {
-                    if (line.startsWith(MARKER)) {
-                        finished[0] = true;
+                    if (line.startsWith(marker)) {
+                        finished.set(true);
                         watchdog.interrupt();
                         int code = -1;
                         try {
-                            code = Integer.parseInt(line.substring(MARKER.length()).trim());
+                            code = Integer.parseInt(line.substring(marker.length()).trim());
                         } catch (NumberFormatException ignored) {
                         }
                         return new Result(code, sb.toString(), "");
@@ -96,14 +104,14 @@ public final class ShellExecutor {
                     sb.append(line).append('\n');
                 }
 
-                finished[0] = true;
+                finished.set(true);
                 watchdog.interrupt();
                 Log.w(TAG, "shell 意外关闭，输出长度=" + sb.length());
                 destroy();
                 return new Result(-1, sb.toString(), "shell_closed");
 
             } catch (Exception e) {
-                finished[0] = true;
+                finished.set(true);
                 watchdog.interrupt();
                 Log.e(TAG, "读写 shell 失败: " + e, e);
                 destroy();
@@ -176,6 +184,7 @@ public final class ShellExecutor {
             process = p;
             stdin = w;
             stdout = r;
+            shellGen++;
             return true;
 
         } catch (Exception e) {
@@ -195,7 +204,7 @@ public final class ShellExecutor {
     public void destroy() {
         try {
             if (process != null) {
-                process.destroy();
+                process.destroyForcibly();
             }
         } catch (Exception ignored) {
         }
