@@ -3686,7 +3686,10 @@
       var actual = String(r.out || "").trim().split(/\s+/)[0].toLowerCase();
       if (actual !== sha.toLowerCase()) throw new Error("apk_sha_mismatch");
       setUpdateStatus("APK 校验通过，正在安装…", false);
-      return execAsync("pm install -r " + p.bin, 120000);
+      // 安装 APK 会结束本应用进程，清理必须放在同一条 root 命令里，否则临时文件会残留
+      return execAsync(
+        "pm install -r " + p.bin + "; RC=$?; " +
+        "rm -f " + p.bin + " " + p.rc + " " + p.pid + " " + p.job + " " + p.total + "; exit $RC", 120000);
     }).then(function (r) {
       if (r.code !== 0) throw new Error("apk_install_failed");
       setUpdateStatus("APK 安装完成，重新打开即可生效", false);

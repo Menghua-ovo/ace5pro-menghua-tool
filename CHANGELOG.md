@@ -6,6 +6,16 @@
 
 ---
 
+## V2.3.5
+
+`versionCode=20305`
+
+### 修复
+
+- **APK 更新后临时文件残留**：`pm install -r` 会结束当前应用进程，导致后续清理不执行；改为把清理放进同一条 root 命令，安装完成或失败后都会删除 `/data/local/tmp/menghua_dl_*`。
+
+---
+
 ## V2.3.4
 
 `versionCode=20304`

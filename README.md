@@ -1,6 +1,6 @@
 # 梦华 Ace 5 Pro 工具箱（Menghua Tool for Ace 5 Pro / MHT）
 
-- **当前版本**：`V2.3.4`（`versionCode=20304`）
+- **当前版本**：`V2.3.5`（`versionCode=20305`）
 - **适用环境**：一加 Ace 5 Pro（`PKR110` / ColorOS 15–17 / KernelSU & Magisk）
 - **作者**：酷安@使一颗心免于哀伤_ / GitHub@Menghua-ovo
 - **致谢**：恒压充电部分基于 [`aapplle/op13-cvchg`](https://github.com/aapplle/op13-cvchg)（GPL-2.0）适配
@@ -8,6 +8,7 @@
 
 ## 版本说明（近期更新）
 
+- **`V2.3.5`（`versionCode=20305`）**：修复 APK 更新后临时文件残留（安装 APK 会结束应用进程，清理改为与安装同一条 root 命令）。
 - **`V2.3.4`（`versionCode=20304`）**：更新校验加严（强制 SHA-256、域名白名单、临时文件清理）；下载进度与取消、更新说明正文预览、APK 更新提示；模块包瘦身（移除无关文件、压缩 banner）；APK 随机哨兵与 webroot 版本缓存。
 - **`V2.3.3`（`versionCode=20303`）**：相对 V2.3.0 汇总——状态页卡片/磁贴点击直达设置（居中显示并闪烁提示）、诊断页运行模式与「导出快照」、看门狗熔断、解容健康度建议、发布前 CI 校验；修复充电详情等弹层返回键直接退出模块的问题。
 - **`V2.3.0`（`versionCode=20300`）**：设置页界面优化——当前版本归位信息列表，检查更新独立成区（留白、分隔线、状态与按钮左右排布），双风格一致。
@@ -66,6 +67,7 @@
 | 解容按健康度给出建议 | V2.3.2 | 仅提示，不写配置 |
 | 弹层返回键（先关弹层再退出） | V2.3.3 | 充电详情 / 电池详情 / 会话选择 / 确认弹窗 |
 | 更新校验加严 / 进度取消 / 说明预览 / APK 提示 | V2.3.4 | 强制 SHA-256、域名白名单、临时文件清理 |
+| APK 更新临时文件清理 | V2.3.5 | 安装与清理放在同一条 root 命令 |
 
 DTBO 相关：
 
@@ -102,7 +104,7 @@ DTBO 相关：
 
 ## 安装与升级
 
-1. 在 KernelSU / Magisk 中刷入 `ace5pro-menghua-tool-V2.3.4.zip` 并重启；也可以在 WebUI / APK 设置页点「检查更新」一键安装。
+1. 在 KernelSU / Magisk 中刷入 `ace5pro-menghua-tool-V2.3.5.zip` 并重启；也可以在 WebUI / APK 设置页点「检查更新」一键安装。
 2. 覆盖升级会保留 `menghua_ace5pro.conf` 与 `logs/`；安装脚本会迁移旧模块配置并合并旧触控模块。
 3. 解锁 5A PPS / 公版 UFCS 7A 需先刷修改版 dtbo。
 4. 刷完可检查：`uname -r`、`cat /sys/module/cvchg/parameters/puc_stat`、`logs/menghua_ace5pro.log`。
@@ -163,7 +165,7 @@ DTBO 相关：
 
 ## ❓ 常见问题（FAQ）
 
-> 以下问题整理自酷安评论区、群聊和近期实机反馈，按主题归类。当前公开版 `V2.3.4`（`versionCode=20304`）。
+> 以下问题整理自酷安评论区、群聊和近期实机反馈，按主题归类。当前公开版 `V2.3.5`（`versionCode=20305`）。
 
 | 问题 | 简答 |
 |---|---|
