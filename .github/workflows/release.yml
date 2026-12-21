@@ -101,6 +101,15 @@ jobs:
           echo "versionCode=$VCODE" >> "$GITHUB_OUTPUT"
           echo "Detected: $VERSION ($VCODE)"
 
+      - name: Read APK shell version
+        id: apkver
+        run: |
+          SV=$(grep '^versionName=' apk/shell.prop | cut -d= -f2-)
+          SC=$(grep '^versionCode=' apk/shell.prop | cut -d= -f2-)
+          echo "version=$SV" >> "$GITHUB_OUTPUT"
+          echo "versionCode=$SC" >> "$GITHUB_OUTPUT"
+          echo "APK shell: $SV ($SC)"
+
       - name: Verify tag matches module.prop
         if: startsWith(github.ref, 'refs/tags/')
         run: |
@@ -293,7 +302,7 @@ jobs:
           {
             "version": "$VERSION",
             "versionCode": ${{ steps.ver.outputs.versionCode }},
-            "apkVersionCode": ${{ steps.ver.outputs.versionCode }},
+            "apkVersionCode": ${{ steps.apkver.outputs.versionCode }},
             "zipUrl": "https://github.com/$REPO/releases/download/$VERSION/$ZIP",
             "changelog": "https://raw.githubusercontent.com/$REPO/main/changelog/$VERSION.md",
             "sha256": "$SHA",

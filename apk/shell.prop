@@ -1,0 +1,6 @@
+# APK 壳版本（独立于模块版本）
+# 只有壳代码（Java / 资源 / build.py / manifest）变化时才递增这里；
+# 模块发版不会自动改动壳版本，手机端也就不会提示「APK 可更新」。
+# 每个 Release 仍会按模块版本命名并附带一个 APK 资产。
+versionName=V2.3.5
+versionCode=20305

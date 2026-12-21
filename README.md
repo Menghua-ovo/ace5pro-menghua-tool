@@ -89,7 +89,7 @@ DTBO 相关：
 | [`ace5pro-dtbo-tweaker`](https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker) | 修改 dtbo：5A PPS / 公版 UFCS 7A 阈值与阶梯、刷新率 OC |
 | 归档目录（本地，不入库） | 历史版本的 ZIP / APK 与 CI 产物备份 |
 
-版本对应：模块版本号见 `module.prop`；每个 Release 的资产名带版本号；`update.json` 始终指向最新发布版本。
+版本对应：模块版本号见 `module.prop`；APK 壳版本见 `apk/shell.prop`（独立于模块版本，只有壳代码变化时才递增）；每个 Release 的资产名带模块版本号；`update.json` 始终指向最新发布版本，其中 `apkVersionCode` 取壳版本，因此壳未变时不会提示 APK 更新。
 
 ## 配对项目：ace5pro-dtbo-tweaker
 
@@ -159,7 +159,7 @@ DTBO 相关：
 - **媒体音量**：写 `system.prop` 的 `ro.config.media_vol_steps = 档数 − 1`，需重启生效；`0` 不生成。
 - **ZRAM**：开机一次性应用；算法从本机 `comp_algorithm` 实时读取；卸载恢复默认。
 - **防超级省电**：默认关闭；WebUI 有「备份 / 恢复原厂」；卸载时恢复原厂策略。
-- **APK 外壳**：可选；启动时复制 `webroot/` 并注入 `window.ksu` 等价实现；需在管理器给「梦华工具箱」授权 root。
+- **APK 外壳**：可选；启动时复制 `webroot/` 并注入 `window.ksu` 等价实现；需在管理器给「梦华工具箱」授权 root。壳版本独立（`apk/shell.prop`），模块更新不会触发 APK 更新提示。
 - **WebUI**：状态 / 配置 / 诊断 / 设置四页；实时功率曲线、电池卡片、双风格、自定义强调色。
 - **诊断**：诊断页显示运行模式（内核钩子 / 用户态降级 / FAILSAFE 锁存 / 看门狗熔断）与保护触发次数；「导出快照」把版本、KMI、配置、节点状态与最近日志打包到 Download。
 

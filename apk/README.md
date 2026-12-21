@@ -79,7 +79,9 @@ python build.py
 
 输出：`menghua-ace5pro-toolbox-<version>.apk`
 
-版本号从 `../module.prop` 读取，**不要在别处写死**。
+APK 版本从 `apk/shell.prop` 读取（`versionName` / `versionCode`），**独立于模块版本**：
+只有壳代码（Java / 资源 / 构建脚本 / manifest）变化时才递增；模块发版不会带动壳版本，
+手机端也就不会提示「APK 可更新」。输出文件名仍用 `../module.prop` 的模块版本，便于对应 Release。
 
 ### 构建流程
 

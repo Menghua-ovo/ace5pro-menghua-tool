@@ -15,7 +15,8 @@
   KS_ALIAS     签名别名，默认 menghua
   KS_PATH      签名密钥路径，默认 apk/menghua.jks
 
-版本号从 ../module.prop 读取，不在这里硬编码。
+APK 壳版本从 apk/shell.prop 读取（独立于模块版本，只有壳代码变化时才递增）；
+输出文件名里的版本取 ../module.prop 的模块版本。
 
 注意：aapt2 无法处理含中文的路径，所以工作目录会自动切到纯 ASCII 的临时目录。
 """
@@ -150,7 +151,29 @@ def run(cmd, check=True):
 
 
 def read_version():
-    """从 module.prop 读 version / versionCode。"""
+    """从 apk/shell.prop 读 APK 壳自身的 version / versionCode。
+
+    壳版本独立于模块版本：只有壳代码（Java / 资源 / 构建脚本）变化时才递增，
+    模块发版不会自动带动壳版本变化。
+    """
+    prop = os.path.join(HERE, 'shell.prop')
+    if not os.path.isfile(prop):
+        raise SystemExit('找不到 apk/shell.prop（壳版本文件）')
+    vals = {}
+    with open(prop, encoding='utf-8') as f:
+        for line in f:
+            line = line.strip()
+            if line.startswith('versionName='):
+                vals['version'] = line.split('=', 1)[1].strip()
+            elif line.startswith('versionCode='):
+                vals['versionCode'] = line.split('=', 1)[1].strip()
+    if 'version' not in vals or 'versionCode' not in vals:
+        raise SystemExit('apk/shell.prop 缺少 versionName / versionCode')
+    return vals['version'], vals['versionCode']
+
+
+def read_module_version():
+    """从 module.prop 读模块 version / versionCode（仅用于输出文件名）。"""
     prop = os.path.join(PROJECT, 'module.prop')
     if not os.path.isfile(prop):
         raise SystemExit('找不到 module.prop')
@@ -162,9 +185,9 @@ def read_version():
                 vals['version'] = line.split('=', 1)[1].strip()
             elif line.startswith('versionCode='):
                 vals['versionCode'] = line.split('=', 1)[1].strip()
-    if 'version' not in vals or 'versionCode' not in vals:
-        raise SystemExit('module.prop 缺少 version / versionCode')
-    return vals['version'], vals['versionCode']
+    if 'version' not in vals:
+        raise SystemExit('module.prop 缺少 version')
+    return vals['version'], vals.get('versionCode', '0')
 
 
 def make_icons(dst_res):
@@ -190,8 +213,10 @@ def make_icons(dst_res):
 def main():
     log('梦华工具箱 APK 构建')
 
-    version, version_code = read_version()
-    log('版本: %s (%s)' % (version, version_code))
+    shell_version, shell_code = read_version()
+    module_version, module_code = read_module_version()
+    log('壳版本: %s (%s)' % (shell_version, shell_code))
+    log('模块版本（仅命名）: %s (%s)' % (module_version, module_code))
 
     sdk = find_sdk()
     bt = find_build_tools(sdk)
@@ -230,8 +255,8 @@ def main():
         import re
         with open(manifest, encoding='utf-8') as mf:
             mtext = mf.read()
-        mtext = re.sub(r'android:versionCode="[^"]*"', 'android:versionCode="%s"' % version_code, mtext)
-        mtext = re.sub(r'android:versionName="[^"]*"', 'android:versionName="%s"' % version, mtext)
+        mtext = re.sub(r'android:versionCode="[^"]*"', 'android:versionCode="%s"' % shell_code, mtext)
+        mtext = re.sub(r'android:versionName="[^"]*"', 'android:versionName="%s"' % shell_version, mtext)
         with open(manifest, 'w', encoding='utf-8', newline='\n') as mf:
             mf.write(mtext)
     except Exception as e:
@@ -260,8 +285,8 @@ def main():
          '--java', gen,
          '--min-sdk-version', '29',
          '--target-sdk-version', '34',
-         '--version-code', version_code,
-         '--version-name', version,
+         '--version-code', shell_code,
+         '--version-name', shell_version,
          '--auto-add-overlay',
          compiled])
     log('  base.apk      %d B' % os.path.getsize(base_apk))
@@ -329,7 +354,7 @@ def main():
     run([zipalign, '-f', '-p', '4', unsigned, aligned])
     log('  aligned.apk   %d B' % os.path.getsize(aligned))
 
-    out_name = 'menghua-ace5pro-toolbox-%s.apk' % version
+    out_name = 'menghua-ace5pro-toolbox-%s.apk' % module_version
     out = os.path.join(HERE, out_name)
     run([apksigner, 'sign', '--ks', ks_path, '--ks-key-alias', ks_alias,
          '--ks-pass', 'pass:' + ks_pass, '--key-pass', 'pass:' + ks_pass,
