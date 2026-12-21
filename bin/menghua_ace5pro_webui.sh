@@ -1629,6 +1629,115 @@ cmd_super_ps_restore() {
     printf 'RESULT=ok\nCODE=ok\n'
 }
 
+cmd_probe() {
+    local _model _device _av _os _kver _kmi _root="" _kmi_ok=0 _ko_loaded=0 _hook_ok=0 _puc=""
+    local _dtbo="unknown" _curl=0 _busybox=0 _soh="" _ram_mb=0 _algos="" _algo_default="" _zram_mb=16384
+    local _apk_installed=0 _apk_ver="" _apk_name="" _bundled=0 _bundled_ver="" _first=0
+    local _b _v _p _d _bestdiff=999999 _bapk _ram_kb
+    _model=$(getprop ro.product.model 2>/dev/null)
+    _device=$(getprop ro.product.device 2>/dev/null)
+    _av=$(getprop ro.build.version.release 2>/dev/null)
+    _os=$(getprop ro.build.display.id 2>/dev/null)
+    _kver=$(uname -r 2>/dev/null)
+    _kmi=$(menghua_kmi_key "$_kver" 2>/dev/null)
+    [ -d /data/adb/ksu ] && _root="KernelSU"
+    [ -d /data/adb/magisk ] && _root="Magisk"
+    [ -d /data/adb/ap ] && _root="APatch"
+    [ "$_kmi" = "6.6-android15-8-4k" ] && _kmi_ok=1
+    if menghua_ace5pro_loaded; then _ko_loaded=1; fi
+    if [ -r "$PKR110_PARAM_DIR/puc_stat" ]; then
+        _puc=$(cat "$PKR110_PARAM_DIR/puc_stat" 2>/dev/null)
+        set -- $_puc
+        if [ "$3" = "1" ] && [ "$4" = "0" ]; then _hook_ok=1; fi
+    fi
+    for _b in /proc/device-tree/fragment@79/__overlay__/oplus,pps_charge/oplus,curr_max_ma \
+              /sys/firmware/devicetree/base/fragment@79/__overlay__/oplus,pps_charge/oplus,curr_max_ma; do
+        [ -f "$_b" ] || continue
+        _v=$(od -An -tu4 -N4 "$_b" 2>/dev/null | tr -d ' \r\n')
+        case "$_v" in
+            ''|*[!0-9]*) ;;
+            *) if [ "$_v" -ge 5000 ]; then _dtbo=1; else _dtbo=0; fi; break ;;
+        esac
+    done
+    command -v curl >/dev/null 2>&1 && _curl=1
+    command -v busybox >/dev/null 2>&1 && _busybox=1
+    [ -x /data/adb/ksu/bin/busybox ] && _busybox=1
+    [ -x /data/adb/magisk/busybox ] && _busybox=1
+    health_read_bcc
+    _soh=$_h_soh
+    _ram_kb=$(awk '/^MemTotal:/{print $2; exit}' /proc/meminfo 2>/dev/null)
+    if is_num "$_ram_kb"; then _ram_mb=$((_ram_kb / 1024)); fi
+    for _p in 10240 12288 16384 20480 24576; do
+        _d=$((_ram_mb - _p)); [ "$_d" -lt 0 ] && _d=$((-_d))
+        if [ "$_d" -lt "$_bestdiff" ]; then _bestdiff=$_d; _zram_mb=$_p; fi
+    done
+    if [ -r /sys/block/zram0/comp_algorithm ]; then
+        _algos=$(tr -d '[]\r\n' < /sys/block/zram0/comp_algorithm 2>/dev/null | tr -s ' ' | sed 's/^ *//;s/ *$//')
+    fi
+    case " $_algos " in *" lz4 "*) _algo_default="lz4" ;; esac
+    if [ -z "$_algo_default" ] && [ -n "$_algos" ]; then _algo_default=${_algos%% *}; fi
+    if pm list packages 2>/dev/null | grep -q '^package:com.menghua.ace5pro$'; then
+        _apk_installed=1
+        _apk_ver=$(dumpsys package com.menghua.ace5pro 2>/dev/null | sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' | head -1)
+        _apk_name=$(dumpsys package com.menghua.ace5pro 2>/dev/null | sed -n 's/.*versionName=\([^ ]*\).*/\1/p' | head -1)
+    fi
+    _bapk="$MODDIR/apk/menghua_ace5pro_toolbox.apk"
+    if [ -f "$_bapk" ]; then
+        _bundled=1
+        [ -f "$MODDIR/apk/version" ] && _bundled_ver=$(tr -d ' \r\n' < "$MODDIR/apk/version" 2>/dev/null)
+    fi
+    [ -f "$LOGDIR/.first_run_done" ] && _first=1
+    echo 'RESULT=ok'
+    echo "PROBE_MODEL=${_model:-}"
+    echo "PROBE_DEVICE=${_device:-}"
+    echo "PROBE_ANDROID=${_av:-}"
+    echo "PROBE_BUILD=${_os:-}"
+    echo "PROBE_KERNEL=${_kver:-}"
+    echo "PROBE_KMI=${_kmi:-}"
+    echo "PROBE_ROOT=${_root:-}"
+    echo "PROBE_KO_KMI_OK=$_kmi_ok"
+    echo "PROBE_KO_LOADED=$_ko_loaded"
+    echo "PROBE_HOOK_OK=$_hook_ok"
+    echo "PROBE_PUC_STAT=${_puc:-}"
+    echo "PROBE_DTBO_5A=$_dtbo"
+    echo "PROBE_CURL=$_curl"
+    echo "PROBE_BUSYBOX=$_busybox"
+    echo "PROBE_SOH=${_soh:-}"
+    echo "PROBE_RAM_MB=$_ram_mb"
+    echo "PROBE_ZRAM_ALGOS=${_algos:-}"
+    echo "PROBE_ZRAM_DEFAULT_ALGO=${_algo_default:-}"
+    echo "PROBE_ZRAM_DEFAULT_MB=$_zram_mb"
+    echo "PROBE_APK_INSTALLED=$_apk_installed"
+    echo "PROBE_APK_VERSION=${_apk_ver:-}"
+    echo "PROBE_APK_NAME=${_apk_name:-}"
+    echo "PROBE_BUNDLED_APK=$_bundled"
+    echo "PROBE_BUNDLED_VER=${_bundled_ver:-}"
+    echo "PROBE_FIRST_RUN_DONE=$_first"
+}
+
+cmd_first_run_done() {
+    mkdir -p "$LOGDIR" 2>/dev/null
+    if : > "$LOGDIR/.first_run_done" 2>/dev/null; then
+        printf 'RESULT=ok\nCODE=ok\n'
+    else
+        printf 'RESULT=err\nCODE=write_failed\nERR=write_failed\n'
+        return 1
+    fi
+}
+
+cmd_install_apk() {
+    local apk="$MODDIR/apk/menghua_ace5pro_toolbox.apk" tmp="/data/local/tmp/menghua_apk_install.apk" out
+    [ -f "$apk" ] || { printf 'RESULT=err\nCODE=no_apk\nERR=no_apk\n'; return 1; }
+    cp -f "$apk" "$tmp" 2>/dev/null || { printf 'RESULT=err\nCODE=copy_failed\nERR=copy_failed\n'; return 1; }
+    chmod 644 "$tmp" 2>/dev/null || true
+    out=$(pm install -r "$tmp" 2>&1)
+    rm -f "$tmp" 2>/dev/null
+    case "$out" in
+        *Success*) printf 'RESULT=ok\nCODE=ok\n' ;;
+        *) printf 'RESULT=err\nCODE=install_failed\nERR=install_failed\nDETAIL=%s\n' "$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)" ; return 1 ;;
+    esac
+}
+
 sub=$1
 [ $# -gt 0 ] && shift
 case "$sub" in
@@ -1652,6 +1761,9 @@ case "$sub" in
     csv_delete)      cmd_csv_delete "$1" ;;
     export)          cmd_export "$1" "$2" ;;
     snapshot)        cmd_snapshot ;;
+    probe)           cmd_probe ;;
+    first_run_done)  cmd_first_run_done ;;
+    install_apk)     cmd_install_apk ;;
     *)
         printf 'RESULT=err\nCODE=unknown_cmd\nERR=unknown_cmd\nDETAIL=%s\n' "$sub"
         exit 1

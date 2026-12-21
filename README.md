@@ -1,6 +1,6 @@
 # 梦华 Ace 5 Pro 工具箱（Menghua Tool for Ace 5 Pro / MHT）
 
-- **当前版本**：`V2.3.5`（`versionCode=20305`）
+- **当前版本**：`V2.3.6`（`versionCode=20306`）
 - **适用环境**：一加 Ace 5 Pro（`PKR110` / ColorOS 15–17 / KernelSU & Magisk）
 - **作者**：酷安@使一颗心免于哀伤_ / GitHub@Menghua-ovo
 - **致谢**：恒压充电部分基于 [`aapplle/op13-cvchg`](https://github.com/aapplle/op13-cvchg)（GPL-2.0）适配
@@ -8,6 +8,7 @@
 
 ## 版本说明（近期更新）
 
+- **`V2.3.6`（`versionCode=20306`）**：新增首次安装检测摘要与首次打开 WebUI / APK 的设置向导（分页、15 秒倒计时、可跳过）；模块包内置 APK 壳，向导里可一键安装/更新；APK 壳版本独立（`apk/shell.prop`），模块更新不再触发 APK 更新提示。
 - **`V2.3.5`（`versionCode=20305`）**：修复 APK 更新后临时文件残留（安装 APK 会结束应用进程，清理改为与安装同一条 root 命令）。
 - **`V2.3.4`（`versionCode=20304`）**：更新校验加严（强制 SHA-256、域名白名单、临时文件清理）；下载进度与取消、更新说明正文预览、APK 更新提示；模块包瘦身（移除无关文件、压缩 banner）；APK 随机哨兵与 webroot 版本缓存。
 - **`V2.3.3`（`versionCode=20303`）**：相对 V2.3.0 汇总——状态页卡片/磁贴点击直达设置（居中显示并闪烁提示）、诊断页运行模式与「导出快照」、看门狗熔断、解容健康度建议、发布前 CI 校验；修复充电详情等弹层返回键直接退出模块的问题。
@@ -104,7 +105,7 @@ DTBO 相关：
 
 ## 安装与升级
 
-1. 在 KernelSU / Magisk 中刷入 `ace5pro-menghua-tool-V2.3.5.zip` 并重启；也可以在 WebUI / APK 设置页点「检查更新」一键安装。
+1. 在 KernelSU / Magisk 中刷入 `ace5pro-menghua-tool-V2.3.6.zip` 并重启；也可以在 WebUI / APK 设置页点「检查更新」一键安装。
 2. 覆盖升级会保留 `menghua_ace5pro.conf` 与 `logs/`；安装脚本会迁移旧模块配置并合并旧触控模块。
 3. 解锁 5A PPS / 公版 UFCS 7A 需先刷修改版 dtbo。
 4. 刷完可检查：`uname -r`、`cat /sys/module/cvchg/parameters/puc_stat`、`logs/menghua_ace5pro.log`。
@@ -165,7 +166,7 @@ DTBO 相关：
 
 ## ❓ 常见问题（FAQ）
 
-> 以下问题整理自酷安评论区、群聊和近期实机反馈，按主题归类。当前公开版 `V2.3.5`（`versionCode=20305`）。
+> 以下问题整理自酷安评论区、群聊和近期实机反馈，按主题归类。当前公开版 `V2.3.6`（`versionCode=20306`）。
 
 | 问题 | 简答 |
 |---|---|

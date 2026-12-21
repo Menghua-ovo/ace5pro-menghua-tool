@@ -2348,3 +2348,57 @@ html[data-ui-style="material"] .bright-preset-group .chip-btn.bright-preset {
 .miuix-switch.mini span { top: 3px; left: 3px; width: 16px; height: 16px; }
 .miuix-switch.mini.on span { transform: translateX(16px); }
 .inline-btn-row { display: flex; gap: 6px; flex: none; }
+
+/* ---- 首次设置向导 ---- */
+.wizard-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(0, 0, 0, 0.44);
+  backdrop-filter: blur(4px);
+}
+.wizard-layer[hidden] { display: none; }
+.wizard-card {
+  width: 100%;
+  max-width: 420px;
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--mx-surface);
+  border-radius: 16px;
+  box-shadow: var(--mx-shadow-float);
+  padding: 18px 18px 14px;
+  overflow: hidden;
+}
+.wizard-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.wizard-step { font-size: 12px; color: var(--mx-text-sec); }
+.wizard-title { margin: 6px 0 10px; font-size: 18px; font-weight: 700; }
+.wizard-body { overflow: auto; flex: 1 1 auto; min-height: 0; padding-right: 2px; }
+.wizard-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 14px; }
+.wizard-timer { font-size: 12px; color: var(--mx-text-muted); }
+.wizard-item { margin: 0 0 16px; }
+.wizard-item-title { font-size: 14px; font-weight: 600; margin-bottom: 4px; }
+.wizard-item-desc { font-size: 12px; color: var(--mx-text-sec); line-height: 1.5; margin-bottom: 8px; }
+.wizard-opts { display: flex; flex-wrap: wrap; gap: 8px; }
+.wizard-opt {
+  border: 0;
+  border-radius: 10px;
+  padding: 9px 12px;
+  font: inherit;
+  font-size: 13px;
+  background: var(--mx-surface-2);
+  color: var(--mx-text);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.wizard-opt.on { background: var(--mx-primary); color: #fff; }
+.wizard-probe { display: grid; gap: 6px; font-size: 12.5px; }
+.wizard-probe > div { display: flex; justify-content: space-between; gap: 12px; }
+.wizard-probe span { color: var(--mx-text-sec); flex: none; }
+.wizard-probe b { text-align: right; font-weight: 600; word-break: break-word; }
+.wizard-concl { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--mx-surface-2); font-size: 12.5px; line-height: 1.5; }
+.wizard-emoji { text-align: center; font-size: 96px; line-height: 1.2; margin: 24px 0; }
+.wizard-done-tip { text-align: center; font-size: 13px; color: var(--mx-text-sec); }

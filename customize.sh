@@ -25,6 +25,103 @@ ui_print "- webui_config: KernelSU/Magisk WebUI 配置、状态与监控"
 ui_print "- 5A PPS 的硬前提是已刷入修改版 dtbo；未刷时 5A 请求会被原厂过流/满充判据打断"
 ui_print "- 内置 menghua_ace5pro_power_policy.ko（6.6-android15-8-4k KMI）已在一加 Ace 5 Pro 内核实测可加载；启动时按 KMI 自动判断并用 puc_stat 校验钩子，不可用时降级用户态控充"
 
+# ---- 兼容性检测摘要（只读，不修改配置）----
+_mh_kmi_key() {
+    local _rel=$1 _ver _maj _min _pg _rest _tok _nxt
+    [ -n "$_rel" ] || return 1
+    _ver=${_rel%%-*}
+    case "$_ver" in *.*) ;; *) return 1 ;; esac
+    _maj=${_ver%%.*}; _min=${_ver#*.}; _min=${_min%%.*}
+    case "$_maj" in ''|*[!0-9]*) return 1 ;; esac
+    case "$_min" in ''|*[!0-9]*) return 1 ;; esac
+    _pg=4k
+    case "$_rel" in *-16k|*-16k-*) _pg=16k ;; esac
+    _rest=$_rel
+    while [ "$_rest" != "${_rest#*-}" ]; do
+        _rest=${_rest#*-}
+        _tok=${_rest%%-*}
+        case "$_tok" in
+            android[0-9]*)
+                _nxt=${_rest#*-}; _nxt=${_nxt%%-*}
+                case "$_nxt" in
+                    ''|*[!0-9]*) ;;
+                    *)
+                        printf '%s.%s-%s-%s-%s\n' "$_maj" "$_min" "$_tok" "$_nxt" "$_pg"
+                        return 0
+                        ;;
+                esac
+                ;;
+        esac
+    done
+    return 1
+}
+
+_mh_detect_summary() {
+    local _kver _kmi _ko_allow="6.6-android15-8-4k" _kmi_ok=0 _ko_loaded=0 _puc="" _hook_ok=0
+    local _root="未知" _dtbo="未知" _dl="无" _soh="" _os="" _av="" _concl="" _b _v _dev_ok=0
+    _kver=$(uname -r 2>/dev/null)
+    _kmi=$(_mh_kmi_key "$_kver" 2>/dev/null)
+    [ "$_kmi" = "$_ko_allow" ] && _kmi_ok=1
+    [ -d /data/adb/ksu ] && _root="KernelSU"
+    [ -d /data/adb/magisk ] && _root="Magisk"
+    [ -d /data/adb/ap ] && _root="APatch"
+    [ -d /sys/module/cvchg ] && _ko_loaded=1
+    if [ -r /sys/module/cvchg/parameters/puc_stat ]; then
+        _puc=$(cat /sys/module/cvchg/parameters/puc_stat 2>/dev/null)
+        set -- $_puc
+        if [ "$3" = "1" ] && [ "$4" = "0" ]; then _hook_ok=1; fi
+    fi
+    for _b in /proc/device-tree/fragment@79/__overlay__/oplus,pps_charge/oplus,curr_max_ma \
+              /sys/firmware/devicetree/base/fragment@79/__overlay__/oplus,pps_charge/oplus,curr_max_ma; do
+        [ -f "$_b" ] || continue
+        _v=$(od -An -tu4 -N4 "$_b" 2>/dev/null | tr -d ' \r\n')
+        case "$_v" in
+            ''|*[!0-9]*) ;;
+            *) if [ "$_v" -ge 5000 ]; then _dtbo="已解锁（${_v}mA）"; else _dtbo="未解锁（${_v}mA）"; fi; break ;;
+        esac
+    done
+    command -v curl >/dev/null 2>&1 && _dl="curl"
+    if [ "$_dl" = "无" ]; then
+        command -v busybox >/dev/null 2>&1 && _dl="busybox"
+    fi
+    if [ "$_dl" = "无" ]; then
+        for _b in /data/adb/ksu/bin/busybox /data/adb/magisk/busybox; do
+            [ -x "$_b" ] && { _dl="busybox"; break; }
+        done
+    fi
+    _os=$(getprop ro.build.display.id 2>/dev/null)
+    _av=$(getprop ro.build.version.release 2>/dev/null)
+    if [ -r /sys/class/oplus_chg/battery/battery_soh ]; then
+        _soh=$(cat /sys/class/oplus_chg/battery/battery_soh 2>/dev/null | tr -d ' \r\n')
+    fi
+    case "$_model$_device" in
+        *PKR110*|*Ace5Pro*|*Ace\ 5\ Pro*|*ace5pro*) _dev_ok=1 ;;
+    esac
+    if [ "$_dev_ok" != "1" ]; then
+        _concl="不兼容（非 PKR110，仅适配 Ace 5 Pro）"
+    elif [ "$_kmi_ok" != "1" ]; then
+        _concl="用户态降级（KMI 不匹配，KO 不加载）"
+    elif [ "$_ko_loaded" = "1" ] && [ "$_hook_ok" != "1" ]; then
+        _concl="用户态降级（KO 探针异常）"
+    elif [ "$_ko_loaded" = "1" ]; then
+        _concl="全功能（KO 已加载，钩子正常）"
+    else
+        _concl="全功能（KO 可加载，重启后生效）"
+    fi
+    ui_print "- [检测] 机型: ${_model:-未知} / ${_device:-未知}"
+    ui_print "- [检测] 系统: ${_os:-未知}（Android ${_av:-未知}）"
+    ui_print "- [检测] 内核: ${_kver:-未知}  KMI: ${_kmi:-未识别}"
+    ui_print "- [检测] Root: ${_root}"
+    ui_print "- [检测] KO: KMI $([ "$_kmi_ok" = "1" ] && echo 匹配 || echo 不匹配)，$([ "$_ko_loaded" = "1" ] && echo 已加载 || echo 未加载)，探针 $([ "$_hook_ok" = "1" ] && echo 正常 || echo 未就绪)"
+    ui_print "- [检测] dtbo 5A PPS: ${_dtbo}"
+    ui_print "- [检测] 下载器: ${_dl}"
+    ui_print "- [检测] 电池 SOH: ${_soh:-未知}"
+    ui_print "- [检测] 结论: ${_concl}"
+    ui_print "- 首次打开 WebUI 会进入设置向导（每项 15 秒，不选按默认继续）"
+}
+
+_mh_detect_summary
+
 _modpath_norm=${MODPATH%/}
 _new_conf="$MODPATH/menghua_ace5pro.conf"
 _have_conf=0
@@ -348,6 +445,14 @@ fi
 
 # 生成模块 system.prop（resetprop 在开机时写入只读属性 ro.config.media_vol_steps）
 # 属性值 = 总档位 - 1；0 表示不覆盖系统默认值，不生成 system.prop。
+# 首次安装向导标记：全新安装需要走 WebUI 向导；升级老用户直接标记完成，不弹向导
+mkdir -p "$MODPATH/logs" 2>/dev/null
+if [ "$_have_conf" = "1" ]; then
+    : > "$MODPATH/logs/.first_run_done" 2>/dev/null
+else
+    rm -f "$MODPATH/logs/.first_run_done" 2>/dev/null
+fi
+
 _vol_steps=$(awk -F= '
     /^[[:space:]]*MEDIA_VOLUME_STEPS[[:space:]]*=/ {
         v=$2; gsub(/[[:space:]\r]/, "", v); print v; exit

@@ -994,6 +994,7 @@
             <small class="btn-hint" id="clearNodesHint" hidden>充电中请先停止接管</small>
           </button>
           <button class="miuix-btn neutral" id="resetConfBtn" type="button">恢复默认配置</button>
+          <button class="miuix-btn neutral" id="runWizardBtn" type="button">重新运行设置向导</button>
         </div>
       </section>
 
@@ -1242,6 +1243,22 @@
       <div class="dialog-actions">
         <button class="miuix-btn neutral" id="modalCancel" type="button">取消</button>
         <button class="miuix-btn primary" id="modalConfirm" type="button">确认</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 首次设置向导 -->
+  <div class="wizard-layer" id="wizardLayer" hidden>
+    <div class="wizard-card" role="dialog" aria-modal="true" aria-labelledby="wizardTitle">
+      <div class="wizard-head">
+        <span class="wizard-step" id="wizardStep">1 / 6</span>
+        <button class="text-btn" id="wizardSkip" type="button">跳过</button>
+      </div>
+      <h2 class="wizard-title" id="wizardTitle">首次设置</h2>
+      <div class="wizard-body" id="wizardBody"></div>
+      <div class="wizard-foot">
+        <span class="wizard-timer" id="wizardTimer"></span>
+        <button class="miuix-btn primary" id="wizardNext" type="button">下一页</button>
       </div>
     </div>
   </div>
