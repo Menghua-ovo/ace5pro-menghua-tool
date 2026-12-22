@@ -1,2 +1,2 @@
-d388982e69cfda1c226d40f84afd00ed601d5049ec54343a2eee89f99c5ea37b  ace5pro-menghua-tool-V2.3.7.zip
-bbcee9fa53d17c2f1b4d08a68c15b77e30c3a8f8bba3b27e096f95382210a878  menghua-ace5pro-toolbox-V2.3.7.apk
+6785414bbf82da03f7701e6c7f7a73ba0a74838390f2f46e16586562d0bd11df  ace5pro-menghua-tool-V2.4.0.zip
+f74c5a2b8bc4c151928fb6af76014abf4a5ef42abcc6598dbb84b251c6360d46  menghua-ace5pro-toolbox-V2.4.0.apk
