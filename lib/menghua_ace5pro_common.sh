@@ -1108,13 +1108,13 @@ read_votable_winner() {
             _val=${_rest%%[!0-9]*}
         fi
         case "$_rest" in
-            client=*)
-                _rest=${_rest#client=}
-                _name=${_rest%%[[:space:]]*}
+            *client=*)
+                _name=${_rest#*client=}
+                _name=${_name%%[[:space:]]*}
                 ;;
             *'('*')'*)
-                _name=${_rest#*(}
-                _name=${_name%%)*}
+                _name=${_rest#*\(}
+                _name=${_name%%\)*}
                 ;;
             *)
                 _name=${_rest%%[[:space:]]*}
