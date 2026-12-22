@@ -6,6 +6,20 @@
 
 ---
 
+## V2.4.0
+
+`versionCode=20400`
+
+### 新增
+
+- **UI-1 实时限流归因**：充电主循环复用每拍已采集的状态变量输出 `LIMIT_CODE / LIMIT_LEVEL / LIMIT_TEXT / LIMIT_VOTER / LIMIT_VAL_MA`，状态页充电卡片底部新增「当前限流原因」与投票来源；区分恒压收流、模块 / 原厂温控、高温退回、PLC 旁路、过压 FAILSAFE、亮屏限流、DTBO 3A 封顶、关闭 5A、适配器能力、SuperVOOC 原厂控充、KO 纯用户态降级等；`screen_on` 点击直达亮屏快充设置，`dtbo_3a` 点击联动 DTBO 工具箱。
+- **UI-2 OTA 自检联动**：开机只读检测 DTBO 能力（5A PPS / 公版 UFCS 7A / 刷新率 OC）并缓存到 `logs/.dtbo_caps`；记录 `logs/.ota_baseline`，检测到系统版本或内核变化时生成 `logs/.ota_alert` 并在总览页显示自检卡片；支持一键唤起 DTBO 工具箱补刷（Intent 单独附加 `2>&1` 捕获错误，未安装 / 失败回退 GitHub），以及「已知晓，忽略本次系统版本」写回当前基线。
+- **实机兼容细节**：首次安装或升级无基线时只建基线、不误报 OTA；同版本 / 内核下重刷 DTBO 自动刷新基线；SuperVOOC（`chgtype=14`）保持原厂旁路提示；DTBO 检测优先 `/sys/firmware/devicetree/base` 并跳过 fixups / symbols 节点；DTBO 工具箱安装状态缓存 60 秒；votable 胜出客户端优先读取 `effective_client / effective_result`，缺失时回退解析 `status`（兼容 `effective=<客户端> ... v=<值>`）。
+- **前端双风格**：限流归因条、OTA 自检卡片与 DTBO 能力卡片同时适配 MIUIX / Material 3 与亮暗主题；动态文本全部使用 `textContent` / DOM 创建。
+- **兼容升级**：保留配置与日志；本版本未改动 APK 壳源码，APK 壳保持 V2.3.6 / 20306，无需重复更新 APK。
+
+---
+
 ## V2.3.7
 
 `versionCode=20307`

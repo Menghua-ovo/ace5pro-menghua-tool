@@ -1,6 +1,6 @@
 # 梦华 Ace 5 Pro 工具箱（Menghua Tool for Ace 5 Pro / MHT）
 
-- **当前版本**：`V2.3.7`（`versionCode=20307`）
+- **当前版本**：`V2.4.0`（`versionCode=20400`）
 - **适用环境**：一加 Ace 5 Pro（`PKR110` / ColorOS 15–17 / KernelSU & Magisk）
 - **作者**：酷安@使一颗心免于哀伤_ / GitHub@Menghua-ovo
 - **致谢**：恒压充电部分基于 [`aapplle/op13-cvchg`](https://github.com/aapplle/op13-cvchg)（GPL-2.0）适配
@@ -8,6 +8,7 @@
 
 ## 版本说明（近期更新）
 
+- **`V2.4.0`（`versionCode=20400`）**：新增 UI-1 实时限流归因（充电卡片限流原因条与快捷跳转）与 UI-2 OTA 自检联动（开机 DTBO 能力缓存、OTA 自检卡片、DTBO 工具箱一键补刷与忽略基线）；兼容升级，保留配置与日志；APK 壳无变更（保持 V2.3.6 / 20306）。
 - **`V2.3.7`（`versionCode=20307`）**：安全与稳定性加固——亮屏快充 / FAILSAFE / 高温与旁路闸门收口，ZRAM / 看门狗 / DTBO 大端解析与卸载防误拆修复，低电量防省电与触控 / CSV 兼容改进；CI 白名单打包与双仓文档对齐；本版本含 APK 壳更新（壳版本 20306），建议同步更新 APK。
 - **`V2.3.6`（`versionCode=20306`）**：新增首次安装检测摘要与首次打开 WebUI / APK 的设置向导（分页、15 秒倒计时、可跳过）；模块包内置 APK 壳，向导里可一键安装/更新；APK 壳版本独立（`apk/shell.prop`），模块更新不再触发 APK 更新提示。
 - **`V2.3.5`（`versionCode=20305`）**：修复 APK 更新后临时文件残留（安装 APK 会结束应用进程，清理改为与安装同一条 root 命令）。
@@ -72,6 +73,7 @@
 | APK 更新临时文件清理 | V2.3.5 | 安装与清理放在同一条 root 命令 |
 | 首次安装检测摘要与设置向导 / 模块内置 APK / 壳版本独立 | V2.3.6 | 首次打开 WebUI / APK 引导设置（15 秒倒计时、可跳过）；模块包内置 APK 壳并支持向导一键安装；壳版本由 `apk/shell.prop` 独立维护 |
 | 安全防砖修复 / 稳定性加固 / CI 白名单与双仓文档对齐 | V2.3.7 | 亮屏快充与 FAILSAFE 闸门收口、ZRAM / 看门狗 / DTBO 解析修复、低电量与触控 / CSV 兼容改进；含 APK 壳更新（壳版本 20306） |
+| 限流归因 / OTA 自检联动 | V2.4.0 | 状态页显示当前限流原因与来源；开机缓存 DTBO 能力，OTA 后自检并联动 DTBO 工具箱；APK 壳无变更（20306） |
 
 DTBO 相关：
 
@@ -110,7 +112,7 @@ DTBO 相关：
 
 ## 安装与升级
 
-1. 在 KernelSU / Magisk 中刷入 `ace5pro-menghua-tool-V2.3.7.zip` 并重启；也可以在 WebUI / APK 设置页点「检查更新」一键安装。
+1. 在 KernelSU / Magisk 中刷入 `ace5pro-menghua-tool-V2.4.0.zip` 并重启；也可以在 WebUI / APK 设置页点「检查更新」一键安装。
 2. 覆盖升级会保留 `menghua_ace5pro.conf` 与 `logs/`；安装脚本会迁移旧模块配置并合并旧触控模块。
 3. 解锁 5A PPS / 公版 UFCS 7A 需先刷修改版 dtbo。
 4. 刷完可检查：`uname -r`、`cat /sys/module/cvchg/parameters/puc_stat`、`logs/menghua_ace5pro.log`。
@@ -171,7 +173,7 @@ DTBO 相关：
 
 ## ❓ 常见问题（FAQ）
 
-> 以下问题整理自酷安评论区、群聊和近期实机反馈，按主题归类。当前公开版 `V2.3.7`（`versionCode=20307`）。
+> 以下问题整理自酷安评论区、群聊和近期实机反馈，按主题归类。当前公开版 `V2.4.0`（`versionCode=20400`）。
 
 | 问题 | 简答 |
 |---|---|
