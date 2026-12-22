@@ -686,11 +686,44 @@ read_dtbo_u32_be() {
 # 节点定位不硬编码 fragment@N（ColorOS 15 与 16/17 编号存在偏移）。
 detect_dtbo_caps() {
     local _root _f _v _pps_found=0 _pps_ma=0 _ufcs_found=0 _ufcs_ma=0 _oc_found=0 _oc_max=0
-    local _cache _tmp
+    local _cache _tmp _cmdline _tok _val _active_panel="" _panel_candidates="" _pc _pdir _panel_dir=""
     DTBO_PPS_5A=unknown
     DTBO_PPS_MA=0
     DTBO_UFCS_7A=unknown
     DTBO_OC_HZ=unknown
+
+    # 从 /proc/cmdline 解析当前激活面板节点名（优先 msm_drm.dsi_display0=）
+    if [ -r /proc/cmdline ]; then
+        read -r _cmdline < /proc/cmdline 2>/dev/null || _cmdline=""
+        for _tok in $_cmdline; do
+            case "$_tok" in
+                *msm_drm.dsi_display0=*)
+                    _val=${_tok#*msm_drm.dsi_display0=}
+                    _val=${_val%%:*}
+                    trim_str "$_val"; _val=$_ts
+                    case "$_val" in
+                        qcom,mdss_dsi_*|mdss_dsi_*) _active_panel=$_val ;;
+                    esac
+                    ;;
+                *dsi_display0=*)
+                    if [ -z "$_active_panel" ]; then
+                        _val=${_tok#*dsi_display0=}
+                        _val=${_val%%:*}
+                        trim_str "$_val"; _val=$_ts
+                        case "$_val" in
+                            qcom,mdss_dsi_*|mdss_dsi_*) _active_panel=$_val ;;
+                        esac
+                    fi
+                    ;;
+            esac
+        done
+    fi
+    if [ -n "$_active_panel" ]; then
+        case "$_active_panel" in
+            qcom,*) _panel_candidates="$_active_panel" ;;
+            *) _panel_candidates="$_active_panel qcom,$_active_panel" ;;
+        esac
+    fi
 
     # 优先使用 /sys/firmware/devicetree/base；存在时不再重复扫描 /proc/device-tree 符号链接
     for _root in /sys/firmware/devicetree/base /proc/device-tree; do
@@ -746,25 +779,45 @@ detect_dtbo_caps() {
             done
         fi
 
-        if [ "$_oc_found" = "0" ]; then
-            for _f in "$_root/qcom,mdss-dsi-display-timings/timing@*/qcom,mdss-dsi-panel-framerate" \
-                      "$_root"/*/qcom,mdss-dsi-display-timings/timing@*/qcom,mdss-dsi-panel-framerate \
-                      "$_root"/*/*/qcom,mdss-dsi-display-timings/timing@*/qcom,mdss-dsi-panel-framerate \
-                      "$_root"/*/*/*/qcom,mdss-dsi-display-timings/timing@*/qcom,mdss-dsi-panel-framerate; do
-                [ -f "$_f" ] || continue
-                case "$_f" in
-                    *__local_fixups__*|*__symbols__*) continue ;;
-                esac
-                _v=$(read_dtbo_u32_be "$_f" 2>/dev/null) || continue
-                [ "$_v" -gt "$_oc_max" ] && _oc_max=$_v
-                _oc_found=1
+        if [ "$_oc_found" = "0" ] && [ -n "$_active_panel" ]; then
+            _panel_dir=""
+            for _pc in $_panel_candidates; do
+                [ -n "$_panel_dir" ] && break
+                for _pdir in "$_root"/*/*/"$_pc" "$_root"/*/"$_pc" "$_root"/"$_pc"; do
+                    if [ -d "$_pdir" ]; then
+                        _panel_dir=$_pdir
+                        break
+                    fi
+                done
             done
+            if [ -z "$_panel_dir" ]; then
+                for _pc in $_panel_candidates; do
+                    [ -n "$_panel_dir" ] && break
+                    for _pdir in $(find "$_root" -type d -name "$_pc" 2>/dev/null); do
+                        case "$_pdir" in
+                            *__[Ll][Oo][Cc][Aa][Ll]_[Ff][Ii][Xx][Uu][Pp][Ss]__*|*__[Ss][Yy][Mm][Bb][Oo][Ll][Ss]__*) continue ;;
+                        esac
+                        _panel_dir=$_pdir
+                        break
+                    done
+                done
+            fi
+            if [ -n "$_panel_dir" ]; then
+                for _f in "$_panel_dir"/qcom,mdss-dsi-display-timings/timing@*/qcom,mdss-dsi-panel-framerate; do
+                    [ -f "$_f" ] || continue
+                    _v=$(read_dtbo_u32_be "$_f" 2>/dev/null) || continue
+                    [ "$_v" -gt "$_oc_max" ] && _oc_max=$_v
+                    _oc_found=1
+                done
+            fi
         fi
         if [ "$_oc_found" = "0" ]; then
+            # 回退：排除仿真/测试/桥接节点，仅匹配真实 OPLUS 面板命名
             for _f in $(find "$_root" -type f -name 'qcom,mdss-dsi-panel-framerate' 2>/dev/null); do
                 case "$_f" in
-                    *__local_fixups__*|*__symbols__*) continue ;;
-                    */qcom,mdss-dsi-display-timings/timing@*/qcom,mdss-dsi-panel-framerate) ;;
+                    *__[Ll][Oo][Cc][Aa][Ll]_[Ff][Ii][Xx][Uu][Pp][Ss]__*|*__[Ss][Yy][Mm][Bb][Oo][Ll][Ss]__*) continue ;;
+                    *[Ss][Ii][Mm]*|*[Dd][Uu][Mm][Mm][Yy]*|*[Ss][Tt][Uu][Bb]*|*[Tt][Ee][Ss][Tt]*|*[Bb][Rr][Ii][Dd][Gg][Ee]*) continue ;;
+                    */qcom,mdss_dsi_panel_*/qcom,mdss-dsi-display-timings/timing@*/qcom,mdss-dsi-panel-framerate) ;;
                     *) continue ;;
                 esac
                 _v=$(read_dtbo_u32_be "$_f" 2>/dev/null) || continue
