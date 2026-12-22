@@ -140,6 +140,8 @@ ko_degraded_cleared=0
 high_temp_hold=0
 high_temp_logged=0
 plc_hold=0
+bsf_state=0
+bsf_screen=""
 plc_clear_hits=0
 plc_timeout_hits=0
 full_hook_on=0
@@ -435,6 +437,19 @@ bright_fcc_write() {
         printf '1\n' > "$FCC_NODE/force_active" 2>/dev/null
     else
         printf '0\n' > "$FCC_NODE/force_active" 2>/dev/null
+    fi
+    return 0
+}
+
+# 安全闸门：强制释放 WIRED_FCC（force_active=0）并同步本地状态，交还原厂控流。
+# 用于 release_all() 以及高温 hold / PLC hold / FAILSAFE 锁存等必须交还原厂的路径。
+bright_fcc_release() {
+    bsf_state=0
+    [ "$DRY_RUN" = "1" ] && return 0
+    [ -e "$FCC_NODE/force_active" ] || return 0
+    read_val "$FCC_NODE/force_active"
+    if [ "$_rv" != "0" ]; then
+        bright_fcc_write 0 || return 1
     fi
     return 0
 }
@@ -832,6 +847,8 @@ release_all() {
     else
         clear_all_forces
     fi
+    bright_fcc_release || true
+    bsf_state=0
     rm -f "$MODDIR/logs/.thermal" "$MODDIR/logs/.thermal.tmp.$$" 2>/dev/null
     _last_thermal_line=""
 
@@ -1427,6 +1444,17 @@ timer_reset() {
     return 0
 }
 cleanup_done=0
+# CHG_DISABLE 是否已锁存（force_active=1 且 force_val=1）
+chg_disable_latched() {
+    local _fa="" _fv=""
+    read_val "$VOT/CHG_DISABLE/force_active"; _fa=$_rv
+    read_val "$VOT/CHG_DISABLE/force_val"; _fv=$_rv
+    [ "$_fa" = "1" ] && [ "$_fv" = "1" ]
+}
+usb_online_now() {
+    read_val "$USB_ONLINE_FILE"
+    [ "$_rv" = "1" ]
+}
 cleanup() {
     clear_kernel_hooks
     shell_temp_inject_clear
@@ -1441,6 +1469,12 @@ cleanup() {
     log "CLEANUP"
     restore_vooc_temp_disable
     if [ "$preserve_chg_disable" = "1" ]; then
+        release_all keep_chg_disable
+    elif usb_online_now && chg_disable_latched; then
+        # USB 在线且 FAILSAFE 已锁存：异常退出/重启路径绝不误放 CHG_DISABLE
+        preserve_chg_disable=1
+        failsafe_latched=1
+        log "CLEANUP FAILSAFE_LATCH_PRESERVED online=1 -> keep CHG_DISABLE=1"
         release_all keep_chg_disable
     else
         release_all
@@ -1495,7 +1529,7 @@ if ! check_nodes; then
 fi
 _ko_armed=0; menghua_ace5pro_armed && _ko_armed=1
 _ko_ok=0; ko_hooks_usable && _ko_ok=1
-log "menghua_ace5pro V1.1.0 start DRY_RUN=$DRY_RUN ko_armed=$_ko_armed ko_hooks=$_ko_ok thermal_tgt=$THERMAL_TARGET floor=$DERATE_FLOOR_MA setpoint=$SETPOINT pps_sp=$PPS_SETPOINT fv=$FV_TARGET red=$HARD_RED failsafe=$FAILSAFE hold=$FAILSAFE_HOLD_TICKS max_temp=$ENGAGE_MAX_TEMP resume_temp=$ENGAGE_RESUME_TEMP cv_soc=$SOC_CV_ONLY cv_vbat=$VBAT_CV_ONLY ufcs=$UFCS_ENABLE vooc=$VOOC_ENABLE pps=$PPS_ENABLE pps_5a=$PPS_5A_ENABLE pps_cap=$PPS_CAP_MAX shutdown=$SHUTDOWN_ENABLE/$SHUTDOWN_VOLTAGE ladder=$LADDER_HOOK_ENABLE/+${LADDER_MV_MARGIN}mv full_hook=$FULL_HOOK_ENABLE cap_max=$CAP_MAX div=$VOTABLE_DIV"
+log "menghua_ace5pro V1.1.0 start DRY_RUN=$DRY_RUN ko_armed=$_ko_armed ko_hooks=$_ko_ok thermal_tgt=$THERMAL_TARGET floor=$DERATE_FLOOR_MA setpoint=$SETPOINT pps_sp=$PPS_SETPOINT fv=$FV_TARGET red=$HARD_RED failsafe=$FAILSAFE hold=$FAILSAFE_HOLD_TICKS max_temp=$ENGAGE_MAX_TEMP resume_temp=$ENGAGE_RESUME_TEMP cv_soc=$SOC_CV_ONLY cv_vbat=$VBAT_CV_ONLY ufcs=$UFCS_ENABLE vooc=$VOOC_ENABLE pps=$PPS_ENABLE pps_5a=$PPS_5A_ENABLE pps_cap=$PPS_CAP_MAX shutdown=$SHUTDOWN_ENABLE/${GAUGE_SHUTDOWN_VOLTAGE:-2800} ladder=$LADDER_HOOK_ENABLE/+${LADDER_MV_MARGIN}mv full_hook=$FULL_HOOK_ENABLE cap_max=$CAP_MAX div=$VOTABLE_DIV"
 echo "epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note" > "$LOGCSV"
 csv "$(date +%s.%N),init,,,,,,,,start"
 _init_temp=""
@@ -1514,15 +1548,33 @@ if [ "$_ht_active" = "0" ]; then
     if is_int "$_init_temp" && [ "$_init_temp" -ge "$ENGAGE_MAX_TEMP" ]; then
         ht_hold_set
     fi
-    release_all
+    if usb_online_now && chg_disable_latched; then
+        failsafe_latched=1
+        log "STARTUP_CLEANUP FAILSAFE_LATCH_PRESERVED online=1 -> keep CHG_DISABLE=1"
+        release_all keep_chg_disable
+    else
+        release_all
+    fi
     plc_force_buck_clear || true
     log "STARTUP_HIGH_TEMP_HOLD temp=${_init_temp:-NA} max=$ENGAGE_MAX_TEMP resume=$ENGAGE_RESUME_TEMP -> stock (protocol switches deferred)"
 elif ht_hold_exists; then
     ht_hold_clear
-    release_and_sync_proto
+    if usb_online_now && chg_disable_latched; then
+        failsafe_latched=1
+        log "STARTUP_CLEANUP FAILSAFE_LATCH_PRESERVED online=1 -> keep CHG_DISABLE=1"
+        release_all keep_chg_disable
+    else
+        release_and_sync_proto
+    fi
     log "HIGH_TEMP_RESUME_STARTUP temp=${_init_temp:-NA} <= $ENGAGE_RESUME_TEMP ufcs=$UFCS_ENABLE vooc=$VOOC_ENABLE pps=$PPS_ENABLE"
 else
-    release_and_sync_proto
+    if usb_online_now && chg_disable_latched; then
+        failsafe_latched=1
+        log "STARTUP_CLEANUP FAILSAFE_LATCH_PRESERVED online=1 -> keep CHG_DISABLE=1"
+        release_all keep_chg_disable
+    else
+        release_and_sync_proto
+    fi
     log "PROTO_SWITCHES ufcs=$UFCS_ENABLE vooc=$VOOC_ENABLE pps=$PPS_ENABLE (replug required after proto change)"
 fi
 if [ "$high_temp_hold" = "0" ] && plc_bypass_active; then
@@ -1613,7 +1665,6 @@ while true; do
     fi
     fetch_fail=0
     [ "$_tlog" = "1" ] && log "TICK $_tick phase=fetched type=${g_chgtype:-?} temp=${g_temp:-?} soc=${g_soc:-?} ibat=${g_ibat_ma:-?} vbat=${g_vbat_mv:-?}"
-    apply_bright_fcc
     update_cap
     compute_eff_thresholds
     [ "$_tlog" = "1" ] && log "TICK $_tick phase=computed target=${target_current:-?} ceiling=${ceiling:-?} engaged=${engaged:-0}"
@@ -1653,6 +1704,7 @@ while true; do
         if [ "$failsafe_latched" = "1" ]; then
             # 过压锁存期间适配器短暂重枚举导致 g_online=0（USB 仍在线）：保持 CHG_DISABLE=1，绝不误解锁存
             sync_kernel_hooks
+            bright_fcc_release || true
             vset $VOT/CHG_DISABLE/force_val 1 || write_fail=1
             vset $VOT/CHG_DISABLE/force_active 1 || write_fail=1
             csv "$(date +%s.%N),$g_soc,$g_vbat_mv,$g_ibat_ma,$g_temp,$g_vbus_mv,$g_chgtype,$target_current,FAILSAFE_HOLD"
@@ -1691,11 +1743,13 @@ while true; do
     # ---- 安全最高优先级（绝不被重协商窗跳过）：FAILSAFE 锁存 / 实时过压 / 高温退回 ----
     if [ "$failsafe_latched" = "1" ]; then
         sync_kernel_hooks
+        bright_fcc_release || true
         if [ "$g_vbat_mv" -lt "$FAILSAFE_RECOVER_MV" ]; then
             if vset $VOT/CHG_DISABLE/force_active 0 && vset $VOT/CHG_DISABLE/force_val 0; then
                 log "FAILSAFE recover vbat=$g_vbat_mv -> release & re-engage after high-V"
                 csv "$(date +%s.%N),$g_soc,$g_vbat_mv,$g_ibat_ma,$g_temp,$g_vbus_mv,$g_chgtype,$target_current,FAILSAFE_RECOVER"
                 failsafe_latched=0
+                preserve_chg_disable=0
                 failsafe_hits=0
                 failsafe_since_ms=0
                 failsafe_last_hit_ms=0
@@ -1723,6 +1777,8 @@ while true; do
     # 故 PPS 按首拍/新鲜帧相对实测电流逐级降 600mA（1s 内追平并解锁快降），UFCS 直降 DERATE_FLOOR_MA；
     # 计数要求跨有效新采样（或超时保底）而非 0.2s 盲读同帧 3 次；极端过压(>=min(FAILSAFE+25, 4610))零延迟瞬锁。
     if [ "$engaged" = "1" ] && [ "$g_vbat_mv" -ge "$FAILSAFE" ]; then
+        # 首次过压 tick 即释放亮屏 FCC 强控，不等锁存计数
+        bright_fcc_release || true
         if [ "$g_chgtype" = "8" ]; then
             if [ "$failsafe_hits" -eq 0 ] || [ "$gauge_fresh" = "1" ]; then
                 if [ "$g_discharging" = "0" ] && [ "$g_ibat_ma" -gt 0 ]; then
@@ -1783,6 +1839,7 @@ while true; do
         if [ "$failsafe_hits" -ge "$FAILSAFE_HOLD_TICKS" ] && [ "$failsafe_latched" = "0" ]; then
             failsafe_latched=1
             sync_kernel_hooks
+            bright_fcc_release || true
             vset $VOT/CHG_DISABLE/force_val 1 || write_fail=1
             vset $VOT/CHG_DISABLE/force_active 1 || write_fail=1
             log "FAILSAFE latch $failsafe_hits >= $FAILSAFE_HOLD_TICKS -> CHG_DISABLE (no release)"
@@ -1827,6 +1884,7 @@ while true; do
             shell_inject_val_last=""
         fi
         high_temp_hold=1
+        bright_fcc_release || true
         write_state_file
         sleep 5
         continue
@@ -1851,6 +1909,7 @@ while true; do
                 shell_inject_on=0
                 shell_inject_val_last=""
             fi
+            bright_fcc_release || true
             write_state_file
             sleep 5
             continue
@@ -1874,6 +1933,7 @@ while true; do
         else
             sync_kernel_hooks
         fi
+        bright_fcc_release || true
         write_state_file
         sleep 2
         continue
@@ -1923,6 +1983,10 @@ while true; do
             continue
         fi
     fi
+
+    # 亮屏快充（WIRED_FCC）只能位于 g_online / FAILSAFE 锁存 / 高温 / PLC 旁路 / 满充 全部安全闸门之后，
+    # 绝不允许绕过原厂热保护、旁路供电让渡或过压锁存。
+    apply_bright_fcc
 
     # 重协商窗口门控（位于所有安全检查之后；遇 SVOOC=14 立刻清零放行释放）
     if [ "$engaged" = "1" ] && [ "$renegotiate_until_ms" -ne 0 ]; then

@@ -40,6 +40,19 @@ log_ts() {
     date '+%F %T'
 }
 
+# 单调时钟（整数秒）：/proc/uptime 第一段，免疫 9 位 is_num 限制与 NTP 校时跳变。
+# 仅在 /proc/uptime 不可读时回退 date +%s（调用方自行做数字校验）。
+mono_sec() {
+    local _u=""
+    if read -r _u _ < /proc/uptime 2>/dev/null; then
+        _u=${_u%%.*}
+    else
+        _u=$(date +%s 2>/dev/null)
+    fi
+    case "$_u" in ''|*[!0-9]*) _u=0 ;; esac
+    printf '%s\n' "$_u"
+}
+
 # Unsigned integer check (<=9 digits to prevent 32-bit mksh signed comparison overflow)
 is_num() {
     case "$1" in
@@ -973,6 +986,8 @@ conf_set_defaults() {
     SHUTDOWN_TERM_ENABLE=0
     GAUGE_SHUTDOWN_VOLTAGE=2800
     GAUGE_TERM_VOLTAGE=2800
+    # 旧键（仅迁移读取，默认留空；不再作为新配置的必填项）
+    SHUTDOWN_VOLTAGE=""
     LOW_BATT_HOLD_ENABLE=0
     LOW_BATT_HOLD_MODE=native
     TOUCH_ENABLE=1
@@ -1033,6 +1048,7 @@ conf_set_var() {
 
 conf_parse_file() {
     local f=$1 k v
+    local _has_gsv=0 _has_gtv=0
     conf_set_defaults
     if [ -n "$f" ] && [ -f "$f" ]; then
         while IFS='=' read -r k v || [ -n "$k" ]; do
@@ -1041,6 +1057,10 @@ conf_parse_file() {
             [ -n "$k" ] || continue
             v=${v%%#*}
             trim_str "$v"; v=$_ts
+            case "$k" in
+                GAUGE_SHUTDOWN_VOLTAGE) _has_gsv=1 ;;
+                GAUGE_TERM_VOLTAGE)     _has_gtv=1 ;;
+            esac
             conf_set_var "$k" "$v" || true
         done < "$f"
     fi
@@ -1108,11 +1128,11 @@ conf_parse_file() {
     if [ "$TERM_SOC" -lt 90 ] || [ "$TERM_SOC" -gt 100 ]; then TERM_SOC=100; fi
 
     case "$SHUTDOWN_ENABLE" in 0|1) ;; *) SHUTDOWN_ENABLE=1 ;; esac
-    # 旧配置只有 SHUTDOWN_VOLTAGE：迁移到两个新键（都未显式设置时继承）
+    # 旧配置只有 SHUTDOWN_VOLTAGE：仅当新键未在配置文件中显式设置时才继承
     if [ -n "$SHUTDOWN_VOLTAGE" ]; then
         is_num "$SHUTDOWN_VOLTAGE" || SHUTDOWN_VOLTAGE=2800
-        : "${GAUGE_SHUTDOWN_VOLTAGE:=$SHUTDOWN_VOLTAGE}"
-        : "${GAUGE_TERM_VOLTAGE:=$SHUTDOWN_VOLTAGE}"
+        [ "$_has_gsv" = "1" ] || GAUGE_SHUTDOWN_VOLTAGE=$SHUTDOWN_VOLTAGE
+        [ "$_has_gtv" = "1" ] || GAUGE_TERM_VOLTAGE=$SHUTDOWN_VOLTAGE
     fi
     if ! is_num "$GAUGE_SHUTDOWN_VOLTAGE" || [ "$GAUGE_SHUTDOWN_VOLTAGE" -lt 2600 ] || [ "$GAUGE_SHUTDOWN_VOLTAGE" -gt 3100 ]; then
         GAUGE_SHUTDOWN_VOLTAGE=2800
@@ -1219,8 +1239,11 @@ conf_validate_vars() {
         native|dumpsys) ;;
         *) _conf_err_code=invalid_value; _conf_err_detail=LOW_BATT_HOLD_MODE; return 1 ;;
     esac
-    if ! is_num "$SHUTDOWN_VOLTAGE" || [ "$SHUTDOWN_VOLTAGE" -lt 2600 ] || [ "$SHUTDOWN_VOLTAGE" -gt 3000 ]; then
-        _conf_err_code=invalid_value; _conf_err_detail=SHUTDOWN_VOLTAGE; return 1
+    # 旧键 SHUTDOWN_VOLTAGE 仅非空时校验；新配置统一以 GAUGE_SHUTDOWN_VOLTAGE / GAUGE_TERM_VOLTAGE 为准
+    if [ -n "$SHUTDOWN_VOLTAGE" ]; then
+        if ! is_num "$SHUTDOWN_VOLTAGE" || [ "$SHUTDOWN_VOLTAGE" -lt 2600 ] || [ "$SHUTDOWN_VOLTAGE" -gt 3000 ]; then
+            _conf_err_code=invalid_value; _conf_err_detail=SHUTDOWN_VOLTAGE; return 1
+        fi
     fi
     if ! is_num "$GAUGE_SHUTDOWN_VOLTAGE" || [ "$GAUGE_SHUTDOWN_VOLTAGE" -lt 2600 ] || [ "$GAUGE_SHUTDOWN_VOLTAGE" -gt 3100 ]; then
         _conf_err_code=invalid_value; _conf_err_detail=GAUGE_SHUTDOWN_VOLTAGE; return 1
@@ -1532,7 +1555,8 @@ FV_TARGET=4560
 # SHUTDOWN_TERM_ENABLE=1（高级选项）时才同时强制 GAUGE/TARGET_TERM_VOLTAGE 到 GAUGE_TERM_VOLTAGE。
 # 通过 force_val + force_active=1 生效；WebUI 开关关闭、停服或卸载时会清 force_active，恢复原厂 3.1V。
 SHUTDOWN_ENABLE=1
-SHUTDOWN_VOLTAGE=2800
+GAUGE_SHUTDOWN_VOLTAGE=2800
+GAUGE_TERM_VOLTAGE=2800
 SHUTDOWN_TERM_ENABLE=0
 
 # ---- 防超级省电 ----
@@ -1712,6 +1736,8 @@ zram_apply_from_conf() {
     if [ "$cur_mb" = "$size_mb" ] && [ "$cur_algo" = "$algo" ] && zram_swap_active; then
         _zram_applied_mb=$size_mb
         _zram_applied_algo=$algo
+        mkdir -p "${MODDIR:-}/logs" 2>/dev/null
+        : > "${MODDIR:-}/logs/.zram_managed" 2>/dev/null
         return 0
     fi
     # 已有 swap 时先停用，再 reset；顺序与 EasyZRAM 参考实现一致
@@ -1725,7 +1751,8 @@ zram_apply_from_conf() {
     else
         return 3
     fi
-    echo $((size_mb * 1048576)) > /sys/block/zram0/disksize 2>/dev/null || return 4
+    # disksize 支持 M 后缀：避免 32 位 mksh 下 size_mb * 1048576 溢出（>=2048MB 时）
+    printf '%sM\n' "$size_mb" > /sys/block/zram0/disksize 2>/dev/null || return 4
     mkswap "$dev" >/dev/null 2>&1 || return 5
     swapon "$dev" >/dev/null 2>&1 || return 6
     if command -v stop >/dev/null 2>&1 && command -v start >/dev/null 2>&1; then
@@ -1734,6 +1761,8 @@ zram_apply_from_conf() {
     fi
     _zram_applied_mb=$size_mb
     _zram_applied_algo=$algo
+    mkdir -p "${MODDIR:-}/logs" 2>/dev/null
+    : > "${MODDIR:-}/logs/.zram_managed" 2>/dev/null
     return 0
 }
 

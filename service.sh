@@ -32,13 +32,18 @@ service_clear_hooks() {
 
 # 检查进程表中是否已有其它存活的本模块 service.sh（防止锁目录被外部清除后双开；沿 PPID 链排除自身派生子 shell）
 service_other_instance_running() {
-    local other=""
-    other=$( { ps -A -o pid,ppid,cmdline 2>/dev/null || ps -A -o pid,ppid,args 2>/dev/null; } | awk -v md="$MODDIR" -v self="$$" '
+    local other="" lbp=""
+    # 2% 防省电守护以 service.sh 子 shell 运行，cmdline 与主进程相同；显式排除其 pid，
+    # 避免主 service.sh 被强杀后孤儿循环被误判成“已有实例运行”。
+    [ -r "$LOGDIR/.low_batt.pid" ] && read -r lbp < "$LOGDIR/.low_batt.pid" 2>/dev/null
+    trim_str "$lbp"; lbp=$_ts
+    other=$( { ps -A -o pid,ppid,cmdline 2>/dev/null || ps -A -o pid,ppid,args 2>/dev/null; } | awk -v md="$MODDIR" -v self="$$" -v lbp="$lbp" '
         NR == 1 { next }
         { pp[$1]=$2; cmd[$1]=$0 }
         END {
             for (p in cmd) {
                 if (p == self) continue
+                if (lbp != "" && p == lbp) continue
                 if (!index(cmd[p], md "/service.sh")) continue
                 cur = p; is_desc = 0; hop = 0
                 while (cur != "" && cur != "0" && cur != "1" && hop < 16) {
@@ -119,9 +124,15 @@ zram_boot_apply() {
 #   - 插电立即恢复真实电量，防止充电时 UI 卡在 2%
 #   - 关闭开关或服务退出时无条件 reset，保证不残留伪装
 low_batt_hold_loop() {
-    local uisoc=0 interval=240 faked=0 chg=0 mode=native
-    echo "[$(log_ts)] low_batt_hold loop start (parent=$$)" >> "$LOG"
+    local parent_pid=${1:-0} uisoc=0 interval=240 faked=0 chg=0 mode=native
+    echo "[$(log_ts)] low_batt_hold loop start (parent=$parent_pid)" >> "$LOG"
     while true; do
+        # 父 service.sh 退出（被 SIGKILL/OOM 等）后立即退出，避免孤儿循环被 PID 1 收养后
+        # 被 service_other_instance_running 误判为已有实例。
+        if [ "$parent_pid" -gt 1 ] 2>/dev/null && ! kill -0 "$parent_pid" 2>/dev/null; then
+            echo "[$(log_ts)] low_batt_hold loop exit (parent $parent_pid gone)" >> "$LOG"
+            exit 0
+        fi
         # 每次循环重新读配置，支持 WebUI 热切换而无需重启
         conf_parse_file "$MODDIR/menghua_ace5pro.conf"
         mode=${LOW_BATT_HOLD_MODE:-native}
@@ -215,16 +226,45 @@ low_batt_pid_alive() {
     return 0
 }
 
+# 读取指定 pid 的 PPID（/proc/<pid>/stat 第 4 字段；comm 可能含空格/括号，按最后一个 ')' 切分）
+service_pid_ppid() {
+    local p=$1
+    [ -r "/proc/$p/stat" ] || return 1
+    awk '
+        {
+            p = 0
+            for (i = length($0); i > 0; i--) {
+                if (substr($0, i, 1) == ")") { p = i; break }
+            }
+            if (p == 0) exit 1
+            rest = substr($0, p + 1)
+            sub(/^[[:space:]]+/, "", rest)
+            n = split(rest, a, /[[:space:]]+/)
+            if (n < 2) exit 1
+            print a[2]
+        }
+    ' "/proc/$p/stat" 2>/dev/null
+}
+
 # 确保伪装守护在运行；服务退出时由 low_batt_hold_stop 兜底 reset
 low_batt_hold_ensure() {
-    local pidfile="$LOGDIR/.low_batt.pid" opid=""
+    local pidfile="$LOGDIR/.low_batt.pid" opid="" oppid=""
     [ -r "$pidfile" ] && read -r opid < "$pidfile" 2>/dev/null
     if low_batt_pid_alive "$opid"; then
-        return 0
+        oppid=$(service_pid_ppid "$opid")
+        case "$oppid" in ''|*[!0-9]*) oppid="" ;; esac
+        if [ "$oppid" = "$$" ]; then
+            return 0
+        fi
+        # 旧循环不是当前 service.sh 的直接子进程（孤儿/上一实例残留）：先杀掉再重新拉起
+        kill "$opid" 2>/dev/null
+        sleep 1
+        kill -9 "$opid" 2>/dev/null
+        echo "[$(log_ts)] low_batt_hold stale loop pid=$opid ppid=${oppid:-NA} != $$ -> killed & respawn" >> "$LOG"
     fi
     # 残留或失效的 pid 文件，先清掉再启动
     rm -f "$pidfile" 2>/dev/null
-    low_batt_hold_loop >> "$LOGDIR/low_batt.log" 2>&1 &
+    low_batt_hold_loop "$$" >> "$LOGDIR/low_batt.log" 2>&1 &
     echo $! > "$pidfile" 2>/dev/null
     echo "[$(log_ts)] low_batt_hold spawned pid=$(cat "$pidfile" 2>/dev/null)" >> "$LOG"
     return 0
@@ -358,14 +398,14 @@ service_sync_lifecycle() {
         fi
         service_clear_hooks
         plc_force_buck_clear || true
-        clear_all_forces
+        service_clear_forces_safe
         return 1
     fi
     if ht_hold_exists; then
         ht_hold_clear
         echo "[$(log_ts)] HIGH_TEMP_RESUME_SERVICE temp=${_bt:-NA} <= $ENGAGE_RESUME_TEMP" >> "$LOG"
     fi
-    [ "$force_clear" = "1" ] && clear_all_forces
+    [ "$force_clear" = "1" ] && service_clear_forces_safe
     apply_protocol_modes
     return 0
 }
@@ -375,6 +415,17 @@ is_failsafe_latched() {
     read_val "$VOT/CHG_DISABLE/force_active"; fa=$_rv
     read_val "$VOT/CHG_DISABLE/force_val"; fv=$_rv
     [ "$fa" = "1" ] && [ "$fv" = "1" ]
+}
+
+# USB 在线且 CHG_DISABLE 已锁存时禁止释放 CHG_DISABLE（统一走 keep_chg_disable 路径）
+service_clear_forces_safe() {
+    local mode=""
+    read_val "$USB_ONLINE_FILE"
+    if [ "$_rv" = "1" ] && is_failsafe_latched; then
+        mode="keep_chg_disable"
+        echo "[$(log_ts)] FAILSAFE_LATCH_PRESERVED -> clear_all_forces keep_chg_disable" >> "$LOG"
+    fi
+    clear_all_forces $mode
 }
 
 service_clean_stale_menghua_ace5pro_lock() {
@@ -444,15 +495,32 @@ low_batt_hold_ensure
 # 加载成功后再用 puc_stat 的 kprobe_ok/poisoned 判定钩子是否真正可用；
 # 任何不符或加载失败都自动降级纯用户态（PPS<=4480；UFCS<=4500；温控<=43.0°C）。
 KO_KMI_ALLOW="6.6-android15-8-4k"
+KO_PENDING="$LOGDIR/.ko_insmod_pending"
 if menghua_ace5pro_loaded; then
     echo "[$(log_ts)] menghua_ace5pro already loaded" >> "$LOG"
+    rm -f "$KO_PENDING" 2>/dev/null
 else
     _kver=$(uname -r 2>/dev/null)
     _kmi=$(menghua_kmi_key "$_kver" 2>/dev/null)
     if [ "$_kmi" = "$KO_KMI_ALLOW" ]; then
-        insmod "$MODDIR/bin/menghua_ace5pro_power_policy.ko" >> "$LOG" 2>&1
-        _insmod_rc=$?
-        echo "[$(log_ts)] insmod cvchg rc=$_insmod_rc kver=$_kver kmi=$_kmi" >> "$LOG"
+        _ko_sysid="${_kver}|$(getprop ro.build.display.id 2>/dev/null)"
+        _ko_pending_skip=0
+        if [ -f "$KO_PENDING" ]; then
+            _ko_pending_old=$(cat "$KO_PENDING" 2>/dev/null)
+            if [ "$_ko_pending_old" = "$_ko_sysid" ]; then
+                # 同系统版本上次 insmod 未返回（崩溃/重启循环）：跳过加载，直接降级纯用户态
+                _ko_pending_skip=1
+                echo "[$(log_ts)] KO_SKIP_PENDING: previous insmod on same system did not complete (sysid=$_ko_sysid) -> userspace-only mode (hooks off, PPS<=4480, thermal<=43.0C)" >> "$LOG"
+            fi
+        fi
+        if [ "$_ko_pending_skip" != "1" ]; then
+            printf '%s\n' "$_ko_sysid" > "$KO_PENDING" 2>/dev/null
+            sync 2>/dev/null || true
+            insmod "$MODDIR/bin/menghua_ace5pro_power_policy.ko" >> "$LOG" 2>&1
+            _insmod_rc=$?
+            rm -f "$KO_PENDING" 2>/dev/null
+            echo "[$(log_ts)] insmod cvchg rc=$_insmod_rc kver=$_kver kmi=$_kmi" >> "$LOG"
+        fi
     else
         echo "[$(log_ts)] KO_SKIP: kernel='${_kver:-NA}' kmi='${_kmi:-NA}' not '$KO_KMI_ALLOW' -> userspace-only mode (hooks off, PPS<=4480, thermal<=43.0C)" >> "$LOG"
     fi
@@ -478,7 +546,7 @@ read_batt_temp && _boot_bt=$_batt_temp
 if ht_hold_is_active "$_boot_bt" "$ENGAGE_MAX_TEMP" "$ENGAGE_RESUME_TEMP"; then
     ht_hold_set
     plc_force_buck_clear || true
-    clear_all_forces
+    service_clear_forces_safe
     echo "[$(log_ts)] HIGH_TEMP_BOOT_HOLD temp=${_boot_bt:-NA} max=$ENGAGE_MAX_TEMP resume=$ENGAGE_RESUME_TEMP" >> "$LOG"
 else
     ht_hold_clear
@@ -491,7 +559,7 @@ else
         echo "[$(log_ts)] hooks unavailable: ko not loaded or puc_stat kprobe_ok=0/poisoned -> userspace-only" >> "$LOG"
     fi
     if ! menghua_ace5pro_is_running; then
-        clear_all_forces
+        service_clear_forces_safe
         apply_protocol_modes
         echo "[$(log_ts)] pre-wait protocol mode applied (UFCS_ENABLE=$UFCS_ENABLE VOOC_ENABLE=$VOOC_ENABLE PPS_ENABLE=$PPS_ENABLE PPS_5A_ENABLE=$PPS_5A_ENABLE)" >> "$LOG"
     fi
@@ -579,9 +647,10 @@ while true; do
     fi
 
     # 看门狗：10 分钟内连续 3 次异常退出（非 0 / 非 42）→ 清空强控回退原厂并冷却 300s
-    _wd_now=$(date +%s 2>/dev/null)
-    is_num "$_wd_now" || _wd_now=0
-    if [ "$rc" -ne 0 ] && [ "$rc" -ne 42 ] && [ "$_wd_now" -gt 0 ]; then
+    # 统一使用 /proc/uptime 整数秒（mono_sec），避免 10 位 date +%s 触发 is_num 9 位上限
+    _wd_now=$(mono_sec)
+    case "$_wd_now" in ''|*[!0-9]*) _wd_now=0 ;; esac
+    if [ "$_wd_now" -gt 0 ] && [ "$rc" -ne 0 ] && [ "$rc" -ne 42 ]; then
         if [ "$_wd_last_ts" -gt 0 ] && [ $((_wd_now - _wd_last_ts)) -le 600 ]; then
             _wd_streak=$((_wd_streak + 1))
         else
@@ -594,7 +663,7 @@ while true; do
     if [ "$_wd_streak" -ge 3 ]; then
         echo "[$(log_ts)] WATCHDOG_TRIP fail_streak=$_wd_streak rc=$rc -> clear forces, cooldown 300s" >> "$LOG"
         service_clear_hooks
-        clear_all_forces
+        service_clear_forces_safe
         printf 'tripped_at=%s\nrc=%s\nstreak=%s\ncooldown=%s\n' "$_wd_now" "$rc" "$_wd_streak" "300" > "$LOGDIR/.watchdog"
         _wd_streak=0
         _wd_last_ts=0

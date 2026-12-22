@@ -20,6 +20,8 @@ import java.util.concurrent.ThreadFactory;
 public final class KsuBridge {
 
     public static final String MODULE_DIR = "/data/adb/modules/menghua_ace5pro";
+    private static final long DEFAULT_TIMEOUT_MS = 25000L;
+    private static final long MAX_TIMEOUT_MS = 150000L;
 
     private final MainActivity activity;
     private final ShellExecutor shell;
@@ -39,16 +41,43 @@ public final class KsuBridge {
         });
     }
 
-    /** 对应 window.ksu.exec(cmd, callbackName)。 */
+    /** 对应 window.ksu.exec(cmd, callbackName)（兼容 KernelSU 原生接口，默认 25s 超时）。 */
     @JavascriptInterface
     public void exec(final String cmd, final String callbackName) {
+        execInternal(cmd, callbackName, DEFAULT_TIMEOUT_MS);
+    }
+
+    /**
+     * 带超时参数的命令执行（供本 APK 壳前端 execAsync 透传长耗时操作超时）。
+     * timeoutMs 为字符串形式的毫秒数，非法值回落默认 25s，上限钳位 150s。
+     */
+    @JavascriptInterface
+    public void execWithTimeout(final String cmd, final String callbackName, final String timeoutMs) {
+        long t = DEFAULT_TIMEOUT_MS;
+        if (timeoutMs != null && timeoutMs.length() > 0) {
+            try {
+                t = Long.parseLong(timeoutMs.trim());
+            } catch (NumberFormatException e) {
+                t = DEFAULT_TIMEOUT_MS;
+            }
+        }
+        if (t <= 0) {
+            t = DEFAULT_TIMEOUT_MS;
+        }
+        if (t > MAX_TIMEOUT_MS) {
+            t = MAX_TIMEOUT_MS;
+        }
+        execInternal(cmd, callbackName, t);
+    }
+
+    private void execInternal(final String cmd, final String callbackName, final long timeoutMs) {
         if (cmd == null || callbackName == null) {
             return;
         }
         pool.execute(new Runnable() {
             @Override
             public void run() {
-                final ShellExecutor.Result r = shell.exec(cmd);
+                final ShellExecutor.Result r = shell.exec(cmd, timeoutMs);
                 main.post(new Runnable() {
                     @Override
                     public void run() {

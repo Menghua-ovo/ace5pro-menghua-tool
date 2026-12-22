@@ -99,6 +99,52 @@ do_clear_kernel_hooks() {
     return 0
 }
 
+# 读取单个 DTBO u32 大端节点（od 读 4 字节十六进制 -> awk 按大端换算十进制 mA）。
+_dtbo_read_curr_max_ma() {
+    local _v
+    _v=$(od -An -tx1 -N4 "$1" 2>/dev/null | awk '
+        BEGIN { h = "0123456789abcdef" }
+        NF == 0 { next }
+        {
+            if (NF < 4) exit 1
+            n = 0
+            for (i = 1; i <= 4; i++) {
+                s = tolower($i)
+                hi = index(h, substr(s, 1, 1)) - 1
+                lo = index(h, substr(s, 2, 1)) - 1
+                if (hi < 0 || lo < 0) exit 1
+                n = n * 256 + hi * 16 + lo
+            }
+            if (n < 0 || n > 100000) exit 1
+            printf "%.0f\n", n
+            exit 0
+        }')
+    case "$_v" in ''|*[!0-9]*) return 1 ;; esac
+    printf '%s\n' "$_v"
+    return 0
+}
+
+# 读取 DTBO 中 oplus,pps_charge/oplus,curr_max_ma（u32 大端）。
+# 先尝试常见快速路径，未命中再 find 全树遍历（跳过 __local_fixups__/__symbols__，不硬编码 fragment@N）。
+dtbo_pps_curr_max_ma() {
+    local _f
+    for _f in /sys/firmware/devicetree/base/oplus,pps_charge/oplus,curr_max_ma \
+              /sys/firmware/devicetree/base/soc/oplus,pps_charge/oplus,curr_max_ma \
+              /sys/firmware/devicetree/base/*/oplus,pps_charge/oplus,curr_max_ma; do
+        [ -f "$_f" ] || continue
+        _dtbo_read_curr_max_ma "$_f" && return 0
+    done
+    for _f in $(find /proc/device-tree /sys/firmware/devicetree/base -type f -name 'oplus,curr_max_ma' 2>/dev/null); do
+        case "$_f" in
+            *__local_fixups__*|*__symbols__*) continue ;;
+            */oplus,pps_charge/oplus,curr_max_ma) ;;
+            *) continue ;;
+        esac
+        _dtbo_read_curr_max_ma "$_f" && return 0
+    done
+    return 1
+}
+
 # 严格文件名校验：仅允许 menghua_ace5pro-run-<数字>.csv 或 menghua_ace5pro-run-<数字>.csv.gz
 validate_csv_name() {
     local bn=$1 stem
@@ -538,10 +584,13 @@ EOF
                 cooldown)   wd_cool=$_wv ;;
             esac
         done < "$LOGDIR/.watchdog"
-        _now=$(date +%s 2>/dev/null)
-        if is_num "$_now" && is_num "$wd_ts" && is_num "$wd_cool" && [ "$_now" -lt $((wd_ts + wd_cool)) ]; then
-            watchdog=1
-        elif ! is_num "$_now" || ! is_num "$wd_ts" || ! is_num "$wd_cool"; then
+        _now=$(mono_sec)
+        case "$_now" in ''|*[!0-9]*) _now=0 ;; esac
+        case "$wd_ts" in ''|*[!0-9]*) wd_ts=0 ;; esac
+        case "$wd_cool" in ''|*[!0-9]*) wd_cool=0 ;; esac
+        # 与 service.sh 统一使用 /proc/uptime 单调秒；仅当 now 落在 [tripped_at, tripped_at+cooldown) 内才算熔断中
+        if [ "$_now" -gt 0 ] && [ "$wd_ts" -gt 0 ] && [ "$wd_cool" -gt 0 ] \
+           && [ "$_now" -ge "$wd_ts" ] && [ "$_now" -lt $((wd_ts + wd_cool)) ]; then
             watchdog=1
         fi
         if [ "$watchdog" = "1" ]; then
@@ -1650,15 +1699,11 @@ cmd_probe() {
         set -- $_puc
         if [ "$3" = "1" ] && [ "$4" = "0" ]; then _hook_ok=1; fi
     fi
-    for _b in /proc/device-tree/fragment@79/__overlay__/oplus,pps_charge/oplus,curr_max_ma \
-              /sys/firmware/devicetree/base/fragment@79/__overlay__/oplus,pps_charge/oplus,curr_max_ma; do
-        [ -f "$_b" ] || continue
-        _v=$(od -An -tu4 -N4 "$_b" 2>/dev/null | tr -d ' \r\n')
-        case "$_v" in
-            ''|*[!0-9]*) ;;
-            *) if [ "$_v" -ge 5000 ]; then _dtbo=1; else _dtbo=0; fi; break ;;
-        esac
-    done
+    _v=$(dtbo_pps_curr_max_ma 2>/dev/null)
+    case "$_v" in
+        ''|*[!0-9]*) ;;
+        *) if [ "$_v" -ge 5000 ]; then _dtbo=1; else _dtbo=0; fi ;;
+    esac
     command -v curl >/dev/null 2>&1 && _curl=1
     command -v busybox >/dev/null 2>&1 && _busybox=1
     [ -x /data/adb/ksu/bin/busybox ] && _busybox=1
@@ -1726,12 +1771,15 @@ cmd_first_run_done() {
 }
 
 cmd_install_apk() {
-    local apk="$MODDIR/apk/menghua_ace5pro_toolbox.apk" tmp="/data/local/tmp/menghua_apk_install.apk" out
+    local apk="$MODDIR/apk/menghua_ace5pro_toolbox.apk" out sz
     [ -f "$apk" ] || { printf 'RESULT=err\nCODE=no_apk\nERR=no_apk\n'; return 1; }
-    cp -f "$apk" "$tmp" 2>/dev/null || { printf 'RESULT=err\nCODE=copy_failed\nERR=copy_failed\n'; return 1; }
-    chmod 644 "$tmp" 2>/dev/null || true
-    out=$(pm install -r "$tmp" 2>&1)
-    rm -f "$tmp" 2>/dev/null
+    sz=$(wc -c < "$apk" 2>/dev/null)
+    trim_str "$sz"; sz=$_ts
+    case "$sz" in
+        ''|*[!0-9]*) printf 'RESULT=err\nCODE=bad_apk\nERR=bad_apk\n'; return 1 ;;
+    esac
+    # 流式安装：pm 直接从 stdin 读取 APK，不落 /data/local/tmp，避免 TOCTOU 与自更新残留
+    out=$(pm install -r -S "$sz" < "$apk" 2>&1)
     case "$out" in
         *Success*) printf 'RESULT=ok\nCODE=ok\n' ;;
         *) printf 'RESULT=err\nCODE=install_failed\nERR=install_failed\nDETAIL=%s\n' "$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)" ; return 1 ;;

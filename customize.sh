@@ -56,6 +56,52 @@ _mh_kmi_key() {
     return 1
 }
 
+# 读取单个 DTBO u32 大端节点（od 读 4 字节十六进制 -> awk 按大端换算十进制 mA）。
+_mh_dtbo_read_curr_max_ma() {
+    local _v
+    _v=$(od -An -tx1 -N4 "$1" 2>/dev/null | awk '
+        BEGIN { h = "0123456789abcdef" }
+        NF == 0 { next }
+        {
+            if (NF < 4) exit 1
+            n = 0
+            for (i = 1; i <= 4; i++) {
+                s = tolower($i)
+                hi = index(h, substr(s, 1, 1)) - 1
+                lo = index(h, substr(s, 2, 1)) - 1
+                if (hi < 0 || lo < 0) exit 1
+                n = n * 256 + hi * 16 + lo
+            }
+            if (n < 0 || n > 100000) exit 1
+            printf "%.0f\n", n
+            exit 0
+        }')
+    case "$_v" in ''|*[!0-9]*) return 1 ;; esac
+    printf '%s\n' "$_v"
+    return 0
+}
+
+# 读取 DTBO 中 oplus,pps_charge/oplus,curr_max_ma（u32 大端）。
+# 先尝试常见快速路径，未命中再 find 全树遍历（跳过 __local_fixups__/__symbols__，不硬编码 fragment@N）。
+_mh_dtbo_pps_curr_max_ma() {
+    local _f
+    for _f in /sys/firmware/devicetree/base/oplus,pps_charge/oplus,curr_max_ma \
+              /sys/firmware/devicetree/base/soc/oplus,pps_charge/oplus,curr_max_ma \
+              /sys/firmware/devicetree/base/*/oplus,pps_charge/oplus,curr_max_ma; do
+        [ -f "$_f" ] || continue
+        _mh_dtbo_read_curr_max_ma "$_f" && return 0
+    done
+    for _f in $(find /proc/device-tree /sys/firmware/devicetree/base -type f -name 'oplus,curr_max_ma' 2>/dev/null); do
+        case "$_f" in
+            *__local_fixups__*|*__symbols__*) continue ;;
+            */oplus,pps_charge/oplus,curr_max_ma) ;;
+            *) continue ;;
+        esac
+        _mh_dtbo_read_curr_max_ma "$_f" && return 0
+    done
+    return 1
+}
+
 _mh_detect_summary() {
     local _kver _kmi _ko_allow="6.6-android15-8-4k" _kmi_ok=0 _ko_loaded=0 _puc="" _hook_ok=0
     local _root="未知" _dtbo="未知" _dl="无" _soh="" _os="" _av="" _concl="" _b _v _dev_ok=0
@@ -71,15 +117,11 @@ _mh_detect_summary() {
         set -- $_puc
         if [ "$3" = "1" ] && [ "$4" = "0" ]; then _hook_ok=1; fi
     fi
-    for _b in /proc/device-tree/fragment@79/__overlay__/oplus,pps_charge/oplus,curr_max_ma \
-              /sys/firmware/devicetree/base/fragment@79/__overlay__/oplus,pps_charge/oplus,curr_max_ma; do
-        [ -f "$_b" ] || continue
-        _v=$(od -An -tu4 -N4 "$_b" 2>/dev/null | tr -d ' \r\n')
-        case "$_v" in
-            ''|*[!0-9]*) ;;
-            *) if [ "$_v" -ge 5000 ]; then _dtbo="已解锁（${_v}mA）"; else _dtbo="未解锁（${_v}mA）"; fi; break ;;
-        esac
-    done
+    _v=$(_mh_dtbo_pps_curr_max_ma 2>/dev/null)
+    case "$_v" in
+        ''|*[!0-9]*) ;;
+        *) if [ "$_v" -ge 5000 ]; then _dtbo="已解锁（${_v}mA）"; else _dtbo="未解锁（${_v}mA）"; fi ;;
+    esac
     command -v curl >/dev/null 2>&1 && _dl="curl"
     if [ "$_dl" = "无" ]; then
         command -v busybox >/dev/null 2>&1 && _dl="busybox"
@@ -170,6 +212,8 @@ if [ -n "$_modpath_norm" ] && [ "$_modpath_norm" != "/data/adb/modules/menghua_a
               "$MODPATH/logs/.state" \
               "$MODPATH/logs/.touch_state" \
               "$MODPATH/logs/.shell_inject" \
+              "$MODPATH/logs/.watchdog" \
+              "$MODPATH/logs/.ko_insmod_pending" \
               "$MODPATH/logs/.thermal.tmp."* \
               "$MODPATH/logs/.state.tmp."* 2>/dev/null
     fi

@@ -253,6 +253,11 @@
     return isSafeDir(dir) ? dir : DEFAULT_MODULE_DIR;
   }
 
+  // 安全单引号转义：拼进 root shell 的外部字符串统一走这里
+  function shQuote(s) {
+    return "'" + String(s == null ? "" : s).replace(/'/g, "'\\''") + "'";
+  }
+
   function execAsync(cmd, timeoutMs) {
     timeoutMs = timeoutMs || OP_TIMEOUT_MS;
     return new Promise(function (resolve) {
@@ -284,7 +289,13 @@
       };
 
       try {
-        var ret = window.ksu.exec(cmd, name);
+        // APK 壳提供 execWithTimeout 时透传超时（长耗时安装/下载）；KernelSU 原生接口保持两参调用
+        var ret;
+        if (typeof window.ksu.execWithTimeout === "function") {
+          ret = window.ksu.execWithTimeout(cmd, name, String(timeoutMs));
+        } else {
+          ret = window.ksu.exec(cmd, name);
+        }
         if (ret && typeof ret.then === "function") {
           ret.then(function (r) {
             if (r && typeof r === "object") finish(r.errno, r.stdout, r.stderr);
@@ -3238,6 +3249,13 @@
   //   ② 顶层 location.href 跳 scheme（WebView 通常允许顶层导航）
   //   ③ 回退浏览器打开 https 链接
   function openExternal(scheme, fallback, label) {
+    var s = String(scheme || "");
+    var fb = String(fallback || "");
+    // 协议白名单：仅允许本机 App scheme 与 https，其余一律拒绝
+    if (!/^(github|coolmarket|https):\/\//i.test(s) || !/^https:\/\//i.test(fb)) {
+      toast("不支持的外部链接");
+      return;
+    }
     var settled = false;
     var timers = [];
 
@@ -3247,45 +3265,38 @@
       timers.length = 0;
     }
 
-    function toFallback(reason) {
+    function toFallback() {
       if (settled) return;
       done();
       try {
-        window.open(fallback, "_blank", "noopener");
+        window.open(fb, "_blank", "noopener");
       } catch (e) {
-        try { location.href = fallback; } catch (e2) {}
+        try { location.href = fb; } catch (e2) {}
       }
       toast("未能唤起 App，已改用浏览器打开" + (label ? "（" + label + "）" : ""));
     }
 
-    // ① ksu.exec 调 am start —— 成功即视为已处理
+    // ① 通过 root shell 调 am start（参数统一单引号转义）
     if (hasKsu()) {
-      try {
-        var cmd = 'am start -a android.intent.action.VIEW -d "' + scheme.replace(/"/g, '') + '"';
-        window.ksu.exec(cmd, function (errno, stdout, stderr) {
-          // errno 非 0 或输出含 Error 视为失败，交给下一级
-          if (errno && errno !== 0) { toFallback("am_start_failed"); }
-        });
-        // am start 是同步的，给 600ms 观察窗口；无回调则视为已发出
-        timers.push(setTimeout(function () {
-          if (!settled) done();
-        }, 600));
-        return;
-      } catch (e) {}
+      execAsync("am start -a android.intent.action.VIEW -d " + shQuote(s), 8000).then(function (r) {
+        var outErr = String((r && r.out) || "") + String((r && r.err) || "");
+        if (r && r.code === 0 && !/Error:/i.test(outErr)) { done(); return; }
+        toFallback();
+      })["catch"](function () { toFallback(); });
+      return;
     }
 
     // ② 顶层导航到 scheme
     try {
-      location.href = scheme;
+      location.href = s;
     } catch (e) {
-      toFallback("location_failed");
+      toFallback();
       return;
     }
     // 若页面仍在前台（没被切走），1.5s 后回退浏览器
     timers.push(setTimeout(function () {
-      // 切到后台时 document.hidden 会变 true，说明 App 已接管
       if (document.hidden) { done(); return; }
-      toFallback("no_response");
+      toFallback();
     }, 1500));
   }
 
@@ -3368,8 +3379,11 @@
   function isSha256Hex(s) { return /^[a-fA-F0-9]{64}$/.test(String(s || "")); }
 
   function isAllowedUpdateUrl(u) {
+    var s = String(u || "");
+    // 字符白名单：拒绝引号、反斜杠、反引号、$、命令分隔符、重定向、括号及空白
+    if (!s || /[\s'"\\`$;&|<>()]/.test(s)) return false;
     try {
-      var url = new URL(String(u || ""));
+      var url = new URL(s);
       if (url.protocol !== "https:") return false;
       if (url.username || url.password) return false;
       if (url.port && url.port !== "443") return false;
@@ -3467,21 +3481,30 @@
     });
   }
 
+  // 下载文件统一放在模块 logs 下的 0700 root 私有目录，避免 /data/local/tmp TOCTOU。
+  var dlPathCache = {};
   function dlPaths(gen) {
-    var b = "/data/local/tmp";
-    return {
-      bin: b + "/menghua_dl_" + gen + ".bin",
-      rc: b + "/menghua_dl_" + gen + ".rc",
-      pid: b + "/menghua_dl_" + gen + ".pid",
-      job: b + "/menghua_dl_" + gen + ".job",
-      total: b + "/menghua_dl_" + gen + ".total"
+    if (dlPathCache[gen]) return dlPathCache[gen];
+    var rnd = Math.floor(Math.random() * 0x7fffffff).toString(36);
+    var dir = moduleDir + "/logs/.dl_" + gen + "_" + rnd;
+    var p = {
+      dir: dir,
+      bin: dir + "/menghua_dl_" + gen + ".bin",
+      rc: dir + "/menghua_dl_" + gen + ".rc",
+      pid: dir + "/menghua_dl_" + gen + ".pid",
+      job: dir + "/menghua_dl_" + gen + ".job",
+      total: dir + "/menghua_dl_" + gen + ".total"
     };
+    dlPathCache[gen] = p;
+    return p;
   }
 
   function buildDownloadScript(url, p) {
-    var q = "'" + url + "'";
+    var q = shQuote(url);
+    var dir = shQuote(p.dir);
     return [
-      "rm -f " + p.bin + " " + p.rc + " " + p.pid + " " + p.job + " " + p.total + "; ",
+      "rm -rf " + dir + "; ",
+      "mkdir -p " + dir + " && chmod 700 " + dir + " || exit 1; ",
       "( DL=''; ",
       "if command -v curl >/dev/null 2>&1; then DL=curl; ",
       "elif command -v busybox >/dev/null 2>&1; then DL=busybox; ",
@@ -3489,26 +3512,26 @@
       "elif [ -x /data/adb/magisk/busybox ]; then DL=/data/adb/magisk/busybox; fi; ",
       "if [ \"$DL\" = curl ]; then ",
       "TOT=$(curl -fsIL --proto '=https' --proto-redir '=https' --max-redirs 5 --connect-timeout 20 --max-time 30 " + q + " 2>/dev/null | tr 'A-Z' 'a-z' | awk '/^content-length:/{v=$2} END{gsub(/\\r/,\"\",v);print v}'); ",
-      "echo \"$TOT\" > " + p.total + "; ",
-      "curl -fL --proto '=https' --proto-redir '=https' --max-redirs 5 --connect-timeout 20 --max-time 600 -o " + p.bin + " " + q + " & CPID=$!; ",
+      "echo \"$TOT\" > " + shQuote(p.total) + "; ",
+      "curl -fL --proto '=https' --proto-redir '=https' --max-redirs 5 --connect-timeout 20 --max-time 600 -o " + shQuote(p.bin) + " " + q + " & CPID=$!; ",
       "elif [ -n \"$DL\" ]; then ",
-      "\"$DL\" wget -O " + p.bin + " " + q + " & CPID=$!; ",
-      "else echo 127 > " + p.rc + "; exit 127; fi; ",
-      "echo \"$CPID\" > " + p.pid + "; ",
-      "wait \"$CPID\"; echo $? > " + p.rc + " ) >/dev/null 2>&1 & ",
-      "echo $! > " + p.job
+      "\"$DL\" wget -O " + shQuote(p.bin) + " " + q + " & CPID=$!; ",
+      "else echo 127 > " + shQuote(p.rc) + "; exit 127; fi; ",
+      "echo \"$CPID\" > " + shQuote(p.pid) + "; ",
+      "wait \"$CPID\"; echo $? > " + shQuote(p.rc) + " ) >/dev/null 2>&1 & ",
+      "echo $! > " + shQuote(p.job)
     ].join("");
   }
 
   function killDownloadProcess(gen) {
     var p = dlPaths(gen);
     return execAsync(
-      "J=$(cat " + p.job + " 2>/dev/null); P=$(cat " + p.pid + " 2>/dev/null); " +
+      "J=$(cat " + shQuote(p.job) + " 2>/dev/null); P=$(cat " + shQuote(p.pid) + " 2>/dev/null); " +
       "for X in \"$P\" \"$J\"; do [ -n \"$X\" ] && kill \"$X\" 2>/dev/null; done; " +
       "sleep 0.2 2>/dev/null || sleep 1; " +
       "for X in \"$P\" \"$J\"; do [ -n \"$X\" ] && kill -9 \"$X\" 2>/dev/null; done; " +
       "pkill -f \"menghua_dl_" + gen + "\\.bin\" 2>/dev/null; " +
-      "rm -f " + p.bin + " " + p.rc + " " + p.pid + " " + p.job + " " + p.total + "; true", 8000);
+      "rm -rf " + shQuote(p.dir) + "; true", 8000);
   }
 
   function checkApkUpdate(remote) {
@@ -3632,17 +3655,17 @@
     }).then(function () {
       if (cancelBtn) cancelBtn.hidden = true;
       setUpdateStatus("下载完成，正在校验…", false);
-      return execAsync("sha256sum " + p.bin, 15000);
+      return execAsync("sha256sum " + shQuote(p.bin), 15000);
     }).then(function (r) {
       if (r.code !== 0) throw new Error("sha_failed");
       var actual = String(r.out || "").trim().split(/\s+/)[0].toLowerCase();
       if (actual !== String(remote.sha256).toLowerCase()) throw new Error("sha_mismatch");
       setUpdateStatus("校验通过，正在安装…", false);
       return execAsync(
-        "if [ -x /data/adb/ksu/bin/ksud ]; then /data/adb/ksu/bin/ksud module install " + p.bin + "; " +
-        "elif command -v ksud >/dev/null 2>&1; then ksud module install " + p.bin + "; " +
-        "elif [ -x /data/adb/magisk/magisk ]; then /data/adb/magisk/magisk --install-module " + p.bin + "; " +
-        "elif command -v magisk >/dev/null 2>&1; then magisk --install-module " + p.bin + "; " +
+        "if [ -x /data/adb/ksu/bin/ksud ]; then /data/adb/ksu/bin/ksud module install " + shQuote(p.bin) + "; " +
+        "elif command -v ksud >/dev/null 2>&1; then ksud module install " + shQuote(p.bin) + "; " +
+        "elif [ -x /data/adb/magisk/magisk ]; then /data/adb/magisk/magisk --install-module " + shQuote(p.bin) + "; " +
+        "elif command -v magisk >/dev/null 2>&1; then magisk --install-module " + shQuote(p.bin) + "; " +
         "else echo NO_INSTALLER; exit 3; fi", 120000);
     }).then(function (r) {
       if (r.code !== 0) throw new Error("install_failed");
@@ -3653,7 +3676,7 @@
       if (updateInfo.dlGen !== gen) return;
       setUpdateStatus(updateErrText(e), true);
     }).then(function () {
-      return execAsync("rm -f " + p.bin + " " + p.rc + " " + p.pid + " " + p.job + " " + p.total, 8000).catch(function () {});
+      return execAsync("rm -rf " + shQuote(p.dir), 8000).catch(function () {});
     }).then(function () {
       endUpdateOp(gen, btn);
     });
@@ -3680,16 +3703,18 @@
       return waitForDownload(600000, gen, "APK");
     }).then(function () {
       setUpdateStatus("APK 下载完成，正在校验…", false);
-      return execAsync("sha256sum " + p.bin, 15000);
+      return execAsync("sha256sum " + shQuote(p.bin), 15000);
     }).then(function (r) {
       if (r.code !== 0) throw new Error("apk_sha_failed");
       var actual = String(r.out || "").trim().split(/\s+/)[0].toLowerCase();
       if (actual !== sha.toLowerCase()) throw new Error("apk_sha_mismatch");
       setUpdateStatus("APK 校验通过，正在安装…", false);
-      // 安装 APK 会结束本应用进程，清理必须放在同一条 root 命令里，否则临时文件会残留
+      // 流式安装（pm 从 stdin 读 APK），安装会结束本应用进程，清理放在同一条 root 命令里
       return execAsync(
-        "pm install -r " + p.bin + "; RC=$?; " +
-        "rm -f " + p.bin + " " + p.rc + " " + p.pid + " " + p.job + " " + p.total + "; exit $RC", 120000);
+        "SZ=$(wc -c < " + shQuote(p.bin) + " 2>/dev/null | tr -d ' \\t\\r\\n'); " +
+        "case \"$SZ\" in ''|*[!0-9]*) exit 2 ;; esac; " +
+        "pm install -r -S \"$SZ\" < " + shQuote(p.bin) + "; RC=$?; " +
+        "rm -rf " + shQuote(p.dir) + "; exit $RC", 120000);
     }).then(function (r) {
       if (r.code !== 0) throw new Error("apk_install_failed");
       setUpdateStatus("APK 安装完成，重新打开即可生效", false);
@@ -3698,7 +3723,7 @@
       if (updateInfo.dlGen !== gen) return;
       setUpdateStatus(updateErrText(e), true);
     }).then(function () {
-      return execAsync("rm -f " + p.bin + " " + p.rc + " " + p.pid + " " + p.job + " " + p.total, 8000).catch(function () {});
+      return execAsync("rm -rf " + shQuote(p.dir), 8000).catch(function () {});
     }).then(function () {
       endUpdateOp(gen, btn);
     });
@@ -3723,9 +3748,9 @@
       function poll() {
         if (stopped()) { failStopped(); return; }
         execAsync(
-          "R=''; [ -f " + p.rc + " ] && R=$(cat " + p.rc + " 2>/dev/null); " +
-          "S=0; [ -f " + p.bin + " ] && S=$(wc -c < " + p.bin + " 2>/dev/null); " +
-          "T=''; [ -f " + p.total + " ] && T=$(cat " + p.total + " 2>/dev/null); " +
+          "R=''; [ -f " + shQuote(p.rc) + " ] && R=$(cat " + shQuote(p.rc) + " 2>/dev/null); " +
+          "S=0; [ -f " + shQuote(p.bin) + " ] && S=$(wc -c < " + shQuote(p.bin) + " 2>/dev/null); " +
+          "T=''; [ -f " + shQuote(p.total) + " ] && T=$(cat " + shQuote(p.total) + " 2>/dev/null); " +
           "printf '%s|%s|%s\\n' \"$R\" \"$S\" \"$T\"",
           5000).then(function (r) {
           if (stopped()) { failStopped(); return; }
@@ -3783,7 +3808,7 @@
   /* ================= 首次设置向导 ================= */
   var wizard = {
     probe: null, page: 0, total: 6, timer: null, remain: 15,
-    values: { apk: "0", shutdown: "2800", bright: "1", touch: "120", pps5a: "0", lowbatt: "native", volume: "30", zram: "0", zramSize: "16384", zramAlgo: "" }
+    values: { apk: "0", shutdown: "2800", bright: "0", touch: "120", pps5a: "0", lowbatt: "0", volume: "30", zram: "0", zramSize: "16384", zramAlgo: "" }
   };
 
   function wizApkAction(p) {
@@ -3802,10 +3827,10 @@
     wizard.values = {
       apk: (action === "install" || action === "update") ? "1" : "0",
       shutdown: "2800",
-      bright: "1",
+      bright: "0",
       touch: "120",
       pps5a: p.PROBE_DTBO_5A === "1" ? "1" : "0",
-      lowbatt: "native",
+      lowbatt: "0",
       volume: "30",
       zram: "0",
       zramSize: String(p.PROBE_ZRAM_DEFAULT_MB || "16384"),
@@ -3999,7 +4024,7 @@
     var v = wizard.values;
     var pairs = [];
     if (v.shutdown === "0") pairs.push("SHUTDOWN_ENABLE=0");
-    else if (v.shutdown === "2800") pairs.push("SHUTDOWN_ENABLE=1", "SHUTDOWN_VOLTAGE=2800", "SHUTDOWN_TERM_ENABLE=0");
+    else if (v.shutdown === "2800") pairs.push("SHUTDOWN_ENABLE=1", "GAUGE_SHUTDOWN_VOLTAGE=2800", "GAUGE_TERM_VOLTAGE=2800", "SHUTDOWN_TERM_ENABLE=0");
     pairs.push("BRIGHT_SCREEN_CAP_ENABLE=" + (v.bright === "1" ? "1" : "0"));
     if (v.touch === "120" || v.touch === "240" || v.touch === "360") {
       pairs.push("TOUCH_ENABLE=1", "TOUCH_RATE=" + v.touch);
@@ -4245,7 +4270,7 @@
         var next = prevVal === "1" ? "0" : "1";
         setSwitch("shutdownSwitch", next === "1");
         state.status.CFG_SHUTDOWN_ENABLE = next;
-        await applyConfPairs(["SHUTDOWN_ENABLE=" + next, "SHUTDOWN_VOLTAGE=2800"], {
+        await applyConfPairs(["SHUTDOWN_ENABLE=" + next, "GAUGE_SHUTDOWN_VOLTAGE=2800", "GAUGE_TERM_VOLTAGE=2800"], {
           quiet: true,
           revertOnFail: true,
           keepDirty: true,

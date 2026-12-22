@@ -84,8 +84,10 @@ public final class ShellExecutor {
             watchdog.start();
 
             try {
-                stdin.write("(" + command + ") 2>&1\n");
-                stdin.write("echo '" + marker + "'\"${?}\"\n");
+                // 命令整体包在子 shell 中，哨兵另起一行输出（前置 \n），
+                // 避免命令末尾无换行或带 # 注释时哨兵拼在行尾导致匹配失败/假死。
+                stdin.write("(\n" + command + "\n) 2>&1\n");
+                stdin.write("__mh_rc=$?; printf '\\n%s%s\\n' '" + marker + "' \"$__mh_rc\"\n");
                 stdin.flush();
 
                 StringBuilder sb = new StringBuilder();

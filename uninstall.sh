@@ -42,7 +42,19 @@ un_rmmod_cvchg() {
 # 卸载时归还 ZRAM 接管：停用模块建立的 swap 并重置 zram0，
 # 让系统在下次开机时按自身默认参数重建，避免残留非默认容量/算法。
 un_zram_restore() {
-    local dev=/dev/block/zram0
+    local dev=/dev/block/zram0 zram_managed=0
+    # 仅当确认由本模块接管过（ZRAM_ENABLE=1 或存在 .zram_managed 标记）时才处理，
+    # 避免未启用 ZRAM 时强拆系统原生 ZRAM。
+    [ -f "$MODDIR/logs/.zram_managed" ] && zram_managed=1
+    if [ "$zram_managed" != "1" ] && [ -f "$MODDIR/menghua_ace5pro.conf" ]; then
+        if grep -q '^[[:space:]]*ZRAM_ENABLE=1[[:space:]]*$' "$MODDIR/menghua_ace5pro.conf" 2>/dev/null; then
+            zram_managed=1
+        fi
+    fi
+    if [ "$zram_managed" != "1" ]; then
+        echo "menghua_ace5pro uninstall: ZRAM not managed by module, skip; system default applies after reboot" >&2
+        return 0
+    fi
     [ -e "$dev" ] || dev=/dev/zram0
     [ -e "$dev" ] || return 0
 
@@ -56,6 +68,7 @@ un_zram_restore() {
     if [ -w /sys/block/zram0/mem_limit ]; then
         echo 0 > /sys/block/zram0/mem_limit 2>/dev/null || true
     fi
+    rm -f "$MODDIR/logs/.zram_managed" 2>/dev/null
     echo "menghua_ace5pro uninstall: zram0 swap disabled and reset; system default applies after reboot" >&2
     return 0
 }
