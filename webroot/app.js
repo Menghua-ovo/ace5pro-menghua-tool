@@ -199,18 +199,23 @@
 
   // ---- 弹层返回键：打开时压入历史记录，硬件返回先关弹层而不是退出页面 ----
   var layerBackStack = [];
+  var layerBackPending = null;
   function layerBackPush(id) {
     layerBackStack.push(id);
     try { history.pushState({ mhtLayer: id }, ""); } catch (e) {}
   }
   function layerBackRequestClose(id) {
+    // 上一次 history.back() 尚未触发 popstate 时，忽略重复关闭请求，避免连续 back 误关下层弹层
+    if (layerBackPending) return true;
     if (layerBackStack.length && layerBackStack[layerBackStack.length - 1] === id) {
-      try { history.back(); return true; } catch (e) {}
+      layerBackPending = id;
+      try { history.back(); return true; } catch (e) { layerBackPending = null; }
     }
     return false;
   }
   function bindLayerBack() {
     window.addEventListener("popstate", function () {
+      layerBackPending = null;
       var id = layerBackStack.pop();
       if (!id) return;
       if (id === "healthSheet") closeHealthSheet();
@@ -397,7 +402,12 @@
     var bd = $("csvModalBackdrop");
     var mb = $("modalBackdrop");
     var shLayer = $("csvSheet");
-    var anyOpen = (bd && !bd.hidden) || (mb && !mb.hidden) || (shLayer && !shLayer.hidden);
+    var hs = $("healthSheet");
+    var ap = $("appPickerSheet");
+    var re = $("ruleEditSheet");
+    var wz = $("wizardLayer");
+    var anyOpen = (bd && !bd.hidden) || (mb && !mb.hidden) || (shLayer && !shLayer.hidden) ||
+      (hs && !hs.hidden) || (ap && !ap.hidden) || (re && !re.hidden) || (wz && !wz.hidden);
     document.documentElement.classList.toggle("modal-open", !!anyOpen);
     document.body.classList.toggle("modal-open", !!anyOpen);
   }
@@ -2826,24 +2836,6 @@
   }
 
   /* ---------------- 充电会话列表（迷你折线）---------------- */
-  function fmtDur(sec) {
-    sec = Math.max(0, Math.round(sec));
-    var h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s2 = sec % 60;
-    if (h > 0) return h + "小时" + m + "分";
-    if (m > 0) return m + "分" + s2 + "秒";
-    return s2 + "秒";
-  }
-
-  function fmtTime(epoch) {
-    var d = new Date(epoch * 1000);
-    if (isNaN(d.getTime())) return "—";
-    var mm = ("0" + (d.getMonth() + 1)).slice(-2);
-    var dd = ("0" + d.getDate()).slice(-2);
-    var hh = ("0" + d.getHours()).slice(-2);
-    var mi = ("0" + d.getMinutes()).slice(-2);
-    return mm + "/" + dd + " " + hh + ":" + mi;
-  }
-
   function renderCsvChart(points) {
     var svg = $("csvSvg");
     // 诊断页已改为按钮入口，内嵌预览图不再存在；保留函数供详细弹窗复用
@@ -3278,7 +3270,7 @@
 
     // ① 通过 root shell 调 am start（参数统一单引号转义）
     if (hasKsu()) {
-      execAsync("am start -a android.intent.action.VIEW -d " + shQuote(s), 8000).then(function (r) {
+      execAsync("am start -a android.intent.action.VIEW -d " + shQuote(s) + " 2>&1", 8000).then(function (r) {
         var outErr = String((r && r.out) || "") + String((r && r.err) || "");
         if (r && r.code === 0 && !/Error:/i.test(outErr)) { done(); return; }
         toFallback();
@@ -4289,7 +4281,7 @@
         var next = prevVal === "1" ? "0" : "1";
         setSwitch("shutdownTermSwitch", next === "1");
         state.status.CFG_SHUTDOWN_TERM_ENABLE = next;
-        await applyConfPairs(["SHUTDOWN_TERM_ENABLE=" + next], {
+        var ok = await applyConfPairs(["SHUTDOWN_TERM_ENABLE=" + next], {
           quiet: true,
           revertOnFail: true,
           keepDirty: true,
@@ -4298,7 +4290,7 @@
             setSwitch("shutdownTermSwitch", prevVal === "1");
           }
         });
-        toast(next === "1" ? "已开启高级：同时修改电量计截止电压" : "已关闭：电量计截止电压释放回原厂");
+        if (ok) toast(next === "1" ? "已开启高级：同时修改电量计截止电压" : "已关闭：电量计截止电压释放回原厂");
       });
     });
 
@@ -4311,7 +4303,7 @@
         var mode = state.status.CFG_LOW_BATT_HOLD_MODE === "dumpsys" ? "dumpsys" : "native";
         setSwitch("lowBattSwitch", next === "1");
         state.status.CFG_LOW_BATT_HOLD_ENABLE = next;
-        await applyConfPairs(["LOW_BATT_HOLD_ENABLE=" + next], {
+        var ok = await applyConfPairs(["LOW_BATT_HOLD_ENABLE=" + next], {
           quiet: true,
           revertOnFail: true,
           keepDirty: true,
@@ -4320,7 +4312,7 @@
             setSwitch("lowBattSwitch", prevVal === "1");
           }
         });
-        toast(next === "1" ? (mode === "native" ? "已开启防超级省电（原生策略）" : "已开启防超级省电（电量伪装）") : "已关闭防超级省电");
+        if (ok) toast(next === "1" ? (mode === "native" ? "已开启防超级省电（原生策略）" : "已开启防超级省电（电量伪装）") : "已关闭防超级省电");
       });
     });
 
@@ -4336,7 +4328,7 @@
           var prev = state.status.CFG_LOW_BATT_HOLD_MODE === "dumpsys" ? "dumpsys" : "native";
           state.status.CFG_LOW_BATT_HOLD_MODE = mode;
           renderStatus(state.status);
-          await applyConfPairs(["LOW_BATT_HOLD_MODE=" + mode], {
+          var ok = await applyConfPairs(["LOW_BATT_HOLD_MODE=" + mode], {
             quiet: true,
             revertOnFail: true,
             keepDirty: true,
@@ -4345,7 +4337,7 @@
               renderStatus(state.status);
             }
           });
-          toast(mode === "native" ? "已切换为原生策略" : "已切换为电量伪装");
+          if (ok) toast(mode === "native" ? "已切换为原生策略" : "已切换为电量伪装");
         });
       });
     })();
@@ -5424,8 +5416,6 @@
     "com.tencent.tmgp.sgame.lite": "王者荣耀"
   };
 
-  var APP_LIST = [];
-
   function appLabel(pkg) {
     if (!pkg) return "";
     /* 优先级：用户映射 app_names.conf > 内置别名表 */
@@ -5455,10 +5445,12 @@
 
   /* 把名称写进 app_names.conf（选应用时自动记录一次，之后就有名字了） */
   async function rememberAppName(pkg, name) {
+    pkg = String(pkg || "").replace(/[\r\n]+/g, "").trim();
+    name = String(name || "").replace(/[\r\n]+/g, "").trim();
     if (!pkg || !name) return;
     if (state.appNames && state.appNames[pkg] === name) return;
     try {
-      await execAsync(sh("touch_names setname '" + pkg + "' '" + String(name).replace(/'/g, "") + "'"));
+      await execAsync(sh("touch_names setname '" + pkg.replace(/'/g, "") + "' '" + name.replace(/'/g, "") + "'"));
       if (!state.appNames) state.appNames = {};
       state.appNames[pkg] = name;
     } catch (e) { /* 静默 */ }
@@ -5473,12 +5465,13 @@
     var n = num(kv.APP_COUNT, 0);
     var out = [];
     for (var i = 1; i <= n; i++) {
-      var raw = kv["APP_" + i] || "";
+      var raw = String(kv["APP_" + i] || "").replace(/[\r\n]+/g, "");
       if (!raw) continue;
       var seg = raw.split("|");
-      var pkg = (seg[0] || "").trim();
+      var pkg = String(seg[0] || "").replace(/[\r\n]+/g, "").trim();
       if (!pkg) continue;
-      out.push({ pkg: pkg, label: (seg[1] || "").trim(), sys: ((seg[2] || "3").trim() === "1") });
+      var label = String(seg[1] || "").replace(/[\r\n]+/g, "").trim();
+      out.push({ pkg: pkg, label: label, sys: ((seg[2] || "3").trim() === "1") });
     }
     return out;
   }
@@ -5523,7 +5516,7 @@
     if (!merged.length) {
       var e = document.createElement("div");
       e.className = "sess-empty";
-      e.textContent = kw ? "没有匹配的应用（已搜索全部 743 个应用）" : "没有可用的应用";
+      e.textContent = kw ? "没有匹配的应用" : "没有可用的应用";
       box.appendChild(e);
       return;
     }

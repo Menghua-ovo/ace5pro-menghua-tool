@@ -91,10 +91,19 @@ un_media_volume_restore() {
 un_low_batt_restore() {
     local pidfile="$MODDIR/logs/.low_batt.pid" opid=""
     [ -r "$pidfile" ] && read -r opid < "$pidfile" 2>/dev/null
-    if [ -n "$opid" ] && [ "$opid" -gt 1 ] 2>/dev/null; then
-        kill "$opid" 2>/dev/null
-        sleep 1
-        kill -9 "$opid" 2>/dev/null
+    # 校验数字与 cmdline 归属，防 PID 复用误杀无关进程
+    if command -v is_num >/dev/null 2>&1; then
+        is_num "$opid" || opid=""
+    else
+        case "$opid" in ''|*[!0-9]*) opid="" ;; esac
+        [ -n "$opid" ] && [ "${#opid}" -gt 9 ] && opid=""
+    fi
+    if [ -n "$opid" ] && [ "${#opid}" -le 9 ] && [ "$opid" -gt 1 ] && [ -r "/proc/$opid/cmdline" ]; then
+        if tr '\0' ' ' < "/proc/$opid/cmdline" 2>/dev/null | grep -qF "$MODDIR"; then
+            kill "$opid" 2>/dev/null
+            sleep 1
+            kill -9 "$opid" 2>/dev/null
+        fi
     fi
     rm -f "$pidfile" 2>/dev/null
     dumpsys battery reset >/dev/null 2>&1 || true
@@ -114,10 +123,11 @@ un_super_ps_restore() {
             cp -af "$bf" "$xml" 2>/dev/null || true
             chown system:system "$xml" 2>/dev/null || true
             chmod 0600 "$xml" 2>/dev/null || true
+            restorecon "$xml" 2>/dev/null || true
         elif [ "$(cat "$sf" 2>/dev/null)" = "absent" ]; then
             rm -f "$xml" 2>/dev/null || true
         fi
-        rm -f "$sf" "$bf" 2>/dev/null || true
+        rm -f "$sf" "$bf" "$MODDIR/logs/.devicepolicy.ver" 2>/dev/null || true
     fi
     rm -f "$MODDIR/logs/.devicepolicy.applied" 2>/dev/null || true
     return 0
@@ -181,6 +191,8 @@ rm -rf "$MODDIR/logs/.menghua_ace5pro.lock" \
 rm -f "$MODDIR/logs/.thermal" \
       "$MODDIR/logs/.state" \
       "$MODDIR/logs/.touch_state" \
+      "$MODDIR/logs/.touch_fg" \
+      "$MODDIR/logs/.touch_fg.ts" \
       "$MODDIR/logs/.shell_inject" \
       "$MODDIR/logs/.thermal.tmp."* \
       "$MODDIR/logs/.state.tmp."* 2>/dev/null || true

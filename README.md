@@ -69,6 +69,7 @@
 | 弹层返回键（先关弹层再退出） | V2.3.3 | 充电详情 / 电池详情 / 会话选择 / 确认弹窗 |
 | 更新校验加严 / 进度取消 / 说明预览 / APK 提示 | V2.3.4 | 强制 SHA-256、域名白名单、临时文件清理 |
 | APK 更新临时文件清理 | V2.3.5 | 安装与清理放在同一条 root 命令 |
+| 首次安装检测摘要与设置向导 / 模块内置 APK / 壳版本独立 | V2.3.6 | 首次打开 WebUI / APK 引导设置（15 秒倒计时、可跳过）；模块包内置 APK 壳并支持向导一键安装；壳版本由 `apk/shell.prop` 独立维护 |
 
 DTBO 相关：
 
@@ -97,6 +98,8 @@ DTBO 相关：
 想解锁 5A PPS、公版 UFCS 7A 或屏幕刷新率 OC，需配合
 [`ace5pro-dtbo-tweaker`](https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker)。
 该工具修改 DTBO 后会重建 FDT 并把 vbmeta 重摆到 4096 对齐位置，当前 PKR110 固件下无需禁用 AVB。
+
+> **【红线警示】刷入修改版 DTBO 后严禁回锁 Bootloader**：修改后的 DTBO 会改变 AVB hash，回锁会因校验失败直接变砖。需要恢复原厂请先刷回官方 DTBO / 系统包，再考虑回锁。
 
 - **官方 100W 私有 UFCS**（`ufcs_charge_oplus_strategy`）：原厂 9100mA / 阈值 10500mA，约 11V/9.1A，**不需要改 dtbo**。
 - **公版 / 第三方 UFCS**（`ufcs_charge_third_strategy`）：原厂阈值 5400mA、阶梯 3000mA 起，工具箱改为阈值 7500mA、阶梯 7000mA 起。
@@ -174,6 +177,7 @@ DTBO 相关：
 | 越狱 root / 临时 root 能用吗？ | 依赖 KernelSU / Magisk 模块加载；临时 root 重启即失效，越狱 root 未测试 |
 | 为什么 KSU 里搜不到 / 没有在线更新？ | 已提交 KernelSU 模块仓库，需人工审核通过后才会出现在在线列表；最新版以 GitHub Releases 为准 |
 | 会和 byby 的电池 / 充电模块冲突吗？ | 会，都改充电 votable / 温控，二选一 |
+| 会和上游 `op13-cvchg` 模块冲突吗？ | 会。两者内核模块内部名同为 `cvchg`（`/sys/module/cvchg`），不要同时刷入或加载；安装脚本会迁移旧 `cvchg` 模块，`service.sh` 若检测到 `/data/adb/modules/cvchg` 并存会在日志里告警 |
 | 需要元模块吗？ | 不需要，普通 KernelSU / Magisk 模块直接刷 |
 | 亮屏快充怎么开？ | 配置页往下滑 →「亮屏快充」；默认亮屏上限 8000mA、息屏 13700mA |
 | 解容到底改哪两个电压？ | 默认只改软件关机电压（2800mV）；打开「高级：同时修改电量计截止电压」才同时改电量计截止电压（TERM）。范围 2600–3100mV |

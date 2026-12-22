@@ -105,7 +105,26 @@ read_touch_conf() {
 # 本项目只做"读前台 + 查规则表"，不自建事件监听进程，每拍查询一次
 # dumpsys activity，代价可接受（2s 一次）。息屏时回全局档并跳过查询。
 FG_FILE="$LOGDIR/.touch_fg"
+FG_TS="$LOGDIR/.touch_fg.ts"
 RULES_FILE="$MODDIR/touch_rules.conf"
+
+# 单调时钟（整数秒）：/proc/uptime 第一段，避免 10 位 date +%s 参与 mksh 32 位算术
+mono_sec_t() {
+    local _u=""
+    if read -r _u _ < /proc/uptime 2>/dev/null; then
+        _u=${_u%%.*}
+    else
+        _u=$(date +%s 2>/dev/null)
+    fi
+    case "$_u" in ''|*[!0-9]*) _u=0 ;; esac
+    printf '%s\n' "$_u"
+}
+
+fg_stamp_write() {
+    local tmp="$FG_TS.tmp.$$"
+    printf '%s\n' "$(mono_sec_t)" > "$tmp" 2>/dev/null && mv -f "$tmp" "$FG_TS" 2>/dev/null
+    rm -f "$tmp" 2>/dev/null
+}
 
 fg_pkg() {
     _fg=""
@@ -123,13 +142,17 @@ fg_pkg() {
 # 用 awk 取第 3 个字段再切掉 "/"，比 sed 正则更稳（ActivityRecord 内部字段数固定）。
 fg_pkg_query() {
     local p
+    fg_stamp_write
     p=$(dumpsys activity activities 2>/dev/null \
         | grep -m1 -E 'ResumedActivity' 2>/dev/null \
         | awk '{for(i=1;i<=NF;i++){ if ($i ~ /^[A-Za-z0-9_.]+\/[A-Za-z0-9_.$]+$/){ sub(/\/.*/,"",$i); print $i; exit } }}')
     [ -n "$p" ] || return 1
     case "$p" in
-        android|com.android.systemui|com.android.launcher*) 
-            # 桌面/系统界面不算具体应用，回全局档
+        android|com.android.systemui|com.android.launcher*)
+            # 桌面/系统界面不算具体应用，回全局档；
+            # 清空缓存并更新时间戳，避免每拍重复 dumpsys
+            _fg=""
+            : > "$FG_FILE" 2>/dev/null
             return 1 ;;
     esac
     printf '%s\n' "$p" > "$FG_FILE.tmp.$$" 2>/dev/null \
@@ -163,6 +186,35 @@ rule_rate_for() {
     return 1
 }
 
+# 息屏判定：优先 getprop debug.tracing.screen_state（2=亮屏 1/3/4=息屏/DOZE/AOD），
+# 读不到时回退背光亮度节点（0=息屏）。
+screen_is_on() {
+    local st="" bl=""
+    st=$(getprop debug.tracing.screen_state 2>/dev/null)
+    case "$st" in
+        2) return 0 ;;
+        1|3|4) return 1 ;;
+    esac
+    if [ -r /sys/class/backlight/panel0-backlight/brightness ]; then
+        read -r bl < /sys/class/backlight/panel0-backlight/brightness 2>/dev/null
+        case "$bl" in
+            ''|*[!0-9]*) : ;;
+            0) return 1 ;;
+        esac
+    fi
+    return 0
+}
+
+# 每拍只查询一次屏幕状态，结果缓存到 _screen_on（1=亮屏 0=息屏）
+_screen_on=1
+refresh_screen_state() {
+    if screen_is_on; then
+        _screen_on=1
+    else
+        _screen_on=0
+    fi
+}
+
 # 决定本拍该用哪个档位；结果写全局 _eff_rate
 # auto 关闭        -> TOUCH_RATE（原行为）
 # auto 开 + 命中规则 -> 规则档
@@ -173,22 +225,16 @@ eff_touch_rate() {
     _eff_rate=$TOUCH_RATE_GLOBAL
 
     # 息屏：回全局档，不做前台查询
-    # 本机（PKR110 / ColorOS 17）没有 /sys/class/graphics/fb0/blank，
-    # 实测可用判据是 panel0-backlight/brightness：息屏时读到 0。
-    if [ -r /sys/class/backlight/panel0-backlight/brightness ]; then
-        read -r _bl < /sys/class/backlight/panel0-backlight/brightness 2>/dev/null
-        case "$_bl" in
-            ''|*[!0-9]*) : ;;
-            0) return 0 ;;
-        esac
+    if [ "${_screen_on:-1}" != "1" ]; then
+        return 0
     fi
 
     # 缓存超过 6 秒就刷新（应用切换通常在 1s 内被发现）
-    local now mt=0
-    now=$(date +%s 2>/dev/null)
-    [ -f "$FG_FILE" ] && mt=$(stat -c %Y "$FG_FILE" 2>/dev/null)
-    case "$now$mt" in ''|*[!0-9]*) now=0; mt=0 ;; esac
-    if [ "$now" -gt 0 ] && [ $(( now - mt )) -gt 6 ]; then
+    local now last=0
+    now=$(mono_sec_t)
+    [ -r "$FG_TS" ] && read -r last < "$FG_TS" 2>/dev/null
+    case "$last" in ''|*[!0-9]*) last=0 ;; esac
+    if [ "$now" -gt 0 ] && { [ "$last" -le 0 ] || [ "$now" -lt "$last" ] || [ $(( now - last )) -gt 6 ]; }; then
         fg_pkg_query >/dev/null 2>&1 || true
     fi
 
@@ -259,9 +305,13 @@ if [ "$MODE" = "--once" ]; then
         log_t "apply failed: touchHidlTest not found"
         exit 1
     fi
-    eff_touch_rate
     if [ "$TOUCH_ENABLE" = "1" ]; then
-        if apply_rate "$TOUCH_BIN" "$_eff_rate"; then
+        refresh_screen_state
+        eff_touch_rate
+        if [ "$_screen_on" != "1" ]; then
+            write_state 1 1 "$_eff_rate" 0 "screen_off"
+            log_t "apply paused: screen off"
+        elif apply_rate "$TOUCH_BIN" "$_eff_rate"; then
             write_state 1 1 "$_eff_rate" 1 "applied"
         else
             write_state 1 1 "$_eff_rate" 0 "apply_error"
@@ -275,6 +325,9 @@ if [ "$MODE" = "--once" ]; then
 fi
 
 # ---- 常驻循环 ----
+# 守护模式启动初期清理上次运行残留的前台缓存与单调时间戳，
+# 避免重启后单调时钟小于旧时间戳导致前台应用永久不刷新。
+rm -f "$FG_FILE" "$FG_TS" 2>/dev/null
 log_t "touch loop start pid=$$ parent=$LOOP_PID"
 while :; do
     if [ "$LOOP_PID" -gt 1 ] 2>/dev/null && ! kill -0 "$LOOP_PID" 2>/dev/null; then
@@ -300,26 +353,36 @@ while :; do
     LAST_AVAIL=1
 
     if [ "$TOUCH_ENABLE" = "1" ]; then
+        refresh_screen_state
         eff_touch_rate
-        apply_rate "$TOUCH_BIN" "$_eff_rate"
-        rc=$?
-        if [ "$rc" = "0" ]; then
-            SIG="1|1|$_eff_rate|1|applied"
+        if [ "$_screen_on" != "1" ]; then
+            # 息屏时暂停写寄存器，避免唤醒时无谓重写/耗电
+            SIG="1|1|$_eff_rate|0|screen_off"
         else
-            SIG="1|1|$_eff_rate|0|apply_error"
-        fi
-        if [ "$SIG" != "$LAST_SIG" ]; then
+            apply_rate "$TOUCH_BIN" "$_eff_rate"
+            rc=$?
             if [ "$rc" = "0" ]; then
-                if [ "$TOUCH_AUTO_SWITCH" = "1" ] && [ "$_eff_rate" != "$TOUCH_RATE_GLOBAL" ]; then
-                    log_t "apply rate=${_eff_rate}Hz (auto, fg=${_fg:-?})"
-                else
-                    log_t "apply rate=${_eff_rate}Hz"
-                fi
+                SIG="1|1|$_eff_rate|1|applied"
             else
-                log_t "apply warning rate=${_eff_rate}Hz (some registers failed)"
+                SIG="1|1|$_eff_rate|0|apply_error"
             fi
         fi
+        if [ "$SIG" != "$LAST_SIG" ]; then
+            case "$SIG" in
+                *"|screen_off")
+                    log_t "apply paused: screen off (rate=${_eff_rate}Hz)" ;;
+                *"|applied")
+                    if [ "$TOUCH_AUTO_SWITCH" = "1" ] && [ "$_eff_rate" != "$TOUCH_RATE_GLOBAL" ]; then
+                        log_t "apply rate=${_eff_rate}Hz (auto, fg=${_fg:-?})"
+                    else
+                        log_t "apply rate=${_eff_rate}Hz"
+                    fi ;;
+                *)
+                    log_t "apply warning rate=${_eff_rate}Hz (some registers failed)" ;;
+            esac
+        fi
     else
+        _eff_rate=$TOUCH_RATE
         if [ "$LAST_EN" != "0" ]; then
             restore_rate "$TOUCH_BIN"
             log_t "disabled; restore 120Hz"
@@ -328,7 +391,7 @@ while :; do
     fi
 
     if [ "$SIG" != "$LAST_SIG" ]; then
-        write_state 1 "$TOUCH_ENABLE" "$TOUCH_RATE" \
+        write_state 1 "$TOUCH_ENABLE" "${_eff_rate:-$TOUCH_RATE}" \
             "$(echo "$SIG" | awk -F'|' '{print $4}')" \
             "$(echo "$SIG" | awk -F'|' '{print $5}')"
         LAST_SIG=$SIG

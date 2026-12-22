@@ -2,8 +2,9 @@
 # =============================================================================
 # menghua_ace5pro_power_policy.sh V1.1.0 — 梦华 Ace 5 Pro 工具箱 / 一加 Ace 5 Pro (PKR110) 多协议用户态恒压控制器
 #   - 接管协议：UFCS(15) / PPS(8) 恒压控流 + 滑动窗口闭环温控；SVOOC(14) 旁路交还原厂。
-#   - 5A PPS：硬前提为修改版 dtbo（curr_max_ma=5000、pps_ibat_over_*=6400、
-#     pps_full_normal_*_vbat=4560/4580）。PPS_5A_ENABLE=1 时模块允许 5000mA，
+#   - 5A PPS：硬前提为修改版 dtbo（DtboTool 修改 curr_max_ma=5000、pps_ibat_over_*=6400、
+#     阶梯与 pps_strategy_high_current；不改满充相关 vbat 属性）。
+#     PPS_5A_ENABLE=1 时模块允许 5000mA，
 #     并按原厂温度档叠加限流：<41.0°C 5000mA / 41.0–42.9°C 3000mA / >=43.0°C 2000mA；
 #     PPS_5A_ENABLE=0 时模块把 PPS 硬封顶在 3000mA。
 #   - 2.8V 关机截止：对 GAUGE_SHUTDOWN_VOLTAGE / GAUGE_TERM_VOLTAGE / TARGET_* 写 force_val=2800mV，
@@ -1215,6 +1216,8 @@ pid_step() {
     _pid_adjust=0
     _pid_write=0
     [ "$dt_ms" -le 0 ] && dt_ms=1
+    # 挂起恢复后 dt_ms 可能极大，钳位避免 32 位 mksh 乘法溢出
+    [ "$dt_ms" -gt 10000 ] && dt_ms=10000
     # 三方 PPS 处于内核 ±200mA 调压死区（target < ibat+220）且尚未到停升区时，读数静默属静态平衡而非冻读，
     # 放行受包络约束的小步细调破开死区，消除「内核等升 target ↔ 控制器等读数变化」的互锁。
     if [ "$g_chgtype" = "8" ] && [ "$g_discharging" = "0" ] && [ "$gauge_seen_fresh" = "1" ] \

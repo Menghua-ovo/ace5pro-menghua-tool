@@ -108,9 +108,16 @@ _mh_detect_summary() {
     _kver=$(uname -r 2>/dev/null)
     _kmi=$(_mh_kmi_key "$_kver" 2>/dev/null)
     [ "$_kmi" = "$_ko_allow" ] && _kmi_ok=1
-    [ -d /data/adb/ksu ] && _root="KernelSU"
-    [ -d /data/adb/magisk ] && _root="Magisk"
-    [ -d /data/adb/ap ] && _root="APatch"
+    _root="未知"
+    # 优先用安装器注入的环境变量判定 Root 方案，目录探测仅作兜底
+    if [ -n "$KSU" ]; then _root="KernelSU"
+    elif [ -n "$APATCH" ]; then _root="APatch"
+    elif [ -n "$MAGISK_VER" ]; then _root="Magisk"
+    else
+        [ -d /data/adb/ksu ] && _root="KernelSU"
+        [ -d /data/adb/magisk ] && _root="Magisk"
+        [ -d /data/adb/ap ] && _root="APatch"
+    fi
     [ -d /sys/module/cvchg ] && _ko_loaded=1
     if [ -r /sys/module/cvchg/parameters/puc_stat ]; then
         _puc=$(cat /sys/module/cvchg/parameters/puc_stat 2>/dev/null)
@@ -211,6 +218,9 @@ if [ -n "$_modpath_norm" ] && [ "$_modpath_norm" != "/data/adb/modules/menghua_a
               "$MODPATH/logs/.thermal" \
               "$MODPATH/logs/.state" \
               "$MODPATH/logs/.touch_state" \
+              "$MODPATH/logs/.touch_fg" \
+              "$MODPATH/logs/.touch_fg.ts" \
+              "$MODPATH/logs/.low_batt.pid" \
               "$MODPATH/logs/.shell_inject" \
               "$MODPATH/logs/.watchdog" \
               "$MODPATH/logs/.ko_insmod_pending" \
@@ -505,6 +515,10 @@ _vol_steps=$(awk -F= '
 case "$_vol_steps" in
     ''|*[!0-9]*) _vol_steps=30 ;;
 esac
+# 合法范围：0（原厂不覆盖）或 5..100；其余回落默认 30
+if [ "$_vol_steps" -ne 0 ] && { [ "$_vol_steps" -lt 5 ] || [ "$_vol_steps" -gt 100 ]; }; then
+    _vol_steps=30
+fi
 if [ "$_vol_steps" -eq 0 ]; then
     rm -f "$MODPATH/system.prop" 2>/dev/null
 else

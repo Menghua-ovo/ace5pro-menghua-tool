@@ -602,6 +602,8 @@ super_ps_policy_backup() {
         rm -f "$bf" 2>/dev/null
         printf 'absent\n' > "$sf" 2>/dev/null
     fi
+    # 记录备份时的系统版本，便于排查跨 OTA 恢复的兼容性问题
+    getprop ro.build.display.id > "${MODDIR:-}/logs/.devicepolicy.ver" 2>/dev/null || true
     return 0
 }
 
@@ -631,10 +633,11 @@ super_ps_native_restore() {
             cp -af "$bf" "$SUPER_PS_POLICY_XML" 2>/dev/null || true
             chown system:system "$SUPER_PS_POLICY_XML" 2>/dev/null || true
             chmod 0600 "$SUPER_PS_POLICY_XML" 2>/dev/null || true
+            restorecon "$SUPER_PS_POLICY_XML" 2>/dev/null || true
         elif [ "$orig" = "absent" ]; then
             rm -f "$SUPER_PS_POLICY_XML" 2>/dev/null || true
         fi
-        rm -f "$sf" "$bf" 2>/dev/null || true
+        rm -f "$sf" "$bf" "${MODDIR:-}/logs/.devicepolicy.ver" 2>/dev/null || true
     fi
     rm -f "$af" 2>/dev/null || true
     return 0
@@ -779,6 +782,7 @@ read_adapter_imax() {
             *ADAPTER_IMAX_VOTER*) _aimax=${l##*v=}; break ;;
         esac
     done < /proc/oplus-votable/UFCS_CURR/status
+    _aimax=${_aimax%%[!0-9]*}
     is_num "$_aimax" || _aimax=0
     return 0
 }
@@ -1012,7 +1016,7 @@ conf_set_var() {
     _conf_err_code=""
     _conf_err_detail=""
     case "$k" in
-        UFCS_ENABLE|VOOC_ENABLE|PPS_ENABLE|PPS_5A_ENABLE|FULL_HOOK_ENABLE|LADDER_HOOK_ENABLE|SHUTDOWN_ENABLE|SHUTDOWN_TERM_ENABLE|TOUCH_ENABLE|TOUCH_AUTO_SWITCH|BRIGHT_SCREEN_CAP_ENABLE|ZRAM_ENABLE|LOW_BATT_HOLD_ENABLE)
+        UFCS_ENABLE|VOOC_ENABLE|PPS_ENABLE|PPS_5A_ENABLE|FULL_HOOK_ENABLE|LADDER_HOOK_ENABLE|SHUTDOWN_ENABLE|SHUTDOWN_TERM_ENABLE|TOUCH_ENABLE|TOUCH_AUTO_SWITCH|BRIGHT_SCREEN_CAP_ENABLE|ZRAM_ENABLE|LOW_BATT_HOLD_ENABLE|SHELL_TEMP_INJECT|BYPASS_FORCE_BUCK|TIMER_RESET_ENABLE)
             case "$v" in
                 0) eval "$k=0"; return 0 ;;
                 1) eval "$k=1"; return 0 ;;
@@ -1257,6 +1261,26 @@ conf_validate_vars() {
     esac
     if ! is_num "$TOUCH_RATE" || [ "$TOUCH_RATE" -lt 60 ] || [ "$TOUCH_RATE" -gt 1000 ]; then
         _conf_err_code=invalid_value; _conf_err_detail=TOUCH_RATE; return 1
+    fi
+    case "$TOUCH_AUTO_SWITCH" in
+        0|1) ;;
+        *) _conf_err_code=invalid_value; _conf_err_detail=TOUCH_AUTO_SWITCH; return 1 ;;
+    esac
+    # TOUCH_RATE_GLOBAL 允许为空（回落 TOUCH_RATE），非空时校验范围
+    if [ -n "$TOUCH_RATE_GLOBAL" ]; then
+        if ! is_num "$TOUCH_RATE_GLOBAL" || [ "$TOUCH_RATE_GLOBAL" -lt 60 ] || [ "$TOUCH_RATE_GLOBAL" -gt 1000 ]; then
+            _conf_err_code=invalid_value; _conf_err_detail=TOUCH_RATE_GLOBAL; return 1
+        fi
+    fi
+    case "$BRIGHT_SCREEN_CAP_ENABLE" in
+        0|1) ;;
+        *) _conf_err_code=invalid_value; _conf_err_detail=BRIGHT_SCREEN_CAP_ENABLE; return 1 ;;
+    esac
+    if ! is_num "$BRIGHT_SCREEN_CAP_MAX" || [ "$BRIGHT_SCREEN_CAP_MAX" -lt 500 ] || [ "$BRIGHT_SCREEN_CAP_MAX" -gt 13700 ]; then
+        _conf_err_code=invalid_value; _conf_err_detail=BRIGHT_SCREEN_CAP_MAX; return 1
+    fi
+    if ! is_num "$SCREEN_OFF_CAP_MAX" || [ "$SCREEN_OFF_CAP_MAX" -lt 500 ] || [ "$SCREEN_OFF_CAP_MAX" -gt 13700 ]; then
+        _conf_err_code=invalid_value; _conf_err_detail=SCREEN_OFF_CAP_MAX; return 1
     fi
     if ! is_num "$MEDIA_VOLUME_STEPS" || [ "$MEDIA_VOLUME_STEPS" -gt 100 ] || \
        { [ "$MEDIA_VOLUME_STEPS" -ne 0 ] && [ "$MEDIA_VOLUME_STEPS" -lt 5 ]; }; then

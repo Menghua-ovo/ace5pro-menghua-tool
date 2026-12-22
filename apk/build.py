@@ -11,9 +11,11 @@
   - Pillow（缩放图标）
 
 环境变量（可选，CI 用）：
-  KS_PASS      签名密码，默认 menghua2024
+  KS_PASS      签名密码（必填，禁止硬编码默认口令）
   KS_ALIAS     签名别名，默认 menghua
   KS_PATH      签名密钥路径，默认 apk/menghua.jks
+
+密钥缺失时默认直接失败；如确需新建签名密钥，请显式传入 --init-keystore。
 
 APK 壳版本从 apk/shell.prop 读取（独立于模块版本，只有壳代码变化时才递增）；
 输出文件名里的版本取 ../module.prop 的模块版本。
@@ -343,11 +345,13 @@ def main():
     ks_path = os.environ.get('KS_PATH', os.path.join(HERE, 'menghua.jks'))
 
     if not os.path.isfile(ks_path):
-        log('  密钥不存在，生成新密钥: %s' % ks_path)
+        if '--init-keystore' not in sys.argv[1:]:
+            raise SystemExit('签名密钥不存在: %s；如确需新建请显式传入 --init-keystore' % ks_path)
+        log('  密钥不存在，按 --init-keystore 生成新密钥: %s' % ks_path)
         run([keytool, '-genkeypair', '-keystore', ks_path,
              '-alias', ks_alias, '-keyalg', 'RSA', '-keysize', '2048',
              '-validity', '10000',
-             '-storepass', ks_pass, '-keypass', ks_pass,
+             '-storepass:env', 'KS_PASS', '-keypass:env', 'KS_PASS',
              '-dname', 'CN=Menghua, OU=Ace5Pro, O=Menghua, L=CN, ST=CN, C=CN'])
 
     aligned = os.path.join(build, 'aligned.apk')
@@ -357,7 +361,7 @@ def main():
     out_name = 'menghua-ace5pro-toolbox-%s.apk' % module_version
     out = os.path.join(HERE, out_name)
     run([apksigner, 'sign', '--ks', ks_path, '--ks-key-alias', ks_alias,
-         '--ks-pass', 'pass:' + ks_pass, '--key-pass', 'pass:' + ks_pass,
+         '--ks-pass', 'env:KS_PASS', '--key-pass', 'env:KS_PASS',
          '--out', out, aligned])
     log('  已签名        %d B' % os.path.getsize(out))
 

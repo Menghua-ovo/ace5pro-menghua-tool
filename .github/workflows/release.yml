@@ -2,12 +2,11 @@ name: Build and Release
 
 on:
   push:
-    tags:
-      - 'V*'
+  pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   validate:
@@ -16,11 +15,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Install mksh
+        run: sudo apt-get update -qq && sudo apt-get install -y mksh
+
       - name: Read version from module.prop
         id: ver
         run: |
-          VERSION=$(grep '^version=' module.prop | cut -d= -f2-)
-          VCODE=$(grep '^versionCode=' module.prop | cut -d= -f2-)
+          VERSION=$(grep '^version=' module.prop | cut -d= -f2- | tr -d '\r')
+          VCODE=$(grep '^versionCode=' module.prop | cut -d= -f2- | tr -d '\r')
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "versionCode=$VCODE" >> "$GITHUB_OUTPUT"
           echo "Detected: $VERSION ($VCODE)"
@@ -49,13 +51,18 @@ jobs:
       - name: Shell syntax check
         run: |
           set -e
-          for f in $(git ls-files '*.sh'); do
-            echo "sh -n $f"
-            sh -n "$f"
+          SH_BIN=$(command -v mksh || command -v sh)
+          echo "shell: $SH_BIN"
+          for f in customize.sh service.sh post-fs-data.sh uninstall.sh lib/*.sh bin/*.sh; do
+            echo "$SH_BIN -n $f"
+            "$SH_BIN" -n "$f"
           done
 
       - name: JavaScript syntax check
         run: node --check webroot/app.js
+
+      - name: JSON validation
+        run: python3 -m json.tool update.json >/dev/null
 
       - name: WebUI asset and module layout check
         run: |
@@ -86,7 +93,10 @@ jobs:
 
   build:
     needs: validate
+    if: startsWith(github.ref, 'refs/tags/V') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -96,8 +106,8 @@ jobs:
       - name: Read version from module.prop
         id: ver
         run: |
-          VERSION=$(grep '^version=' module.prop | cut -d= -f2-)
-          VCODE=$(grep '^versionCode=' module.prop | cut -d= -f2-)
+          VERSION=$(grep '^version=' module.prop | cut -d= -f2- | tr -d '\r')
+          VCODE=$(grep '^versionCode=' module.prop | cut -d= -f2- | tr -d '\r')
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "versionCode=$VCODE" >> "$GITHUB_OUTPUT"
           echo "Detected: $VERSION ($VCODE)"
@@ -105,8 +115,8 @@ jobs:
       - name: Read APK shell version
         id: apkver
         run: |
-          SV=$(grep '^versionName=' apk/shell.prop | cut -d= -f2-)
-          SC=$(grep '^versionCode=' apk/shell.prop | cut -d= -f2-)
+          SV=$(grep '^versionName=' apk/shell.prop | cut -d= -f2- | tr -d '\r')
+          SC=$(grep '^versionCode=' apk/shell.prop | cut -d= -f2- | tr -d '\r')
           echo "version=$SV" >> "$GITHUB_OUTPUT"
           echo "versionCode=$SC" >> "$GITHUB_OUTPUT"
           echo "APK shell: $SV ($SC)"
@@ -167,10 +177,16 @@ jobs:
             echo "::error::缺少 secret KEYSTORE_BASE64"
             exit 1
           fi
-          printf '%s' "$KEYSTORE_B64" | base64 -d > apk/menghua.jks
-          export KS_PATH="$PWD/apk/menghua.jks"
+          KEY_PATH="${{ runner.temp }}/menghua.jks"
+          trap 'rm -f "$KEY_PATH"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$KEY_PATH"
+          export KS_PATH="$KEY_PATH"
           python3 apk/build.py
           ls -la apk/*.apk
+
+      - name: Clean up keystore
+        if: always()
+        run: rm -f "${{ runner.temp }}/menghua.jks"
 
       # ==================== 模块 ZIP ====================
 
@@ -181,11 +197,13 @@ jobs:
           import os, re, io, zipfile, time
 
           BASE = os.getcwd()
-          SKIP_DIRS = {'.git', '.github', 'docs', 'assets', 'apk', '__pycache__'}
-          SKIP_EXT  = {'.zip', '.idsig', '.bak', '.orig', '.tmp', '.md'}
-          # README 保留（模块内可查阅）；其余 .md 与门户专用文件不进 ZIP
-          KEEP_MD   = {'README.md'}
-          SKIP_FILES = {'module.yaml', 'SHA256SUMS.txt', '.gitignore', '.gitattributes', '.mailmap', 'CHANGELOG.md', 'update.json'}
+          # 白名单打包：仅允许模块运行必需文件 + 内置 APK 资产
+          ALLOW_FILES = {
+              'module.prop', 'customize.sh', 'service.sh', 'post-fs-data.sh',
+              'uninstall.sh', 'menghua_ace5pro.conf', 'README.md',
+              'banner_custom.jpg', 'LICENSE',
+          }
+          ALLOW_DIRS = ('lib/', 'bin/', 'webroot/', 'touch/')
 
           # 刷新资源版本号，避免 WebView 缓存
           hp = os.path.join(BASE, 'webroot', 'index.html')
@@ -199,24 +217,27 @@ jobs:
 
           # 读取版本号
           prop = io.open(os.path.join(BASE, 'module.prop'), encoding='utf-8').read()
-          version = re.search(r'^version=(.+)$', prop, re.M).group(1).strip()
+          version = re.search(r'^version=(.+)$', prop, re.M).group(1).strip().replace('\r', '')
           out_name = 'ace5pro-menghua-tool-%s.zip' % version
 
           files = []
-          for root, dirs, names in os.walk(BASE):
-              dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
-              for n in names:
-                  if n in SKIP_FILES:
-                      continue
-                  ext = os.path.splitext(n)[1].lower()
-                  if ext in SKIP_EXT and n not in KEEP_MD:
-                      continue
-                  full = os.path.join(root, n)
-                  rel = os.path.relpath(full, BASE).replace('\\', '/')
-                  if (rel.startswith('.github/') or rel.startswith('docs/') or rel.startswith('assets/')
-                          or rel.startswith('apk/') or rel.startswith('tools/') or rel.startswith('dtbo/')):
-                      continue
-                  files.append((full, rel))
+          for rel in sorted(ALLOW_FILES):
+              full = os.path.join(BASE, rel)
+              if not os.path.isfile(full):
+                  raise SystemExit('白名单文件缺失: ' + rel)
+              files.append((full, rel))
+          for d in ALLOW_DIRS:
+              root = os.path.join(BASE, d)
+              if not os.path.isdir(root):
+                  raise SystemExit('白名单目录缺失: ' + d)
+              for r, dirs, names in os.walk(root):
+                  dirs[:] = sorted(x for x in dirs if x != '__pycache__')
+                  for n in sorted(names):
+                      if n.startswith('.') or n.endswith(('.bak', '.orig', '.tmp', '.pyc', '.zip', '.idsig')):
+                          continue
+                      full = os.path.join(r, n)
+                      rel = os.path.relpath(full, BASE).replace('\\', '/')
+                      files.append((full, rel))
 
           files.sort(key=lambda x: x[1])
           with zipfile.ZipFile(out_name, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
@@ -226,26 +247,36 @@ jobs:
               apk_dir = os.path.join(BASE, 'apk')
               apk_cands = sorted([n for n in os.listdir(apk_dir)
                                   if n.startswith('menghua-ace5pro-toolbox-') and n.endswith('.apk')])
-              if apk_cands:
-                  zf.write(os.path.join(apk_dir, apk_cands[-1]), 'apk/menghua_ace5pro_toolbox.apk')
-                  shell = io.open(os.path.join(apk_dir, 'shell.prop'), encoding='utf-8').read()
-                  sv = re.search(r'^versionCode=(.+)$', shell, re.M).group(1).strip()
-                  zf.writestr('apk/version', sv + '\n')
+              if not apk_cands:
+                  raise SystemExit('缺少内置 APK 资产（apk/menghua-ace5pro-toolbox-*.apk）')
+              zf.write(os.path.join(apk_dir, apk_cands[-1]), 'apk/menghua_ace5pro_toolbox.apk')
+              shell = io.open(os.path.join(apk_dir, 'shell.prop'), encoding='utf-8').read()
+              sv = re.search(r'^versionCode=(.+)$', shell, re.M).group(1).strip().replace('\r', '')
+              zf.writestr('apk/version', sv + '\n')
 
           size = os.path.getsize(out_name)
-          print('打包: %.1f KB  条目 %d' % (size / 1024, len(files)))
+          print('打包: %.1f KB  条目 %d' % (size / 1024, len(files) + 2))
 
-          # 校验
+          # 校验：白名单断言
           with zipfile.ZipFile(out_name) as zf:
-              bad = [n for n in zf.namelist() if '\\' in n]
+              names = zf.namelist()
+              bad = [n for n in names if '\\' in n]
               assert not bad, '发现反斜杠路径: %s' % bad[:3]
-              for banned in ['.mailmap', 'tools/', 'dtbo/']:
-                  hit = [n for n in zf.namelist() if n == banned or n.startswith(banned)]
-                  assert not hit, 'ZIP 不应包含: %s' % hit[:3]
-              assert 'module.prop' in zf.namelist(), '缺少 module.prop'
-              assert 'banner_custom.jpg' in zf.namelist(), '缺少 banner'
-              assert 'apk/menghua_ace5pro_toolbox.apk' in zf.namelist(), '缺少内置 APK'
-              assert 'apk/version' in zf.namelist(), '缺少 apk/version'
+              allowed = set(ALLOW_FILES) | {'apk/menghua_ace5pro_toolbox.apk', 'apk/version'}
+              unexpected = [n for n in names
+                            if n not in allowed and not any(n.startswith(d) for d in ALLOW_DIRS)]
+              assert not unexpected, 'ZIP 包含白名单外文件: %s' % unexpected[:5]
+              # 额外防线：绝不打包源码目录、任务书/审查文档或任何私钥材料
+              banned_prefix = ('.git/', 'webroot-src/', 'docs/', 'tools/', 'dtbo/')
+              sensitive_ext = ('.jks', '.keystore', '.pem', '.key', '.p12', '.pfx')
+              for n in names:
+                  assert not any(n.startswith(p) for p in banned_prefix), 'ZIP 包含禁止目录: ' + n
+                  assert not n.lower().endswith(sensitive_ext), 'ZIP 包含敏感文件: ' + n
+                  assert not n.lower().endswith('.md') or n == 'README.md', 'ZIP 包含非 README 文档: ' + n
+              assert 'module.prop' in names, '缺少 module.prop'
+              assert 'banner_custom.jpg' in names, '缺少 banner'
+              assert 'apk/menghua_ace5pro_toolbox.apk' in names, '缺少内置 APK'
+              assert 'apk/version' in names, '缺少 apk/version'
 
           with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
               f.write('zip=%s\n' % out_name)
@@ -303,6 +334,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         run: |
           VERSION="${GITHUB_REF#refs/tags/}"
+          VERSION=$(printf '%s' "$VERSION" | tr -d '\r')
           ZIP="${{ steps.build.outputs.zip }}"
           SHA=$(sha256sum "$ZIP" | cut -d' ' -f1)
           APK="apk/${{ steps.apk.outputs.apk }}"
@@ -322,6 +354,7 @@ jobs:
             "apkSha256": "$APK_SHA"
           }
           EOF
+          python3 -m json.tool /tmp/update.json >/dev/null
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git fetch origin main

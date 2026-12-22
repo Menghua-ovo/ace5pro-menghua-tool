@@ -31,7 +31,7 @@ public final class KsuBridge {
     public KsuBridge(MainActivity activity, ShellExecutor shell) {
         this.activity = activity;
         this.shell = shell;
-        this.pool = Executors.newCachedThreadPool(new ThreadFactory() {
+        this.pool = Executors.newFixedThreadPool(2, new ThreadFactory() {
             @Override
             public Thread newThread(Runnable r) {
                 Thread t = new Thread(r, "ksu-bridge");

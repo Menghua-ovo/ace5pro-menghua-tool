@@ -49,7 +49,7 @@ dtbo/                  仅文档与说明，不含镜像（不进发布 ZIP）
 
 推 tag（`V*`）触发 `.github/workflows/release.yml`，或手动 `workflow_dispatch` 预检。
 - 模块 ZIP **内置** `apk/menghua_ace5pro_toolbox.apk` 与 `apk/version`（取自 `apk/shell.prop` 的 `versionCode`），供首次向导一键安装/更新。
-- 除 `README.md` 与上述内置 APK 资产外，`.github/`、`docs/`、`assets/`、`tools/`、`dtbo/`、`apk/` 源码、`*.zip`、`module.yaml`、`update.json`、`SHA256SUMS.txt` 等均不打入模块 ZIP（建议使用白名单打包并断言清单）。
+- 除 `README.md` 与上述内置 APK 资产外，`.github/`、`docs/`、`assets/`、`tools/`、`dtbo/`、`apk/` 源码、`*.zip`、`module.yaml`、`update.json`、`SHA256SUMS.txt` 等均不打入模块 ZIP；`.github/workflows/release.yml` 采用白名单打包并断言 ZIP 清单。
 
 ### APK
 

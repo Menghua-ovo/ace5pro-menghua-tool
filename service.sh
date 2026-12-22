@@ -173,7 +173,12 @@ low_batt_hold_loop() {
             echo "[$(log_ts)] super_ps native restored (switch to dumpsys)" >> "$LOG"
         fi
 
-        read_num_val "$LOW_BATT_SOC_NODE"; uisoc=$_rv
+        # 电量节点不可读/非法时不要当成 0% 触发伪装，稍后重试
+        read_val "$LOW_BATT_SOC_NODE"; uisoc=$_rv
+        if ! is_num "$uisoc"; then
+            sleep 30
+            continue
+        fi
 
         # 分档轮询：电量越低越密
         if [ "$uisoc" -le 5 ]; then interval=3
@@ -191,7 +196,8 @@ low_batt_hold_loop() {
             [ "$_rv" != "0" ] && [ -n "$_rv" ] && chg=1
         fi
 
-        if [ "$uisoc" -le 2 ] && [ "$faked" = "0" ]; then
+        # 插电时不伪装：避免 <=2% 插电时每 3 秒反复 set/reset 造成 UI 抖动
+        if [ "$uisoc" -le 2 ] && [ "$chg" = "0" ] && [ "$faked" = "0" ]; then
             dumpsys battery set level 2 >/dev/null 2>&1 && {
                 faked=1
                 echo "[$(log_ts)] low_batt_hold fake=2 (soc=$uisoc)" >> "$LOG"
@@ -315,7 +321,7 @@ service_lock_acquire() {    local opid="" try=0 w=0
         if is_num "$opid" && [ "${#opid}" -le 9 ] && [ "$opid" -gt 1 ] && kill -0 "$opid" 2>/dev/null; then
             if [ -r "/proc/$opid/cmdline" ]; then
                 case "$(tr '\0' ' ' < "/proc/$opid/cmdline" 2>/dev/null)" in
-                    *service.sh*) return 1 ;;
+                    *"$MODDIR/service.sh"*) return 1 ;;
                 esac
             else
                 return 1
@@ -496,6 +502,10 @@ low_batt_hold_ensure
 # 任何不符或加载失败都自动降级纯用户态（PPS<=4480；UFCS<=4500；温控<=43.0°C）。
 KO_KMI_ALLOW="6.6-android15-8-4k"
 KO_PENDING="$LOGDIR/.ko_insmod_pending"
+# 上游 op13-cvchg 的模块目录同名 cvchg，与本模块 KO 内部名冲突；并存时告警
+if [ -d /data/adb/modules/cvchg ] && [ "/data/adb/modules/cvchg" != "$MODDIR" ]; then
+    echo "[$(log_ts)] WARN_CVCHG_CONFLICT: /data/adb/modules/cvchg exists (same internal module name cvchg); may conflict with this module" >> "$LOG"
+fi
 if menghua_ace5pro_loaded; then
     echo "[$(log_ts)] menghua_ace5pro already loaded" >> "$LOG"
     rm -f "$KO_PENDING" 2>/dev/null

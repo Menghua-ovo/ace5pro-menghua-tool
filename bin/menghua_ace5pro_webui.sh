@@ -785,10 +785,7 @@ cmd_nodes() {
 
 count_csv_rows() {
     local f=$1 lines=""
-    case "$f" in
-        *.gz) lines=$(gzip -dc "$f" 2>/dev/null | wc -l 2>/dev/null) ;;
-        *)    lines=$(wc -l < "$f" 2>/dev/null) ;;
-    esac
+    lines=$(csv_cat "$f" 2>/dev/null | wc -l 2>/dev/null)
     trim_str "$lines"
     lines=${_ts%%[[:space:]]*}
     if is_num "$lines" && [ "$lines" -gt 0 ]; then
@@ -796,6 +793,21 @@ count_csv_rows() {
     else
         _csv_rows=0
     fi
+}
+
+# 读取 CSV 文本流：优先 gzip -dc，缺失时回退 zcat（Android toybox/busybox 兼容）
+csv_cat() {
+    local f=$1
+    case "$f" in
+        *.gz)
+            if command -v gzip >/dev/null 2>&1; then
+                gzip -dc "$f" 2>/dev/null
+            elif command -v zcat >/dev/null 2>&1; then
+                zcat "$f" 2>/dev/null
+            fi
+            ;;
+        *) cat "$f" 2>/dev/null ;;
+    esac
 }
 
 prune_csv_cache_entry() {
@@ -948,6 +960,7 @@ cmd_set_conf() {
     local old_shutdown_en=$SHUTDOWN_ENABLE old_shutdown_v=${GAUGE_SHUTDOWN_VOLTAGE:-2800} old_shutdown_t=${GAUGE_TERM_VOLTAGE:-2800} old_shutdown_term=${SHUTDOWN_TERM_ENABLE:-0}
     local old_low_batt=$LOW_BATT_HOLD_ENABLE old_low_batt_mode=${LOW_BATT_HOLD_MODE:-native}
     local old_touch_en=$TOUCH_ENABLE old_touch_rate=$TOUCH_RATE
+    local old_touch_auto=${TOUCH_AUTO_SWITCH:-0} old_touch_global=${TOUCH_RATE_GLOBAL:-}
     local old_media=$MEDIA_VOLUME_STEPS
     local old_zram_en=$ZRAM_ENABLE old_zram_algo=$ZRAM_ALGO old_zram_size=$ZRAM_SIZE_MB
     local vol_changed=0 zram_changed=0 zram_rc=0 zram_fallback=0
@@ -989,7 +1002,8 @@ cmd_set_conf() {
     fi
 
     # 触控参数变化后立即应用一次，不必等待 2s 循环
-    if [ "$TOUCH_ENABLE" != "$old_touch_en" ] || [ "$TOUCH_RATE" != "$old_touch_rate" ]; then
+    if [ "$TOUCH_ENABLE" != "$old_touch_en" ] || [ "$TOUCH_RATE" != "$old_touch_rate" ] || \
+       [ "${TOUCH_AUTO_SWITCH:-0}" != "$old_touch_auto" ] || [ "${TOUCH_RATE_GLOBAL:-}" != "$old_touch_global" ]; then
         [ -f "$MODDIR/bin/menghua_ace5pro_touch_policy.sh" ] && sh "$MODDIR/bin/menghua_ace5pro_touch_policy.sh" --once >/dev/null 2>&1 || true
     fi
 
@@ -1449,14 +1463,15 @@ cmd_snapshot() {
 }
 
 cmd_touch_rules() {
-    local act=$1 rules="$MODDIR/touch_rules.conf" k v pkg rate n=0
+    local act=$1 rules="$MODDIR/touch_rules.conf" k v pkg rate n=0 tmp=""
     case "$act" in
         list)
             printf 'RESULT=ok\n'
             if [ -f "$rules" ]; then
                 while IFS='=' read -r k v || [ -n "$k" ]; do
-                    k=${k%%#*}
-                    v=${v%%#*}
+                    k=${k%%#*}; v=${v%%#*}
+                    k=$(printf '%s' "$k" | tr -d '\r\n')
+                    v=$(printf '%s' "$v" | tr -d '\r\n')
                     k=${k#"${k%%[![:space:]]*}"}; k=${k%"${k##*[![:space:]]}"}
                     v=${v#"${v%%[![:space:]]*}"}; v=${v%"${v##*[![:space:]]}"}
                     [ -n "$k" ] || continue
@@ -1470,29 +1485,50 @@ cmd_touch_rules() {
         add)
             pkg=$2
             rate=$3
+            pkg=$(printf '%s' "$pkg" | tr -d '\r\n'); pkg=${pkg%%#*}
+            rate=$(printf '%s' "$rate" | tr -d '\r\n'); rate=${rate%%#*}
             case "$pkg" in ''|*[!A-Za-z0-9_.]*) printf 'RESULT=err\nCODE=bad_pkg\n'; return 1 ;; esac
             case "$rate" in ''|*[!0-9]*) printf 'RESULT=err\nCODE=bad_rate\n'; return 1 ;; esac
             [ "$rate" -lt 60 ] && rate=60
             [ "$rate" -gt 1000 ] && rate=1000
-            # 先删同名再追加，保证唯一
+            webui_lock_acquire || { printf 'RESULT=err\nCODE=lock_busy\nERR=lock_busy\n'; return 1; }
+            # 先删同名再追加，保证唯一；精确匹配键名（避免 pkg 中的 . 被当成正则通配）
             if [ -f "$rules" ]; then
-                grep -v "^${pkg}=" "$rules" > "$rules.tmp" 2>/dev/null
-                mv -f "$rules.tmp" "$rules" 2>/dev/null
+                tmp="$rules.tmp.$$"
+                if awk -v pkg="$pkg" -F'=' '
+                    { line=$0; sub(/\r$/, "", line); k=line; sub(/=.*/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", k); if (k != pkg) print line }
+                ' "$rules" > "$tmp" 2>/dev/null; then
+                    mv -f "$tmp" "$rules" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+                else
+                    rm -f "$tmp" 2>/dev/null
+                fi
             fi
             printf '%s=%s\n' "$pkg" "$rate" >> "$rules"
+            webui_lock_release
             printf 'RESULT=ok\n'
             ;;
         del)
             pkg=$2
+            pkg=$(printf '%s' "$pkg" | tr -d '\r\n'); pkg=${pkg%%#*}
             case "$pkg" in ''|*[!A-Za-z0-9_.]*) printf 'RESULT=err\nCODE=bad_pkg\n'; return 1 ;; esac
+            webui_lock_acquire || { printf 'RESULT=err\nCODE=lock_busy\nERR=lock_busy\n'; return 1; }
             if [ -f "$rules" ]; then
-                grep -v "^${pkg}=" "$rules" > "$rules.tmp" 2>/dev/null
-                mv -f "$rules.tmp" "$rules" 2>/dev/null
+                tmp="$rules.tmp.$$"
+                if awk -v pkg="$pkg" -F'=' '
+                    { line=$0; sub(/\r$/, "", line); k=line; sub(/=.*/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", k); if (k != pkg) print line }
+                ' "$rules" > "$tmp" 2>/dev/null; then
+                    mv -f "$tmp" "$rules" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+                else
+                    rm -f "$tmp" 2>/dev/null
+                fi
             fi
+            webui_lock_release
             printf 'RESULT=ok\n'
             ;;
         clear)
+            webui_lock_acquire || { printf 'RESULT=err\nCODE=lock_busy\nERR=lock_busy\n'; return 1; }
             : > "$rules" 2>/dev/null
+            webui_lock_release
             printf 'RESULT=ok\n'
             ;;
         fg)
@@ -1518,11 +1554,16 @@ cmd_touch_rules() {
 # 首行 soc=init 表示会话开始，统计时跳过。
 cmd_csv_sessions() {
     local limit=${1:-10} i=0 f
+    case "$limit" in ''|*[!0-9]*) limit=10 ;; esac
+    [ "$limit" -lt 1 ] && limit=10
+    [ "$limit" -gt 50 ] && limit=50
     printf 'RESULT=ok\n'
-    for f in $(ls -t "$LOGDIR"/menghua_ace5pro-run-*.csv 2>/dev/null | head -n "$limit"); do
+    for f in $(list_csv_files "$limit"); do
         i=$((i + 1))
-        awk -F, -v idx="$i" -v fn="${f##*/}" '
+        csv_cat "$f" | awk -F, -v idx="$i" -v fn="${f##*/}" '
             NR == 1 { next }
+            { sub(/\r$/, "", $0) }
+            NF < 2 { next }
             $2 == "init" || $2 == "" { next }
             {
                 soc = $2 + 0
@@ -1533,8 +1574,8 @@ cmd_csv_sessions() {
                 if (n == 0) { soc0 = soc; ep0 = ep }
                 soc1 = soc; ep1 = ep
                 n++
-                # 功率 = 电压(V) * 电流(A)，毫瓦 -> 瓦
-                pw = (vb / 1000.0) * (ib / 1000.0)
+                # 功率 = 2S 双电芯：2 * 电压(V) * 电流(A)，毫瓦 -> 瓦
+                pw = 2.0 * (vb / 1000.0) * (ib / 1000.0)
                 if (pw < 0) pw = -pw
                 if (pw > pwmax) pwmax = pw
                 if (tp > tpmax) tpmax = tp
@@ -1546,34 +1587,34 @@ cmd_csv_sessions() {
                 if (n == 0) {
                     printf "SESSION_%d_FILE=%s\n", idx, fn
                     printf "SESSION_%d_EMPTY=1\n", idx
-                    next
+                } else {
+                    dur = ep1 - ep0
+                    if (dur < 0) dur = 0
+                    d = soc1 - soc0
+                    printf "SESSION_%d_FILE=%s\n",     idx, fn
+                    printf "SESSION_%d_START=%d\n",    idx, soc0
+                    printf "SESSION_%d_END=%d\n",      idx, soc1
+                    printf "SESSION_%d_DELTA=%d\n",    idx, d
+                    printf "SESSION_%d_DUR=%d\n",      idx, dur
+                    printf "SESSION_%d_EPOCH=%d\n",    idx, ep1
+                    printf "SESSION_%d_PEAK_W=%.1f\n", idx, pwmax
+                    printf "SESSION_%d_PEAK_T=%.1f\n", idx, tpmax / 10.0
+                    printf "SESSION_%d_POINTS=%d\n",   idx, n
+                    printf "SESSION_%d_NOTE=%s\n",     idx, note
+                    # 降采样到 24 点
+                    step = int(n / 24)
+                    if (step < 1) step = 1
+                    out = ""
+                    c = 0
+                    for (k = 1; k <= n; k += step) {
+                        out = (out == "") ? s[k] : (out " " s[k])
+                        c++
+                        if (c >= 24) break
+                    }
+                    printf "SESSION_%d_SPARK=%s\n", idx, out
                 }
-                dur = ep1 - ep0
-                if (dur < 0) dur = 0
-                d = soc1 - soc0
-                printf "SESSION_%d_FILE=%s\n",     idx, fn
-                printf "SESSION_%d_START=%d\n",    idx, soc0
-                printf "SESSION_%d_END=%d\n",      idx, soc1
-                printf "SESSION_%d_DELTA=%d\n",    idx, d
-                printf "SESSION_%d_DUR=%d\n",      idx, dur
-                printf "SESSION_%d_EPOCH=%d\n",    idx, ep1
-                printf "SESSION_%d_PEAK_W=%.1f\n", idx, pwmax
-                printf "SESSION_%d_PEAK_T=%.1f\n", idx, tpmax / 10.0
-                printf "SESSION_%d_POINTS=%d\n",   idx, n
-                printf "SESSION_%d_NOTE=%s\n",     idx, note
-                # 降采样到 24 点
-                step = int(n / 24)
-                if (step < 1) step = 1
-                out = ""
-                c = 0
-                for (k = 1; k <= n; k += step) {
-                    out = (out == "") ? s[k] : (out " " s[k])
-                    c++
-                    if (c >= 24) break
-                }
-                printf "SESSION_%d_SPARK=%s\n", idx, out
             }
-        ' "$f" 2>/dev/null
+        '
     done
     printf 'SESSION_COUNT=%d\n' "$i"
     return 0
@@ -1615,14 +1656,16 @@ cmd_touch_rules_apps() {
 
 # 应用名映射：names 列出 / setname 写入
 cmd_touch_names() {
-    local act="$1" pkg="$2" name="$3" f="$MODDIR/app_names.conf" k v n=0
+    local act="$1" pkg="$2" name="$3" f="$MODDIR/app_names.conf" k v n=0 tmp=""
     case "$act" in
         list)
             printf 'RESULT=ok\n'
             if [ -f "$f" ]; then
                 while IFS='=' read -r k v || [ -n "$k" ]; do
                     k=${k%%#*}; v=${v%%#*}
-                    k=$(printf '%s' "$k" | tr -d ' \t\r')
+                    k=$(printf '%s' "$k" | tr -d '\r\n')
+                    v=$(printf '%s' "$v" | tr -d '\r\n')
+                    k=$(printf '%s' "$k" | tr -d ' \t')
                     v=$(printf '%s' "$v" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
                     [ -n "$k" ] || continue
                     n=$((n + 1))
@@ -1632,18 +1675,41 @@ cmd_touch_names() {
             printf 'NAME_COUNT=%d\n' "$n"
             ;;
         setname)
+            pkg=$(printf '%s' "$pkg" | tr -d '\r\n'); pkg=${pkg%%#*}
+            name=$(printf '%s' "$name" | tr -d '\r\n'); name=${name%%#*}
             case "$pkg" in ''|*[!A-Za-z0-9_.]*) printf 'RESULT=err\nCODE=bad_pkg\n'; return 1 ;; esac
             [ -n "$name" ] || { printf 'RESULT=err\nCODE=empty_name\n'; return 1; }
             # 名称里不允许 = 和换行
             name=$(printf '%s' "$name" | tr -d '\n' | tr '=' '/')
+            webui_lock_acquire || { printf 'RESULT=err\nCODE=lock_busy\nERR=lock_busy\n'; return 1; }
             touch "$f" 2>/dev/null
-            grep -v "^${pkg}=" "$f" > "$f.tmp" 2>/dev/null; mv -f "$f.tmp" "$f" 2>/dev/null
+            tmp="$f.tmp.$$"
+            if awk -v pkg="$pkg" -F'=' '
+                { line=$0; sub(/\r$/, "", line); k=line; sub(/=.*/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", k); if (k != pkg) print line }
+            ' "$f" > "$tmp" 2>/dev/null; then
+                mv -f "$tmp" "$f" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+            else
+                rm -f "$tmp" 2>/dev/null
+            fi
             printf '%s=%s\n' "$pkg" "$name" >> "$f"
+            webui_lock_release
             printf 'RESULT=ok\n'
             ;;
         delname)
+            pkg=$(printf '%s' "$pkg" | tr -d '\r\n'); pkg=${pkg%%#*}
             case "$pkg" in ''|*[!A-Za-z0-9_.]*) printf 'RESULT=err\nCODE=bad_pkg\n'; return 1 ;; esac
-            [ -f "$f" ] && { grep -v "^${pkg}=" "$f" > "$f.tmp" 2>/dev/null; mv -f "$f.tmp" "$f" 2>/dev/null; }
+            webui_lock_acquire || { printf 'RESULT=err\nCODE=lock_busy\nERR=lock_busy\n'; return 1; }
+            if [ -f "$f" ]; then
+                tmp="$f.tmp.$$"
+                if awk -v pkg="$pkg" -F'=' '
+                    { line=$0; sub(/\r$/, "", line); k=line; sub(/=.*/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", k); if (k != pkg) print line }
+                ' "$f" > "$tmp" 2>/dev/null; then
+                    mv -f "$tmp" "$f" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+                else
+                    rm -f "$tmp" 2>/dev/null
+                fi
+            fi
+            webui_lock_release
             printf 'RESULT=ok\n'
             ;;
         *) printf 'RESULT=err\nCODE=bad_action\n'; return 1 ;;

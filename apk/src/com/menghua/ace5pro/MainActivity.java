@@ -100,14 +100,19 @@ public final class MainActivity extends Activity {
             return;
         }
 
-        // 按模块版本缓存 webroot：版本未变且文件完整时跳过删拷，加快冷启动
+        // 按模块版本缓存 webroot：版本/核心前端文件未变且文件完整时跳过删拷，加快冷启动
         ShellExecutor.Result verRes = shell.exec(
-                "grep -E '^(version|versionCode)=' " + KsuBridge.MODULE_DIR + "/module.prop; "
-                        + "stat -c %Y " + KsuBridge.MODULE_DIR + "/webroot/index.html 2>/dev/null");
+                "grep -E '^(version|versionCode)=' " + KsuBridge.MODULE_DIR + "/module.prop && "
+                        + "stat -c %Y " + KsuBridge.MODULE_DIR + "/webroot/index.html "
+                        + KsuBridge.MODULE_DIR + "/webroot/app.js "
+                        + KsuBridge.MODULE_DIR + "/webroot/style.css "
+                        + KsuBridge.MODULE_DIR + "/webroot/material.css 2>/dev/null");
         String modVer = verRes.out.trim();
         android.content.SharedPreferences prefs = getSharedPreferences("menghua_apk", MODE_PRIVATE);
-        boolean needCopy = !modVer.equals(prefs.getString("webroot_key", ""))
-                || !new File(webrootDir, "index.html").isFile();
+        boolean needCopy = verRes.code != 0
+                || !modVer.equals(prefs.getString("webroot_key", ""))
+                || !new File(webrootDir, "index.html").isFile()
+                || !new File(webrootDir, "app.js").isFile();
 
         if (needCopy) {
             deleteRecursive(webrootDir);
@@ -159,6 +164,9 @@ public final class MainActivity extends Activity {
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     private void showWebView() {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
         if (webView != null) {
             return;
         }
@@ -234,6 +242,9 @@ public final class MainActivity extends Activity {
         if (uri == null) {
             return null;
         }
+        if (!"https".equals(uri.getScheme())) {
+            return null;
+        }
         if (!ASSET_HOST.equals(uri.getHost())) {
             return null;
         }
@@ -299,7 +310,8 @@ public final class MainActivity extends Activity {
         String host = uri.getHost();
         String scheme = uri.getScheme();
         if (ASSET_HOST.equals(host)) {
-            return false;
+            // 站内资源仅允许 https，其余 scheme 一律拦截
+            return !"https".equals(scheme);
         }
         // KSU 的 insets.css 在 APK 里由原生注入替代，直接吞掉
         if (host != null && host.contains("kernelsu.org")) {
@@ -371,6 +383,9 @@ public final class MainActivity extends Activity {
     }
 
     private void showError(String message) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
@@ -424,6 +439,9 @@ public final class MainActivity extends Activity {
     // ==================== 生命周期 ====================
 
     void evalJs(String js) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
         if (webView == null) {
             return;
         }
@@ -440,13 +458,14 @@ public final class MainActivity extends Activity {
             return;
         }
         String probe = "(function(){"
+                + "var w=document.getElementById('wizardLayer');"
+                + "if(w && !w.hidden){var ws=document.getElementById('wizardSkip');if(ws){ws.click();return 'closed';}}"
                 + "var l=document.querySelector('.mx-sheet-layer.is-open');"
                 + "if(l){var d=l.querySelector('[data-close]');if(d){d.click();return 'closed';}}"
                 + "var m=document.querySelector('.csv-modal-backdrop:not([hidden])');"
-                + "if(m){var b=m.querySelector('[data-close],.mx-sheet__close,.mx-btn');"
-                + "if(b){b.click();return 'closed';}}"
+                + "if(m){var c=document.getElementById('csvModalClose');if(c){c.click();return 'closed';}}"
                 + "var g=document.querySelector('.modal-backdrop:not([hidden])');"
-                + "if(g){var gb=g.querySelector('[data-close],#modalCancel');"
+                + "if(g){var gb=g.querySelector('#modalCancel,[data-close]');"
                 + "if(gb){gb.click();return 'closed';}}"
                 + "if(history.state&&history.state.mhtLayer){history.back();return 'back';}"
                 + "return 'exit';"

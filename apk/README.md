@@ -38,11 +38,11 @@ APK **不参与任何控制逻辑**，所有实际执行仍由模块的 shell �
 每次调用生成一个随机哨兵，写完命令后追加一行：
 
 ```sh
-(命令) 2>&1
+(命令)
 echo "__MENGHUA_DONE_<随机串>__${?}"
 ```
 
-读到以该次随机哨兵开头的行即为结束，后半段是退出码。随机化避免命令输出恰好包含固定前缀时被提前截断。
+命令整体放在子 shell 中执行，哨兵另起一行输出（前置换行），避免命令末尾无换行或带 `#` 注释时哨兵拼在行尾导致匹配失败；`stderr` 不并入 `stdout`，由独立线程消费到 logcat，避免污染 `sha256sum` / `id -u` 等输出解析。读到以该次随机哨兵开头的行即为结束，后半段是退出码。随机化避免命令输出恰好包含固定前缀时被提前截断。
 
 **为什么复制 webroot 而不是直接加载**
 模块目录 `/data/adb/modules/.../webroot` 属主是 root，SELinux 上下文与 URL 不匹配，WebView 的 `file://` 无法直接读。复制到应用私有目录后：
@@ -104,11 +104,13 @@ APK 版本从 `apk/shell.prop` 读取（`versionName` / `versionCode`），**独
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `KS_PASS` | 无（必填） | 签名密钥密码，未设置时构建直接失败 |
+| `KS_PASS` | 无（必填） | 签名密钥密码，未设置时构建直接失败；通过 `env:KS_PASS` 传给签名工具，不出现在命令行参数里 |
 | `KS_ALIAS` | `menghua` | 签名别名 |
 | `KS_PATH` | `apk/menghua.jks` | 密钥路径 |
 
-CI 里由 GitHub Secrets 提供（`KEYSTORE_BASE64` / `KS_PASS` / `KS_ALIAS`），workflow 先解码再构建。
+密钥文件缺失时默认直接失败；如确需新建签名密钥，需显式执行 `python3 apk/build.py --init-keystore`。
+
+CI 里由 GitHub Secrets 提供（`KEYSTORE_BASE64` / `KS_PASS` / `KS_ALIAS`），workflow 解码到 `$RUNNER_TEMP` 临时文件并在步骤结束时删除。
 
 ---
 
@@ -136,7 +138,7 @@ c50117aa4ad341b5153c4fd34cad24597d2e6c411c2f55c84156e98b46f18c5d
 | 必须有 root | SukiSU 的 root 隐藏会让未授权应用看不到 `su`，需先在管理器授权 |
 | 依赖模块本体 | 模块未安装或未重启时提示「未检测到模块」 |
 | 不支持低于 API 29 | `minSdk=29`，WebView 特性依赖较新版本 |
-| webroot 按模块版本缓存 | 模块 `version`/`versionCode` 与 `index.html` 时间戳未变时跳过删拷；模块更新后首次打开会自动重新复制 |
+| webroot 按模块版本缓存 | 模块 `version`/`versionCode` 与 `index.html` / `app.js` / `style.css` / `material.css` 时间戳未变时跳过删拷；模块更新后首次打开会自动重新复制 |
 
 ---
 

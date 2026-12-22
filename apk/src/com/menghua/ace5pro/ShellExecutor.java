@@ -36,13 +36,13 @@ public final class ShellExecutor {
     };
 
     /** 最近一次启动失败的详细信息，供 UI 展示。 */
-    public static String lastError = "";
+    public static volatile String lastError = "";
 
     private Process process;
     private BufferedWriter stdin;
     private BufferedReader stdout;
     private String suPath;
-    private int shellGen = 0;
+    private volatile int shellGen = 0;
     private final Object lock = new Object();
 
     public Result exec(String command) {
@@ -86,7 +86,7 @@ public final class ShellExecutor {
             try {
                 // 命令整体包在子 shell 中，哨兵另起一行输出（前置 \n），
                 // 避免命令末尾无换行或带 # 注释时哨兵拼在行尾导致匹配失败/假死。
-                stdin.write("(\n" + command + "\n) 2>&1\n");
+                stdin.write("(\n" + command + "\n)\n");
                 stdin.write("__mh_rc=$?; printf '\\n%s%s\\n' '" + marker + "' \"$__mh_rc\"\n");
                 stdin.flush();
 
@@ -159,11 +159,13 @@ public final class ShellExecutor {
 
     private boolean spawn(String path) {
         Process p = null;
+        BufferedWriter w = null;
+        BufferedReader r = null;
         try {
             p = new ProcessBuilder(path).redirectErrorStream(false).start();
 
-            BufferedWriter w = new BufferedWriter(new OutputStreamWriter(p.getOutputStream(), "UTF-8"));
-            BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), "UTF-8"));
+            w = new BufferedWriter(new OutputStreamWriter(p.getOutputStream(), "UTF-8"));
+            r = new BufferedReader(new InputStreamReader(p.getInputStream(), "UTF-8"));
 
             // stderr 后台消费，防止管道写满导致 su 阻塞
             final BufferedReader errStream =
@@ -183,6 +185,20 @@ public final class ShellExecutor {
             errDrain.setDaemon(true);
             errDrain.start();
 
+            // 轻量探针：确认 su 真能执行命令并返回输出，再锁定为可用路径
+            if (!probeShell(r, w)) {
+                String em = path + " -> probe_failed";
+                lastError = lastError.isEmpty() ? em : (lastError + "\n" + em);
+                Log.w(TAG, "su 探针失败: " + path);
+                try { w.close(); } catch (Exception ignored) {
+                }
+                try { r.close(); } catch (Exception ignored) {
+                }
+                try { p.destroyForcibly(); } catch (Exception ignored) {
+                }
+                return false;
+            }
+
             process = p;
             stdin = w;
             stdout = r;
@@ -193,6 +209,14 @@ public final class ShellExecutor {
             String em = path + " -> " + e.getClass().getSimpleName() + ": " + e.getMessage();
             lastError = lastError.isEmpty() ? em : (lastError + "\n" + em);
             Log.w(TAG, "启动失败 " + em);
+            if (w != null) {
+                try { w.close(); } catch (Exception ignored) {
+                }
+            }
+            if (r != null) {
+                try { r.close(); } catch (Exception ignored) {
+                }
+            }
             if (p != null) {
                 try {
                     p.destroy();
@@ -203,16 +227,69 @@ public final class ShellExecutor {
         }
     }
 
-    public void destroy() {
+    /** 向新启动的 shell 写入一个探针标记，限时等待回显，确认 su 可用。 */
+    private boolean probeShell(final BufferedReader r, final BufferedWriter w) {
+        final String marker = "__MH_PROBE_" + UUID.randomUUID().toString().replace("-", "") + "__";
         try {
-            if (process != null) {
-                process.destroyForcibly();
-            }
-        } catch (Exception ignored) {
+            w.write("printf '\\n%s\\n' '" + marker + "'\n");
+            w.flush();
+        } catch (Exception e) {
+            return false;
         }
-        process = null;
+        final AtomicBoolean ok = new AtomicBoolean(false);
+        Thread reader = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    String line;
+                    while ((line = r.readLine()) != null) {
+                        if (line.startsWith(marker)) {
+                            ok.set(true);
+                            return;
+                        }
+                    }
+                } catch (IOException ignored) {
+                }
+            }
+        });
+        reader.setDaemon(true);
+        reader.start();
+        try {
+            // 首次启动可能弹出 Magisk / Root 管理器授权窗口，留足 10 秒避免误判超时
+            reader.join(10000L);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return ok.get();
+    }
+
+    public void destroy() {
+        BufferedWriter w = stdin;
+        BufferedReader r = stdout;
+        Process p = process;
         stdin = null;
         stdout = null;
+        process = null;
+        if (w != null) {
+            try { w.close(); } catch (Exception ignored) {
+            }
+        }
+        if (r != null) {
+            try { r.close(); } catch (Exception ignored) {
+            }
+        }
+        if (p != null) {
+            try {
+                p.destroyForcibly();
+            } catch (Exception ignored) {
+            }
+            try { p.getOutputStream().close(); } catch (Exception ignored) {
+            }
+            try { p.getInputStream().close(); } catch (Exception ignored) {
+            }
+            try { p.getErrorStream().close(); } catch (Exception ignored) {
+            }
+        }
     }
 
     /** 命令执行结果。 */
