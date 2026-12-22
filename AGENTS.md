@@ -4,93 +4,107 @@
 
 ## 项目一句话
 
-**梦华 Ace 5 Pro 工具箱**（`menghua_ace5pro`）：一加 Ace 5 Pro（PKR110）的 KernelSU/Magisk 模块。
-提供充电恒压控制、5A PPS、公版 UFCS 7A（需修改版 dtbo）、亮屏快充、解容、触控采样率、媒体音量、ZRAM、2% 防省电，以及可选的 APK 外壳。
+**梦华 Ace 5 Pro 工具箱**（`menghua_ace5pro`）：一加 Ace 5 Pro（`PKR110`）的 KernelSU / Magisk 模块。
+提供充电恒压控制、5A PPS、公版 UFCS 7A（需修改版 dtbo）、亮屏快充、解容、触控采样率、媒体音量、ZRAM、2% 防超级省电，以及可选的 APK 外壳。
 
 ## 硬约束（红线，不要破）
 
 1. **不修改系统分区**。模块全部运行时生效（sysfs / procfs / votable / setprop / overlay mount / insmod）。
-   唯一例外是解锁 5A PPS 需要的修改版 dtbo，那是**独立项目**，不在本仓库。
-2. **安全优先**：`宁可降级成纯用户态控流，也不能在不确定的情况下写内核内存`。
-   内核钩子定位失败一律 fail-closed，并自动降级（`apply_no_hook_fallback()`）。
-3. **已发布的 release 不可变**：资产、tag 都锁死。tag 名用过后永久占用，**不要删 release 再重建**。
+   唯一例外是解锁 5A PPS / 7A UFCS / 刷新率 OC 需要的修改版 dtbo，那是**独立项目**（`ace5pro-dtbo-tweaker`），不在本仓库。
+2. **安全优先（Fail-Closed）**：`宁可降级成纯用户态控流，也不能在不确定的情况下写内核内存`。
+   - 内核钩子定位失败一律 fail-closed，并自动降级（`apply_no_hook_fallback()`）。
+   - 任何功能（含亮屏快充 `WIRED_FCC`）不得绕过高温退回（≥50°C）、旁路供电（PLC）或过压锁存（FAILSAFE `CHG_DISABLE=1`）保护。
+3. **已发布的 Release 不可变**：资产、tag 都锁死。tag 名用过后永久占用，**不要删 release 再重建**。
    要修只能升 `versionCode` 发新 release。
 4. **不要改 `module.yaml` 的结构**，它和 KSU 门户审核绑定。
-5. **不要改模块内部名 `cvchg`**：脚本写死 `/sys/module/cvchg/parameters`。
+5. **不要改模块内部名 `cvchg`**：脚本写死 `/sys/module/cvchg/parameters`（需注意与上游 `op13-cvchg` 同名模块的冲突检测）。
 6. **不改 `module.prop` 的 description 风格**：不用括号。
-7. **不动 hosts、不改系统配置**。
+7. **不动 hosts、不改系统配置**；不主动 `git commit` / `git push` / 打 tag。
+8. **签名与更新安全**：禁止硬编码签名默认口令，禁止静默重新生成 keystore；在线更新强制校验 64 位 SHA-256 与域名白名单，严禁裸拼 URL 进 root shell。
 
 ## 目录地图
 
-```
+```text
 module.prop            模块元信息（id / version / versionCode）
 module.yaml            KSU 门户索引（schemaVersion 1）
-customize.sh           安装脚本：配置迁移、合并旧模块、权限
-service.sh             开机守护：加载 KO、启动控制器、ZRAM、防省电
+update.json            在线更新清单（含模块与 APK 壳独立版本及 SHA-256）
+customize.sh           安装脚本：兼容性检测、配置迁移、合并旧模块、权限
+service.sh             开机守护：KMI 闸门加载 KO、启动控制器、ZRAM、防省电、看门狗
 post-fs-data.sh        启动早期：触控 XML overlay、清残留
-uninstall.sh           卸载清理
+uninstall.sh           卸载清理与原厂状态还原
 menghua_ace5pro.conf   默认配置（所有可调项）
-lib/                   公共库（配置读写、降级逻辑、壳温注入）
-bin/                   主控脚本 + menghua_ace5pro_power_policy.ko
+lib/                   公共库（配置读写与校验、降级逻辑、votable / ZRAM / 防省电辅助）
+bin/                   主控脚本、触控循环、WebUI 后端 CLI、charger_wait + power_policy.ko
 webroot/               WebUI（index.html / app.js / style.css / material.css）
-apk/                   Android WebView 外壳（build.py，无 Gradle）
-tools/                 构建/分析脚本
+apk/                   Android WebView 外壳（shell.prop 独立壳版本 + build.py，无 Gradle）
+tools/                 构建/分析脚本（不进发布 ZIP）
 touch/                 触控 XML
-dtbo/                  仅文档与说明，不含镜像
-.github/workflows/     release.yml：推 tag 自动打包 + 构建 APK + 发布
+dtbo/                  仅文档与说明，不含镜像（不进发布 ZIP）
+.github/workflows/     release.yml：预检 + 构建 APK + 打包模块 ZIP + 发布 Release
 ```
 
 ## 常用命令
 
 ### 模块包
 
-推 tag（`V*`）触发 `.github/workflows/release.yml`，或手动 `workflow_dispatch`。
-打包时会自动排除 `.github/`、`docs/`、`assets/`、`apk/`、`*.zip`、除 `README.md` 外的 `*.md`。
+推 tag（`V*`）触发 `.github/workflows/release.yml`，或手动 `workflow_dispatch` 预检。
+- 模块 ZIP **内置** `apk/menghua_ace5pro_toolbox.apk` 与 `apk/version`（取自 `apk/shell.prop` 的 `versionCode`），供首次向导一键安装/更新。
+- 除 `README.md` 与上述内置 APK 资产外，`.github/`、`docs/`、`assets/`、`tools/`、`dtbo/`、`apk/` 源码、`*.zip`、`module.yaml`、`update.json`、`SHA256SUMS.txt` 等均不打入模块 ZIP（建议使用白名单打包并断言清单）。
 
 ### APK
 
 ```bash
-# 需要 ANDROID_HOME / ANDROID_SDK_ROOT（含 build-tools 与 platforms）
-python apk/build.py
-# 可选环境变量：KS_PASS（默认 menghua2024）、KS_ALIAS（menghua）、KS_PATH
+# 需要 ANDROID_HOME / ANDROID_SDK_ROOT（含 build-tools 与 platforms）+ JDK 17 + Pillow
+# 必须提供环境变量 KS_PASS（正式构建禁止默认弱口令）；可选 KS_ALIAS、KS_PATH
+python3 apk/build.py
 ```
+
+- APK 壳版本由 `apk/shell.prop` 独立维护，仅在壳代码/资源变化时递增，模块小更新不触发 APK 更新提示。
 
 ### KO（内核钩子）
 
-KO 由上游 `aapplle/op13-cvchg` 维护，本仓库只同步其 `bin/ko/6.6-android15-8-4k.ko`（重命名为 `bin/menghua_ace5pro_power_policy.ko`）。
-不要自行编译或跨 KMI 搬运 KO；KO 内部模块名必须是 `cvchg`。加载闸门为 `KO_KMI_ALLOW="6.6-android15-8-4k"`（`menghua_kmi_key` 解析 `uname -r`）。
+KO 由上游 `aapplle/op13-cvchg` 维护，本仓库同步其 `bin/ko/6.6-android15-8-4k.ko`（重命名为 `bin/menghua_ace5pro_power_policy.ko`）。
+不要自行编译或跨 KMI 搬运 KO；KO 内部模块名必须是 `cvchg`。加载闸门为 `KO_KMI_ALLOW="6.6-android15-8-4k"`（`menghua_kmi_key` 解析 `uname -r`），加载后需 `puc_stat` 满足 `kprobe_ok=1` 且 `poisoned=0`。
 
-### 语法检查
+### 语法与预检
 
 ```bash
-for f in customize.sh service.sh post-fs-data.sh uninstall.sh lib/*.sh bin/*.sh; do sh -n "$f"; done
-bun build --no-bundle webroot/app.js --outfile=/tmp/chk.js   # 或 node -c
+# 优先用 mksh -n（与 Android /system/bin/sh 一致），宿主机无 mksh 再回退 sh -n
+SH_BIN=$(command -v mksh || command -v sh)
+for f in customize.sh service.sh post-fs-data.sh uninstall.sh lib/*.sh bin/*.sh; do
+  "$SH_BIN" -n "$f" || exit 1
+done
+
+node --check webroot/app.js
+python3 -m json.tool update.json >/dev/null
 ```
 
 ## 踩坑清单
 
-- **Android `/system/bin/sh` 是 mksh，32 位有符号整数**：epoch 毫秒直接算术会溢出；用差值比较，`is_num()` 限 9 位。
+- **Android `/system/bin/sh` 是 `mksh`，32 位有符号整数（上限 `2,147,483,647`）**：
+  - 10 位 Unix 秒时间戳（`date +%s`）会撞 `is_num()` 的 9 位限制；所有计时差值一律改用 `/proc/uptime` 单调时钟。
+  - ZRAM `>= 2048 MB` 时 `$((size_mb * 1048576))` 会溢出成 0 或负数，写 `disksize` 必须用 `${size_mb}M` 或 `awk`。
+- **Device Tree `u32` 是大端序（Big-Endian）**：ARM64 主机直接 `od -An -tu4` 会按小端读出乱码并溢出，必须用 `od -An -tx1 -N4` 配合 `awk` 按大端转换；且禁止硬编码 `fragment@79`（ColorOS 15 与 16/17 编号偏移 +6）。
 - **`android.jar` 没有 `LambdaMetafactory`**：APK 里的 Java 只能用匿名内部类，不能写 lambda。
-- **aapt2 不认非 ASCII 路径**：在 ASCII 临时目录里编译 APK。
+- **`aapt2` 不认非 ASCII 路径**：必须在纯 ASCII 临时目录里编译 APK。
 - **`sort -h` 在 Android toybox 上不支持**：用 `du -sm | sort -rn`。
-- **PowerShell 里 `gh api --jq` 会拆参数**：用 `ConvertFrom-Json`，或 `-F`/`-f`。
-- **PowerShell 双引号里的 `$var` 会被展开**：写 `.ps1`/`.py` 脚本，或用单引号。
-- **KO 的 vermagic / 符号 CRC 绑定内核**：KO 跟随上游 `aapplle/op13-cvchg` 发布，不要跨 KMI 直接搬。
-- **WebView 文件选择器**：APK 壳没有 `setWebChromeClient` / `onShowFileChooser`，`<input type="file">` 点了没反应（已知限制）。
-- **KSU 门户**：不是 PR 制，在 https://developers.kernelsu.org 提交；首次审核通过后新 release 自动收录。
+- **PowerShell 坑**：`gh api --jq` 会拆参数（用 `ConvertFrom-Json` 或 `-F`/`-f`）；双引号里的 `$var` 会被展开（写脚本或用单引号）。
+- **WebView 文件选择器**：APK 壳暂未实现 `setWebChromeClient / onShowFileChooser`，`<input type="file">` 点了没反应（已知限制）。
+- **KSU 门户**：不是 PR 制，在 `https://developers.kernelsu.org` 提交；首次审核通过后新 release 自动收录。
+- **配对 DTBO 提醒**：刷入修改版 DTBO 后严禁回锁 Bootloader（会因 AVB hash 校验失败变砖）。
 
 ## 文档索引
 
 | 文档 | 内容 |
 |---|---|
-| `README.md` | 功能总览、适配矩阵、配置说明、KO 说明（KMI 闸门、钩子、上游 Rust 重构说明） |
+| `README.md` | 功能总览、适配矩阵、配置说明、KO 说明、FAQ |
 | `apk/README.md` | APK 外壳架构、构建、已知限制 |
 | `CHANGELOG.md` | 版本历史 |
 
 ## 修改约定
 
 - 默认中文；先结论再理由；不确定就说不确定。
-- 改文件前先读；改完说明改了哪些。
+- 改文件前先读；改完说明改了哪些并跑本地语法/构建校验。
 - 不主动提交、不主动推送——除非用户明确要求。
 - 更新日志只记功能变化，酷安公告不放图。
 - 新功能要同时考虑 **WebUI 和 APK**（APK 运行时读模块 `webroot/`，通常改 WebUI 即生效）。
