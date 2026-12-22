@@ -575,6 +575,25 @@ else
     fi
 fi
 
+# 开机检测 DTBO 能力并缓存（只读；避免 WebUI 轮询遍历 device-tree）
+detect_dtbo_caps 2>/dev/null || true
+_cur_kver=$(uname -r 2>/dev/null)
+_cur_kmi=$(menghua_kmi_key "$_cur_kver" 2>/dev/null)
+_cur_build=$(getprop ro.build.display.id 2>/dev/null)
+_ko_status="probe_failed"
+if [ "$_cur_kmi" != "$KO_KMI_ALLOW" ]; then
+    _ko_status="kmi_mismatch"
+elif menghua_ace5pro_loaded && ko_hooks_usable; then
+    _ko_status="ok"
+fi
+# OTA 自检：首次无基线只建基线；系统版本/内核变化时写 .ota_alert
+ota_check_boot "$_ko_status" "$_cur_build" "$_cur_kver" "$_cur_kmi"
+if [ "${OTA_ALERT:-0}" = "1" ]; then
+    echo "[$(log_ts)] OTA_ALERT build='${OTA_PREV_BUILD:-}'->'${OTA_CUR_BUILD:-}' kernel='${OTA_PREV_KERNEL:-}'->'${OTA_CUR_KERNEL:-}' ko=${_ko_status} dtbo_reverted=${OTA_DTBO_REVERTED:-0} super_ps_warn=${OTA_SUPER_PS_WARN:-0}" >> "$LOG"
+else
+    echo "[$(log_ts)] OTA_CHECK ok build='${_cur_build:-}' kernel='${_cur_kver:-}' ko=${_ko_status} dtbo_pps5a=${DTBO_PPS_5A:-unknown} dtbo_ufcs7a=${DTBO_UFCS_7A:-unknown} dtbo_oc=${DTBO_OC_HZ:-unknown}" >> "$LOG"
+fi
+
 export MODDIR
 export LOG_DIR="$LOGDIR"
 export CONF="$MODDIR/menghua_ace5pro.conf"

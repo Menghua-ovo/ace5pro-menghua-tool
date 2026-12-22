@@ -61,6 +61,22 @@
     <div class="mx-swipe" id="mxSwipe">
     <div class="mx-swipe__track" id="mxTrack" style="--mx-tab-count:4">
 <main class="tab-panel active" id="tab-overview">
+      <!-- OTA 后自检（仅检测到系统版本/内核变化时显示） -->
+      <section class="miuix-card ota-card" id="otaCard" hidden>
+        <div class="card-head">
+          <div>
+            <h2>系统更新自检</h2>
+            <p id="otaSub">检测到系统版本或内核变化，已自动检查模块兼容性</p>
+          </div>
+          <span class="badge" id="otaBadge">待确认</span>
+        </div>
+        <div class="ota-lines" id="otaLines"></div>
+        <div class="ota-actions">
+          <button class="miuix-btn primary small" id="otaToolBtn" type="button" hidden>打开 DTBO 工具箱补刷</button>
+          <button class="miuix-btn neutral small" id="otaAckBtn" type="button">已知晓，忽略本次系统版本</button>
+        </div>
+      </section>
+
       <section class="miuix-card hero-card">
         <div class="hero-top">
           <div class="hero-metric">
@@ -214,6 +230,42 @@
           <div class="tele-item tele-wide" id="brightFccItem">
             <span title="原厂驱动把亮屏充电压到 1500~2000mA（约 7~9W）；开启后接管 WIRED_FCC 突破该限制">亮屏上限（FCC）</span>
             <b class="tele-val"><span id="brightFccVal">—</span> <small id="brightFccUnit"></small></b>
+          </div>
+        </div>
+        <div class="charge-limit-bar" id="chargeLimitBar" hidden>
+          <div class="charge-limit-main">
+            <span class="charge-limit-label">当前限流原因</span>
+            <b id="chargeLimitText">—</b>
+          </div>
+          <span class="charge-limit-voter" id="chargeLimitVoter" hidden></span>
+        </div>
+      </section>
+
+      <!-- DTBO 能力（开机缓存） -->
+      <section class="miuix-card" id="dtboCard">
+        <div class="card-head">
+          <div>
+            <h2>DTBO 硬件能力</h2>
+            <p>开机只读检测，用于确认 5A PPS / 7A UFCS / 刷新率解锁状态</p>
+          </div>
+          <span class="badge" id="dtboBadge">—</span>
+        </div>
+        <div class="tele-grid">
+          <div class="tele-item">
+            <span title="修改版 DTBO 的 oplus,curr_max_ma >= 5000 表示已解锁 5A PPS">PPS 5A</span>
+            <b class="tele-val" id="dtboPpsVal">—</b>
+          </div>
+          <div class="tele-item">
+            <span title="修改版 DTBO 的 oplus,ufcs_ibat_over_third >= 7000 表示已解锁公版 UFCS 7A">UFCS 7A</span>
+            <b class="tele-val" id="dtboUfcsVal">—</b>
+          </div>
+          <div class="tele-item">
+            <span title="修改版 DTBO 是否提供高于 120Hz 的显示时序">刷新率 OC</span>
+            <b class="tele-val" id="dtboOcVal">—</b>
+          </div>
+          <div class="tele-item">
+            <span title="com.menghuaovo.ace5pro.dtbotweaker 是否已安装">DTBO 工具箱</span>
+            <b class="tele-val" id="dtboToolVal">—</b>
           </div>
         </div>
       </section>

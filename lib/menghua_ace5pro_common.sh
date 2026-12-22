@@ -653,6 +653,282 @@ super_ps_sync() {
     return 0
 }
 
+# ---- DTBO 能力检测（Device Tree u32 为大端序；仅开机/手动刷新时执行）----
+# 读取单个 u32 大端属性并输出十进制；失败返回 1。
+# 必须用 od -tx1 取 4 字节再按大端换算，禁止 od -tu4 与 GNU strtonum。
+read_dtbo_u32_be() {
+    local _v
+    [ -r "$1" ] || return 1
+    _v=$(od -An -tx1 -N4 "$1" 2>/dev/null | awk '
+        BEGIN { h = "0123456789abcdef" }
+        NF == 0 { next }
+        {
+            if (NF < 4) exit 1
+            n = 0
+            for (i = 1; i <= 4; i++) {
+                s = tolower($i)
+                hi = index(h, substr(s, 1, 1)) - 1
+                lo = index(h, substr(s, 2, 1)) - 1
+                if (hi < 0 || lo < 0) exit 1
+                n = n * 256 + hi * 16 + lo
+            }
+            if (n < 0 || n > 100000000) exit 1
+            printf "%.0f\n", n
+            exit 0
+        }')
+    case "$_v" in ''|*[!0-9]*) return 1 ;; esac
+    printf '%s\n' "$_v"
+    return 0
+}
+
+# 检测修改版 DTBO 的 3 项能力并原子写入 $MODDIR/logs/.dtbo_caps：
+#   DTBO_PPS_5A / DTBO_PPS_MA / DTBO_UFCS_7A / DTBO_OC_HZ
+# 节点定位不硬编码 fragment@N（ColorOS 15 与 16/17 编号存在偏移）。
+detect_dtbo_caps() {
+    local _root _f _v _pps_found=0 _pps_ma=0 _ufcs_found=0 _ufcs_ma=0 _oc_found=0 _oc_max=0
+    local _cache _tmp
+    DTBO_PPS_5A=unknown
+    DTBO_PPS_MA=0
+    DTBO_UFCS_7A=unknown
+    DTBO_OC_HZ=unknown
+
+    # 优先使用 /sys/firmware/devicetree/base；存在时不再重复扫描 /proc/device-tree 符号链接
+    for _root in /sys/firmware/devicetree/base /proc/device-tree; do
+        [ -d "$_root" ] || continue
+
+        if [ "$_pps_found" = "0" ]; then
+            for _f in "$_root/oplus,pps_charge/oplus,curr_max_ma" \
+                      "$_root"/*/oplus,pps_charge/oplus,curr_max_ma \
+                      "$_root/soc/oplus,pps_charge/oplus,curr_max_ma"; do
+                [ -f "$_f" ] || continue
+                _v=$(read_dtbo_u32_be "$_f" 2>/dev/null) || continue
+                _pps_ma=$_v
+                _pps_found=1
+                break
+            done
+        fi
+        if [ "$_pps_found" = "0" ]; then
+            for _f in $(find "$_root" -type f -name 'oplus,curr_max_ma' 2>/dev/null); do
+                case "$_f" in
+                    *__local_fixups__*|*__symbols__*) continue ;;
+                    */oplus,pps_charge/oplus,curr_max_ma) ;;
+                    *) continue ;;
+                esac
+                _v=$(read_dtbo_u32_be "$_f" 2>/dev/null) || continue
+                _pps_ma=$_v
+                _pps_found=1
+                break
+            done
+        fi
+
+        if [ "$_ufcs_found" = "0" ]; then
+            for _f in "$_root/oplus,ufcs_charge/oplus,ufcs_ibat_over_third" \
+                      "$_root"/*/oplus,ufcs_charge/oplus,ufcs_ibat_over_third \
+                      "$_root/soc/oplus,ufcs_charge/oplus,ufcs_ibat_over_third"; do
+                [ -f "$_f" ] || continue
+                _v=$(read_dtbo_u32_be "$_f" 2>/dev/null) || continue
+                _ufcs_ma=$_v
+                _ufcs_found=1
+                break
+            done
+        fi
+        if [ "$_ufcs_found" = "0" ]; then
+            for _f in $(find "$_root" -type f -name 'oplus,ufcs_ibat_over_third' 2>/dev/null); do
+                case "$_f" in
+                    *__local_fixups__*|*__symbols__*) continue ;;
+                    */oplus,ufcs_charge/oplus,ufcs_ibat_over_third) ;;
+                    *) continue ;;
+                esac
+                _v=$(read_dtbo_u32_be "$_f" 2>/dev/null) || continue
+                _ufcs_ma=$_v
+                _ufcs_found=1
+                break
+            done
+        fi
+
+        if [ "$_oc_found" = "0" ]; then
+            for _f in "$_root/qcom,mdss-dsi-display-timings/timing@*/qcom,mdss-dsi-panel-framerate" \
+                      "$_root"/*/qcom,mdss-dsi-display-timings/timing@*/qcom,mdss-dsi-panel-framerate \
+                      "$_root"/*/*/qcom,mdss-dsi-display-timings/timing@*/qcom,mdss-dsi-panel-framerate \
+                      "$_root"/*/*/*/qcom,mdss-dsi-display-timings/timing@*/qcom,mdss-dsi-panel-framerate; do
+                [ -f "$_f" ] || continue
+                case "$_f" in
+                    *__local_fixups__*|*__symbols__*) continue ;;
+                esac
+                _v=$(read_dtbo_u32_be "$_f" 2>/dev/null) || continue
+                [ "$_v" -gt "$_oc_max" ] && _oc_max=$_v
+                _oc_found=1
+            done
+        fi
+        if [ "$_oc_found" = "0" ]; then
+            for _f in $(find "$_root" -type f -name 'qcom,mdss-dsi-panel-framerate' 2>/dev/null); do
+                case "$_f" in
+                    *__local_fixups__*|*__symbols__*) continue ;;
+                    */qcom,mdss-dsi-display-timings/timing@*/qcom,mdss-dsi-panel-framerate) ;;
+                    *) continue ;;
+                esac
+                _v=$(read_dtbo_u32_be "$_f" 2>/dev/null) || continue
+                [ "$_v" -gt "$_oc_max" ] && _oc_max=$_v
+                _oc_found=1
+            done
+        fi
+        break
+    done
+
+    if [ "$_pps_found" = "1" ]; then
+        DTBO_PPS_MA=$_pps_ma
+        if [ "$_pps_ma" -ge 5000 ]; then DTBO_PPS_5A=1; else DTBO_PPS_5A=0; fi
+    fi
+    if [ "$_ufcs_found" = "1" ]; then
+        if [ "$_ufcs_ma" -ge 7000 ]; then DTBO_UFCS_7A=1; else DTBO_UFCS_7A=0; fi
+    fi
+    if [ "$_oc_found" = "1" ]; then
+        if [ "$_oc_max" -gt 120 ]; then DTBO_OC_HZ=$_oc_max; else DTBO_OC_HZ=120; fi
+    fi
+
+    _cache="$MODDIR/logs/.dtbo_caps"
+    _tmp="$_cache.tmp.$$"
+    mkdir -p "$MODDIR/logs" 2>/dev/null
+    if printf 'DTBO_PPS_5A=%s\nDTBO_PPS_MA=%s\nDTBO_UFCS_7A=%s\nDTBO_OC_HZ=%s\n' \
+        "$DTBO_PPS_5A" "$DTBO_PPS_MA" "$DTBO_UFCS_7A" "$DTBO_OC_HZ" > "$_tmp" 2>/dev/null \
+       && mv -f "$_tmp" "$_cache" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "$_tmp" 2>/dev/null
+    return 0
+}
+
+# 读取开机缓存的 DTBO 能力；缺失时置 unknown 并返回 1。
+dtbo_caps_load() {
+    local _f="$MODDIR/logs/.dtbo_caps" _k _v
+    DTBO_PPS_5A=unknown
+    DTBO_PPS_MA=0
+    DTBO_UFCS_7A=unknown
+    DTBO_OC_HZ=unknown
+    [ -r "$_f" ] || return 1
+    while IFS='=' read -r _k _v || [ -n "$_k" ]; do
+        case "$_k" in
+            DTBO_PPS_5A)  case "$_v" in 0|1|unknown) DTBO_PPS_5A=$_v ;; esac ;;
+            DTBO_PPS_MA)  case "$_v" in ''|*[!0-9]*) ;; *) DTBO_PPS_MA=$_v ;; esac ;;
+            DTBO_UFCS_7A) case "$_v" in 0|1|unknown) DTBO_UFCS_7A=$_v ;; esac ;;
+            DTBO_OC_HZ)   case "$_v" in ''|*[!0-9]*) ;; *) DTBO_OC_HZ=$_v ;; esac ;;
+        esac
+    done < "$_f"
+    return 0
+}
+
+# ---- OTA 基线（logs/.ota_baseline）与告警（logs/.ota_alert）----
+ota_baseline_file() { printf '%s\n' "$MODDIR/logs/.ota_baseline"; }
+ota_alert_file() { printf '%s\n' "$MODDIR/logs/.ota_alert"; }
+
+ota_baseline_write() {
+    local _build=$1 _kernel=$2 _kmi=$3 _bf _tmp
+    _bf="$MODDIR/logs/.ota_baseline"
+    _tmp="$_bf.tmp.$$"
+    mkdir -p "$MODDIR/logs" 2>/dev/null
+    if printf 'BUILD_ID=%s\nKERNEL=%s\nKMI=%s\nDTBO_PPS_5A=%s\nDTBO_UFCS_7A=%s\nDTBO_OC_HZ=%s\n' \
+        "$_build" "$_kernel" "$_kmi" "${DTBO_PPS_5A:-unknown}" "${DTBO_UFCS_7A:-unknown}" "${DTBO_OC_HZ:-unknown}" \
+        > "$_tmp" 2>/dev/null && mv -f "$_tmp" "$_bf" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "$_tmp" 2>/dev/null
+    return 1
+}
+
+ota_baseline_read() {
+    local _f="$MODDIR/logs/.ota_baseline" _k _v
+    OTA_BASE_BUILD=""
+    OTA_BASE_KERNEL=""
+    OTA_BASE_KMI=""
+    OTA_BASE_DTBO_PPS_5A=""
+    OTA_BASE_DTBO_UFCS_7A=""
+    OTA_BASE_DTBO_OC_HZ=""
+    [ -r "$_f" ] || return 1
+    while IFS='=' read -r _k _v || [ -n "$_k" ]; do
+        case "$_k" in
+            BUILD_ID)       OTA_BASE_BUILD=$_v ;;
+            KERNEL)         OTA_BASE_KERNEL=$_v ;;
+            KMI)            OTA_BASE_KMI=$_v ;;
+            DTBO_PPS_5A)    OTA_BASE_DTBO_PPS_5A=$_v ;;
+            DTBO_UFCS_7A)   OTA_BASE_DTBO_UFCS_7A=$_v ;;
+            DTBO_OC_HZ)     OTA_BASE_DTBO_OC_HZ=$_v ;;
+        esac
+    done < "$_f"
+    [ -n "$OTA_BASE_BUILD" ] && [ -n "$OTA_BASE_KERNEL" ] || return 1
+    return 0
+}
+
+# 原生防超级省电备份是否来自旧系统版本（启用 native 模式且备份存在）。
+ota_super_ps_backup_old() {
+    local _cur_build=$1 _bf _vf _ver=""
+    [ "${LOW_BATT_HOLD_ENABLE:-0}" = "1" ] || return 1
+    [ "${LOW_BATT_HOLD_MODE:-native}" = "native" ] || return 1
+    _bf=$(super_ps_backup_file)
+    [ -f "$_bf" ] || return 1
+    _vf="$MODDIR/logs/.devicepolicy.ver"
+    [ -r "$_vf" ] && read -r _ver < "$_vf" 2>/dev/null
+    if [ -z "$_ver" ] || [ "$_ver" != "$_cur_build" ]; then
+        return 0
+    fi
+    return 1
+}
+
+# 开机 OTA 自检：无基线只建基线（首次安装/升级不误报）；版本或内核变化时写 .ota_alert。
+# 参数：$1=KO 状态（ok|kmi_mismatch|probe_failed） $2=当前 BUILD_ID $3=当前 uname -r $4=当前 KMI
+ota_check_boot() {
+    local _ko_status=$1 _cur_build=$2 _cur_kernel=$3 _cur_kmi=$4
+    local _reverted=0 _super_warn=0 _af _tmp _prev_oc _cur_oc _dtbo_changed=0
+    OTA_ALERT=0
+    OTA_PREV_BUILD=""
+    OTA_CUR_BUILD=$_cur_build
+    OTA_PREV_KERNEL=""
+    OTA_CUR_KERNEL=$_cur_kernel
+    OTA_KO_STATUS=$_ko_status
+    OTA_DTBO_REVERTED=0
+    OTA_SUPER_PS_WARN=0
+    _af="$MODDIR/logs/.ota_alert"
+
+    if ! ota_baseline_read; then
+        ota_baseline_write "$_cur_build" "$_cur_kernel" "$_cur_kmi" || true
+        rm -f "$_af" 2>/dev/null
+        return 0
+    fi
+    if [ "$OTA_BASE_BUILD" = "$_cur_build" ] && [ "$OTA_BASE_KERNEL" = "$_cur_kernel" ]; then
+        # 同系统版本/内核下重刷 DTBO：刷新基线但不触发 OTA 告警，避免后续真实 OTA 漏报
+        [ "$DTBO_PPS_5A" != "unknown" ] && [ "$DTBO_PPS_5A" != "$OTA_BASE_DTBO_PPS_5A" ] && _dtbo_changed=1
+        [ "$DTBO_UFCS_7A" != "unknown" ] && [ "$DTBO_UFCS_7A" != "$OTA_BASE_DTBO_UFCS_7A" ] && _dtbo_changed=1
+        [ "$DTBO_OC_HZ" != "unknown" ] && [ "$DTBO_OC_HZ" != "$OTA_BASE_DTBO_OC_HZ" ] && _dtbo_changed=1
+        if [ "$_dtbo_changed" = "1" ]; then
+            ota_baseline_write "$_cur_build" "$_cur_kernel" "$_cur_kmi" || true
+        fi
+        rm -f "$_af" 2>/dev/null
+        return 0
+    fi
+
+    if [ "$OTA_BASE_DTBO_PPS_5A" = "1" ] && [ "$DTBO_PPS_5A" = "0" ]; then _reverted=1; fi
+    if [ "$OTA_BASE_DTBO_UFCS_7A" = "1" ] && [ "$DTBO_UFCS_7A" = "0" ]; then _reverted=1; fi
+    _prev_oc=$OTA_BASE_DTBO_OC_HZ
+    _cur_oc=$DTBO_OC_HZ
+    if is_num "$_prev_oc" && [ "$_prev_oc" -gt 120 ]; then
+        if is_num "$_cur_oc" && [ "$_cur_oc" -le 120 ]; then _reverted=1; fi
+    fi
+    if ota_super_ps_backup_old "$_cur_build"; then _super_warn=1; fi
+
+    OTA_ALERT=1
+    OTA_PREV_BUILD=$OTA_BASE_BUILD
+    OTA_PREV_KERNEL=$OTA_BASE_KERNEL
+    OTA_DTBO_REVERTED=$_reverted
+    OTA_SUPER_PS_WARN=$_super_warn
+    _tmp="$_af.tmp.$$"
+    if printf 'OTA_PREV_BUILD=%s\nOTA_CUR_BUILD=%s\nOTA_PREV_KERNEL=%s\nOTA_CUR_KERNEL=%s\nOTA_KO_STATUS=%s\nOTA_DTBO_REVERTED=%s\nOTA_SUPER_PS_WARN=%s\n' \
+        "$OTA_PREV_BUILD" "$OTA_CUR_BUILD" "$OTA_PREV_KERNEL" "$OTA_CUR_KERNEL" "$OTA_KO_STATUS" "$OTA_DTBO_REVERTED" "$OTA_SUPER_PS_WARN" \
+        > "$_tmp" 2>/dev/null && mv -f "$_tmp" "$_af" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "$_tmp" 2>/dev/null
+    return 0
+}
+
 mmi_restore() {
     [ "$DRY_RUN" = "1" ] && return 0
     [ -e "$MMI" ] || return 1
@@ -785,6 +1061,79 @@ read_adapter_imax() {
     _aimax=${_aimax%%[!0-9]*}
     is_num "$_aimax" || _aimax=0
     return 0
+}
+
+# 限流归因：读取 votable 节点当前胜出客户端（零 fork，纯 read）。
+# 结果写入全局：_vw_client（胜出客户端名）、_vw_val（effective 值，十进制）。
+# 优先读取节点直接导出的 effective_client / effective_result；缺失时回退 status。
+# 本机实测 status 行格式：`WIRED_FCC: effective=DEBUG_FORCE_CLIENT type=Min v=8000`。
+read_votable_winner() {
+    local _node=$1 _ec="" _er="" _l _rest _name="" _val=""
+    _vw_val=0
+    _vw_client=""
+    [ -n "$_node" ] || return 1
+
+    if [ -r "$VOT/$_node/effective_client" ] && [ -r "$VOT/$_node/effective_result" ]; then
+        read -r _ec < "$VOT/$_node/effective_client" 2>/dev/null || _ec=""
+        read -r _er < "$VOT/$_node/effective_result" 2>/dev/null || _er=""
+        trim_str "$_ec"; _ec=$_ts
+        trim_str "$_er"; _er=$_ts
+        if [ -n "$_ec" ]; then
+            _vw_client=$_ec
+            case "$_er" in
+                ''|*[!0-9]*) _vw_val=0 ;;
+                *) _vw_val=$_er ;;
+            esac
+            return 0
+        fi
+    fi
+
+    [ -r "$VOT/$_node/status" ] || return 1
+    while IFS= read -r _l; do
+        case "$_l" in
+            *effective=*) ;;
+            *) continue ;;
+        esac
+        _rest=${_l#*effective=}
+        trim_str "$_rest"
+        _rest=$_ts
+        _val=""
+        case "$_rest" in
+            *v=*)
+                _val=${_rest#*v=}
+                _val=${_val%%[!0-9]*}
+                ;;
+        esac
+        if ! is_num "$_val"; then
+            _val=${_rest%%[!0-9]*}
+        fi
+        case "$_rest" in
+            client=*)
+                _rest=${_rest#client=}
+                _name=${_rest%%[[:space:]]*}
+                ;;
+            *'('*')'*)
+                _name=${_rest#*(}
+                _name=${_name%%)*}
+                ;;
+            *)
+                _name=${_rest%%[[:space:]]*}
+                ;;
+        esac
+        _name=${_name%%[!A-Za-z0-9_.-]*}
+        trim_str "$_name"
+        _name=$_ts
+        case "$_name" in
+            *[A-Za-z]*) ;;
+            *) _name="" ;;
+        esac
+        if [ -n "$_name" ] && is_num "$_val"; then
+            _vw_client=$_name
+            _vw_val=$_val
+            return 0
+        fi
+    done < "$VOT/$_node/status"
+    return 1
 }
 
 # Power (mW) -> strictly monotonic 11V-bus current cap (mA) into global $_cap

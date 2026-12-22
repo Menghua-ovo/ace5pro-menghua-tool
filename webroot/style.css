@@ -2402,3 +2402,86 @@ html[data-ui-style="material"] .bright-preset-group .chip-btn.bright-preset {
 .wizard-concl { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--mx-surface-2); font-size: 12.5px; line-height: 1.5; }
 .wizard-emoji { text-align: center; font-size: 96px; line-height: 1.2; margin: 24px 0; }
 .wizard-done-tip { text-align: center; font-size: 13px; color: var(--mx-text-sec); }
+
+/* ---- UI-1 限流归因 ---- */
+.charge-limit-bar {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--mx-surface-2);
+  color: var(--mx-text);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  -webkit-tap-highlight-color: transparent;
+}
+.charge-limit-main {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.charge-limit-label {
+  font-size: 11px;
+  color: inherit;
+  opacity: 0.78;
+  flex: none;
+}
+.charge-limit-main b {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.charge-limit-voter {
+  font-size: 11px;
+  color: inherit;
+  opacity: 0.78;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.charge-limit-bar.level-ok { background: var(--mx-green-tint); color: var(--mx-green); }
+.charge-limit-bar.level-warn { background: var(--mx-amber-tint); color: var(--mx-amber); }
+.charge-limit-bar.level-danger { background: var(--mx-red-tint); color: var(--mx-red); }
+.charge-limit-bar.level-info { background: var(--mx-surface-2); color: var(--mx-text); }
+.charge-limit-bar.is-tappable { cursor: pointer; }
+.charge-limit-bar.is-tappable:active { opacity: 0.85; }
+
+/* ---- UI-2 OTA 自检 / DTBO 能力 ---- */
+.ota-card { border-left: 3px solid var(--mx-red); }
+.ota-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+.ota-line {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.ota-line-label {
+  flex: 0 0 72px;
+  color: var(--mx-text-sec);
+  font-size: 12px;
+}
+.ota-line-val {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-weight: 500;
+}
+.ota-line.is-ok .ota-line-val { color: var(--mx-green); }
+.ota-line.is-warn .ota-line-val { color: var(--mx-amber); }
+.ota-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+}
+.ota-actions .miuix-btn { flex: 1 1 auto; }
+.badge.ok { background: var(--mx-green-tint); color: var(--mx-green); }
+.badge.warn { background: var(--mx-amber-tint); color: var(--mx-amber); }
+.badge.danger { background: var(--mx-red-tint); color: var(--mx-red); }

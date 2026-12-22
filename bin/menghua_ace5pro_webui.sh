@@ -84,6 +84,39 @@ trap 'webui_lock_trap; exit 130' INT
 trap 'webui_lock_trap; exit 143' TERM
 trap 'webui_lock_trap; exit 129' HUP
 
+# 检测 DTBO 工具箱是否已安装（pm path 结果缓存 60s，避免每次状态轮询都 fork pm）。
+dtbo_tool_installed_cached() {
+    local cache="$LOGDIR/.dtbo_tool" now=0 ts=0 val=0 k v out tmp
+    _dti=0
+    now=$(mono_sec)
+    case "$now" in ''|*[!0-9]*) now=0 ;; esac
+    if [ -r "$cache" ]; then
+        while IFS='=' read -r k v || [ -n "$k" ]; do
+            case "$k" in
+                ts)        case "$v" in ''|*[!0-9]*) ;; *) ts=$v ;; esac ;;
+                installed) case "$v" in 0|1) val=$v ;; esac ;;
+            esac
+        done < "$cache"
+        if [ "$now" -gt 0 ] && [ "$ts" -gt 0 ] && [ "$now" -ge "$ts" ] && [ $((now - ts)) -lt 60 ]; then
+            _dti=$val
+            return 0
+        fi
+    fi
+    out=$(pm path com.menghuaovo.ace5pro.dtbotweaker 2>/dev/null)
+    case "$out" in
+        package:*) _dti=1 ;;
+        *) _dti=0 ;;
+    esac
+    tmp="$cache.tmp.$$"
+    if printf 'ts=%s\ninstalled=%s\n' "$now" "$_dti" > "$tmp" 2>/dev/null \
+       && mv -f "$tmp" "$cache" 2>/dev/null; then
+        :
+    else
+        rm -f "$tmp" 2>/dev/null
+    fi
+    return 0
+}
+
 do_clear_kernel_hooks() {
     if type clear_kernel_hooks >/dev/null 2>&1; then
         clear_kernel_hooks
@@ -283,6 +316,10 @@ cmd_status() {
     local low_batt_pid=0
     local run_mode="user_fallback" run_reason="" watchdog=0 wd_ts="" wd_rc="" wd_streak="" wd_cool="" _now=0
     local prot_failsafe=0 prot_drop=0 prot_last=""
+    local limit_code="stock_auto" limit_level="info" limit_text="原厂协议自主控充中（模块未干预）" limit_voter="" limit_val=0
+    local st_limit_code="" st_limit_level="" st_limit_text="" st_limit_voter="" st_limit_val=""
+    local dtbo_pps_5a="unknown" dtbo_pps_ma=0 dtbo_ufcs_7a="unknown" dtbo_oc_hz="unknown" dtbo_tool_installed=0
+    local ota_alert=0 ota_prev_build="" ota_cur_build="" ota_prev_kernel="" ota_cur_kernel="" ota_ko_status="" ota_dtbo_reverted=0 ota_super_ps_warn=0
 
     if [ -f "$PROP" ]; then
         while IFS='=' read -r k v || [ -n "$k" ]; do
@@ -416,6 +453,11 @@ EOF
                     THERMAL_PRED) st_thermal_pred=$sv ;;
                     TIMER_COUNT)  st_timer_count=$sv ;;
                     DROP_COUNT)   st_drop_count=$sv ;;
+                    LIMIT_CODE)   st_limit_code=$sv ;;
+                    LIMIT_LEVEL)  st_limit_level=$sv ;;
+                    LIMIT_TEXT)   st_limit_text=$sv ;;
+                    LIMIT_VOTER)  st_limit_voter=$sv ;;
+                    LIMIT_VAL_MA) st_limit_val=$sv ;;
                 esac
             done < "$STATEFILE"
         fi
@@ -433,6 +475,42 @@ EOF
             [ "$st_phase" = "high_temp" ] && ht_active=1
             [ "$st_phase" = "done_full" ] && term_active=1
         fi
+    fi
+
+    dtbo_caps_load 2>/dev/null || true
+    dtbo_pps_5a=${DTBO_PPS_5A:-unknown}
+    dtbo_pps_ma=${DTBO_PPS_MA:-0}
+    dtbo_ufcs_7a=${DTBO_UFCS_7A:-unknown}
+    dtbo_oc_hz=${DTBO_OC_HZ:-unknown}
+    dtbo_tool_installed_cached
+    dtbo_tool_installed=$_dti
+    if [ -r "$LOGDIR/.ota_alert" ]; then
+        ota_alert=1
+        while IFS='=' read -r sk sv || [ -n "$sk" ]; do
+            case "$sk" in
+                OTA_PREV_BUILD)     ota_prev_build=$sv ;;
+                OTA_CUR_BUILD)      ota_cur_build=$sv ;;
+                OTA_PREV_KERNEL)    ota_prev_kernel=$sv ;;
+                OTA_CUR_KERNEL)     ota_cur_kernel=$sv ;;
+                OTA_KO_STATUS)      ota_ko_status=$sv ;;
+                OTA_DTBO_REVERTED)  case "$sv" in 0|1) ota_dtbo_reverted=$sv ;; esac ;;
+                OTA_SUPER_PS_WARN)  case "$sv" in 0|1) ota_super_ps_warn=$sv ;; esac ;;
+            esac
+        done < "$LOGDIR/.ota_alert"
+    fi
+
+    if [ -n "$st_limit_code" ]; then
+        limit_code=$st_limit_code
+        case "$st_limit_level" in
+            ok|info|warn|danger) limit_level=$st_limit_level ;;
+            *) limit_level=info ;;
+        esac
+        [ -n "$st_limit_text" ] && limit_text=$st_limit_text
+        limit_voter=$st_limit_voter
+        case "$st_limit_val" in
+            ''|*[!0-9]*) limit_val=0 ;;
+            *) limit_val=$st_limit_val ;;
+        esac
     fi
 
     ibat_abs=${ibat_ma#-}
@@ -598,6 +676,14 @@ EOF
             run_reason="看门狗熔断：控制器连续异常退出（rc=$wd_rc 连续 $wd_streak 次），已回退原厂并冷却中"
         fi
     fi
+    # 限流归因：未插电优先，其次看门狗熔断（WebUI 侧可观测）；其余沿用控制器 .state 归因
+    if [ "$online" != "1" ]; then
+        limit_code="unplugged"; limit_level="info"; limit_text="未接入电源"; limit_voter=""; limit_val=0
+    elif [ "$watchdog" = "1" ]; then
+        limit_code="watchdog"; limit_level="danger"; limit_text="控制器连续异常触发看门狗熔断，已回退原厂冷却中"; limit_voter=""; limit_val=0
+    elif [ "$limit_code" = "unplugged" ]; then
+        limit_code="stock_auto"; limit_level="info"; limit_text="原厂协议自主控充中（模块未干预）"; limit_voter=""; limit_val=0
+    fi
     # 保护事件统计（当前日志；日志已轮转，最多 512KB）
     if [ -f "$LOGFILE" ]; then
         prot_failsafe=$(grep -c 'FAILSAFE' "$LOGFILE" 2>/dev/null || true)
@@ -678,6 +764,24 @@ echo "EFF_GAUGE_TERM_VOLTAGE=${GAUGE_TERM_VOLTAGE:-2800}"
     echo "PROT_FAILSAFE_COUNT=$prot_failsafe"
     echo "PROT_DROP_COUNT=$prot_drop"
     echo "PROT_LAST_EVENT=${prot_last:-}"
+    echo "LIMIT_CODE=$limit_code"
+    echo "LIMIT_LEVEL=$limit_level"
+    echo "LIMIT_TEXT=${limit_text:-—}"
+    echo "LIMIT_VOTER=${limit_voter:-}"
+    echo "LIMIT_VAL_MA=$limit_val"
+    echo "DTBO_PPS_5A=$dtbo_pps_5a"
+    echo "DTBO_PPS_MA=$dtbo_pps_ma"
+    echo "DTBO_UFCS_7A=$dtbo_ufcs_7a"
+    echo "DTBO_OC_HZ=$dtbo_oc_hz"
+    echo "DTBO_TOOL_INSTALLED=$dtbo_tool_installed"
+    echo "OTA_ALERT=$ota_alert"
+    echo "OTA_PREV_BUILD=$ota_prev_build"
+    echo "OTA_CUR_BUILD=$ota_cur_build"
+    echo "OTA_PREV_KERNEL=$ota_prev_kernel"
+    echo "OTA_CUR_KERNEL=$ota_cur_kernel"
+    echo "OTA_KO_STATUS=$ota_ko_status"
+    echo "OTA_DTBO_REVERTED=$ota_dtbo_reverted"
+    echo "OTA_SUPER_PS_WARN=$ota_super_ps_warn"
 
     echo "CFG_THERMAL_TARGET=$THERMAL_TARGET"
     echo "CFG_DERATE_FLOOR_MA=$DERATE_FLOOR_MA"
@@ -1852,6 +1956,21 @@ cmd_install_apk() {
     esac
 }
 
+cmd_ota_ack() {
+    local build kernel kmi
+    build=$(getprop ro.build.display.id 2>/dev/null)
+    kernel=$(uname -r 2>/dev/null)
+    kmi=$(menghua_kmi_key "$kernel" 2>/dev/null)
+    detect_dtbo_caps 2>/dev/null || true
+    if ota_baseline_write "$build" "$kernel" "$kmi"; then
+        rm -f "$(ota_alert_file)" 2>/dev/null
+        printf 'RESULT=ok\nCODE=ok\nOTA_BASELINE_BUILD=%s\nOTA_BASELINE_KERNEL=%s\n' "$build" "$kernel"
+        return 0
+    fi
+    printf 'RESULT=err\nCODE=write_failed\nERR=write_failed\n'
+    return 1
+}
+
 sub=$1
 [ $# -gt 0 ] && shift
 case "$sub" in
@@ -1878,6 +1997,7 @@ case "$sub" in
     probe)           cmd_probe ;;
     first_run_done)  cmd_first_run_done ;;
     install_apk)     cmd_install_apk ;;
+    ota_ack)         cmd_ota_ack ;;
     *)
         printf 'RESULT=err\nCODE=unknown_cmd\nERR=unknown_cmd\nDETAIL=%s\n' "$sub"
         exit 1

@@ -1028,3 +1028,34 @@ html[data-ui-style="material"] .touch-custom-row .miuix-btn {
   justify-content: center;
   white-space: nowrap;
 }
+
+/* ---- UI-1 限流归因 / UI-2 OTA 自检 ---- */
+html[data-ui-style="material"] .charge-limit-bar {
+  border-radius: 16px;
+  padding: 12px 14px;
+}
+html[data-ui-style="material"] .charge-limit-bar.level-info {
+  background: var(--md-surface-container-high);
+}
+html[data-ui-style="material"] .ota-card {
+  border-left: 0;
+  border: 1px solid var(--md-error);
+}
+html[data-ui-style="material"] .ota-line-label {
+  flex-basis: 80px;
+}
+html[data-ui-style="material"] .ota-actions .miuix-btn {
+  border-radius: var(--radius-btn);
+}
+html[data-ui-style="material"] .badge.ok {
+  background: var(--md-success-container);
+  color: var(--md-success);
+}
+html[data-ui-style="material"] .badge.warn {
+  background: var(--md-warning-container);
+  color: var(--md-warning);
+}
+html[data-ui-style="material"] .badge.danger {
+  background: var(--md-error-container);
+  color: var(--md-error);
+}

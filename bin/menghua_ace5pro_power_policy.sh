@@ -57,6 +57,8 @@ LOG_DIR=$LOG_DIR
 [ -n "$LOG_DIR" ] || LOG_DIR=/data/local/tmp
 mkdir -p "$LOG_DIR" "$MODDIR/logs" 2>/dev/null
 LOGCSV=$LOG_DIR/menghua_ace5pro-run-$(date +%s).csv
+# DTBO 能力缓存由 service.sh 开机写入；这里只读缓存，不在主循环遍历 device-tree
+dtbo_caps_load 2>/dev/null || true
 INTEGRAL_CLAMP=200
 # 粗调段参数 RAMP_COARSE_MA / RAMP_COARSE_BELOW_PCT 由 menghua_ace5pro.conf 提供（见 menghua_ace5pro_common.sh）
 MAX_STEP_EMERG_PCT=8
@@ -177,6 +179,12 @@ _pid_write=0
 error=0
 _last_thermal_line=""
 _last_state_line=""
+_cfg_pps_5a_raw=1
+LIMIT_CODE=stock_auto
+LIMIT_LEVEL=info
+LIMIT_TEXT="原厂协议自主控充中（模块未干预）"
+LIMIT_VOTER=""
+LIMIT_VAL_MA=0
 
 # 零 fork 读取开机毫秒数（/proc/uptime）。
 # 本机 mksh $(( )) 为 32 位有符号整数：开机超 24.85 天后数值会自然回绕为负，
@@ -281,8 +289,96 @@ write_thermal_file() {
         || rm -f "$tmp" 2>/dev/null
 }
 
+# 限流归因：完全复用本拍已采集的状态变量；仅在需要区分原厂投票客户端时
+# 以纯 read 方式读取 votable status（零 fork、零 find），不增加主循环轮询负担。
+diagnose_charge_limit() {
+    local _code="stock_auto" _lvl="info" _text="原厂协议自主控充中（模块未干预）"
+    local _voter="" _val=0 _pnode="" _pw="" _pval=0 _fw="" _fval=0 _thermal_hit=0
+    local _ceil="${ceiling:-0}" _ap="${g_adapter_power:-0}" _w=0
+
+    # ① 强状态：安全保护 / 拔线 / 满充优先
+    if [ "$g_online" != "1" ]; then
+        _code=unplugged; _lvl=info; _text="未接入电源"
+    elif [ "$failsafe_latched" = "1" ]; then
+        _code=failsafe; _lvl=danger; _text="过压锁存保护（FAILSAFE），需拔线或电压回落解锁"
+    elif [ "$high_temp_hold" = "1" ]; then
+        _code=high_temp; _lvl=warn; _text="电池高温（≥退回阈值），已交还原厂温控保护"
+    elif [ "$plc_hold" = "1" ]; then
+        _code=plc_bypass; _lvl=info; _text="系统旁路供电（PLC）生效中，直供主板不给电池充电"
+    elif [ "$done_full" = "1" ]; then
+        _code=done_full; _lvl=ok; _text="已充满，进入涓流待拔线状态"
+    elif [ "$g_chgtype" = "14" ]; then
+        # ② SuperVOOC：模块不接管，保持原厂旁路提示，不误报 ko_fallback
+        _code=stock_auto; _lvl=info; _text="SuperVOOC 由原厂控充（模块不接管）"
+    else
+        case "$g_chgtype" in
+            8)  _pnode=PPS_CURR ;;
+            15) _pnode=UFCS_CURR ;;
+            *)  _pnode="" ;;
+        esac
+        if [ -n "$_pnode" ]; then
+            read_votable_winner "$_pnode" && { _pw=$_vw_client; _pval=$_vw_val; }
+        fi
+        read_votable_winner WIRED_FCC && { _fw=$_vw_client; _fval=$_vw_val; }
+
+        case "$_pw" in *TEMP*|*THERM*|*COOL_DOWN*|*SHELL*) _thermal_hit=1 ;; esac
+        case "$_fw" in *TEMP*|*THERM*|*COOL_DOWN*|*SHELL*) _thermal_hit=1 ;; esac
+
+        # ③ 真实瓶颈：先原厂/模块温控，再亮屏限流、CV、DTBO/开关、适配器、KO 降级
+        if [ "$_thermal_hit" = "1" ]; then
+            case "$_pw" in *TEMP*|*THERM*|*COOL_DOWN*|*SHELL*) _voter=$_pw; _val=$_pval ;; esac
+            [ -n "$_voter" ] || { _voter=$_fw; _val=$_fval; }
+            _code=stock_thermal; _lvl=warn; _text="受限于原厂温控（${_voter} · ${_val}mA）"
+        elif [ "$engaged" = "1" ] && [ "$_ceil" -gt 0 ] && [ "${cap_current:-0}" -gt 0 ] \
+             && [ "$_ceil" -lt "$cap_current" ] && [ "${target_current:-0}" -le $((_ceil + 100)) ]; then
+            _code=mod_thermal; _lvl=warn; _text="受限于模块闭环温控（当前温限 ${_ceil}mA）"
+        elif [ "$_fw" = "SPEC_VOTER" ] && [ "${BRIGHT_SCREEN_CAP_ENABLE:-0}" = "0" ] && [ "$_fval" -gt 0 ] && [ "$_fval" -le 2500 ]; then
+            # 原厂亮屏限流 1500~2000mA：以 SPEC_VOTER 的 effective 值判定，避免主循环额外 getprop fork
+            _code=screen_on; _lvl=warn; _text="受限于原厂亮屏限流（SPEC_VOTER），可在配置页开启「亮屏快充」"
+            _voter=$_fw; _val=$_fval
+        elif [ "$cv_only" = "1" ] || { is_num "$g_soc" && [ "$g_soc" -ge "$SOC_CV_ONLY" ]; }; then
+            _code=cv_stage; _lvl=info; _text="进入恒压末段（CV），电流随电芯饱和自然收窄"
+        elif [ "$g_chgtype" = "8" ] && [ "$DTBO_PPS_5A" = "0" ] && [ "${_cfg_pps_5a_raw:-1}" = "1" ] && [ "$PPS_5A_ENABLE" = "1" ]; then
+            _code=dtbo_3a; _lvl=warn; _text="受限于原厂 DTBO（硬件锁 3A），需刷修改版 DTBO 解锁 5A PPS"
+        elif [ "$g_chgtype" = "8" ] && [ "${_cfg_pps_5a_raw:-1}" = "0" ]; then
+            _code=cfg_pps_3a; _lvl=info; _text="已关闭 5A PPS 开关，当前封顶 3A（约 33W）"
+        elif [ "$_pw" = "ADAPTER_IMAX_VOTER" ] || { is_num "$_ap" && [ "$_ap" -gt 0 ] && [ "$_ap" -le 33000 ]; }; then
+            _code=adapter_cap; _lvl=info
+            if is_num "$_ap" && [ "$_ap" -gt 0 ]; then
+                _w=$(( (_ap + 500) / 1000 ))
+                _text="受限于充电头/线材协商能力（约 ${_w}W）"
+            elif [ "${_pval:-0}" -gt 0 ]; then
+                _text="受限于充电头/线材协商能力（${_pval}mA）"
+            else
+                _text="受限于充电头/线材协商能力"
+            fi
+            [ -n "$_pw" ] && { _voter=$_pw; _val=$_pval; }
+        elif [ "${ko_hooks_degraded:-0}" = "1" ]; then
+            _code=ko_fallback; _lvl=warn; _text="KO 钩子不可用，当前处于纯用户态安全降级包络"
+        elif [ "$_fw" = "DEBUG_FORCE_CLIENT" ] && [ "${BRIGHT_SCREEN_CAP_ENABLE:-0}" = "1" ]; then
+            # ④ 正常态：亮屏快充接管
+            _code=bright_fcc; _lvl=ok
+            if [ "$_fval" -gt 0 ]; then
+                _text="亮屏快充接管中（FCC 上限 ${_fval}mA）"
+            else
+                _text="亮屏快充接管中"
+            fi
+            _voter=$_fw; _val=$_fval
+        elif [ "$engaged" = "1" ]; then
+            _code=normal_fast; _lvl=ok; _text="模块全速控充中，无明显外部限流"
+        fi
+    fi
+
+    LIMIT_CODE=$_code
+    LIMIT_LEVEL=$_lvl
+    LIMIT_TEXT=$_text
+    LIMIT_VOTER=$_voter
+    LIMIT_VAL_MA=$_val
+}
+
 write_state_file() {
     local phase="idle" tmp="$MODDIR/logs/.state.tmp.$$" ceil_v pred_v csv_base="" sig
+    diagnose_charge_limit
     if [ "$failsafe_latched" = "1" ]; then
         phase="failsafe"
     elif [ "$high_temp_hold" = "1" ]; then
@@ -312,10 +408,11 @@ write_state_file() {
     if [ -n "$LOGCSV" ] && [ -f "$LOGCSV" ]; then
         csv_base=${LOGCSV##*/}
     fi
-    sig="$phase|${engaged:-0}|${cv_only:-0}|${target_current:-0}|$ceil_v|$pred_v|${timer_reset_count:-0}|${drop_count:-0}|${pps_cap_cur:-0}|$csv_base"
+    sig="$phase|${engaged:-0}|${cv_only:-0}|${target_current:-0}|$ceil_v|$pred_v|${timer_reset_count:-0}|${drop_count:-0}|${pps_cap_cur:-0}|$csv_base|$LIMIT_CODE|$LIMIT_LEVEL|$LIMIT_TEXT|$LIMIT_VOTER|$LIMIT_VAL_MA"
     [ "$sig" = "$_last_state_line" ] && [ -f "$MODDIR/logs/.state" ] && return 0
-    printf 'PHASE=%s\nENGAGED=%s\nCV_ONLY=%s\nTARGET_MA=%s\nCEILING_MA=%s\nTHERMAL_PRED=%s\nTIMER_COUNT=%s\nDROP_COUNT=%s\nPPS_CAP_EFF=%s\nCSV_FILE=%s\n' \
+    printf 'PHASE=%s\nENGAGED=%s\nCV_ONLY=%s\nTARGET_MA=%s\nCEILING_MA=%s\nTHERMAL_PRED=%s\nTIMER_COUNT=%s\nDROP_COUNT=%s\nPPS_CAP_EFF=%s\nCSV_FILE=%s\nLIMIT_CODE=%s\nLIMIT_LEVEL=%s\nLIMIT_TEXT=%s\nLIMIT_VOTER=%s\nLIMIT_VAL_MA=%s\n' \
         "$phase" "${engaged:-0}" "${cv_only:-0}" "${target_current:-0}" "$ceil_v" "$pred_v" "${timer_reset_count:-0}" "${drop_count:-0}" "${pps_cap_cur:-0}" "${csv_base:-}" \
+        "$LIMIT_CODE" "$LIMIT_LEVEL" "$LIMIT_TEXT" "$LIMIT_VOTER" "$LIMIT_VAL_MA" \
         > "$tmp" 2>/dev/null \
         && mv -f "$tmp" "$MODDIR/logs/.state" 2>/dev/null \
         && _last_state_line=$sig \
@@ -1503,6 +1600,7 @@ check_protocol_safety() {
 }
 load_conf() {
     conf_parse_file "$CONF"
+    _cfg_pps_5a_raw=$PPS_5A_ENABLE
     if apply_no_hook_fallback; then
         ko_hooks_degraded=1
         if [ "$ko_fb_logged" = "0" ]; then

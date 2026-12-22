@@ -12,6 +12,8 @@
   var UI_STYLE_ORDER = ["miuix", "material"];
   var ACCENT_KEY = "mht_accent";
   var ACCENT_DEFAULT = "#3482ff";
+  var DTBO_TOOL_PKG = "com.menghuaovo.ace5pro.dtbotweaker";
+  var DTBO_REPO_URL = "https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker";
 
   function $(id) { return document.getElementById(id); }
 
@@ -1284,6 +1286,181 @@
     return "电量计健康度 " + Math.round(soh) + "%，状态良好：2800mV 为常用推荐值，仍不建议低于 2800mV。";
   }
 
+  function renderChargeLimit(d) {
+    var bar = $("chargeLimitBar");
+    if (!bar) return;
+    var online = d.WIRED_ONLINE === "1";
+    var code = String(d.LIMIT_CODE || "");
+    var show = online && code && code !== "unplugged";
+    bar.hidden = !show;
+    if (!show) return;
+    var lvl = d.LIMIT_LEVEL === "danger" ? "danger" : (d.LIMIT_LEVEL === "warn" ? "warn" : (d.LIMIT_LEVEL === "ok" ? "ok" : "info"));
+    bar.className = "charge-limit-bar level-" + lvl;
+    var textEl = $("chargeLimitText");
+    if (textEl) textEl.textContent = d.LIMIT_TEXT || "—";
+    var voterEl = $("chargeLimitVoter");
+    if (voterEl) {
+      var voter = String(d.LIMIT_VOTER || "").trim();
+      var val = num(d.LIMIT_VAL_MA, 0);
+      var voterText = voter ? (voter + (val > 0 ? (" · " + val + "mA") : "")) : "";
+      voterEl.textContent = voterText;
+      voterEl.hidden = !voterText;
+    }
+    var clickable = (code === "screen_on" || code === "dtbo_3a");
+    bar.classList.toggle("is-tappable", clickable);
+    if (clickable) {
+      bar.setAttribute("role", "button");
+      bar.setAttribute("tabindex", "0");
+    } else {
+      bar.removeAttribute("role");
+      bar.removeAttribute("tabindex");
+    }
+  }
+
+  function renderDtboCaps(d) {
+    var pps = String(d.DTBO_PPS_5A || "unknown");
+    var ufcs = String(d.DTBO_UFCS_7A || "unknown");
+    var ocRaw = String(d.DTBO_OC_HZ || "");
+    var ppsMa = num(d.DTBO_PPS_MA, 0);
+    var ppsEl = $("dtboPpsVal");
+    if (ppsEl) {
+      if (pps === "1") ppsEl.textContent = "已解锁" + (ppsMa > 0 ? (" · " + ppsMa + "mA") : "");
+      else if (pps === "0") ppsEl.textContent = "未解锁";
+      else ppsEl.textContent = "未知";
+    }
+    var ufcsEl = $("dtboUfcsVal");
+    if (ufcsEl) {
+      if (ufcs === "1") ufcsEl.textContent = "已解锁 7A";
+      else if (ufcs === "0") ufcsEl.textContent = "未解锁";
+      else ufcsEl.textContent = "未知";
+    }
+    var ocEl = $("dtboOcVal");
+    if (ocEl) {
+      if (/^[0-9]+$/.test(ocRaw)) {
+        var oc = num(ocRaw, 0);
+        ocEl.textContent = oc > 120 ? (oc + "Hz") : "120Hz";
+      } else {
+        ocEl.textContent = "未知";
+      }
+    }
+    var toolEl = $("dtboToolVal");
+    if (toolEl) toolEl.textContent = d.DTBO_TOOL_INSTALLED === "1" ? "已安装" : "未安装";
+    var badge = $("dtboBadge");
+    if (badge) {
+      badge.className = "badge";
+      if (pps === "1" && ufcs === "1") {
+        badge.classList.add("ok");
+        badge.textContent = "已解锁";
+      } else if (pps === "1" || ufcs === "1") {
+        badge.classList.add("ok");
+        badge.textContent = "部分解锁";
+      } else if (pps === "0" && ufcs === "0") {
+        badge.classList.add("warn");
+        badge.textContent = "未解锁";
+      } else {
+        badge.textContent = "未知";
+      }
+    }
+  }
+
+  function renderOtaAlert(d) {
+    var card = $("otaCard");
+    if (!card) return;
+    var on = d.OTA_ALERT === "1";
+    card.hidden = !on;
+    if (!on) return;
+    var lines = $("otaLines");
+    if (lines) {
+      lines.textContent = "";
+      var addLine = function (label, value, cls) {
+        var row = document.createElement("div");
+        row.className = "ota-line" + (cls ? " " + cls : "");
+        var lb = document.createElement("span");
+        lb.className = "ota-line-label";
+        lb.textContent = label;
+        var vl = document.createElement("span");
+        vl.className = "ota-line-val";
+        vl.textContent = value;
+        row.appendChild(lb);
+        row.appendChild(vl);
+        lines.appendChild(row);
+      };
+      var prevB = String(d.OTA_PREV_BUILD || "未知");
+      var curB = String(d.OTA_CUR_BUILD || "未知");
+      var prevK = String(d.OTA_PREV_KERNEL || "未知");
+      var curK = String(d.OTA_CUR_KERNEL || "未知");
+      addLine("系统版本", prevB + " → " + curB);
+      addLine("内核", prevK + " → " + curK);
+      var ko = String(d.OTA_KO_STATUS || "");
+      var koText = ko === "ok" ? "内核钩子正常" : (ko === "kmi_mismatch" ? "KMI 不匹配，已降级纯用户态" : "钩子探针异常，已降级纯用户态");
+      addLine("内核钩子", koText, ko === "ok" ? "is-ok" : "is-warn");
+      var rev = d.OTA_DTBO_REVERTED === "1";
+      addLine("DTBO 解锁", rev ? "检测到解锁项被系统还原，建议补刷修改版 DTBO" : "未见回退", rev ? "is-warn" : "is-ok");
+      if (d.OTA_SUPER_PS_WARN === "1") {
+        addLine("防超级省电", "原生策略备份来自旧系统，建议重新应用或恢复", "is-warn");
+      }
+    }
+    var toolBtn = $("otaToolBtn");
+    if (toolBtn) {
+      var reverted = d.OTA_DTBO_REVERTED === "1";
+      toolBtn.hidden = !reverted;
+      toolBtn.textContent = d.DTBO_TOOL_INSTALLED === "1" ? "打开 DTBO 工具箱补刷" : "下载 DTBO 工具箱";
+    }
+    var badge = $("otaBadge");
+    if (badge) {
+      badge.className = "badge danger";
+      badge.textContent = "待确认";
+    }
+    var sub = $("otaSub");
+    if (sub) {
+      var parts = [];
+      if (d.OTA_PREV_BUILD !== d.OTA_CUR_BUILD) parts.push("系统版本已变化");
+      if (d.OTA_PREV_KERNEL !== d.OTA_CUR_KERNEL) parts.push("内核已变化");
+      sub.textContent = parts.length ? ("检测到" + parts.join("、") + "，已自动检查模块兼容性") : "检测到系统环境变化，已自动检查模块兼容性";
+    }
+  }
+
+  function openDtboToolbox() {
+    var installed = !!(state.status && state.status.DTBO_TOOL_INSTALLED === "1");
+    if (!installed) {
+      toast("未安装 DTBO 工具箱，已打开下载页");
+      openExternal(DTBO_REPO_URL, DTBO_REPO_URL, "DTBO 工具箱");
+      return;
+    }
+    var cmd = "am start -n " + shQuote(DTBO_TOOL_PKG + "/.MainActivity") +
+      " --es from " + shQuote("mht_ota") + " 2>&1";
+    execAsync(cmd, 8000).then(function (r) {
+      var outErr = String((r && r.out) || "") + String((r && r.err) || "");
+      if (r && r.code === 0 && !/Error|Exception|does not exist|Unable to find|Activity class/i.test(outErr)) {
+        toast("已打开 DTBO 工具箱");
+        return;
+      }
+      toast("无法拉起 DTBO 工具箱，已改用浏览器");
+      openExternal(DTBO_REPO_URL, DTBO_REPO_URL, "DTBO 工具箱");
+    })["catch"](function () {
+      toast("无法拉起 DTBO 工具箱，已改用浏览器");
+      openExternal(DTBO_REPO_URL, DTBO_REPO_URL, "DTBO 工具箱");
+    });
+  }
+
+  function ackOta() {
+    if (state.busy) return;
+    setBusy(true);
+    execAsync(sh("ota_ack"), 15000).then(function (r) {
+      var kv = parseKV(r.out);
+      setBusy(false);
+      if (isCmdOk(r, kv)) {
+        toast("已忽略本次系统版本");
+        loadStatus(true).catch(function () {});
+        return;
+      }
+      toast("操作失败，请稍后重试");
+    })["catch"](function () {
+      setBusy(false);
+      toast("操作失败，请稍后重试");
+    });
+  }
+
   function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "0" ? "0" : "1";
     d.CFG_VOOC_ENABLE = d.CFG_VOOC_ENABLE === "0" ? "0" : "1";
     d.CFG_PPS_ENABLE  = d.CFG_PPS_ENABLE  === "0" ? "0" : "1";
@@ -1307,6 +1484,9 @@
     $("phaseText").textContent = ph.text;
 
     renderNotices(d);
+    renderChargeLimit(d);
+    renderDtboCaps(d);
+    renderOtaAlert(d);
 
     var rawIbat = num(d.IBAT_MA, 0);
     var packMw = num(d.PACK_MW, 0);
@@ -5235,6 +5415,30 @@
         try { cb(); } catch (e) { console.error(e); }
       }
     });
+
+    // UI-1：限流原因条点击跳转 / 唤起 DTBO 工具箱
+    onEl("chargeLimitBar", "click", function (e) {
+      var code = state.status && state.status.LIMIT_CODE;
+      if (code === "screen_on") {
+        if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+        jumpToCard("tuning", "brightCapCard");
+      } else if (code === "dtbo_3a") {
+        if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+        openDtboToolbox();
+      }
+    });
+    onEl("chargeLimitBar", "keydown", function (e) {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      var code = state.status && state.status.LIMIT_CODE;
+      if (code === "screen_on" || code === "dtbo_3a") {
+        e.preventDefault();
+        this.click();
+      }
+    });
+
+    // UI-2：OTA 自检卡片操作
+    onEl("otaToolBtn", "click", openDtboToolbox);
+    onEl("otaAckBtn", "click", ackOta);
   }
 
   document.addEventListener("pointerdown", function once() {
