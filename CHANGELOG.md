@@ -6,6 +6,37 @@
 
 ---
 
+## V2.3.7
+
+`versionCode=20307`
+
+### 安全与防砖修复
+
+- **亮屏快充安全闸门**：`WIRED_FCC` 接管严格位于 USB 在线、FAILSAFE 锁存、高温退回、PLC 旁路与满充终止之后；释放 / 高温 / 旁路路径强制 `force_active=0`。
+- **FAILSAFE 锁存保护**：USB 在线且 `CHG_DISABLE` 已锁存时，异常退出与重启清理统一走 `keep_chg_disable`，不再误解锁；修复首次过压释放路径。
+- **ZRAM 与看门狗**：ZRAM `disksize` 改用 `%sM` 写入，避免 32 位 mksh 溢出；看门狗改用 `/proc/uptime` 单调时钟，修复 10 位时间戳导致的失效与误报。
+- **DTBO 与卸载安全**：DTBO 5A PPS 检测改为遍历节点并用 `od -tx1` 按大端解析，不再硬编码 `fragment@79`；卸载仅在模块接管过 ZRAM 时重置 zram0。
+- **启动防重启循环**：KO 加载增加 `.ko_insmod_pending` 同系统版本守卫；`low_batt_hold_loop` 校验父进程存活并在实例检测中排除，避免孤儿循环锁死服务。
+- **配置迁移与校验**：修复 `GAUGE_SHUTDOWN_VOLTAGE` / `SHUTDOWN_VOLTAGE` 旧键迁移断层；补全亮屏上限、触控自动切换等配置校验。
+
+### 稳定性与兼容加固
+
+- **防超级省电**：低电量伪装仅在未插电且 `≤2%` 时触发，修复插电时反复伪装 / 重置；电量节点非法时不按 0% 处理。
+- **触控策略**：回桌面清空前台缓存；改用 `debug.tracing.screen_state` 判断息屏（含 DOZE / AOD）并暂停写寄存器；状态写入实际生效采样率；缓存时间戳改单调时钟并处理重启回退。
+- **CSV 会话**：会话列表功率按 2S 双电芯乘 2；兼容 `.csv.gz`（`gzip -dc` / `zcat`），空或异常文件不破坏 KEY=VALUE 输出。
+- **在线更新与 Shell 安全**：更新 URL 增加字符白名单与单引号转义；模块下载改到 `logs/.dl_*` 0700 私有目录；APK 安装改流式 `pm install`。
+- **触控规则 / 名称**：规则与名称写入加锁、使用带 `$$` 临时文件、精确匹配键名并清理 `\r\n#`。
+- **其他**：`read_adapter_imax` 截断非数字尾字符；恢复超级省电策略 XML 后执行 `restorecon` 并记录备份系统版本；解容 PID 校验防复用误杀。
+
+### APK 壳与构建发布
+
+- **ShellExecutor**：修复无尾换行或注释导致哨兵假死；移除全局 `2>&1` 避免污染 `stdout`；新增 su 可用性探针（10 秒授权等待）；`destroy()` 显式关闭流。
+- **APK 壳**：生命周期保护、`https` 资源校验、webroot 缓存键纳入 `app.js` / `style.css` / `material.css`、返回键覆盖向导与 CSV 详情；`KsuBridge` 改为有界线程池；外链 `am start` 单独合并 `2>&1` 以正确回退浏览器。
+- **构建与 CI**：`build.py` 签名密码改走 `env:KS_PASS`，缺失密钥默认失败（需显式 `--init-keystore`）；`release.yml` 在 push / PR 执行 validate（`mksh -n`、`node --check`、`update.json` 校验），私钥落 `runner.temp` 并清理，模块 ZIP 改为白名单打包与断言。
+- **文档**：README 补充“刷入修改版 DTBO 后严禁回锁 Bootloader”红线警示与上游 `cvchg` 同名模块冲突说明；`power_policy.sh` 头部注释同步双仓口径。
+
+---
+
 ## V2.3.6
 
 `versionCode=20306`
