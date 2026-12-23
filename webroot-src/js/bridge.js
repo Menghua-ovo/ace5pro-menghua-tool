@@ -1,0 +1,216 @@
+/* 梦华 Ace 5 Pro 工具箱 WebUI —— bridge 模块（由 webroot-src 构建为 webroot/app.js） */
+import { CSV_NAME_RE, DEFAULT_MODULE_DIR, ERR_MAP, OP_TIMEOUT_MS } from "./constants.js";
+
+/* ui-core 注入的提示函数：避免 bridge 反向依赖 ui-core */
+var notifyToast = function () {};
+export function setBridgeToast(fn) { notifyToast = fn; }
+
+export function $(id) { return document.getElementById(id); }
+
+// 安全的 addEventListener：元素缺失只告警不抛错，避免单点缺失阻断后续事件绑定
+export function onEl(id, ev, fn, opts) {
+  var el = typeof id === "string" ? $(id) : id;
+  if (!el) { console.warn("[bind] 缺少元素 #" + id + " ,已跳过 " + ev); return null; }
+  el.addEventListener(ev, fn, opts);
+  return el;
+}
+
+export var moduleDir = resolveModuleDir();
+var cbSeq = 0;
+
+var mutationQueue = Promise.resolve();
+
+export function hasKsu() {
+  return !!(window.ksu && typeof window.ksu.exec === "function");
+}
+
+function isSafeDir(dir) {
+  return typeof dir === "string" && dir.length > 0 && dir.length <= 200 &&
+    dir.charAt(0) === "/" && dir.indexOf("..") < 0 && /^\/[A-Za-z0-9_.\/-]+$/.test(dir);
+}
+
+export function isValidCsvName(name) {
+  return typeof name === "string" && CSV_NAME_RE.test(name);
+}
+
+function resolveModuleDir() {
+  var dir = "";
+  try {
+    if (window.ksu && typeof window.ksu.moduleInfo === "function") {
+      var info = window.ksu.moduleInfo();
+      if (info && typeof info === "object") {
+        dir = info.moduleDir || info.dir || info.path || "";
+      } else if (typeof info === "string") {
+        var m = info.match(/"moduleDir"\s*:\s*"([^"]+)"/);
+        if (m) dir = m[1];
+      }
+    }
+  } catch (e) { dir = ""; }
+  return isSafeDir(dir) ? dir : DEFAULT_MODULE_DIR;
+}
+
+// 安全单引号转义：拼进 root shell 的外部字符串统一走这里
+export function shQuote(s) {
+  return "'" + String(s == null ? "" : s).replace(/'/g, "'\\''") + "'";
+}
+
+export function execAsync(cmd, timeoutMs) {
+  timeoutMs = timeoutMs || OP_TIMEOUT_MS;
+  return new Promise(function (resolve) {
+    if (!hasKsu()) {
+      resolve({ code: -1, out: "", err: "no_ksu" });
+      return;
+    }
+    var name = "__menghua_ace5pro_cb_" + (++cbSeq) + "_" + Date.now();
+    var done = false;
+    var timer = setTimeout(function () { finish(-2, "", "timeout"); }, timeoutMs);
+
+    function finish(code, out, err) {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try { delete window[name]; } catch (e) { window[name] = undefined; }
+      var numCode = (code === null || code === undefined || code === "") ? -1 : Number(code);
+      if (!isFinite(numCode)) numCode = -1;
+      resolve({
+        code: numCode,
+        out: out == null ? "" : String(out),
+        err: err == null ? "" : String(err)
+      });
+    }
+
+    window[name] = function (a, b, c) {
+      if (a && typeof a === "object") finish(a.errno, a.stdout, a.stderr);
+      else finish(a, b, c);
+    };
+
+    try {
+      // APK 壳提供 execWithTimeout 时透传超时（长耗时安装/下载）；KernelSU 原生接口保持两参调用
+      var ret;
+      if (typeof window.ksu.execWithTimeout === "function") {
+        ret = window.ksu.execWithTimeout(cmd, name, String(timeoutMs));
+      } else {
+        ret = window.ksu.exec(cmd, name);
+      }
+      if (ret && typeof ret.then === "function") {
+        ret.then(function (r) {
+          if (r && typeof r === "object") finish(r.errno, r.stdout, r.stderr);
+          else finish(0, r, "");
+        })["catch"](function (e) { finish(-1, "", String(e)); });
+      }
+    } catch (e) {
+      finish(-1, "", String((e && e.message) || e));
+    }
+  });
+}
+
+export function sh(args) {
+  return "sh " + moduleDir + "/bin/menghua_ace5pro_webui.sh " + args;
+}
+
+// 串行化所有写配置/节点/删除类操作，避免快速连点导致并发写竞争
+export function enqueueMutation(fn) {
+  var next = mutationQueue.then(fn, fn).then(undefined, function (err) {
+    console.error("[mutation]", err);
+  });
+  mutationQueue = next;
+  return next;
+}
+
+export function parseKV(text) {
+  var out = {};
+  var bodySplit = String(text || "").split(/\r?\n---BEGIN---(?:\r?\n|$)/);
+  var head = bodySplit[0];
+  var lines = head.split(/\r?\n/);
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i];
+    var eq = line.indexOf("=");
+    if (eq <= 0) continue;
+    var k = line.slice(0, eq).trim();
+    if (!/^[A-Z][A-Z0-9_]*$/.test(k)) continue;
+    out[k] = line.slice(eq + 1).trim();
+  }
+  if (bodySplit.length > 1) out._BODY = bodySplit.slice(1).join("\n---BEGIN---\n");
+  return out;
+}
+
+export function isCmdOk(res, kv) {
+  return !!(res && res.code === 0 && kv && kv.RESULT === "ok");
+}
+
+export function num(v, fallback) {
+  if (v === "" || v === null || v === undefined) return fallback !== undefined ? fallback : 0;
+  var n = Number(v);
+  return isFinite(n) ? n : (fallback !== undefined ? fallback : 0);
+}
+
+export function valOr(v, fallback) {
+  return (v !== undefined && v !== null && v !== "") ? v : fallback;
+}
+
+export function formatCmdError(res, kv, fallbackMsg) {
+  var code = (kv && (kv.CODE || kv.ERR)) || (res && res.err) || "";
+  var base = ERR_MAP[code] || (fallbackMsg + (code ? (": " + code) : (res && res.code !== 0 ? (" (exit=" + res.code + ")") : "")));
+  if (kv && kv.DETAIL) return base + " (" + kv.DETAIL + ")";
+  return base;
+}
+
+// ---- 外链跳转：优先唤起本机 App（方案三：三级降级） ----
+//
+// 背景：KernelSU WebUI 跑在 WebView 内，iframe 触发自定义 scheme 在
+// 现代 WebView 中会被静默拦截，window.open 也常被禁用。
+// 因此按可靠性从高到低分三级：
+//   ① ksu.exec 调 `am start`（root shell，KernelSU 环境下确定可用）
+//   ② 顶层 location.href 跳 scheme（WebView 通常允许顶层导航）
+//   ③ 回退浏览器打开 https 链接
+export function openExternal(scheme, fallback, label) {
+  var s = String(scheme || "");
+  var fb = String(fallback || "");
+  // 协议白名单：仅允许本机 App scheme 与 https，其余一律拒绝
+  if (!/^(github|coolmarket|https):\/\//i.test(s) || !/^https:\/\//i.test(fb)) {
+    notifyToast("不支持的外部链接");
+    return;
+  }
+  var settled = false;
+  var timers = [];
+
+  function done() {
+    settled = true;
+    for (var i = 0; i < timers.length; i++) clearTimeout(timers[i]);
+    timers.length = 0;
+  }
+
+  function toFallback() {
+    if (settled) return;
+    done();
+    try {
+      window.open(fb, "_blank", "noopener");
+    } catch (e) {
+      try { location.href = fb; } catch (e2) {}
+    }
+    notifyToast("未能唤起 App，已改用浏览器打开" + (label ? "（" + label + "）" : ""));
+  }
+
+  // ① 通过 root shell 调 am start（参数统一单引号转义）
+  if (hasKsu()) {
+    execAsync("am start -a android.intent.action.VIEW -d " + shQuote(s) + " 2>&1", 8000).then(function (r) {
+      var outErr = String((r && r.out) || "") + String((r && r.err) || "");
+      if (r && r.code === 0 && !/Error:/i.test(outErr)) { done(); return; }
+      toFallback();
+    })["catch"](function () { toFallback(); });
+    return;
+  }
+
+  // ② 顶层导航到 scheme
+  try {
+    location.href = s;
+  } catch (e) {
+    toFallback();
+    return;
+  }
+  // 若页面仍在前台（没被切走），1.5s 后回退浏览器
+  timers.push(setTimeout(function () {
+    if (document.hidden) { done(); return; }
+    toFallback();
+  }, 1500));
+}

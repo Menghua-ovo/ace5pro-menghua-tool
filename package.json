@@ -1,0 +1,7 @@
+{
+  "name": "ace5pro-menghua-tool-webui",
+  "private": true,
+  "scripts": {
+    "build": "bun webroot-src/build.mjs"
+  }
+}

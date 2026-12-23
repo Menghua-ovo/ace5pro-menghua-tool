@@ -1,0 +1,61 @@
+/* 梦华 Ace 5 Pro 工具箱 WebUI —— state 模块（由 webroot-src 构建为 webroot/app.js） */
+import { $ } from "./bridge.js";
+
+export var state = {
+  appNames: {},
+  tab: "overview",
+  status: null,
+  formBaseline: null,
+  dirty: false,
+  hvUnlocked: false,
+  logFilter: "all",
+  rawLogs: "",
+  csvLoaded: false,
+  csvLoading: false,
+  csvPoints: [],
+  csvDetail: null,
+  csvSeries: { power: true, current: true, temp: true, soc: false, vbat: false },
+  csvScrubIdx: null,
+  touchCustomOpen: false,
+  volumeCustomOpen: false,
+  zramCustomOpen: false,
+  zramAlgoSig: "",
+  liveBuf: [],
+  healthOpen: false,
+  busy: false
+};
+
+/* 运行期共享状态：供多个模块读写的可变字段（ESM 导入绑定只读，故集中到对象属性） */
+export var runtime = {
+  csvDetailPlot: null,
+  scrubX: 0,
+  scrubPending: false,
+  csvScrubbing: false,
+  modalCallback: null,
+  mutationGen: 0,
+  appSearchTimer: null
+};
+
+/* 跨模块回调注入：main.js 初始化时挂上 overview/diag 的加载函数，避免模块循环依赖 */
+export var hooks = {
+  loadStatus: null,
+  loadDiag: null
+};
+
+/* UI 偏好读写（localStorage 不可用时静默回退） */
+export function readUiPref(key, fallback) {
+  try {
+    var v = localStorage.getItem(key);
+    return v || fallback;
+  } catch (e) { return fallback; }
+}
+
+export function writeUiPref(key, val) {
+  try { localStorage.setItem(key, val); } catch (e) {}
+}
+
+export function setBusy(on) {
+  state.busy = !!on;
+  var bar = $("busyBar");
+  if (bar) bar.hidden = !on;
+}

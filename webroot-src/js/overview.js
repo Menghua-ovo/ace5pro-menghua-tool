@@ -1,0 +1,1164 @@
+/* 梦华 Ace 5 Pro 工具箱 WebUI —— overview 模块（由 webroot-src 构建为 webroot/app.js） */
+import { DTBO_REPO_URL, DTBO_TOOL_PKG, LIVE_MAX, PHASE_MAP, PROTO_MAP } from "./constants.js";
+import { $, execAsync, hasKsu, isCmdOk, num, openExternal, parseKV, sh, shQuote } from "./bridge.js";
+import { runtime, setBusy, state } from "./state.js";
+import { layerBackPush, layerBackRequestClose, setSwitch, syncScrollLock, toast } from "./ui-core.js";
+import { fillTuningForm, fmtZramSize, jierongAdviceText, renderBrightCap, renderVolumeControls, renderZramControls } from "./tuning.js";
+import { renderTouchAuto, renderTouchRate } from "./touch.js";
+
+var polling = false;
+var statusGen = 0;
+
+var lastNoticeKey = null;
+
+function updateProtoRowNodeState(pillId, enabled, disActive, disVal, isHt) {
+  var el = $(pillId);
+  if (!el) return;
+  var forcedOff = (disActive === "1" && disVal === "1");
+  el.className = "node-pill";
+  if (forcedOff) {
+    el.classList.add("warn");
+    el.textContent = enabled ? "节点仍禁用(待同步)" : "节点已禁用";
+  } else if (!enabled && isHt) {
+    el.classList.add("warn");
+    el.textContent = "高温放行(延迟生效)";
+  } else if (!enabled) {
+    el.classList.add("offline");
+    el.textContent = "节点未禁用(待同步)";
+  } else {
+    el.classList.add("ok");
+    el.textContent = "节点已放行";
+  }
+}
+
+function updateHookNodePill(pillId, cfgOn, kernelOn, hookLoaded, isHt, koDegraded) {
+  var el = $(pillId);
+  if (!el) return;
+  el.className = "node-pill";
+  if (!hookLoaded) {
+    el.classList.add("offline");
+    el.textContent = "模块未加载";
+  } else if (koDegraded) {
+    el.classList.add("offline");
+    el.textContent = "钩子已降级";
+  } else if (kernelOn) {
+    if (cfgOn) {
+      el.classList.add("ok");
+      el.textContent = "内核生效中";
+    } else {
+      el.classList.add("warn");
+      el.textContent = "待释放关闭";
+    }
+  } else if (cfgOn && isHt) {
+    el.classList.add("warn");
+    el.textContent = "高温已暂关";
+  } else if (cfgOn) {
+    el.classList.add("offline");
+    el.textContent = "待接管启用";
+  } else {
+    el.classList.add("offline");
+    el.textContent = "未启用";
+  }
+}
+
+function addNotice(kind, text) {
+  var host = $("notices");
+  if (!host) return;
+  var box = document.createElement("div");
+  box.className = "notice " + kind;
+  var ico = document.createElement("div");
+  ico.className = "notice-ico";
+  var sp = document.createElement("span");
+  sp.textContent = kind === "ok" ? "✓" : (kind === "danger" ? "!" : "i");
+  ico.appendChild(sp);
+  var msg = document.createElement("div");
+  msg.textContent = text;
+  box.appendChild(ico);
+  box.appendChild(msg);
+  host.appendChild(box);
+}
+
+// full_stat = "seen blocked kprobe_ok"
+function parseFullStat(d) {
+  var p = String((d && d.FULL_STAT) || "").trim().split(/\s+/);
+  return {
+    seen: p.length >= 1 ? num(p[0], 0) : 0,
+    blocked: p.length >= 2 ? num(p[1], 0) : 0,
+    kprobeOk: p.length >= 3 ? p[2] !== "0" : true
+  };
+}
+function fullBlocked(d) {
+  return String(parseFullStat(d).blocked);
+}
+
+// warm_stat = "u_ok u_cap u_act u_orig p_ok p_cap p_act p_orig calls patched skipped"
+function parseWarmStat(d) {
+  var p = String((d && d.WARM_STAT) || "").trim().split(/\s+/);
+  if (p.length < 11) {
+    return { valid: false, uOk: false, uCap: false, uAct: false, uOrig: 0, pOk: false, pCap: false, pAct: false, pOrig: 0, calls: 0, patched: 0, skipped: 0 };
+  }
+  return {
+    valid: true,
+    uOk: p[0] === "1", uCap: p[1] === "1", uAct: p[2] === "1", uOrig: num(p[3], 0),
+    pOk: p[4] === "1", pCap: p[5] === "1", pAct: p[6] === "1", pOrig: num(p[7], 0),
+    calls: num(p[8], 0), patched: num(p[9], 0), skipped: num(p[10], 0)
+  };
+}
+
+function updateWarmNodePill(pillId, d, isHt) {
+  var el = $(pillId);
+  if (!el) return;
+  el.className = "node-pill";
+  if (!d || d.HOOK_LOADED !== "1") {
+    el.classList.add("offline");
+    el.textContent = "模块未加载";
+    return;
+  }
+  if (d.KO_FALLBACK === "1") {
+    el.classList.add("offline");
+    el.textContent = "钩子已降级";
+    return;
+  }
+  var ws = parseWarmStat(d);
+  if (ws.valid && !ws.uOk && !ws.pOk) {
+    el.classList.add("warn");
+    el.textContent = "探针未注册";
+  } else if (d.WARM_HOOK === "1") {
+    el.classList.add("ok");
+    el.textContent = (ws.uAct || ws.pAct) ? "已升至 50.0°C" : "已开启待捕获";
+  } else if (isHt) {
+    el.classList.add("warn");
+    el.textContent = "高温已恢复";
+  } else {
+    el.classList.add("offline");
+    el.textContent = "待插电自动启用";
+  }
+}
+
+function renderKvTwoLine(el, mainText, subText) {
+  if (!el) return;
+  el.textContent = "";
+  el.appendChild(document.createTextNode(mainText || "—"));
+  if (subText) {
+    var sub = document.createElement("small");
+    sub.className = "kv-sub";
+    sub.textContent = subText;
+    el.appendChild(sub);
+  }
+}
+
+function setStatusTile(id, cls, mainText, subText) {
+  var el = $(id);
+  if (!el) return;
+  var wide = id === "stService" ? " wide" : "";
+  el.className = "status-tile" + wide + (cls ? " " + cls : "");
+  var m = $(id + "Main"), s = $(id + "Sub");
+  if (m) m.textContent = mainText || "—";
+  if (s) s.textContent = subText || "";
+}
+
+function renderModuleStatus(d) {
+  var okCount = 0, warnCount = 0;
+
+  var ph = PHASE_MAP[d.CTL_PHASE] || { text: d.CTL_PHASE || "未知", cls: "offline" };
+  var chargeCls = ph.cls === "danger" ? "danger" : (ph.cls || "offline");
+  var chargeSub = d.WIRED_ONLINE === "1"
+    ? ((PROTO_MAP[d.CHARGE_TYPE] || ("协议 " + (d.CHARGE_TYPE || "?"))) + " · " + (d.VBAT_MV || "—") + " mV")
+    : "未接入电源 · 等待插电";
+  if (d.KO_FALLBACK === "1") {
+    chargeCls = "warn";
+    chargeSub += " · 用户态降级";
+  }
+  if (chargeCls === "ok") okCount++; else if (chargeCls === "warn" || chargeCls === "danger") warnCount++;
+  setStatusTile("stCharge", chargeCls, ph.text, chargeSub);
+
+  var touchOn = d.CFG_TOUCH_ENABLE === "1";
+  var touchAvail = d.TOUCH_AVAILABLE === "1";
+  var touchApplied = d.TOUCH_APPLIED === "1";
+  var touchLoop = num(d.TOUCH_LOOP_PID, 0) > 0;
+  var tRate = num(d.TOUCH_RATE, num(d.CFG_TOUCH_RATE, 360));
+  var tAuto = d.CFG_TOUCH_AUTO_SWITCH === "1";
+  var tGlobal = num(d.CFG_TOUCH_RATE_GLOBAL, num(d.CFG_TOUCH_RATE, 360));
+  var tRules = num(state.touchRuleCount, 0);
+  var tCls, tMain, tSub;
+  if (!touchOn) {
+    tCls = "offline"; tMain = "已关闭"; tSub = "原厂 120Hz";
+  } else if (!touchAvail) {
+    tCls = "warn"; tMain = "不可用"; tSub = "缺少 touchHidlTest";
+  } else if (touchApplied && touchLoop) {
+    tCls = "ok";
+    tMain = tRate + " Hz";
+    if (tAuto) {
+      /* 按应用切换：副标题说明当前档由规则决定，并标出全局兜底档 */
+      tSub = "全局 " + tGlobal + " Hz";
+      if (tRules > 0) tSub += " · " + tRules + " 条规则";
+    } else {
+      tSub = "固定档 · 采样率写入中";
+    }
+  } else if (touchLoop) {
+    tCls = "warn"; tMain = "写入异常"; tSub = "采样服务运行中";
+  } else {
+    tCls = "warn"; tMain = "服务未运行"; tSub = "采样循环未启动";
+  }
+  if (tCls === "ok") okCount++; else if (tCls === "warn") warnCount++;
+  setStatusTile("stTouch", tCls, tMain, tSub);
+
+  var volCfg = Math.round(num(d.CFG_MEDIA_VOLUME_STEPS, 30));
+  var volActive = Math.round(num(d.MEDIA_VOLUME_ACTIVE, 0));
+  var volManaged = d.MEDIA_VOLUME_PROP_MANAGED === "1";
+  var volName = volCfg === 0 ? "原厂" : volCfg === 30 ? "适中" : volCfg === 50 ? "均衡" : volCfg + " 阶";
+  var volDetail = volCfg === 30 ? "30 阶 · 属性值 29" : volCfg === 50 ? "50 阶 · 属性值 49" : "属性值 " + (volCfg - 1);
+  var vCls, vMain, vSub;
+  if (volCfg === 0) {
+    vCls = "offline"; vMain = "原厂"; vSub = "不做修改 · 沿用系统默认 15 阶";
+  } else if (volActive === volCfg && volManaged) {
+    vCls = "ok"; vMain = volName; vSub = volDetail + " · 已生效";
+  } else if (volActive > 0) {
+    vCls = "warn"; vMain = volName; vSub = "当前系统 " + volActive + " 阶 · 待重启";
+  } else {
+    vCls = "warn"; vMain = volName; vSub = "重启后生效";
+  }
+  if (vCls === "ok") okCount++; else if (vCls === "warn") warnCount++;
+  setStatusTile("stVolume", vCls, vMain, vSub);
+
+  var zramEn = d.CFG_ZRAM_ENABLE === "1";
+  var zramSup = d.ZRAM_SUPPORTED === "1";
+  var zramActive = d.ZRAM_ACTIVE === "1";
+  var zramManaged = d.ZRAM_MANAGED === "1";
+  var zramMb = Math.round(num(d.ZRAM_SIZE_ACTIVE_MB, 0));
+  var zramAlgo = String(d.ZRAM_ALGO_ACTIVE || "");
+  var zCls, zMain, zSub;
+  if (!zramEn) {
+    zCls = "offline"; zMain = "未接管"; zSub = zramActive ? ("系统默认 · " + fmtZramSize(zramMb)) : "系统默认 ZRAM";
+  } else if (!zramSup) {
+    zCls = "warn"; zMain = "内核不支持"; zSub = "未检测到 zram0";
+  } else if (zramActive && zramManaged) {
+    zCls = "ok"; zMain = fmtZramSize(zramMb) + " · " + (zramAlgo || "—"); zSub = "swap 已挂载";
+  } else if (zramActive) {
+    zCls = "warn"; zMain = "待应用"; zSub = "当前 " + fmtZramSize(zramMb) + " · " + (zramAlgo || "—");
+  } else {
+    zCls = "warn"; zMain = "已启用 · 未挂载"; zSub = "等待开机或应用";
+  }
+  if (zCls === "ok") okCount++; else if (zCls === "warn") warnCount++;
+  setStatusTile("stZram", zCls, zMain, zSub);
+
+  var svcUp = num(d.SVC_PID, 0) > 0;
+  var zwUp = num(d.ZW_PID, 0) > 0;
+  var cwUp = num(d.CW_PID, 0) > 0;
+  var sCls, sMain, sSub;
+  if (svcUp && zwUp) {
+    sCls = "ok"; sMain = "守护运行 · 控制器活跃"; sSub = "service.sh PID " + d.SVC_PID;
+  } else if (svcUp && cwUp) {
+    sCls = "ok"; sMain = "守护运行 · 等待插电"; sSub = "charger_wait 监听中";
+  } else if (svcUp) {
+    sCls = "ok"; sMain = "守护运行 · 控制器空闲"; sSub = "service.sh PID " + d.SVC_PID;
+  } else {
+    sCls = "offline"; sMain = "守护未运行"; sSub = "请重启模块服务";
+  }
+  if (sCls === "ok") okCount++;
+  setStatusTile("stService", sCls, sMain, sSub);
+
+  if ($("modSummaryBadge")) {
+    $("modSummaryBadge").textContent = warnCount > 0 ? ("正常 " + okCount + " / 5 · 待处理 " + warnCount) : ("正常 " + okCount + " / 5");
+  }
+}
+
+// puc_stat = "calls patched kprobe_ok poisoned src desc_off skipped reason"
+function ladderStateText(d, compact) {
+  if (!d || d.HOOK_LOADED !== "1") return compact ? "未加载" : "模块未加载";
+  var p = ((d.PUC_STAT) || "").split(/\s+/);
+  if (p.length >= 8) {
+    if (p[3] === "1") return compact ? "已停写 (需重置)" : "已停写（校验失败，需重置）";
+    if (p[2] === "0") return compact ? "未注册" : "未注册（锚点解析失败）";
+  }
+  if (d.LADDER_HOOK === "1") return compact ? "生效中" : "内核生效中";
+  if (d.CFG_LADDER_HOOK_ENABLE !== "0") return compact ? "待接管启用" : "已配置（待接管启用）";
+  return "未启用";
+}
+
+function renderNotices(d) {
+  var hasK = hasKsu();
+  var isHt = d.CTL_PHASE === "high_temp" || d.HT_HOLD === "1";
+  var isBypass = d.CTL_PHASE === "bypass" || d.PLC_BYPASS === "1";
+  var key = [
+    hasK ? 1 : 0,
+    d.MOD_DISABLED || "",
+    d.HOOK_LOADED || "",
+    d.KO_FALLBACK || "",
+    d.LADDER_HOOK || "",
+    d.FULL_HOOK || "",
+    d.WARM_HOOK || "",
+    d.CFG_FULL_HOOK_ENABLE || "",
+    d.CFG_LADDER_HOOK_ENABLE || "",
+    d.CTL_PHASE || "",
+    d.HT_HOLD || "",
+    d.PLC_BYPASS || "",
+    d.ZW_PID || "",
+    d.CFG_UFCS_ENABLE || "",
+    d.CFG_VOOC_ENABLE || "",
+    d.CFG_PPS_ENABLE || "",
+    d.WIRED_ONLINE || "",
+    d.CHARGE_TYPE || "",
+    d.CFG_THERMAL_TARGET || "",
+    d.CFG_ENGAGE_MAX_TEMP || "",
+    d.CFG_ENGAGE_RESUME_TEMP || "",
+    d.CFG_FAILSAFE_RECOVER_MV || "",
+    d.CFG_TOUCH_ENABLE || "",
+    d.CFG_TOUCH_RATE || "",
+    d.TOUCH_AVAILABLE || "",
+    d.TOUCH_APPLIED || "",
+    d.TOUCH_LOOP_PID || "",
+    d.CFG_MEDIA_VOLUME_STEPS || "",
+    d.MEDIA_VOLUME_ACTIVE || "",
+    d.MEDIA_VOLUME_PROP_MANAGED || "",
+    d.CFG_ZRAM_ENABLE || "",
+    d.CFG_ZRAM_ALGO || "",
+    d.ZRAM_SUPPORTED || "",
+    d.ZRAM_ACTIVE || "",
+    d.ZRAM_MANAGED || "",
+    d.ZRAM_ALGO_ACTIVE || "",
+    d.RUN_MODE || "",
+    d.WATCHDOG_ACTIVE || ""
+  ].join("|");
+  if (key === lastNoticeKey) return;
+  lastNoticeKey = key;
+
+  var host = $("notices");
+  host.textContent = "";
+  if (!hasK) {
+    addNotice("warn", "当前处于浏览器预览或非 KernelSU 环境，无法执行 root 读取与控制操作。");
+    return;
+  }
+  if (d.MOD_DISABLED === "1") {
+    addNotice("warn", "模块在 KernelSU 中处于禁用状态。");
+  }
+  var fastProtoOn = d.CFG_UFCS_ENABLE === "1" || d.CFG_PPS_ENABLE === "1";
+  if (!isHt && fastProtoOn) {
+    if (d.KO_FALLBACK === "1" || d.HOOK_LOADED !== "1") {
+      var effTh = (num(d.EFF_THERMAL_TARGET, 430) / 10).toFixed(1);
+      var effPps = num(d.EFF_PPS_SETPOINT, 4550);
+      addNotice("warn", "Ace 5 Pro 已进入用户态安全降级（内核钩子不可用）：温控目标 " + effTh + "°C，PPS 目标 " + effPps + "mV，UFCS 目标 ≤4500mV；满充票拦截/阶梯改写/WARM 扩展关闭。");
+    } else if (d.CFG_FULL_HOOK_ENABLE !== "1") {
+      addNotice("warn", "满充票拦截未开启（FULL_HOOK_ENABLE=0），PPS/UFCS 可能在原厂满充阈值附近误判满充而掉回 5V。");
+    }
+  }
+  if (isHt) {
+    var mxT = (num(d.CFG_ENGAGE_MAX_TEMP, 500) / 10).toFixed(1);
+    var rsT = (num(d.CFG_ENGAGE_RESUME_TEMP, 480) / 10).toFixed(1);
+    addNotice("warn", "当前已触发高温退回（≥" + mxT + "°C），强控节点已清零且关闭内核钩子，完全交还原厂；降温至 " + rsT + "°C 以下自动恢复。");
+  }
+  if (isBypass) {
+    addNotice("warn", "检测到系统旁路充电（PLC）已开启，强控节点与内核钩子已自动释放交还原厂；关闭旁路供电后自动恢复接管。");
+  }
+  if (d.CFG_TOUCH_ENABLE === "1" && d.TOUCH_AVAILABLE !== "1") {
+    addNotice("warn", "未检测到 touchHidlTest，触控采样率写入不可用；触控 XML 仍会按开关状态在开机时尝试挂载。");
+  } else if (d.CFG_TOUCH_ENABLE === "1" && d.TOUCH_AVAILABLE === "1" && num(d.TOUCH_LOOP_PID, 0) === 0) {
+    addNotice("warn", "触控采样服务未运行，请重启模块服务或设备后再试。");
+  }
+  var volCfgN = Math.round(num(d.CFG_MEDIA_VOLUME_STEPS, 30));
+  var volActiveN = Math.round(num(d.MEDIA_VOLUME_ACTIVE, 0));
+  if (volCfgN > 0 && volActiveN > 0 && volCfgN !== volActiveN) {
+    addNotice("warn", "媒体音量已保存为 " + volCfgN + " 阶，当前系统仍为 " + volActiveN + " 阶；重启后生效。");
+  }
+  if (d.CFG_ZRAM_ENABLE === "1" && d.ZRAM_SUPPORTED !== "1") {
+    addNotice("warn", "ZRAM 已启用但未检测到可用的 /sys/block/zram0，当前内核或设备不支持 ZRAM 接管。");
+  } else if (d.CFG_ZRAM_ENABLE === "1" && d.ZRAM_SUPPORTED === "1" && d.ZRAM_ACTIVE !== "1") {
+    addNotice("warn", "ZRAM 已启用但 swap 未挂载，请重启设备或重新应用配置。");
+  }
+  if (d.CFG_ZRAM_ENABLE === "1" && d.ZRAM_MANAGED !== "1" && d.ZRAM_ACTIVE === "1") {
+    addNotice("warn", "ZRAM 当前运行参数与配置不一致（配置 " + fmtZramSize(num(d.CFG_ZRAM_SIZE_MB, 0)) + " / " + (d.CFG_ZRAM_ALGO || "—") + "），重新应用后会重建。");
+  }
+  if (d.CTL_PHASE === "failsafe") {
+    var recMv = num(d.CFG_FAILSAFE_RECOVER_MV, 4200);
+    addNotice("danger", "已触发 FAILSAFE 过压锁存保护（CHG_DISABLE=1），需单芯电压回落至 " + recMv + "mV 以下或物理拔线恢复。");
+  }
+  if (d.RUN_MODE === "watchdog" || d.WATCHDOG_ACTIVE === "1") {
+    addNotice("danger", d.RUN_MODE_REASON || "看门狗熔断：控制器连续异常退出，已回退原厂并冷却中。");
+  }
+  var protoConflict = d.WIRED_ONLINE === "1" && (
+    (d.CHARGE_TYPE === "15" && d.CFG_UFCS_ENABLE === "0") ||
+    (d.CHARGE_TYPE === "14" && d.CFG_VOOC_ENABLE === "0") ||
+    (d.CHARGE_TYPE === "8"  && d.CFG_PPS_ENABLE === "0")
+  );
+  if (protoConflict) {
+    var curProtoName = PROTO_MAP[d.CHARGE_TYPE] || ("type=" + d.CHARGE_TYPE);
+    if (isHt) {
+      addNotice("warn", "当前协议与配置不一致，需重新拔插生效（当前 " + curProtoName + "；高温退回原厂期间配置将在降温恢复后生效）。");
+    } else {
+      addNotice("warn", "当前协议与配置不一致，需重新拔插生效（当前仍为 " + curProtoName + "）。");
+    }
+  }
+}
+
+// ---- 实时功率曲线 ----
+// 数据完全来自已有轮询结果，不新增后端请求：
+// 每次 loadStatus 成功后把 PACK_MW/IBAT_MA/BATT_TEMP/UI_SOC 追加进环形缓冲，
+// 插电时绘制实时功率，未插电时保留最后一次会话的走势。
+function livePush(d) {
+  var mw = num(d.PACK_MW, 0);
+  var pt = {
+    ts: Date.now(),
+    power: mw / 1000,
+    ibat: Math.abs(num(d.IBAT_MA, 0)),
+    temp: num(d.BATT_TEMP, 0) / 10,
+    soc: num(d.UI_SOC, 0),
+    online: d.WIRED_ONLINE === "1"
+  };
+  var buf = state.liveBuf;
+  buf.push(pt);
+  while (buf.length > LIVE_MAX) buf.shift();
+}
+
+function liveRender() {
+  var svg = $("liveSvg");
+  if (!svg) return;
+  var buf = state.liveBuf;
+  var nowEl = $("liveChartNow");
+  var rangeEl = $("liveChartRange");
+  var hintEl = $("liveChartHint");
+
+  // 清空画布
+  while (svg.firstChild) svg.removeChild(svg.firstChild);
+
+  if (buf.length < 2) {
+    if (nowEl) nowEl.textContent = "— W";
+    if (rangeEl) rangeEl.textContent = "等待数据";
+    return;
+  }
+
+  var W = 340, H = 76, padT = 8, padB = 8;
+  var vals = [];
+  for (var i = 0; i < buf.length; i++) vals.push(buf[i].power);
+  var hi = Math.max.apply(null, vals);
+  var lo = Math.min.apply(null, vals);
+  // 纵轴留 10% 余量并避免 0 跨度
+  var span = hi - lo;
+  if (span < 1) { span = 1; }
+  var top = hi + span * 0.1;
+  var bot = Math.max(0, lo - span * 0.1);
+  var rng = top - bot || 1;
+
+  var pts = [];
+  for (var j = 0; j < buf.length; j++) {
+    var x = buf.length === 1 ? 0 : (j / (buf.length - 1)) * W;
+    var y = padT + (1 - (buf[j].power - bot) / rng) * (H - padT - padB);
+    pts.push([x, y]);
+  }
+
+  var NS = "http://www.w3.org/2000/svg";
+  function el(name, attrs) {
+    var e = document.createElementNS(NS, name);
+    for (var k in attrs) { if (attrs.hasOwnProperty(k)) e.setAttribute(k, attrs[k]); }
+    return e;
+  }
+
+  // 渐变填充
+  var defs = el("defs", {});
+  var grad = el("linearGradient", { id: "liveGrad", x1: "0", y1: "0", x2: "0", y2: "1" });
+  grad.appendChild(el("stop", { offset: "0%", "stop-color": "currentColor", "stop-opacity": "0.28" }));
+  grad.appendChild(el("stop", { offset: "100%", "stop-color": "currentColor", "stop-opacity": "0" }));
+  defs.appendChild(grad);
+  svg.appendChild(defs);
+
+  var line = pts.map(function (p, idx) { return (idx === 0 ? "M" : "L") + p[0].toFixed(1) + " " + p[1].toFixed(1); }).join(" ");
+  svg.appendChild(el("path", {
+    d: line + " L" + W + " " + H + " L0 " + H + " Z",
+    fill: "url(#liveGrad)",
+    stroke: "none"
+  }));
+  svg.appendChild(el("path", {
+    d: line,
+    fill: "none",
+    stroke: "currentColor",
+    "stroke-width": "1.8",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round",
+    "vector-effect": "non-scaling-stroke"
+  }));
+
+  // 末端圆点
+  var last = pts[pts.length - 1];
+  svg.appendChild(el("circle", { cx: last[0].toFixed(1), cy: last[1].toFixed(1), r: "2.6", fill: "currentColor" }));
+
+  if (nowEl) nowEl.textContent = buf[buf.length - 1].power.toFixed(1) + " W";
+  if (rangeEl) {
+    var spanMin = Math.max(1, Math.round((buf[buf.length - 1].ts - buf[0].ts) / 60000));
+    rangeEl.textContent = "峰值 " + hi.toFixed(1) + " W · 跨度 " + spanMin + " 分钟";
+  }
+  if (hintEl) {
+    hintEl.textContent = buf[buf.length - 1].online ? "实时 · 最近 10 分钟" : "未插电 · 最后一段走势";
+  }
+}
+
+function renderHealth(d) {
+  var soh = d.BATT_SOH;
+  if ($("healthSoh")) $("healthSoh").textContent = soh && soh !== "0" ? soh : "—";
+  if ($("healthCycle")) $("healthCycle").textContent = d.HEALTH_CYCLE || "—";
+
+  var rm = num(d.BATT_RM, 0);
+  var fcc = num(d.BATT_FCC, 0);
+  if ($("healthCap")) {
+    $("healthCap").textContent = (rm > 0 && fcc > 0) ? (rm + " / " + fcc) : "—";
+  }
+  // 截止电压：取运行期实际生效值，未启用时显示原厂 3100
+  if ($("healthCutoff")) {
+    var _cutEn = d.CFG_SHUTDOWN_ENABLE === "1";
+    var _cutS = num(d.CFG_GAUGE_SHUTDOWN_VOLTAGE, num(d.CFG_SHUTDOWN_VOLTAGE, 2800));
+    var _cutT = num(d.CFG_GAUGE_TERM_VOLTAGE, _cutS);
+    var _cutTermEn = d.CFG_SHUTDOWN_TERM_ENABLE === "1";
+    $("healthCutoff").textContent = _cutEn ? (_cutS + " / " + (_cutTermEn ? _cutT : "原厂")) : ("3100 / 3100");
+  }
+}
+
+function renderChargeLimit(d) {
+  var bar = $("chargeLimitBar");
+  if (!bar) return;
+  var online = d.WIRED_ONLINE === "1";
+  var code = String(d.LIMIT_CODE || "");
+  var show = online && code && code !== "unplugged";
+  bar.hidden = !show;
+  if (!show) return;
+  var lvl = d.LIMIT_LEVEL === "danger" ? "danger" : (d.LIMIT_LEVEL === "warn" ? "warn" : (d.LIMIT_LEVEL === "ok" ? "ok" : "info"));
+  bar.className = "charge-limit-bar level-" + lvl;
+  var textEl = $("chargeLimitText");
+  if (textEl) textEl.textContent = d.LIMIT_TEXT || "—";
+  var voterEl = $("chargeLimitVoter");
+  if (voterEl) {
+    var voter = String(d.LIMIT_VOTER || "").trim();
+    var val = num(d.LIMIT_VAL_MA, 0);
+    var voterText = voter ? (voter + (val > 0 ? (" · " + val + "mA") : "")) : "";
+    voterEl.textContent = voterText;
+    voterEl.hidden = !voterText;
+  }
+  var clickable = (code === "screen_on" || code === "dtbo_3a");
+  bar.classList.toggle("is-tappable", clickable);
+  if (clickable) {
+    bar.setAttribute("role", "button");
+    bar.setAttribute("tabindex", "0");
+  } else {
+    bar.removeAttribute("role");
+    bar.removeAttribute("tabindex");
+  }
+}
+
+function renderDtboCaps(d) {
+  var pps = String(d.DTBO_PPS_5A || "unknown");
+  var ufcs = String(d.DTBO_UFCS_7A || "unknown");
+  var ocRaw = String(d.DTBO_OC_HZ || "");
+  var ppsMa = num(d.DTBO_PPS_MA, 0);
+  var ppsEl = $("dtboPpsVal");
+  if (ppsEl) {
+    if (pps === "1") ppsEl.textContent = "已解锁" + (ppsMa > 0 ? (" · " + ppsMa + "mA") : "");
+    else if (pps === "0") ppsEl.textContent = "未解锁";
+    else ppsEl.textContent = "未知";
+  }
+  var ufcsEl = $("dtboUfcsVal");
+  if (ufcsEl) {
+    if (ufcs === "1") ufcsEl.textContent = "已解锁 7A";
+    else if (ufcs === "0") ufcsEl.textContent = "未解锁";
+    else ufcsEl.textContent = "未知";
+  }
+  var ocEl = $("dtboOcVal");
+  if (ocEl) {
+    if (/^[0-9]+$/.test(ocRaw)) {
+      var oc = num(ocRaw, 0);
+      ocEl.textContent = oc > 120 ? (oc + "Hz") : "120Hz";
+    } else {
+      ocEl.textContent = "未知";
+    }
+  }
+  var toolEl = $("dtboToolVal");
+  if (toolEl) toolEl.textContent = d.DTBO_TOOL_INSTALLED === "1" ? "已安装" : "未安装";
+  var badge = $("dtboBadge");
+  if (badge) {
+    badge.className = "badge";
+    if (pps === "1" && ufcs === "1") {
+      badge.classList.add("ok");
+      badge.textContent = "已解锁";
+    } else if (pps === "1" || ufcs === "1") {
+      badge.classList.add("ok");
+      badge.textContent = "部分解锁";
+    } else if (pps === "0" && ufcs === "0") {
+      badge.classList.add("warn");
+      badge.textContent = "未解锁";
+    } else {
+      badge.textContent = "未知";
+    }
+  }
+}
+
+function renderOtaAlert(d) {
+  var card = $("otaCard");
+  if (!card) return;
+  var on = d.OTA_ALERT === "1";
+  card.hidden = !on;
+  if (!on) return;
+  var lines = $("otaLines");
+  if (lines) {
+    lines.textContent = "";
+    var addLine = function (label, value, cls) {
+      var row = document.createElement("div");
+      row.className = "ota-line" + (cls ? " " + cls : "");
+      var lb = document.createElement("span");
+      lb.className = "ota-line-label";
+      lb.textContent = label;
+      var vl = document.createElement("span");
+      vl.className = "ota-line-val";
+      vl.textContent = value;
+      row.appendChild(lb);
+      row.appendChild(vl);
+      lines.appendChild(row);
+    };
+    var prevB = String(d.OTA_PREV_BUILD || "未知");
+    var curB = String(d.OTA_CUR_BUILD || "未知");
+    var prevK = String(d.OTA_PREV_KERNEL || "未知");
+    var curK = String(d.OTA_CUR_KERNEL || "未知");
+    addLine("系统版本", prevB + " → " + curB);
+    addLine("内核", prevK + " → " + curK);
+    var ko = String(d.OTA_KO_STATUS || "");
+    var koText = ko === "ok" ? "内核钩子正常" : (ko === "kmi_mismatch" ? "KMI 不匹配，已降级纯用户态" : "钩子探针异常，已降级纯用户态");
+    addLine("内核钩子", koText, ko === "ok" ? "is-ok" : "is-warn");
+    var rev = d.OTA_DTBO_REVERTED === "1";
+    addLine("DTBO 解锁", rev ? "检测到解锁项被系统还原，建议补刷修改版 DTBO" : "未见回退", rev ? "is-warn" : "is-ok");
+    if (d.OTA_SUPER_PS_WARN === "1") {
+      addLine("防超级省电", "原生策略备份来自旧系统，建议重新应用或恢复", "is-warn");
+    }
+  }
+  var toolBtn = $("otaToolBtn");
+  if (toolBtn) {
+    var reverted = d.OTA_DTBO_REVERTED === "1";
+    toolBtn.hidden = !reverted;
+    toolBtn.textContent = d.DTBO_TOOL_INSTALLED === "1" ? "打开 DTBO 工具箱补刷" : "下载 DTBO 工具箱";
+  }
+  var badge = $("otaBadge");
+  if (badge) {
+    badge.className = "badge danger";
+    badge.textContent = "待确认";
+  }
+  var sub = $("otaSub");
+  if (sub) {
+    var parts = [];
+    if (d.OTA_PREV_BUILD !== d.OTA_CUR_BUILD) parts.push("系统版本已变化");
+    if (d.OTA_PREV_KERNEL !== d.OTA_CUR_KERNEL) parts.push("内核已变化");
+    sub.textContent = parts.length ? ("检测到" + parts.join("、") + "，已自动检查模块兼容性") : "检测到系统环境变化，已自动检查模块兼容性";
+  }
+}
+
+export function openDtboToolbox() {
+  var installed = !!(state.status && state.status.DTBO_TOOL_INSTALLED === "1");
+  if (!installed) {
+    toast("未安装 DTBO 工具箱，已打开下载页");
+    openExternal(DTBO_REPO_URL, DTBO_REPO_URL, "DTBO 工具箱");
+    return;
+  }
+  var cmd = "am start -n " + shQuote(DTBO_TOOL_PKG + "/.MainActivity") +
+    " --es from " + shQuote("mht_ota") + " 2>&1";
+  execAsync(cmd, 8000).then(function (r) {
+    var outErr = String((r && r.out) || "") + String((r && r.err) || "");
+    if (r && r.code === 0 && !/Error|Exception|does not exist|Unable to find|Activity class/i.test(outErr)) {
+      toast("已打开 DTBO 工具箱");
+      return;
+    }
+    toast("无法拉起 DTBO 工具箱，已改用浏览器");
+    openExternal(DTBO_REPO_URL, DTBO_REPO_URL, "DTBO 工具箱");
+  })["catch"](function () {
+    toast("无法拉起 DTBO 工具箱，已改用浏览器");
+    openExternal(DTBO_REPO_URL, DTBO_REPO_URL, "DTBO 工具箱");
+  });
+}
+
+export function ackOta() {
+  if (state.busy) return;
+  setBusy(true);
+  execAsync(sh("ota_ack"), 15000).then(function (r) {
+    var kv = parseKV(r.out);
+    setBusy(false);
+    if (isCmdOk(r, kv)) {
+      toast("已忽略本次系统版本");
+      loadStatus(true).catch(function () {});
+      return;
+    }
+    toast("操作失败，请稍后重试");
+  })["catch"](function () {
+    setBusy(false);
+    toast("操作失败，请稍后重试");
+  });
+}
+
+export function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "0" ? "0" : "1";
+  d.CFG_VOOC_ENABLE = d.CFG_VOOC_ENABLE === "0" ? "0" : "1";
+  d.CFG_PPS_ENABLE  = d.CFG_PPS_ENABLE  === "0" ? "0" : "1";
+  d.CFG_FULL_HOOK_ENABLE   = d.CFG_FULL_HOOK_ENABLE   === "1" ? "1" : "0";
+  d.CFG_LADDER_HOOK_ENABLE = d.CFG_LADDER_HOOK_ENABLE === "1" ? "1" : "0";
+  d.CFG_PPS_5A_ENABLE     = d.CFG_PPS_5A_ENABLE     === "0" ? "0" : "1";
+  d.CFG_SHUTDOWN_ENABLE    = d.CFG_SHUTDOWN_ENABLE    === "0" ? "0" : "1";
+  d.CFG_SHUTDOWN_TERM_ENABLE = d.CFG_SHUTDOWN_TERM_ENABLE === "1" ? "1" : "0";
+  d.CFG_LOW_BATT_HOLD_MODE = d.CFG_LOW_BATT_HOLD_MODE === "dumpsys" ? "dumpsys" : "native";
+  d.CFG_TOUCH_ENABLE       = d.CFG_TOUCH_ENABLE       === "0" ? "0" : "1";
+  var isHt = d.CTL_PHASE === "high_temp" || d.HT_HOLD === "1";
+  var isBypass = d.CTL_PHASE === "bypass" || d.PLC_BYPASS === "1";
+
+  state.status = d;
+  if ($("verText")) $("verText").textContent = d.MOD_VERSION || "—";
+  if ($("aboutVersion")) $("aboutVersion").textContent = d.MOD_VERSION || "—";
+
+  var ph = PHASE_MAP[d.CTL_PHASE] || { text: d.CTL_PHASE || "未知", cls: "offline" };
+  var pill = $("phasePill");
+  pill.className = "status-pill " + (ph.cls || "");
+  $("phaseText").textContent = ph.text;
+
+  renderNotices(d);
+  renderChargeLimit(d);
+  renderDtboCaps(d);
+  renderOtaAlert(d);
+
+  var rawIbat = num(d.IBAT_MA, 0);
+  var packMw = num(d.PACK_MW, 0);
+  var isDischarging = rawIbat > 0 && packMw > 0;
+  var pwrW = (isDischarging && packMw >= 50 ? "-" : "") + (packMw / 1000).toFixed(1);
+  $("heroPower").textContent = pwrW;
+  $("heroKicker").textContent = d.WIRED_ONLINE === "1"
+    ? (isDischarging ? "2S 实时包功率 · 净放电" : "2S 实时包功率")
+    : (isDischarging ? "未接入电源 · 电池待机放电" : "未接入电源 · 电池待机");
+
+  var protoName = PROTO_MAP[d.CHARGE_TYPE] || ("type=" + d.CHARGE_TYPE);
+  $("protoChip").textContent = "协议 " + protoName;
+  $("socChip").textContent = "真实SOC " + (d.BATT_SOC || "—") + "%";
+  var hookLoaded0 = d.HOOK_LOADED === "1";
+  var koFb0 = d.KO_FALLBACK === "1";
+  if (!hookLoaded0) {
+    $("hookChip").textContent = "钩子 未加载";
+  } else if (isHt) {
+    $("hookChip").textContent = "钩子 高温退回";
+  } else if (isBypass) {
+    $("hookChip").textContent = "钩子 旁路让渡";
+  } else if (koFb0) {
+    $("hookChip").textContent = "钩子 已降级";
+  } else {
+    var activeHooks = [];
+    if (d.WARM_HOOK === "1") activeHooks.push("WARM");
+    if (d.LADDER_HOOK === "1") activeHooks.push("阶梯");
+    if (d.FULL_HOOK === "1") activeHooks.push("满充(" + fullBlocked(d) + ")");
+    if (activeHooks.length === 1 && d.WARM_HOOK === "1") {
+      $("hookChip").textContent = "WARM 50°C";
+    } else if (activeHooks.length > 0) {
+      $("hookChip").textContent = "钩子 " + activeHooks.join("·");
+    } else if (d.CFG_FULL_HOOK_ENABLE === "1" || d.CFG_LADDER_HOOK_ENABLE === "1") {
+      $("hookChip").textContent = "钩子 待接管";
+    } else {
+      $("hookChip").textContent = "钩子 自动待机";
+    }
+  }
+
+  var uiSoc = Math.max(0, Math.min(100, num(d.UI_SOC, 0)));
+  $("socRing").style.setProperty("--soc", String(uiSoc));
+  $("socRingVal").textContent = d.UI_SOC || "—";
+
+  $("vbatVal").textContent = d.VBAT_MV || "—";
+  $("ibatVal").textContent = d.IBAT_MA || "—";
+  if ($("battSocVal")) $("battSocVal").textContent = d.UI_SOC || "—";
+  var bt = (num(d.BATT_TEMP, 0) / 10).toFixed(1);
+  var st = (num(d.SHELL_TEMP, 0) / 10).toFixed(1);
+  $("tempVal").textContent = bt + " / " + st;
+  var adpW = (num(d.ADAPTER_POWER, 0) / 1000).toFixed(1);
+  $("vbusVal").textContent = d.VBUS_MV || "—";
+  $("vbusUnit").textContent = "mV · " + adpW + "W";
+
+  var hasDynCeil = d.DYN_CEILING && num(d.DYN_CEILING, 0) > 0;
+  var effCeil = hasDynCeil ? d.DYN_CEILING : "—";
+  $("capVal").textContent = d.DYN_CAP || "—";
+  $("targetVal").textContent = d.LAST_TARGET_MA || "0";
+  $("targetUnit").textContent = "mA";
+
+  // 智能温控（闭环）状态
+  $("curveCeilBadge").textContent = hasDynCeil ? ("温限 " + effCeil + " mA") : "温限 —";
+  if ($("thermalTemp")) $("thermalTemp").textContent = bt;
+  if ($("thermalTargetVal")) $("thermalTargetVal").textContent = (num(d.CFG_THERMAL_TARGET, 450) / 10).toFixed(1);
+  if ($("thermalCeil")) $("thermalCeil").textContent = effCeil;
+
+  /* 亮屏上限：关闭显示原厂 7~9W，开启显示接管值 */
+  var _bfOn = d.CFG_BRIGHT_SCREEN_CAP_ENABLE === "1";
+  var _bfMax = num(d.CFG_BRIGHT_SCREEN_CAP_MAX, 8000);
+  var _bfVal = $("brightFccVal");
+  var _bfUnit = $("brightFccUnit");
+  if (_bfVal) _bfVal.textContent = _bfOn ? String(_bfMax) : "原厂";
+  if (_bfUnit) _bfUnit.textContent = _bfOn ? "mA · 已接管" : "7~9W 限流中";
+  if ($("thermalEngage")) {
+    $("thermalEngage").textContent = (num(d.CFG_ENGAGE_MAX_TEMP, 500) / 10).toFixed(1);
+  }
+  var thermalActive = hasDynCeil || d.CTL_PHASE === "engaged" || d.CTL_PHASE === "cv_only" || d.CTL_PHASE === "hard_red" || d.CTL_PHASE === "emerg";
+  var hasThermalPred = d.THERMAL_PRED !== undefined && d.THERMAL_PRED !== "" && isFinite(Number(d.THERMAL_PRED)) && (thermalActive || num(d.THERMAL_PRED, 0) !== 0);
+  if ($("thermalPred")) $("thermalPred").textContent = hasThermalPred ? (num(d.THERMAL_PRED, 0) / 10).toFixed(1) : "—";
+
+  // Tab 2 协议与实验策略开关（即时生效）
+  var ufcsOn = d.CFG_UFCS_ENABLE === "1";
+  var voocOn = d.CFG_VOOC_ENABLE === "1";
+  var ppsOn  = d.CFG_PPS_ENABLE === "1";
+  setSwitch("ufcsSwitch", ufcsOn);
+  setSwitch("voocSwitch", voocOn);
+  setSwitch("ppsSwitch", ppsOn);
+  setSwitch("pps5aSwitch", d.CFG_PPS_5A_ENABLE === "1");
+  if ($("pps5aPill")) {
+    var p55El = $("pps5aPill");
+    p55El.className = "node-pill";
+    if (koFb0) {
+      p55El.classList.add("offline");
+      p55El.textContent = "钩子降级 · 已关闭";
+    } else if (d.CFG_PPS_5A_ENABLE !== "1") {
+      p55El.classList.add("offline");
+      p55El.textContent = "已关闭 · 33W 档";
+    } else if (d.CHARGE_TYPE === "8" && num(d.PPS_CAP_EFF, 0) > 0) {
+      p55El.classList.add(num(d.PPS_CAP_EFF, 0) >= 4000 ? "ok" : "warn");
+      p55El.textContent = "PPS 上限 " + d.PPS_CAP_EFF + " mA";
+    } else {
+      p55El.classList.add("offline");
+      p55El.textContent = "待 PPS 接入";
+    }
+  }
+  $("ufcsSwitch").disabled = false;
+  $("voocSwitch").disabled = false;
+  $("ppsSwitch").disabled = false;
+  $("pps5aSwitch").disabled = koFb0;
+  updateProtoRowNodeState("ufcsNodePill", ufcsOn, d.UFCS_DIS_ACTIVE, d.UFCS_DIS_VAL, isHt);
+  updateProtoRowNodeState("voocNodePill", voocOn, d.VOOC_DIS_ACTIVE, d.VOOC_DIS_VAL, isHt);
+  updateProtoRowNodeState("ppsNodePill",  ppsOn,  d.PPS_DIS_ACTIVE,  d.PPS_DIS_VAL,  isHt);
+  setSwitch("shutdownSwitch", d.CFG_SHUTDOWN_ENABLE === "1");
+  var _sdV = num(d.CFG_GAUGE_SHUTDOWN_VOLTAGE, 2800);
+  if ($("shutdownPill")) {
+    var sdEl = $("shutdownPill");
+    sdEl.className = "node-pill";
+    if (d.CFG_SHUTDOWN_ENABLE === "1") {
+      sdEl.classList.add("ok");
+      sdEl.textContent = _sdV + " mV";
+    } else {
+      sdEl.classList.add("offline");
+      sdEl.textContent = "原厂 3100 mV";
+    }
+  }
+  var _termEn = d.CFG_SHUTDOWN_TERM_ENABLE === "1";
+  setSwitch("shutdownTermSwitch", _termEn);
+  if ($("shutdownTermPill")) {
+    var stEl = $("shutdownTermPill");
+    stEl.className = "node-pill";
+    if (_termEn && d.CFG_SHUTDOWN_ENABLE === "1") {
+      stEl.classList.add("ok");
+      stEl.textContent = num(d.CFG_GAUGE_TERM_VOLTAGE, 2800) + " mV";
+    } else if (_termEn) {
+      stEl.classList.add("offline");
+      stEl.textContent = "解容未启用";
+    } else {
+      stEl.classList.add("offline");
+      stEl.textContent = "未强制（原厂）";
+    }
+  }
+  if ($("jierongAdvice")) $("jierongAdvice").textContent = jierongAdviceText(d);
+
+  // 防超级省电（原生策略 / 电量伪装）
+  var lowBattOn = d.CFG_LOW_BATT_HOLD_ENABLE === "1";
+  var lowBattPid = num(d.LOW_BATT_PID, 0);
+  var superMode = d.CFG_LOW_BATT_HOLD_MODE === "dumpsys" ? "dumpsys" : "native";
+  var nativeApplied = d.SUPER_PS_NATIVE_APPLIED === "1";
+  var backupExists = d.SUPER_PS_BACKUP_EXISTS === "1";
+  setSwitch("lowBattSwitch", lowBattOn);
+  if ($("superPsModeHint")) {
+    $("superPsModeHint").textContent = superMode === "native" ? "原生策略" : "电量伪装";
+  }
+  var smBtns = $("superPsModeGroup") ? $("superPsModeGroup").querySelectorAll(".chip-btn") : [];
+  for (var _si = 0; _si < smBtns.length; _si++) {
+    smBtns[_si].classList.toggle("active", smBtns[_si].getAttribute("data-super-mode") === superMode);
+  }
+  if ($("lowBattPill")) {
+    var lbEl = $("lowBattPill");
+    lbEl.className = "node-pill";
+    if (!lowBattOn) {
+      lbEl.classList.add("offline");
+      lbEl.textContent = "已关闭";
+    } else if (superMode === "native") {
+      if (nativeApplied) { lbEl.classList.add("ok"); lbEl.textContent = "原生策略已生效"; }
+      else { lbEl.classList.add("warn"); lbEl.textContent = "原生策略待生效"; }
+    } else if (lowBattPid > 1) {
+      lbEl.classList.add("ok");
+      lbEl.textContent = "伪装守护运行中";
+    } else {
+      lbEl.classList.add("warn");
+      lbEl.textContent = "待重启生效";
+    }
+  }
+  if ($("superPsBackupPill")) {
+    var sbEl = $("superPsBackupPill");
+    sbEl.className = "node-pill";
+    if (backupExists) { sbEl.classList.add("ok"); sbEl.textContent = "已备份"; }
+    else { sbEl.classList.add("offline"); sbEl.textContent = "未备份"; }
+  }
+
+  // Tab 2 触控优化
+  var touchOn = d.CFG_TOUCH_ENABLE === "1";
+  var touchAvail = d.TOUCH_AVAILABLE === "1";
+  var touchApplied = d.TOUCH_APPLIED === "1";
+  var touchLoop = num(d.TOUCH_LOOP_PID, 0) > 0;
+  var touchCfgRate = num(d.CFG_TOUCH_RATE, 360);
+  var touchEffRate = num(d.TOUCH_RATE, touchCfgRate);
+  setSwitch("touchSwitch", touchOn);
+  renderBrightCap(d);
+  renderTouchAuto(d);
+  renderTouchRate(touchCfgRate, touchAvail, touchOn);
+  if ($("touchNodePill")) {
+    var tpEl = $("touchNodePill");
+    tpEl.className = "node-pill";
+    if (!touchAvail) {
+      tpEl.classList.add("offline");
+      tpEl.textContent = "缺少 touchHidlTest";
+    } else if (!touchOn) {
+      tpEl.classList.add("offline");
+      tpEl.textContent = "已关闭 · 原厂 120Hz";
+    } else if (touchApplied && touchLoop) {
+      tpEl.classList.add("ok");
+      tpEl.textContent = "写入中 · " + touchEffRate + "Hz";
+    } else if (touchLoop) {
+      tpEl.classList.add("warn");
+      tpEl.textContent = "写入异常";
+    } else {
+      tpEl.classList.add("warn");
+      tpEl.textContent = "采样服务未运行";
+    }
+  }
+  if ($("touchPill")) {
+    var tpill = $("touchPill");
+    tpill.className = "badge";
+    if (!touchAvail) tpill.textContent = "不可用";
+    else if (!touchOn) tpill.textContent = "已关闭";
+    else tpill.textContent = touchEffRate + " Hz";
+  }
+  if ($("touchTip")) {
+    if (!touchAvail) {
+      $("touchTip").textContent = "未检测到 touchHidlTest，采样率写入不可用；触控 XML 仍会按开关状态在开机时尝试挂载。";
+    } else if (!touchOn) {
+      $("touchTip").textContent = "已关闭采样率写入，恢复原厂 120Hz 并关闭游戏增强位；XML 触控优化将在下次开机时跳过。";
+    } else {
+      $("touchTip").textContent = "当前写入 " + touchEffRate + "Hz；XML 触控参数在开机时挂载，切换开关后需重启生效。";
+    }
+  }
+
+  // Tab 2 内核钩子开关：绑定配置意图 + 独立徽标显示内核实时状态
+  var hookLoaded = d.HOOK_LOADED === "1";
+  var koDegraded = d.KO_FALLBACK === "1";
+  var hookUsable = hookLoaded && !koDegraded;
+  var cfgLadderOn = d.CFG_LADDER_HOOK_ENABLE === "1";
+  var cfgFullOn   = d.CFG_FULL_HOOK_ENABLE === "1";
+  setSwitch("ladderSwitch", cfgLadderOn);
+  setSwitch("fullHookSwitch", cfgFullOn);
+  $("ladderSwitch").disabled = !hookUsable;
+  $("fullHookSwitch").disabled = !hookUsable;
+  if ($("ladderResetBtn")) $("ladderResetBtn").disabled = !hookUsable;
+  updateHookNodePill("ladderNodePill", cfgLadderOn, d.LADDER_HOOK === "1", hookLoaded, isHt, koDegraded);
+  updateHookNodePill("fullHookNodePill", cfgFullOn, d.FULL_HOOK === "1", hookLoaded, isHt, koDegraded);
+  updateWarmNodePill("warmNodePill", d, isHt);
+  if ($("ladderResetHint")) $("ladderResetHint").textContent = ladderStateText(d, false);
+
+  // Tab 1 服务状态 & 清节点按钮运行态禁用
+  var svcUp = num(d.SVC_PID, 0) > 0;
+  var zwUp = num(d.ZW_PID, 0) > 0;
+  var cwUp = num(d.CW_PID, 0) > 0;
+  $("svcSummary").textContent =
+    (svcUp ? "守护运行中" : "守护未运行") + " · " +
+    (zwUp ? "控制器接管线程活跃" : (cwUp ? "Netlink 等待插电" : "控制器空闲"));
+
+  var clearBtn = $("clearNodesBtn");
+  var clearHint = $("clearNodesHint");
+  if (clearBtn) {
+    clearBtn.disabled = zwUp;
+    clearBtn.title = zwUp ? "充电中请先停止接管" : "";
+  }
+  if (clearHint) clearHint.hidden = !zwUp;
+
+  // Tab 3 诊断指标（8 格：3 进程 + 电池 + 3 内核钩子 + 掉压保护）
+  var runMode = d.RUN_MODE || (koDegraded ? "user_fallback" : (hookLoaded ? "ko" : "user_fallback"));
+  var runModeText = ({
+    ko: "内核钩子 (KO)",
+    user_fallback: "用户态降级",
+    failsafe: "FAILSAFE 锁存",
+    watchdog: "看门狗熔断"
+  })[runMode] || runMode;
+  var protSub = d.RUN_MODE_REASON || "";
+  var pfCnt = num(d.PROT_FAILSAFE_COUNT, 0);
+  var pdCnt = num(d.PROT_DROP_COUNT, 0);
+  if (!protSub && (pfCnt > 0 || pdCnt > 0)) protSub = "保护触发 FAILSAFE " + pfCnt + " · 掉压 " + pdCnt;
+  renderKvTwoLine($("runModeState"), runModeText, protSub);
+  $("pidSvc").textContent = svcUp ? d.SVC_PID : "未运行";
+  $("pidZw").textContent = zwUp ? d.ZW_PID : "未运行";
+  $("pidCw").textContent = cwUp ? d.CW_PID : "空闲";
+
+  var soh = String(d.BATT_SOH || "").trim();
+  var hasRm = d.BATT_RM !== undefined && d.BATT_RM !== "" && isFinite(Number(d.BATT_RM)) && Number(d.BATT_RM) >= 0;
+  var rm = hasRm ? Math.round(Number(d.BATT_RM)) : -1;
+  var fcc = num(d.BATT_FCC, 0);
+  var capText = fcc > 0 ? (rm >= 0 ? (rm + " / " + fcc + " mAh") : (fcc + " mAh")) : "";
+  if (soh && soh !== "0") {
+    renderKvTwoLine($("battSoh"), soh + "%", capText);
+  } else {
+    renderKvTwoLine($("battSoh"), capText || "—", "");
+  }
+
+  var ws = parseWarmStat(d);
+  if (!hookLoaded) {
+    renderKvTwoLine($("warmState"), "未加载", "");
+  } else if (koDegraded) {
+    renderKvTwoLine($("warmState"), "钩子已降级", "用户态控充");
+  } else if (ws.valid && !ws.uOk && !ws.pOk) {
+    renderKvTwoLine($("warmState"), "探针未注册", "见 dmesg");
+  } else if (d.WARM_HOOK === "1") {
+    var wMain = (ws.uAct || ws.pAct) ? "生效中 (50.0°C)" : "已开启 · 待捕获";
+    var wSub = "";
+    if (ws.uAct && ws.pAct) {
+      wSub = "UFCS/PPS · 改写 " + ws.patched;
+    } else if (ws.uAct) {
+      wSub = "UFCS" + (ws.uOrig > 0 ? (" 原" + (ws.uOrig / 10).toFixed(1) + "°C") : "") + " · " + ws.patched + "次";
+    } else if (ws.pAct) {
+      wSub = "PPS" + (ws.pOrig > 0 ? (" 原" + (ws.pOrig / 10).toFixed(1) + "°C") : "") + " · " + ws.patched + "次";
+    } else {
+      wSub = (ws.uOk && ws.pOk ? "UFCS/PPS 就绪" : (ws.uOk ? "UFCS 就绪" : "PPS 就绪"));
+    }
+    renderKvTwoLine($("warmState"), wMain, wSub);
+  } else {
+    var wIdleMain = isHt ? "高温恢复原厂" : "待机 (原厂)";
+    var origT = ws.uOrig || ws.pOrig;
+    var wIdleSub = origT > 0
+      ? ("原值 " + (origT / 10).toFixed(1) + "°C · 改写 " + ws.patched)
+      : ((ws.uOk && ws.pOk ? "UFCS/PPS 就绪" : (ws.uOk ? "UFCS 就绪" : (ws.pOk ? "PPS 就绪" : "就绪"))) + (ws.patched > 0 ? (" · 改写 " + ws.patched) : ""));
+    renderKvTwoLine($("warmState"), wIdleMain, wIdleSub);
+  }
+
+  var fs = parseFullStat(d);
+  if (!hookLoaded) {
+    renderKvTwoLine($("fullHookState"), "未加载", "");
+  } else if (koDegraded) {
+    renderKvTwoLine($("fullHookState"), "钩子已降级", "用户态控充");
+  } else if (!fs.kprobeOk) {
+    renderKvTwoLine($("fullHookState"), "未注册", "");
+  } else {
+    var fMain = d.FULL_HOOK === "1" ? "生效中" : (isHt ? "高温暂关" : (cfgFullOn ? "待接管启用" : "未启用"));
+    renderKvTwoLine($("fullHookState"), fMain, "已拦截 " + fs.blocked + " 次");
+  }
+
+  renderKvTwoLine(
+    $("ladderState"),
+    koDegraded ? "钩子已降级" : ladderStateText(d, true),
+    koDegraded ? "用户态控充 · 阶梯改写不可用" : (hookLoaded ? ("改写 " + (d.PUC_PATCHED || "0") + " · 跳过 " + (d.PUC_SKIPPED || "0")) : "")
+  );
+
+  var dropCnt = num(d.DROP_COUNT, 0);
+  var maxRe = num(d.CFG_MAX_REENGAGE, 3);
+  var dropSub = d.CTL_PHASE === "drop_latched" ? "已熔断（降温/5min 恢复）"
+    : (d.CTL_PHASE === "bus_drop" ? "掉 5V 释放中"
+    : (dropCnt > 0 ? "已触发重接管保护" : (zwUp ? "本次会话正常" : "待机")));
+  renderKvTwoLine($("dropState"), dropCnt + " / " + maxRe + " 次", dropSub);
+
+  renderModuleStatus(d);
+  renderVolumeControls(d);
+  renderZramControls(d);
+  livePush(d);
+  liveRender();
+  renderHealth(d);
+
+  var activeEl = document.activeElement;
+  var editingTuning = !!(activeEl && activeEl.tagName === "INPUT" && $("tab-tuning") && $("tab-tuning").contains(activeEl));
+  if (!state.dirty && !editingTuning) {
+    fillTuningForm(d);
+  }
+}
+
+export async function loadStatus(force) {
+  if (runtime.csvScrubbing) return;
+  if (polling && !force) return;
+  polling = true;
+  var myStatusGen = ++statusGen;
+  var startMutGen = runtime.mutationGen;
+  try {
+    var res = await execAsync(sh("status"));
+    if (myStatusGen !== statusGen || startMutGen !== runtime.mutationGen) return;
+    var kv = parseKV(res.out);
+    if (isCmdOk(res, kv)) {
+      renderStatus(kv);
+    } else {
+      $("phasePill").className = "status-pill offline";
+      $("phaseText").textContent = hasKsu() ? "读取失败" : "预览模式";
+      renderNotices({});
+    }
+  } finally {
+    if (myStatusGen === statusGen) polling = false;
+  }
+}
+
+// ---- 电池全部数据弹层 ----
+function fillHealthSheet(d) {
+  function setv(id, v) { if ($(id)) $(id).textContent = (v === "" || v === undefined || v === null) ? "—" : v; }
+  var bt = (num(d.BATT_TEMP, 0) / 10).toFixed(1);
+  var st = (num(d.SHELL_TEMP, 0) / 10).toFixed(1);
+  setv("hsSoc", d.UI_SOC ? d.UI_SOC + " %" : "—");
+  setv("hsBattSoc", d.BATT_SOC ? d.BATT_SOC + " %" : "—");
+  setv("hsVbat", d.VBAT_MV ? d.VBAT_MV + " mV" : "—");
+  setv("hsIbat", d.IBAT_MA ? d.IBAT_MA + " mA" : "—");
+  setv("hsTemp", bt + " / " + st + " °C");
+  setv("hsPower", (num(d.PACK_MW, 0) / 1000).toFixed(1) + " W");
+
+  setv("hsSoh", (d.HEALTH_SOH && d.HEALTH_SOH !== "0") ? d.HEALTH_SOH + " %" : ((d.BATT_SOH && d.BATT_SOH !== "0") ? d.BATT_SOH + " %" : "—"));
+  setv("hsCycle", d.HEALTH_CYCLE ? d.HEALTH_CYCLE + " 次" : "—");
+  setv("hsRm", d.HEALTH_RM ? d.HEALTH_RM + " mAh" : (d.BATT_RM ? d.BATT_RM + " mAh" : "—"));
+  setv("hsFcc", d.HEALTH_FCC ? d.HEALTH_FCC + " mAh" : (d.BATT_FCC ? d.BATT_FCC + " mAh" : "—"));
+  setv("hsVdiff", d.HEALTH_VDIFF ? d.HEALTH_VDIFF + " mV" : "—");
+
+  setv("hsManu", d.HEALTH_MANU || "—");
+  setv("hsNotify", d.HEALTH_NOTIFY !== undefined && d.HEALTH_NOTIFY !== "" ? d.HEALTH_NOTIFY : "—");
+  var ttf = num(d.HEALTH_TTF, 0);
+  setv("hsTtf", ttf > 0 ? Math.round(ttf / 60) + " 分钟" : "—");
+
+  var cut = num(d.EFF_SHUTDOWN_VOLTAGE, 0);
+  var cutEn = d.EFF_SHUTDOWN_ENABLE === "1" || d.CFG_SHUTDOWN_ENABLE === "1";
+  var cutS = num(d.CFG_GAUGE_SHUTDOWN_VOLTAGE, cut || 2800);
+  var cutT = num(d.CFG_GAUGE_TERM_VOLTAGE, cutS);
+  var cutTermEn = d.CFG_SHUTDOWN_TERM_ENABLE === "1";
+  setv("hsCutoff", cutEn ? (cutS + " mV") : "原厂 3100 mV");
+  setv("hsTerm", (cutEn && cutTermEn) ? (cutT + " mV") : "原厂 3100 mV（未强制）");
+  setv("hsJierong", cutEn ? ("已启用 · 门限 " + cutS + " mV") : "未启用");
+  setv("hsAdvice", jierongAdviceText(d) || "—");
+}
+
+export function openHealthSheet() {
+  var layer = $("healthSheet");
+  if (!layer) return;
+  if (state.status) fillHealthSheet(state.status);
+  var sheet = layer.querySelector(".mx-sheet");
+  if (!sheet) return;
+  var wasHidden = layer.hidden;
+  layer.classList.remove("is-open");
+  sheet.classList.remove("is-in", "is-out");
+  layer.hidden = false;
+  if (wasHidden) layerBackPush("healthSheet");
+  syncScrollLock();
+  var started = false;
+  function startAnim() {
+    if (started) return;
+    started = true;
+    layer.classList.add("is-open");
+    sheet.classList.add("is-in");
+  }
+  requestAnimationFrame(function () { requestAnimationFrame(startAnim); });
+  setTimeout(startAnim, 32);
+}
+
+export function closeHealthSheet() {
+  var layer = $("healthSheet");
+  if (!layer || layer.hidden) return;
+  if (layerBackRequestClose("healthSheet")) return;
+  var sheet = layer.querySelector(".mx-sheet");
+  if (sheet) {
+    sheet.classList.remove("is-in");
+    sheet.classList.add("is-out");
+  }
+  layer.classList.remove("is-open");
+  setTimeout(function () {
+    layer.hidden = true;
+    if (sheet) sheet.classList.remove("is-out");
+    syncScrollLock();
+  }, 240);
+}

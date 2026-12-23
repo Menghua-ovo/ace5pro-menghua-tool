@@ -58,6 +58,17 @@ jobs:
             "$SH_BIN" -n "$f"
           done
 
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+
+      - name: Build WebUI bundle
+        run: bun run build
+
+      - name: WebUI bundle consistency check
+        run: git diff --exit-code -- webroot/app.js
+
       - name: JavaScript syntax check
         run: node --check webroot/app.js
 
@@ -267,14 +278,18 @@ jobs:
                             if n not in allowed and not any(n.startswith(d) for d in ALLOW_DIRS)]
               assert not unexpected, 'ZIP 包含白名单外文件: %s' % unexpected[:5]
               # 额外防线：绝不打包源码目录、任务书/审查文档或任何私钥材料
-              banned_prefix = ('.git/', 'webroot-src/', 'docs/', 'tools/', 'dtbo/')
+              banned_prefix = ('.git/', 'webroot-src/', 'docs/', 'tools/', 'dtbo/', 'node_modules/')
+              banned_names = ('package.json', 'bun.lock', 'bun.lockb')
               sensitive_ext = ('.jks', '.keystore', '.pem', '.key', '.p12', '.pfx')
               for n in names:
                   assert not any(n.startswith(p) for p in banned_prefix), 'ZIP 包含禁止目录: ' + n
+                  assert not any(seg == 'node_modules' for seg in n.split('/')), 'ZIP 包含 node_modules: ' + n
+                  assert n not in banned_names and not n.startswith('bun.lock'), 'ZIP 包含构建配置: ' + n
                   assert not n.lower().endswith(sensitive_ext), 'ZIP 包含敏感文件: ' + n
                   assert not n.lower().endswith('.md') or n == 'README.md', 'ZIP 包含非 README 文档: ' + n
               assert 'module.prop' in names, '缺少 module.prop'
               assert 'banner_custom.jpg' in names, '缺少 banner'
+              assert 'webroot/app.js' in names, '缺少 webroot/app.js'
               assert 'apk/menghua_ace5pro_toolbox.apk' in names, '缺少内置 APK'
               assert 'apk/version' in names, '缺少 apk/version'
 
