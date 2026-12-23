@@ -3,7 +3,7 @@ import { CSV_SERIES_META, FORM_FIELDS, POLL_MS } from "./constants.js";
 import { $, enqueueMutation, execAsync, formatCmdError, isCmdOk, isValidCsvName, num, onEl, openExternal, parseKV, sh } from "./bridge.js";
 import { hooks, runtime, setBusy, state } from "./state.js";
 import { afterSlide, bindBackTop, bindLayerBack, bindSwipe, closeModal, dSvgRect, initAccent, initTheme, initUiStyle, openModal, setDiagActivate, setSwitch, switchTab, toast, tryFullscreen } from "./ui-core.js";
-import { applyConfPairs, fmtZramSize, isFormDirty, readNumInput, renderBrightCap, renderVolumeControls, renderZramControls, restoreAllFieldsFromBaseline, restoreHvFieldsFromBaseline, setDirty, syncFsRecoverMax } from "./tuning.js";
+import { applyConfPairs, closeShareSheet, confirmShareImport, copyShareCode, fmtZramSize, invalidateShareParse, isFormDirty, openShareSheet, parseShareInput, readNumInput, readShareFromClipboard, renderBrightCap, renderPresets, renderVolumeControls, renderZramControls, requestApplyPreset, restoreAllFieldsFromBaseline, restoreHvFieldsFromBaseline, setDirty, syncFsRecoverMax } from "./tuning.js";
 import { RULE_EDIT, closeAppPicker, closeRuleEdit, doAppSearch, loadAppNames, loadTouchRules, openAppPicker, renderTouchAuto, renderTouchRate } from "./touch.js";
 import { closeCsvModal, closeCsvSheet, loadCsvData, openCsvModal, openCsvSheet, renderCsvChart, renderCsvDetailChart, requestDeleteCsv, scrubCsvAtClientX, syncSeriesChipsUi, updateCsvScrubVisual } from "./sessions.js";
 import { ackOta, closeHealthSheet, loadStatus, openDtboToolbox, openHealthSheet, renderStatus } from "./overview.js";
@@ -32,6 +32,12 @@ function jumpToCard(tab, cardId) {
     var panel = $("tab-" + tab);
     var card = $(cardId);
     if (!panel || !card) return;
+    // 目标卡片若被收纳在折叠的 <details> 内，先展开再滚动
+    var anc = card.parentElement;
+    while (anc) {
+      if (anc.tagName === "DETAILS" && anc.open === false) anc.open = true;
+      anc = anc.parentElement;
+    }
     var prect = panel.getBoundingClientRect();
     var rect = card.getBoundingClientRect();
     var target = panel.scrollTop + (rect.top - prect.top) - Math.max(0, (panel.clientHeight - rect.height) / 2);
@@ -99,7 +105,7 @@ function bindEvents() {
   (function bindDirtyDelegation() {
     var panel = $("tab-tuning");
     if (!panel) return;
-    function syncDirty() { setDirty(isFormDirty()); }
+    function syncDirty() { setDirty(isFormDirty()); renderPresets(state.status || null); }
     panel.addEventListener("input", syncDirty, true);
     panel.addEventListener("change", syncDirty, true);
   })();
@@ -970,6 +976,32 @@ function bindEvents() {
     enqueueMutation(function () { return applyConfPairs(pairs); });
   });
 
+  // V2.4.1 一键场景预设：点击卡片 → 变更摘要确认 → 一次性 set_conf 原子写入
+  onEl("presetGrid", "click", function (e) {
+    var btn = e.target && e.target.closest ? e.target.closest("[data-preset]") : null;
+    if (!btn || !this.contains(btn)) return;
+    requestApplyPreset(btn.getAttribute("data-preset"));
+  });
+
+  // V2.4.1 配置分享码：导出复制 / 导入预览 / 确认原子写入
+  onEl("shareExportBtn", "click", function () {
+    if (state.busy) return;
+    openShareSheet("export");
+    copyShareCode();
+  });
+  onEl("shareImportBtn", "click", function () {
+    if (state.busy) return;
+    openShareSheet("import");
+  });
+  onEl("shareCopyBtn", "click", function () { copyShareCode(); });
+  onEl("shareReadClipboardBtn", "click", readShareFromClipboard);
+  onEl("shareParseBtn", "click", parseShareInput);
+  onEl("shareConfirmBtn", "click", confirmShareImport);
+  onEl("shareCodeInput", "input", invalidateShareParse);
+  onEl("shareSheet", "click", function (e) {
+    if (e.target && e.target.hasAttribute && e.target.hasAttribute("data-close")) closeShareSheet();
+  });
+
   // 高压区解锁开关：关锁时仅还原高压字段回 formBaseline，保留非高压未保存改动
   onEl("unlockHvSwitch", "click", function () {
     if (state.hvUnlocked) {
@@ -1086,6 +1118,7 @@ function bindEvents() {
     if (e.key === "Escape") {
       // 按 z-index 从顶到底依次关闭：确认弹窗 -> 电池详情 -> 会话选择器 -> CSV 详情弹窗
       if (!$("modalBackdrop").hidden) { closeModal(); return; }
+      if ($("shareSheet") && !$("shareSheet").hidden) { closeShareSheet(); return; }
       if ($("healthSheet") && !$("healthSheet").hidden) { closeHealthSheet(); return; }
       if ($("csvSheet") && !$("csvSheet").hidden) { closeCsvSheet(); return; }
       if (!$("csvModalBackdrop").hidden) closeCsvModal();
@@ -1217,7 +1250,8 @@ bindLayerBack({
   csvModal: closeCsvModal,
   modal: closeModal,
   appPicker: closeAppPicker,
-  ruleEdit: closeRuleEdit
+  ruleEdit: closeRuleEdit,
+  shareSheet: closeShareSheet
 });
 bindWizard();
 loadStatus(true).catch(function () {});

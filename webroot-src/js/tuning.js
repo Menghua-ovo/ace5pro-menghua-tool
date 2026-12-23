@@ -1,8 +1,10 @@
 /* 梦华 Ace 5 Pro 工具箱 WebUI —— tuning 模块（由 webroot-src 构建为 webroot/app.js） */
 import { FORM_FIELDS } from "./constants.js";
-import { $, execAsync, formatCmdError, isCmdOk, num, parseKV, sh } from "./bridge.js";
+import { $, enqueueMutation, execAsync, formatCmdError, isCmdOk, num, parseKV, sh } from "./bridge.js";
 import { hooks, runtime, setBusy, state } from "./state.js";
-import { setSwitch, toast } from "./ui-core.js";
+import { layerBackPush, layerBackRequestClose, openModal, setSwitch, syncScrollLock, toast } from "./ui-core.js";
+import { buildPresetChanges, matchPreset, presetById, validatePreset } from "./presets.js";
+import { SHARE_FIELD_RULES, collectShareValues, encodeShareValues, formatShareValue, parseShareCode } from "./sharecode.js";
 
 export function readNumInput(id, label, scale) {
   var el = $(id);
@@ -279,6 +281,27 @@ function syncBaselineFromPairs(pairs) {
   }
 }
 
+/* 原子写入成功后，把已生效字段同步回表单输入框（预设/分享码导入不经过表单输入） */
+function syncFormInputsFromPairs(pairs) {
+  if (!pairs || !pairs.length) return;
+  var kvMap = {};
+  for (var i = 0; i < pairs.length; i++) {
+    var eq = pairs[i].indexOf("=");
+    if (eq > 0) kvMap[pairs[i].slice(0, eq)] = pairs[i].slice(eq + 1);
+  }
+  for (var j = 0; j < FORM_FIELDS.length; j++) {
+    var f = FORM_FIELDS[j];
+    var confKey = f[0];
+    if (!kvMap.hasOwnProperty(confKey)) continue;
+    var el = $(f[1]);
+    if (!el || document.activeElement === el) continue;
+    el.value = formatFieldValue(Math.round(num(kvMap[confKey], f[4])), f[3]);
+  }
+  if (kvMap.hasOwnProperty("WARN_ZONE")) {
+    syncFsRecoverMax(Math.round(num(kvMap.WARN_ZONE, 4500)));
+  }
+}
+
 export function restoreHvFieldsFromBaseline() {
   var base = state.formBaseline;
   if (!base) return;
@@ -337,8 +360,13 @@ export async function applyConfPairs(pairs, opts) {
     var kv = parseKV(res.out);
     if (isCmdOk(res, kv)) {
       syncBaselineFromPairs(pairs);
+      syncFormInputsFromPairs(pairs);
+      setDirty(isFormDirty());
       if (opts.successMsg) {
-        toast(opts.successMsg);
+        var okMsg = opts.successMsg;
+        if (kv.VOLUME_REBOOT_REQUIRED === "1") okMsg += "；音量阶数需重启生效";
+        if (kv.ZRAM_CHANGED === "1") okMsg += "；ZRAM 已按新参数重建";
+        toast(okMsg);
       } else if (kv.VOLUME_REBOOT_REQUIRED === "1" || kv.ZRAM_CHANGED === "1") {
         var msgs = [];
         if (kv.VOLUME_REBOOT_REQUIRED === "1") {
@@ -373,4 +401,283 @@ export async function applyConfPairs(pairs, opts) {
   } finally {
     if (!opts.quiet) setBusy(false);
   }
+}
+
+/* ================= V2.4.1 一键场景预设 ================= */
+
+/* 根据当前实际配置刷新预设卡片高亮与状态指示；表单有未保存改动时视为「自定义」 */
+export function renderPresets(d) {
+  var badge = $("presetCurrent");
+  var btns = document.querySelectorAll("[data-preset]");
+  if (!d) {
+    if (badge) { badge.className = "badge"; badge.textContent = "—"; }
+    for (var n = 0; n < btns.length; n++) {
+      btns[n].classList.remove("active");
+      btns[n].setAttribute("aria-pressed", "false");
+    }
+    return;
+  }
+  var matched = matchPreset(d);
+  var dirty = !!state.dirty;
+  if (badge) {
+    badge.className = "badge";
+    if (dirty) {
+      badge.classList.add("warn");
+      badge.textContent = "自定义 · 有未保存更改";
+    } else if (matched) {
+      badge.classList.add("ok");
+      badge.textContent = "当前：" + matched.name;
+    } else {
+      badge.textContent = "自定义";
+    }
+  }
+  for (var i = 0; i < btns.length; i++) {
+    var id = btns[i].getAttribute("data-preset");
+    var on = !dirty && !!matched && matched.id === id;
+    btns[i].classList.toggle("active", on);
+    btns[i].setAttribute("aria-pressed", on ? "true" : "false");
+  }
+}
+
+/* 点击预设：先展示变更摘要，确认后一次性 set_conf 原子写入 */
+export function requestApplyPreset(id) {
+  var preset = presetById(id);
+  if (!preset) return;
+  if (state.busy) return;
+  if (!state.status) { toast("状态尚未加载，请稍后重试"); return; }
+  var vp = validatePreset(preset);
+  if (!vp.ok) { toast("预设定义无效：" + vp.error); return; }
+  var diff = buildPresetChanges(preset, state.status);
+  if (!diff.changes.length) {
+    toast("当前已是「" + preset.name + "」预设");
+    return;
+  }
+  var parts = [];
+  for (var i = 0; i < diff.changes.length; i++) {
+    var c = diff.changes[i];
+    var rule = SHARE_FIELD_RULES[c.key];
+    parts.push((rule ? rule.label : c.key) + "：" + formatShareValue(c.key, c.from) + " → " + formatShareValue(c.key, c.to));
+  }
+  openModal(
+    "应用预设：" + preset.name,
+    "将一次性原子写入以下参数（不触碰 FAILSAFE / 高温退回 / 过压保护 / 协议开关）：" + parts.join("；"),
+    function () {
+      enqueueMutation(function () {
+        return applyConfPairs(diff.pairs, { successMsg: "已应用预设：" + preset.name });
+      });
+    }
+  );
+}
+
+/* ================= V2.4.1 配置分享码 ================= */
+
+var shareState = { mode: "export", parsed: null };
+
+function showShareError(msg) {
+  var el = $("shareError");
+  if (!el) return;
+  el.textContent = msg || "";
+  el.hidden = !msg;
+}
+
+function resetSharePreview() {
+  var box = $("sharePreview");
+  if (!box) return;
+  box.textContent = "";
+  box.hidden = true;
+}
+
+/* 分享码输入变化：立即作废旧解析结果，隐藏/禁用确认按钮并清空预览与错误 */
+export function invalidateShareParse() {
+  shareState.parsed = null;
+  var confirmBtn = $("shareConfirmBtn");
+  if (confirmBtn) { confirmBtn.hidden = true; confirmBtn.disabled = true; }
+  showShareError("");
+  resetSharePreview();
+}
+
+export function openShareSheet(mode) {
+  var layer = $("shareSheet");
+  if (!layer) return;
+  var sheet = layer.querySelector(".mx-sheet");
+  if (!sheet) return;
+  var m = mode === "import" ? "import" : "export";
+  shareState.mode = m;
+  shareState.parsed = null;
+  var title = $("shareSheetTitle");
+  if (title) title.textContent = m === "import" ? "导入配置分享码" : "导出配置分享码";
+  var exportBox = $("shareExportBox");
+  var importBox = $("shareImportBox");
+  if (exportBox) exportBox.hidden = m !== "export";
+  if (importBox) importBox.hidden = m !== "import";
+  var copyBtn = $("shareCopyBtn");
+  var readBtn = $("shareReadClipboardBtn");
+  var parseBtn = $("shareParseBtn");
+  var confirmBtn = $("shareConfirmBtn");
+  if (copyBtn) copyBtn.hidden = m !== "export";
+  if (readBtn) readBtn.hidden = m !== "import";
+  if (parseBtn) parseBtn.hidden = m !== "import";
+  if (confirmBtn) { confirmBtn.hidden = true; confirmBtn.disabled = true; }
+  var input = $("shareCodeInput");
+  if (input) input.value = "";
+  var out = $("shareCodeOutput");
+  if (out) out.value = (m === "export" && state.status) ? encodeShareValues(collectShareValues(state.status)) : "";
+  showShareError("");
+  resetSharePreview();
+  if (m === "export" && !state.status) showShareError("状态尚未加载，无法导出分享码");
+  var wasHidden = layer.hidden;
+  layer.classList.remove("is-open");
+  sheet.classList.remove("is-in", "is-out");
+  layer.hidden = false;
+  if (wasHidden) layerBackPush("shareSheet");
+  syncScrollLock();
+  var started = false;
+  function anim() {
+    if (started) return;
+    started = true;
+    layer.classList.add("is-open");
+    sheet.classList.add("is-in");
+  }
+  requestAnimationFrame(function () { requestAnimationFrame(anim); });
+  setTimeout(anim, 32);
+}
+
+export function closeShareSheet() {
+  var layer = $("shareSheet");
+  if (!layer || layer.hidden) return;
+  if (layerBackRequestClose("shareSheet")) return;
+  var sheet = layer.querySelector(".mx-sheet");
+  if (sheet) {
+    sheet.classList.remove("is-in");
+    sheet.classList.add("is-out");
+  }
+  layer.classList.remove("is-open");
+  setTimeout(function () {
+    layer.hidden = true;
+    if (sheet) sheet.classList.remove("is-out");
+    syncScrollLock();
+  }, 240);
+}
+
+export function copyShareCode() {
+  var out = $("shareCodeOutput");
+  var code = out ? String(out.value || "") : "";
+  if (!code) { toast("暂无可复制的分享码"); return; }
+  var fallback = function () {
+    if (out) { try { out.focus(); out.select(); } catch (e) {} }
+    toast("已选中分享码，请手动复制");
+  };
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(code).then(function () { toast("分享码已复制到剪贴板"); }, fallback);
+      return;
+    }
+  } catch (e) {}
+  fallback();
+}
+
+export function readShareFromClipboard() {
+  var inp = $("shareCodeInput");
+  var fallback = function () { toast("无法读取剪贴板，请手动粘贴"); };
+  try {
+    if (navigator.clipboard && navigator.clipboard.readText) {
+      navigator.clipboard.readText().then(function (t) {
+        if (inp) inp.value = String(t || "").trim();
+        invalidateShareParse();
+        toast("已读取剪贴板");
+      }, fallback);
+      return;
+    }
+  } catch (e) {}
+  fallback();
+}
+
+function renderSharePreview(res) {
+  var box = $("sharePreview");
+  if (!box) return;
+  box.textContent = "";
+  box.hidden = false;
+  var title = document.createElement("div");
+  title.className = "share-preview-title";
+  title.textContent = "差异预览（" + res.changes.length + " 项变更）";
+  box.appendChild(title);
+  for (var i = 0; i < res.changes.length; i++) {
+    var c = res.changes[i];
+    var rule = SHARE_FIELD_RULES[c.key];
+    var row = document.createElement("div");
+    row.className = "share-preview-row";
+    var keyEl = document.createElement("span");
+    keyEl.className = "share-preview-key";
+    keyEl.textContent = (rule ? rule.label : c.key) + " (" + c.key + ")";
+    var valEl = document.createElement("span");
+    valEl.className = "share-preview-val";
+    var oldEl = document.createElement("span");
+    oldEl.className = "share-old";
+    oldEl.textContent = formatShareValue(c.key, c.from);
+    var arrow = document.createElement("span");
+    arrow.className = "share-arrow";
+    arrow.textContent = " → ";
+    var newEl = document.createElement("b");
+    newEl.textContent = formatShareValue(c.key, c.to);
+    valEl.appendChild(oldEl);
+    valEl.appendChild(arrow);
+    valEl.appendChild(newEl);
+    row.appendChild(keyEl);
+    row.appendChild(valEl);
+    box.appendChild(row);
+  }
+  if (res.ignored.length) {
+    var sub = document.createElement("div");
+    sub.className = "share-preview-title";
+    sub.textContent = "已忽略字段（" + res.ignored.length + "）";
+    box.appendChild(sub);
+    for (var j = 0; j < res.ignored.length; j++) {
+      var ig = res.ignored[j];
+      var line = document.createElement("div");
+      line.className = "share-preview-ignored";
+      line.textContent = ig.key + "：" + ig.reason;
+      box.appendChild(line);
+    }
+  }
+}
+
+export function parseShareInput() {
+  var inp = $("shareCodeInput");
+  var confirmBtn = $("shareConfirmBtn");
+  shareState.parsed = null;
+  showShareError("");
+  resetSharePreview();
+  if (confirmBtn) { confirmBtn.hidden = true; confirmBtn.disabled = true; }
+  if (!state.status) { showShareError("状态尚未加载，请稍后重试"); return; }
+  var res = parseShareCode(inp ? inp.value : "", state.status);
+  if (!res.ok) { showShareError(res.error); return; }
+  shareState.parsed = res;
+  renderSharePreview(res);
+  if (!res.changes.length) {
+    showShareError("分享码中的参数与当前配置一致，无需导入");
+    return;
+  }
+  if (confirmBtn) { confirmBtn.hidden = false; confirmBtn.disabled = false; }
+}
+
+export function confirmShareImport() {
+  var res = shareState.parsed;
+  if (!res || !res.pairs.length) { toast("请先解析分享码"); return; }
+  var btn = $("shareConfirmBtn");
+  if (btn) btn.disabled = true;
+  var pairs = res.pairs.slice();
+  enqueueMutation(function () {
+    return applyConfPairs(pairs, { successMsg: "已导入分享码配置（" + pairs.length + " 项）" }).then(function (ok) {
+      if (ok) {
+        shareState.parsed = null;
+        closeShareSheet();
+      } else if (btn) {
+        btn.disabled = false;
+      }
+      return ok;
+    }, function (err) {
+      if (btn) btn.disabled = false;
+      throw err;
+    });
+  });
 }

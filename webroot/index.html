@@ -302,6 +302,48 @@
     <!-- TAB 2: 参数调优 -->
     <main class="tab-panel" id="tab-tuning">
 
+      <section class="miuix-card" id="presetCard">
+        <div class="card-head">
+          <div>
+            <h2>一键场景预设</h2>
+            <p>选择场景后一次性原子写入安全调参字段；当前配置与预设不完全一致时自动显示「自定义」</p>
+          </div>
+          <span class="badge" id="presetCurrent">—</span>
+        </div>
+        <div class="preset-grid" id="presetGrid" role="group" aria-label="一键场景预设">
+          <button type="button" class="preset-card" data-preset="daily" aria-pressed="false">
+            <span class="preset-card__head"><b>日常均衡</b><small>默认</small></span>
+            <span class="preset-card__desc">平衡充电速度与机身温度，常规温控目标与平滑斜坡</span>
+          </button>
+          <button type="button" class="preset-card" data-preset="turbo" aria-pressed="false">
+            <span class="preset-card__head"><b>极速快充</b><small>应急</small></span>
+            <span class="preset-card__desc">在安全红线内适度放宽温控目标与电流上限，缩短 0–80% 时间</span>
+          </button>
+          <button type="button" class="preset-card" data-preset="gentle" aria-pressed="false">
+            <span class="preset-card__head"><b>低温护电池</b><small>护电池</small></span>
+            <span class="preset-card__desc">收紧温控目标与最大充电电流，降低电芯高热损耗</span>
+          </button>
+          <button type="button" class="preset-card" data-preset="gaming" aria-pressed="false">
+            <span class="preset-card__head"><b>边玩边充</b><small>游戏</small></span>
+            <span class="preset-card__desc">开启温和亮屏快充上限并配合偏低温控目标，兼顾控温与保电</span>
+          </button>
+        </div>
+        <p class="touch-tip">预设只调整温控目标、限流封顶、斜坡与亮屏快充等安全调参项，不触碰 FAILSAFE / 高温退回 / 过压保护阈值与协议开关。</p>
+      </section>
+
+      <section class="miuix-card" id="shareCard">
+        <div class="card-head">
+          <div>
+            <h2>配置分享码</h2>
+            <p>MHT1 短码：仅包含温控、限流、协议开关、亮屏快充、触控/音量/ZRAM 等白名单安全调参项；不含路径、命令、设备状态与高压/电量计截止阈值</p>
+          </div>
+        </div>
+        <div class="share-actions">
+          <button class="miuix-btn primary small" id="shareExportBtn" type="button">导出分享码</button>
+          <button class="miuix-btn neutral small" id="shareImportBtn" type="button">导入分享码</button>
+        </div>
+      </section>
+
       <section class="miuix-card list-card" id="protoCard">
         <div class="card-head">
           <div>
@@ -615,6 +657,52 @@
         </div>
       </section>
 
+      <section class="miuix-card" id="brightCapCard">
+        <div class="card-head">
+          <div>
+            <h2>亮屏快充</h2>
+            <p>原厂在驱动层把亮屏充电压到 1500~2000mA（约 7~9W），所以息屏能跑 55W/100W、一亮屏就掉到个位数瓦数。开启后接管 <b>WIRED_FCC</b>（电池侧总闸）突破该限制，息屏自动交还原厂。</p>
+          </div>
+        </div>
+
+        <div class="miuix-row">
+          <div class="row-text">
+            <div class="row-title-line">
+              <b>突破亮屏限流 (BRIGHT_SCREEN_CAP_ENABLE)</b>
+            </div>
+            <span>关闭时保持原厂行为：亮屏只有 7~9W。开启后亮屏也能按下面的值快充。</span>
+          </div>
+          <button class="miuix-switch" id="brightCapSwitch" type="button" role="switch" aria-checked="false"><span></span></button>
+        </div>
+
+        <div class="form-grid" id="brightCapBlock">
+          <label class="field">
+            <span>亮屏上限 BRIGHT_SCREEN_CAP_MAX (mA)</span>
+            <input id="inBrightCapMax" type="number" step="100" min="500" max="13700">
+          </label>
+          <label class="field">
+            <span>息屏上限 SCREEN_OFF_CAP_MAX (mA)</span>
+            <input id="inScreenOffCap" type="number" step="100" min="500" max="13700">
+          </label>
+        </div>
+        <p class="touch-tip" id="brightCapTip" style="margin-top:10px">
+          <b>亮屏默认 8000</b>：PPS 本身封顶 5000（5A，约 55W），8000 对 PPS 等于不限制；
+          只有 UFCS（100W 原装 11V/9.1A）会被压到 8A。
+          <b>息屏默认 13700</b>：等于不限制，清掉接管交还原厂按充电头协商跑。
+          两值都写在 FCC 层（电池侧总闸），PPS / UFCS / SVOOC 统一生效。
+        </p>
+      </section>
+
+      <details class="miuix-card collapsible expert-fold" id="expertFold">
+        <summary class="card-head accordion-head">
+          <div>
+            <h2>高级调参（专家模式）</h2>
+            <p>底层 PID、详细电流/温度阈值、内核钩子与高压保护参数——默认折叠，展开后可完整编辑并保存</p>
+          </div>
+          <span class="accordion-chev" aria-hidden="true">▾</span>
+        </summary>
+        <div class="expert-fold-body">
+
       <section class="miuix-card" id="thermalTargetCard">
         <div class="card-head">
           <div>
@@ -730,42 +818,6 @@
         </div>
       </section>
 
-      <section class="miuix-card" id="brightCapCard">
-        <div class="card-head">
-          <div>
-            <h2>亮屏快充</h2>
-            <p>原厂在驱动层把亮屏充电压到 1500~2000mA（约 7~9W），所以息屏能跑 55W/100W、一亮屏就掉到个位数瓦数。开启后接管 <b>WIRED_FCC</b>（电池侧总闸）突破该限制，息屏自动交还原厂。</p>
-          </div>
-        </div>
-
-        <div class="miuix-row">
-          <div class="row-text">
-            <div class="row-title-line">
-              <b>突破亮屏限流 (BRIGHT_SCREEN_CAP_ENABLE)</b>
-            </div>
-            <span>关闭时保持原厂行为：亮屏只有 7~9W。开启后亮屏也能按下面的值快充。</span>
-          </div>
-          <button class="miuix-switch" id="brightCapSwitch" type="button" role="switch" aria-checked="false"><span></span></button>
-        </div>
-
-        <div class="form-grid" id="brightCapBlock">
-          <label class="field">
-            <span>亮屏上限 BRIGHT_SCREEN_CAP_MAX (mA)</span>
-            <input id="inBrightCapMax" type="number" step="100" min="500" max="13700">
-          </label>
-          <label class="field">
-            <span>息屏上限 SCREEN_OFF_CAP_MAX (mA)</span>
-            <input id="inScreenOffCap" type="number" step="100" min="500" max="13700">
-          </label>
-        </div>
-        <p class="touch-tip" id="brightCapTip" style="margin-top:10px">
-          <b>亮屏默认 8000</b>：PPS 本身封顶 5000（5A，约 55W），8000 对 PPS 等于不限制；
-          只有 UFCS（100W 原装 11V/9.1A）会被压到 8A。
-          <b>息屏默认 13700</b>：等于不限制，清掉接管交还原厂按充电头协商跑。
-          两值都写在 FCC 层（电池侧总闸），PPS / UFCS / SVOOC 统一生效。
-        </p>
-      </section>
-
       <details class="miuix-card collapsible">
         <summary class="card-head accordion-head">
           <div>
@@ -877,6 +929,9 @@
           </label>
         </div>
       </section>
+
+        </div>
+      </details>
 
     </main>
 
@@ -1284,6 +1339,34 @@
       <div class="kv-grid csv-kpi-grid" id="csvDetailGrid"></div>
 
       <p class="csv-detail-note" id="csvDetailNote">注：充入容量与能量基于采样间隔梯形积分（自动跳过 &gt;60s 异常间隔），等效容量需满足 ≥20 采样且 ΔSOC ≥ 20%，受后台负载及库仑计误差影响仅供参考。</p>
+    </div>
+  </div>
+
+
+  <!-- V2.4.1 配置分享码弹层 -->
+  <div class="mx-sheet-layer" id="shareSheet" hidden>
+    <div class="mx-sheet-dim" data-close></div>
+    <div class="mx-sheet" role="dialog" aria-modal="true" aria-labelledby="shareSheetTitle">
+      <h2 class="mx-sheet__title" id="shareSheetTitle">配置分享码</h2>
+      <div class="share-sheet-body">
+        <div id="shareExportBox">
+          <p class="share-tip" id="shareExportTip">仅包含白名单安全调参项；已自动尝试复制到剪贴板，失败时可长按文本框全选复制。</p>
+          <textarea class="share-code-area" id="shareCodeOutput" readonly rows="5" spellcheck="false" autocomplete="off" aria-label="导出的配置分享码"></textarea>
+        </div>
+        <div id="shareImportBox" hidden>
+          <p class="share-tip">粘贴以 MHT1: 开头的分享码；解析后会先展示差异预览，确认后一次性写入。</p>
+          <textarea class="share-code-area" id="shareCodeInput" rows="5" spellcheck="false" autocomplete="off" placeholder="MHT1:..." aria-label="导入的配置分享码"></textarea>
+        </div>
+        <p class="share-error" id="shareError" hidden></p>
+        <div class="share-preview" id="sharePreview" hidden></div>
+      </div>
+      <div class="mx-sheet__actions">
+        <button type="button" class="mx-btn" id="shareCopyBtn">复制</button>
+        <button type="button" class="mx-btn" id="shareReadClipboardBtn" hidden>读取剪贴板</button>
+        <button type="button" class="mx-btn" id="shareParseBtn" hidden>解析预览</button>
+        <button type="button" class="mx-btn" id="shareConfirmBtn" hidden>确认导入</button>
+        <button type="button" class="mx-btn" data-close>关闭</button>
+      </div>
     </div>
   </div>
 

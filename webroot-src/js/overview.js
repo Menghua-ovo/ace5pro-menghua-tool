@@ -3,7 +3,7 @@ import { DTBO_REPO_URL, DTBO_TOOL_PKG, LIVE_MAX, PHASE_MAP, PROTO_MAP } from "./
 import { $, execAsync, hasKsu, isCmdOk, num, openExternal, parseKV, sh, shQuote } from "./bridge.js";
 import { runtime, setBusy, state } from "./state.js";
 import { layerBackPush, layerBackRequestClose, setSwitch, syncScrollLock, toast } from "./ui-core.js";
-import { fillTuningForm, fmtZramSize, jierongAdviceText, renderBrightCap, renderVolumeControls, renderZramControls } from "./tuning.js";
+import { fillTuningForm, fmtZramSize, jierongAdviceText, renderBrightCap, renderPresets, renderVolumeControls, renderZramControls } from "./tuning.js";
 import { renderTouchAuto, renderTouchRate } from "./touch.js";
 
 var polling = false;
@@ -1065,6 +1065,7 @@ export function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "
   if (!state.dirty && !editingTuning) {
     fillTuningForm(d);
   }
+  renderPresets(d);
 }
 
 export async function loadStatus(force) {

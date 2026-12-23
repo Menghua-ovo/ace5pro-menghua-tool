@@ -628,7 +628,8 @@
     var ap = $("appPickerSheet");
     var re = $("ruleEditSheet");
     var wz = $("wizardLayer");
-    var anyOpen = bd && !bd.hidden || mb && !mb.hidden || shLayer && !shLayer.hidden || hs && !hs.hidden || ap && !ap.hidden || re && !re.hidden || wz && !wz.hidden;
+    var ss = $("shareSheet");
+    var anyOpen = bd && !bd.hidden || mb && !mb.hidden || shLayer && !shLayer.hidden || hs && !hs.hidden || ap && !ap.hidden || re && !re.hidden || wz && !wz.hidden || ss && !ss.hidden;
     document.documentElement.classList.toggle("modal-open", !!anyOpen);
     document.body.classList.toggle("modal-open", !!anyOpen);
   }
@@ -1059,6 +1060,428 @@
   }
   setBridgeToast(toast);
 
+  // webroot-src/js/sharecode.js
+  var SHARE_PREFIX = "MHT1:";
+  var SHARE_MAX_LEN = 4096;
+  var SHARE_FIELD_RULES = {
+    THERMAL_TARGET: { kind: "int", min: 300, max: 500, label: "目标平衡温度", unit: "°C", scale: 10 },
+    DERATE_FLOOR_MA: { kind: "int", min: 300, max: 2000, label: "温控最低电流", unit: "mA" },
+    ENGAGE_MAX_TEMP: { kind: "int", min: 350, max: 500, label: "高温退回阈值", unit: "°C", scale: 10 },
+    ENGAGE_RESUME_TEMP: { kind: "int", min: 300, max: 499, label: "高温恢复阈值", unit: "°C", scale: 10 },
+    CAP_MAX: { kind: "int", min: 500, max: 13700, label: "全局封顶", unit: "mA" },
+    PPS_CAP_MAX: { kind: "int", min: 500, max: 5000, label: "PPS 电流封顶", unit: "mA" },
+    SOC_CV_ONLY: { kind: "int", min: 0, max: 100, label: "CV_ONLY SOC 门限", unit: "%" },
+    VBAT_CV_ONLY: { kind: "int", min: 4000, max: 4600, label: "CV_ONLY 电压门限", unit: "mV" },
+    MAX_REENGAGE: { kind: "int", min: 0, max: 10, label: "重接管次数" },
+    KP: { kind: "int", min: 0, max: 100, label: "比例增益 KP" },
+    KI: { kind: "int", min: 0, max: 100, label: "积分增益 KI" },
+    KD: { kind: "int", min: 0, max: 100, label: "微分增益 KD" },
+    TERM_CURR: { kind: "int", min: 100, max: 3000, label: "截止电流", unit: "mA" },
+    TERM_SOC: { kind: "int", min: 90, max: 100, label: "截止 SOC", unit: "%" },
+    TERM_COUNT: { kind: "int", min: 1, max: 10, label: "连续确认次数" },
+    FULL_HOOK_MAX_TEMP: { kind: "int", min: 300, max: 500, label: "满充票温度阀", unit: "°C", scale: 10 },
+    LADDER_MV_MARGIN: { kind: "int", min: 0, max: 40, label: "阶梯抬压余量", unit: "mV" },
+    RAMP_COARSE_MA: { kind: "int", min: 0, max: 2000, label: "粗调步长", unit: "mA" },
+    RAMP_COARSE_BELOW_PCT: { kind: "int", min: 0, max: 100, label: "粗调启用阈值", unit: "%cap" },
+    GAUGE_RATE: { kind: "int", min: 100, max: 1000, label: "电量计刷新", unit: "ms" },
+    VOTABLE_DIV: { kind: "int", min: 1, max: 10, label: "Votable 写入分频" },
+    UFCS_ENABLE: { kind: "bool", label: "UFCS 协议" },
+    VOOC_ENABLE: { kind: "bool", label: "SVOOC/VOOC 协议" },
+    PPS_ENABLE: { kind: "bool", label: "PPS 协议" },
+    PPS_5A_ENABLE: { kind: "bool", label: "5A PPS 策略" },
+    FULL_HOOK_ENABLE: { kind: "bool", label: "满充票拦截" },
+    LADDER_HOOK_ENABLE: { kind: "bool", label: "阶梯末档改写" },
+    TOUCH_ENABLE: { kind: "bool", label: "触控优化" },
+    TOUCH_AUTO_SWITCH: { kind: "bool", label: "按应用切换采样率" },
+    BRIGHT_SCREEN_CAP_ENABLE: { kind: "bool", label: "突破亮屏限流" },
+    BRIGHT_SCREEN_CAP_MAX: { kind: "int", min: 500, max: 13700, label: "亮屏上限", unit: "mA" },
+    SCREEN_OFF_CAP_MAX: { kind: "int", min: 500, max: 13700, label: "息屏上限", unit: "mA" },
+    TOUCH_RATE: { kind: "int", min: 60, max: 1000, label: "触控采样率", unit: "Hz" },
+    TOUCH_RATE_GLOBAL: { kind: "int", min: 60, max: 1000, label: "全局触控档位", unit: "Hz" },
+    MEDIA_VOLUME_STEPS: { kind: "media", label: "媒体音量总阶数" },
+    ZRAM_ENABLE: { kind: "bool", label: "ZRAM" },
+    ZRAM_ALGO: { kind: "algo", label: "ZRAM 压缩算法" },
+    ZRAM_SIZE_MB: { kind: "int", min: 256, max: 32768, label: "ZRAM 容量", unit: "MB" },
+    LOW_BATT_HOLD_ENABLE: { kind: "bool", label: "防超级省电" },
+    LOW_BATT_HOLD_MODE: { kind: "enum", values: ["native", "dumpsys"], label: "防超级省电方式" }
+  };
+  var SHARE_RESTRICTED_FIELDS = {
+    GAUGE_TERM_VOLTAGE: 1,
+    SHUTDOWN_TERM_ENABLE: 1,
+    GAUGE_SHUTDOWN_VOLTAGE: 1,
+    SHUTDOWN_ENABLE: 1,
+    SHUTDOWN_VOLTAGE: 1,
+    SETPOINT: 1,
+    PPS_SETPOINT: 1,
+    FV_TARGET: 1,
+    WARN_ZONE: 1,
+    STOP_ZONE: 1,
+    VOLT_MAX: 1,
+    HARD_RED: 1,
+    FAILSAFE: 1,
+    FAILSAFE_HOLD_TICKS: 1,
+    FAILSAFE_RECOVER_MV: 1,
+    SHELL_TEMP_INJECT: 1,
+    SHELL_TEMP_INJECT_VAL: 1,
+    BYPASS_FORCE_BUCK: 1,
+    TIMER_RESET_ENABLE: 1,
+    TIMER_RESET_INTERVAL: 1,
+    TIMER_RESET_SOC: 1,
+    TIMER_RESET_MAX: 1,
+    TIMER_RESET_PULSE_MS: 1,
+    TIMER_RESET_VBAT_MARGIN: 1
+  };
+  function isShareKey(key) {
+    return typeof key === "string" && Object.prototype.hasOwnProperty.call(SHARE_FIELD_RULES, key);
+  }
+  function validateShareValue(key, value) {
+    if (!isShareKey(key))
+      return { ok: false, error: "字段不在白名单" };
+    var rule = SHARE_FIELD_RULES[key];
+    if (rule.kind === "bool") {
+      if (value !== 0 && value !== 1)
+        return { ok: false, error: "需为 0 或 1" };
+      return { ok: true, value };
+    }
+    if (rule.kind === "int" || rule.kind === "media") {
+      if (typeof value !== "number" || !isFinite(value) || Math.floor(value) !== value) {
+        return { ok: false, error: "需为整数" };
+      }
+      if (rule.kind === "media") {
+        if (!(value === 0 || value >= 5 && value <= 100)) {
+          return { ok: false, error: "需为 0 或 5–100" };
+        }
+      } else if (value < rule.min || value > rule.max) {
+        return { ok: false, error: "超出范围 " + rule.min + "–" + rule.max };
+      }
+      return { ok: true, value };
+    }
+    if (rule.kind === "enum") {
+      if (typeof value !== "string" || rule.values.indexOf(value) < 0) {
+        return { ok: false, error: "需为 " + rule.values.join(" / ") };
+      }
+      return { ok: true, value };
+    }
+    if (rule.kind === "algo") {
+      if (typeof value !== "string" || !/^[A-Za-z0-9_-]{1,24}$/.test(value)) {
+        return { ok: false, error: "仅允许字母/数字/_/-，最长 24" };
+      }
+      return { ok: true, value };
+    }
+    return { ok: false, error: "未知字段类型" };
+  }
+  function normalizeCurrent(key, raw) {
+    var rule = SHARE_FIELD_RULES[key];
+    if (!rule)
+      return;
+    if (raw === undefined || raw === null || raw === "")
+      return;
+    if (rule.kind === "bool" || rule.kind === "int" || rule.kind === "media") {
+      var n = Number(raw);
+      return isFinite(n) ? n : undefined;
+    }
+    return String(raw);
+  }
+  function collectShareValues(cfg) {
+    var out = {};
+    var keys = Object.keys(SHARE_FIELD_RULES);
+    for (var i = 0;i < keys.length; i++) {
+      var key = keys[i];
+      if (!cfg)
+        continue;
+      var raw = cfg["CFG_" + key];
+      if (raw === undefined || raw === null || raw === "")
+        continue;
+      var rule = SHARE_FIELD_RULES[key];
+      var v;
+      if (rule.kind === "bool" || rule.kind === "int" || rule.kind === "media")
+        v = Number(raw);
+      else
+        v = String(raw);
+      var r = validateShareValue(key, v);
+      if (r.ok)
+        out[key] = r.value;
+    }
+    return out;
+  }
+  function base64UrlEncode(text) {
+    var bin = btoa(text);
+    return bin.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+  function base64UrlDecode(body) {
+    var b = body.replace(/-/g, "+").replace(/_/g, "/");
+    while (b.length % 4)
+      b += "=";
+    return atob(b);
+  }
+  function encodeShareValues(values) {
+    var keys = Object.keys(values || {}).sort();
+    var obj = {};
+    for (var i = 0;i < keys.length; i++) {
+      if (!isShareKey(keys[i]))
+        continue;
+      var r = validateShareValue(keys[i], values[keys[i]]);
+      if (r.ok)
+        obj[keys[i]] = r.value;
+    }
+    return SHARE_PREFIX + base64UrlEncode(JSON.stringify(obj));
+  }
+  function effValue(cfg, values, key) {
+    if (Object.prototype.hasOwnProperty.call(values, key))
+      return Number(values[key]);
+    if (!cfg)
+      return;
+    var raw = cfg["CFG_" + key];
+    if (raw === undefined || raw === null || raw === "")
+      return;
+    var n = Number(raw);
+    return isFinite(n) ? n : undefined;
+  }
+  function validateCrossKeys(cfg, values) {
+    var u = effValue(cfg, values, "UFCS_ENABLE");
+    var v = effValue(cfg, values, "VOOC_ENABLE");
+    var p = effValue(cfg, values, "PPS_ENABLE");
+    if (u === 0 && v === 0 && p === 0)
+      return "UFCS / VOOC / PPS 不能同时关闭";
+    var mx = effValue(cfg, values, "ENGAGE_MAX_TEMP");
+    var rs = effValue(cfg, values, "ENGAGE_RESUME_TEMP");
+    if (mx !== undefined && rs !== undefined && rs >= mx)
+      return "恢复阈值必须小于高温退回阈值";
+    var lad = effValue(cfg, values, "LADDER_HOOK_ENABLE");
+    var pps = effValue(cfg, values, "PPS_SETPOINT");
+    if (lad === 0 && pps !== undefined && pps > 4490)
+      return "阶梯钩子关闭时 PPS_SETPOINT 需 ≤4490mV";
+    return "";
+  }
+  function parseShareCode(text, cfg) {
+    var s = String(text == null ? "" : text).trim();
+    if (!s)
+      return { ok: false, error: "请粘贴配置分享码" };
+    if (s.length > SHARE_MAX_LEN)
+      return { ok: false, error: "分享码过长（上限 " + SHARE_MAX_LEN + " 字符）" };
+    if (s.indexOf(SHARE_PREFIX) !== 0)
+      return { ok: false, error: "分享码前缀无效（需以 " + SHARE_PREFIX + " 开头）" };
+    var body = s.slice(SHARE_PREFIX.length);
+    if (!body || !/^[A-Za-z0-9_-]+$/.test(body))
+      return { ok: false, error: "分享码字符不合法或已截断" };
+    var json;
+    try {
+      json = base64UrlDecode(body);
+    } catch (e) {
+      return { ok: false, error: "分享码解码失败（内容损坏或已截断）" };
+    }
+    var raw;
+    try {
+      raw = JSON.parse(json);
+    } catch (e) {
+      return { ok: false, error: "分享码内容不是合法 JSON" };
+    }
+    if (!raw || typeof raw !== "object" || Object.prototype.toString.call(raw) !== "[object Object]") {
+      return { ok: false, error: "分享码内容格式无效" };
+    }
+    var values = {};
+    var ignored = [];
+    var keys = Object.keys(raw);
+    for (var i = 0;i < keys.length; i++) {
+      var k = keys[i];
+      var v = raw[k];
+      if (isShareKey(k)) {
+        var r = validateShareValue(k, v);
+        if (!r.ok)
+          return { ok: false, error: "字段 " + k + " 无效：" + r.error };
+        values[k] = r.value;
+      } else if (Object.prototype.hasOwnProperty.call(SHARE_RESTRICTED_FIELDS, k)) {
+        ignored.push({ key: k, reason: "受限字段，已忽略" });
+      } else {
+        ignored.push({ key: k, reason: "未知字段，已忽略" });
+      }
+    }
+    if (!Object.keys(values).length)
+      return { ok: false, error: "分享码不包含可导入的白名单字段" };
+    var crossErr = validateCrossKeys(cfg, values);
+    if (crossErr)
+      return { ok: false, error: crossErr };
+    var changes = [];
+    var vkeys = Object.keys(values).sort();
+    for (var j = 0;j < vkeys.length; j++) {
+      var key = vkeys[j];
+      var cur = cfg ? cfg["CFG_" + key] : undefined;
+      var curNorm = normalizeCurrent(key, cur);
+      if (curNorm !== values[key]) {
+        changes.push({ key, from: curNorm, to: values[key] });
+      }
+    }
+    var pairs = [];
+    for (var n = 0;n < changes.length; n++) {
+      pairs.push(changes[n].key + "=" + changes[n].to);
+    }
+    return { ok: true, values, changes, ignored, pairs };
+  }
+  function formatShareValue(key, value) {
+    var rule = SHARE_FIELD_RULES[key];
+    if (!rule)
+      return String(value);
+    if (rule.kind === "bool")
+      return value ? "开" : "关";
+    if (rule.kind === "enum") {
+      if (value === "native")
+        return "原生策略";
+      if (value === "dumpsys")
+        return "电量伪装";
+      return String(value);
+    }
+    if (value === undefined || value === null || value === "")
+      return "—";
+    if (rule.scale === 10)
+      return (Number(value) / 10).toFixed(1) + (rule.unit || "");
+    return String(value) + (rule.unit || "");
+  }
+
+  // webroot-src/js/presets.js
+  var PRESET_FIELDS = [
+    "THERMAL_TARGET",
+    "DERATE_FLOOR_MA",
+    "CAP_MAX",
+    "PPS_CAP_MAX",
+    "RAMP_COARSE_MA",
+    "RAMP_COARSE_BELOW_PCT",
+    "BRIGHT_SCREEN_CAP_ENABLE",
+    "BRIGHT_SCREEN_CAP_MAX",
+    "SCREEN_OFF_CAP_MAX"
+  ];
+  var PRESETS = [
+    {
+      id: "daily",
+      name: "日常均衡",
+      tag: "默认",
+      desc: "平衡充电速度与机身温度，常规温控目标与平滑斜坡",
+      values: {
+        THERMAL_TARGET: 450,
+        DERATE_FLOOR_MA: 910,
+        CAP_MAX: 13700,
+        PPS_CAP_MAX: 5000,
+        RAMP_COARSE_MA: 500,
+        RAMP_COARSE_BELOW_PCT: 85,
+        BRIGHT_SCREEN_CAP_ENABLE: 0,
+        BRIGHT_SCREEN_CAP_MAX: 8000,
+        SCREEN_OFF_CAP_MAX: 13700
+      }
+    },
+    {
+      id: "turbo",
+      name: "极速快充",
+      tag: "应急",
+      desc: "在安全红线内适度放宽温控目标与电流上限，缩短 0–80% 时间",
+      values: {
+        THERMAL_TARGET: 480,
+        DERATE_FLOOR_MA: 910,
+        CAP_MAX: 13700,
+        PPS_CAP_MAX: 5000,
+        RAMP_COARSE_MA: 800,
+        RAMP_COARSE_BELOW_PCT: 90,
+        BRIGHT_SCREEN_CAP_ENABLE: 0,
+        BRIGHT_SCREEN_CAP_MAX: 8000,
+        SCREEN_OFF_CAP_MAX: 13700
+      }
+    },
+    {
+      id: "gentle",
+      name: "低温护电池",
+      tag: "护电池",
+      desc: "收紧温控目标与最大充电电流，降低电芯高热损耗",
+      values: {
+        THERMAL_TARGET: 400,
+        DERATE_FLOOR_MA: 910,
+        CAP_MAX: 8000,
+        PPS_CAP_MAX: 4000,
+        RAMP_COARSE_MA: 300,
+        RAMP_COARSE_BELOW_PCT: 80,
+        BRIGHT_SCREEN_CAP_ENABLE: 0,
+        BRIGHT_SCREEN_CAP_MAX: 8000,
+        SCREEN_OFF_CAP_MAX: 13700
+      }
+    },
+    {
+      id: "gaming",
+      name: "边玩边充",
+      tag: "游戏",
+      desc: "开启温和亮屏快充上限并配合偏低温控目标，兼顾控温与保电",
+      values: {
+        THERMAL_TARGET: 420,
+        DERATE_FLOOR_MA: 910,
+        CAP_MAX: 12000,
+        PPS_CAP_MAX: 4500,
+        RAMP_COARSE_MA: 400,
+        RAMP_COARSE_BELOW_PCT: 85,
+        BRIGHT_SCREEN_CAP_ENABLE: 1,
+        BRIGHT_SCREEN_CAP_MAX: 6000,
+        SCREEN_OFF_CAP_MAX: 13700
+      }
+    }
+  ];
+  function presetById(id) {
+    for (var i = 0;i < PRESETS.length; i++) {
+      if (PRESETS[i].id === id)
+        return PRESETS[i];
+    }
+    return null;
+  }
+  function matchPreset(cfg) {
+    if (!cfg)
+      return null;
+    for (var i = 0;i < PRESETS.length; i++) {
+      var p = PRESETS[i];
+      var ok = true;
+      for (var j = 0;j < PRESET_FIELDS.length; j++) {
+        var key = PRESET_FIELDS[j];
+        var raw = cfg["CFG_" + key];
+        if (raw === undefined || raw === null || raw === "") {
+          ok = false;
+          break;
+        }
+        if (Number(raw) !== p.values[key]) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok)
+        return p;
+    }
+    return null;
+  }
+  function buildPresetChanges(preset, cfg) {
+    var changes = [];
+    if (!preset || !cfg)
+      return { changes, pairs: [] };
+    for (var i = 0;i < PRESET_FIELDS.length; i++) {
+      var key = PRESET_FIELDS[i];
+      var raw = cfg["CFG_" + key];
+      var cur = raw === undefined || raw === null || raw === "" ? undefined : Number(raw);
+      if (cur !== preset.values[key]) {
+        changes.push({ key, from: cur, to: preset.values[key] });
+      }
+    }
+    var pairs = [];
+    for (var j = 0;j < changes.length; j++) {
+      pairs.push(changes[j].key + "=" + changes[j].to);
+    }
+    return { changes, pairs };
+  }
+  function validatePreset(preset) {
+    if (!preset || !preset.values)
+      return { ok: false, error: "预设定义缺失" };
+    for (var i = 0;i < PRESET_FIELDS.length; i++) {
+      var key = PRESET_FIELDS[i];
+      if (!Object.prototype.hasOwnProperty.call(preset.values, key)) {
+        return { ok: false, error: "缺少字段 " + key };
+      }
+      var r = validateShareValue(key, preset.values[key]);
+      if (!r.ok)
+        return { ok: false, error: key + ": " + r.error };
+    }
+    return { ok: true, error: "" };
+  }
+
   // webroot-src/js/tuning.js
   function readNumInput(id, label, scale) {
     var el = $(id);
@@ -1352,6 +1775,29 @@
       syncFsRecoverMax(state.formBaseline.WARN_ZONE);
     }
   }
+  function syncFormInputsFromPairs(pairs) {
+    if (!pairs || !pairs.length)
+      return;
+    var kvMap = {};
+    for (var i = 0;i < pairs.length; i++) {
+      var eq = pairs[i].indexOf("=");
+      if (eq > 0)
+        kvMap[pairs[i].slice(0, eq)] = pairs[i].slice(eq + 1);
+    }
+    for (var j = 0;j < FORM_FIELDS.length; j++) {
+      var f = FORM_FIELDS[j];
+      var confKey = f[0];
+      if (!kvMap.hasOwnProperty(confKey))
+        continue;
+      var el = $(f[1]);
+      if (!el || document.activeElement === el)
+        continue;
+      el.value = formatFieldValue(Math.round(num(kvMap[confKey], f[4])), f[3]);
+    }
+    if (kvMap.hasOwnProperty("WARN_ZONE")) {
+      syncFsRecoverMax(Math.round(num(kvMap.WARN_ZONE, 4500)));
+    }
+  }
   function restoreHvFieldsFromBaseline() {
     var base = state.formBaseline;
     if (!base)
@@ -1417,8 +1863,15 @@
       var kv = parseKV(res.out);
       if (isCmdOk(res, kv)) {
         syncBaselineFromPairs(pairs);
+        syncFormInputsFromPairs(pairs);
+        setDirty(isFormDirty());
         if (opts.successMsg) {
-          toast(opts.successMsg);
+          var okMsg = opts.successMsg;
+          if (kv.VOLUME_REBOOT_REQUIRED === "1")
+            okMsg += "；音量阶数需重启生效";
+          if (kv.ZRAM_CHANGED === "1")
+            okMsg += "；ZRAM 已按新参数重建";
+          toast(okMsg);
         } else if (kv.VOLUME_REBOOT_REQUIRED === "1" || kv.ZRAM_CHANGED === "1") {
           var msgs = [];
           if (kv.VOLUME_REBOOT_REQUIRED === "1") {
@@ -1458,6 +1911,329 @@
       if (!opts.quiet)
         setBusy(false);
     }
+  }
+  function renderPresets(d) {
+    var badge = $("presetCurrent");
+    var btns = document.querySelectorAll("[data-preset]");
+    if (!d) {
+      if (badge) {
+        badge.className = "badge";
+        badge.textContent = "—";
+      }
+      for (var n = 0;n < btns.length; n++) {
+        btns[n].classList.remove("active");
+        btns[n].setAttribute("aria-pressed", "false");
+      }
+      return;
+    }
+    var matched = matchPreset(d);
+    var dirty = !!state.dirty;
+    if (badge) {
+      badge.className = "badge";
+      if (dirty) {
+        badge.classList.add("warn");
+        badge.textContent = "自定义 · 有未保存更改";
+      } else if (matched) {
+        badge.classList.add("ok");
+        badge.textContent = "当前：" + matched.name;
+      } else {
+        badge.textContent = "自定义";
+      }
+    }
+    for (var i = 0;i < btns.length; i++) {
+      var id = btns[i].getAttribute("data-preset");
+      var on = !dirty && !!matched && matched.id === id;
+      btns[i].classList.toggle("active", on);
+      btns[i].setAttribute("aria-pressed", on ? "true" : "false");
+    }
+  }
+  function requestApplyPreset(id) {
+    var preset = presetById(id);
+    if (!preset)
+      return;
+    if (state.busy)
+      return;
+    if (!state.status) {
+      toast("状态尚未加载，请稍后重试");
+      return;
+    }
+    var vp = validatePreset(preset);
+    if (!vp.ok) {
+      toast("预设定义无效：" + vp.error);
+      return;
+    }
+    var diff = buildPresetChanges(preset, state.status);
+    if (!diff.changes.length) {
+      toast("当前已是「" + preset.name + "」预设");
+      return;
+    }
+    var parts = [];
+    for (var i = 0;i < diff.changes.length; i++) {
+      var c = diff.changes[i];
+      var rule = SHARE_FIELD_RULES[c.key];
+      parts.push((rule ? rule.label : c.key) + "：" + formatShareValue(c.key, c.from) + " → " + formatShareValue(c.key, c.to));
+    }
+    openModal("应用预设：" + preset.name, "将一次性原子写入以下参数（不触碰 FAILSAFE / 高温退回 / 过压保护 / 协议开关）：" + parts.join("；"), function() {
+      enqueueMutation(function() {
+        return applyConfPairs(diff.pairs, { successMsg: "已应用预设：" + preset.name });
+      });
+    });
+  }
+  var shareState = { mode: "export", parsed: null };
+  function showShareError(msg) {
+    var el = $("shareError");
+    if (!el)
+      return;
+    el.textContent = msg || "";
+    el.hidden = !msg;
+  }
+  function resetSharePreview() {
+    var box = $("sharePreview");
+    if (!box)
+      return;
+    box.textContent = "";
+    box.hidden = true;
+  }
+  function invalidateShareParse() {
+    shareState.parsed = null;
+    var confirmBtn = $("shareConfirmBtn");
+    if (confirmBtn) {
+      confirmBtn.hidden = true;
+      confirmBtn.disabled = true;
+    }
+    showShareError("");
+    resetSharePreview();
+  }
+  function openShareSheet(mode) {
+    var layer = $("shareSheet");
+    if (!layer)
+      return;
+    var sheet = layer.querySelector(".mx-sheet");
+    if (!sheet)
+      return;
+    var m = mode === "import" ? "import" : "export";
+    shareState.mode = m;
+    shareState.parsed = null;
+    var title = $("shareSheetTitle");
+    if (title)
+      title.textContent = m === "import" ? "导入配置分享码" : "导出配置分享码";
+    var exportBox = $("shareExportBox");
+    var importBox = $("shareImportBox");
+    if (exportBox)
+      exportBox.hidden = m !== "export";
+    if (importBox)
+      importBox.hidden = m !== "import";
+    var copyBtn = $("shareCopyBtn");
+    var readBtn = $("shareReadClipboardBtn");
+    var parseBtn = $("shareParseBtn");
+    var confirmBtn = $("shareConfirmBtn");
+    if (copyBtn)
+      copyBtn.hidden = m !== "export";
+    if (readBtn)
+      readBtn.hidden = m !== "import";
+    if (parseBtn)
+      parseBtn.hidden = m !== "import";
+    if (confirmBtn) {
+      confirmBtn.hidden = true;
+      confirmBtn.disabled = true;
+    }
+    var input = $("shareCodeInput");
+    if (input)
+      input.value = "";
+    var out = $("shareCodeOutput");
+    if (out)
+      out.value = m === "export" && state.status ? encodeShareValues(collectShareValues(state.status)) : "";
+    showShareError("");
+    resetSharePreview();
+    if (m === "export" && !state.status)
+      showShareError("状态尚未加载，无法导出分享码");
+    var wasHidden = layer.hidden;
+    layer.classList.remove("is-open");
+    sheet.classList.remove("is-in", "is-out");
+    layer.hidden = false;
+    if (wasHidden)
+      layerBackPush("shareSheet");
+    syncScrollLock();
+    var started = false;
+    function anim() {
+      if (started)
+        return;
+      started = true;
+      layer.classList.add("is-open");
+      sheet.classList.add("is-in");
+    }
+    requestAnimationFrame(function() {
+      requestAnimationFrame(anim);
+    });
+    setTimeout(anim, 32);
+  }
+  function closeShareSheet() {
+    var layer = $("shareSheet");
+    if (!layer || layer.hidden)
+      return;
+    if (layerBackRequestClose("shareSheet"))
+      return;
+    var sheet = layer.querySelector(".mx-sheet");
+    if (sheet) {
+      sheet.classList.remove("is-in");
+      sheet.classList.add("is-out");
+    }
+    layer.classList.remove("is-open");
+    setTimeout(function() {
+      layer.hidden = true;
+      if (sheet)
+        sheet.classList.remove("is-out");
+      syncScrollLock();
+    }, 240);
+  }
+  function copyShareCode() {
+    var out = $("shareCodeOutput");
+    var code = out ? String(out.value || "") : "";
+    if (!code) {
+      toast("暂无可复制的分享码");
+      return;
+    }
+    var fallback = function() {
+      if (out) {
+        try {
+          out.focus();
+          out.select();
+        } catch (e) {}
+      }
+      toast("已选中分享码，请手动复制");
+    };
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(code).then(function() {
+          toast("分享码已复制到剪贴板");
+        }, fallback);
+        return;
+      }
+    } catch (e) {}
+    fallback();
+  }
+  function readShareFromClipboard() {
+    var inp = $("shareCodeInput");
+    var fallback = function() {
+      toast("无法读取剪贴板，请手动粘贴");
+    };
+    try {
+      if (navigator.clipboard && navigator.clipboard.readText) {
+        navigator.clipboard.readText().then(function(t) {
+          if (inp)
+            inp.value = String(t || "").trim();
+          invalidateShareParse();
+          toast("已读取剪贴板");
+        }, fallback);
+        return;
+      }
+    } catch (e) {}
+    fallback();
+  }
+  function renderSharePreview(res) {
+    var box = $("sharePreview");
+    if (!box)
+      return;
+    box.textContent = "";
+    box.hidden = false;
+    var title = document.createElement("div");
+    title.className = "share-preview-title";
+    title.textContent = "差异预览（" + res.changes.length + " 项变更）";
+    box.appendChild(title);
+    for (var i = 0;i < res.changes.length; i++) {
+      var c = res.changes[i];
+      var rule = SHARE_FIELD_RULES[c.key];
+      var row = document.createElement("div");
+      row.className = "share-preview-row";
+      var keyEl = document.createElement("span");
+      keyEl.className = "share-preview-key";
+      keyEl.textContent = (rule ? rule.label : c.key) + " (" + c.key + ")";
+      var valEl = document.createElement("span");
+      valEl.className = "share-preview-val";
+      var oldEl = document.createElement("span");
+      oldEl.className = "share-old";
+      oldEl.textContent = formatShareValue(c.key, c.from);
+      var arrow = document.createElement("span");
+      arrow.className = "share-arrow";
+      arrow.textContent = " → ";
+      var newEl = document.createElement("b");
+      newEl.textContent = formatShareValue(c.key, c.to);
+      valEl.appendChild(oldEl);
+      valEl.appendChild(arrow);
+      valEl.appendChild(newEl);
+      row.appendChild(keyEl);
+      row.appendChild(valEl);
+      box.appendChild(row);
+    }
+    if (res.ignored.length) {
+      var sub = document.createElement("div");
+      sub.className = "share-preview-title";
+      sub.textContent = "已忽略字段（" + res.ignored.length + "）";
+      box.appendChild(sub);
+      for (var j = 0;j < res.ignored.length; j++) {
+        var ig = res.ignored[j];
+        var line = document.createElement("div");
+        line.className = "share-preview-ignored";
+        line.textContent = ig.key + "：" + ig.reason;
+        box.appendChild(line);
+      }
+    }
+  }
+  function parseShareInput() {
+    var inp = $("shareCodeInput");
+    var confirmBtn = $("shareConfirmBtn");
+    shareState.parsed = null;
+    showShareError("");
+    resetSharePreview();
+    if (confirmBtn) {
+      confirmBtn.hidden = true;
+      confirmBtn.disabled = true;
+    }
+    if (!state.status) {
+      showShareError("状态尚未加载，请稍后重试");
+      return;
+    }
+    var res = parseShareCode(inp ? inp.value : "", state.status);
+    if (!res.ok) {
+      showShareError(res.error);
+      return;
+    }
+    shareState.parsed = res;
+    renderSharePreview(res);
+    if (!res.changes.length) {
+      showShareError("分享码中的参数与当前配置一致，无需导入");
+      return;
+    }
+    if (confirmBtn) {
+      confirmBtn.hidden = false;
+      confirmBtn.disabled = false;
+    }
+  }
+  function confirmShareImport() {
+    var res = shareState.parsed;
+    if (!res || !res.pairs.length) {
+      toast("请先解析分享码");
+      return;
+    }
+    var btn = $("shareConfirmBtn");
+    if (btn)
+      btn.disabled = true;
+    var pairs = res.pairs.slice();
+    enqueueMutation(function() {
+      return applyConfPairs(pairs, { successMsg: "已导入分享码配置（" + pairs.length + " 项）" }).then(function(ok) {
+        if (ok) {
+          shareState.parsed = null;
+          closeShareSheet();
+        } else if (btn) {
+          btn.disabled = false;
+        }
+        return ok;
+      }, function(err) {
+        if (btn)
+          btn.disabled = false;
+        throw err;
+      });
+    });
   }
 
   // webroot-src/js/touch.js
@@ -3861,6 +4637,7 @@
     if (!state.dirty && !editingTuning) {
       fillTuningForm(d);
     }
+    renderPresets(d);
   }
   async function loadStatus(force) {
     if (runtime.csvScrubbing)
@@ -5014,6 +5791,12 @@
       var card = $(cardId);
       if (!panel || !card)
         return;
+      var anc = card.parentElement;
+      while (anc) {
+        if (anc.tagName === "DETAILS" && anc.open === false)
+          anc.open = true;
+        anc = anc.parentElement;
+      }
       var prect = panel.getBoundingClientRect();
       var rect = card.getBoundingClientRect();
       var target = panel.scrollTop + (rect.top - prect.top) - Math.max(0, (panel.clientHeight - rect.height) / 2);
@@ -5085,6 +5868,7 @@
         return;
       function syncDirty() {
         setDirty(isFormDirty());
+        renderPresets(state.status || null);
       }
       panel.addEventListener("input", syncDirty, true);
       panel.addEventListener("change", syncDirty, true);
@@ -5996,6 +6780,34 @@
         return applyConfPairs(pairs);
       });
     });
+    onEl("presetGrid", "click", function(e) {
+      var btn = e.target && e.target.closest ? e.target.closest("[data-preset]") : null;
+      if (!btn || !this.contains(btn))
+        return;
+      requestApplyPreset(btn.getAttribute("data-preset"));
+    });
+    onEl("shareExportBtn", "click", function() {
+      if (state.busy)
+        return;
+      openShareSheet("export");
+      copyShareCode();
+    });
+    onEl("shareImportBtn", "click", function() {
+      if (state.busy)
+        return;
+      openShareSheet("import");
+    });
+    onEl("shareCopyBtn", "click", function() {
+      copyShareCode();
+    });
+    onEl("shareReadClipboardBtn", "click", readShareFromClipboard);
+    onEl("shareParseBtn", "click", parseShareInput);
+    onEl("shareConfirmBtn", "click", confirmShareImport);
+    onEl("shareCodeInput", "input", invalidateShareParse);
+    onEl("shareSheet", "click", function(e) {
+      if (e.target && e.target.hasAttribute && e.target.hasAttribute("data-close"))
+        closeShareSheet();
+    });
     onEl("unlockHvSwitch", "click", function() {
       if (state.hvUnlocked) {
         state.hvUnlocked = false;
@@ -6132,6 +6944,10 @@
       if (e.key === "Escape") {
         if (!$("modalBackdrop").hidden) {
           closeModal();
+          return;
+        }
+        if ($("shareSheet") && !$("shareSheet").hidden) {
+          closeShareSheet();
           return;
         }
         if ($("healthSheet") && !$("healthSheet").hidden) {
@@ -6284,7 +7100,8 @@
     csvModal: closeCsvModal,
     modal: closeModal,
     appPicker: closeAppPicker,
-    ruleEdit: closeRuleEdit
+    ruleEdit: closeRuleEdit,
+    shareSheet: closeShareSheet
   });
   bindWizard();
   loadStatus(true).catch(function() {});

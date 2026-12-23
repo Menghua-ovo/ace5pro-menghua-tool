@@ -49,8 +49,10 @@ export function syncScrollLock() {
   var ap = $("appPickerSheet");
   var re = $("ruleEditSheet");
   var wz = $("wizardLayer");
+  var ss = $("shareSheet");
   var anyOpen = (bd && !bd.hidden) || (mb && !mb.hidden) || (shLayer && !shLayer.hidden) ||
-    (hs && !hs.hidden) || (ap && !ap.hidden) || (re && !re.hidden) || (wz && !wz.hidden);
+    (hs && !hs.hidden) || (ap && !ap.hidden) || (re && !re.hidden) || (wz && !wz.hidden) ||
+    (ss && !ss.hidden);
   document.documentElement.classList.toggle("modal-open", !!anyOpen);
   document.body.classList.toggle("modal-open", !!anyOpen);
 }
