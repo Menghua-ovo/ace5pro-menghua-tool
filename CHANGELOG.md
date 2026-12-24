@@ -6,6 +6,30 @@
 
 ---
 
+## V2.4.2
+
+`versionCode=20402`
+
+### 新增
+
+- **一键脱敏诊断包**：后端新增 `webui.sh diag_bundle` 子命令（纯 `mksh` / Toybox 兼容），诊断页新增「导出脱敏诊断包」入口与只读结果区；一键归档摘要（`01_summary.txt`：机型、系统版本、内核、KMI、模块与 APK 壳版本、Root 方案）、`cmd_status` 快照与状态文件（`02_state/`）、votable 快照（`03_votable.txt`）、脱敏配置（`04_config/`）、最近日志末尾 300 行（`05_logs/`）与最近 2 份充电 CSV（`06_csv/`，单文件上限 512 KB，超限保留表头截断）至 `/sdcard/Download/menghua_diag_<时间戳>.tar.gz`；统一脱敏过滤器抹除序列号 / IMEI / MAC / Wi-Fi / 口令 / Token / Cookie / 邮箱，绝不打包 `.jks` 等密钥文件，临时目录 `trap` 确定性清理零残留。
+- **APK 壳下拉快捷磁贴**：新增「梦华充电」快捷磁贴（`QuickTileService`），支持绑定亮屏快充开关或 4 档场景预设（日常均衡 / 极速快充 / 低温护电池 / 边玩边充，仅写入 9 个安全字段，不触碰高温退回阈值、FAILSAFE、过压保护与协议开关），锁屏态 `unlockAndRun` 解锁保护、长按直达主界面；磁贴状态与副标题实时反映当前配置。
+- **APK 壳充电实时常驻通知**：新增低打扰常驻通知（`ChargingNotifyService` + `PowerConnectionReceiver`），显示 2S 实时包功率（W）、电池温度（℃）与充电阶段 / 限流归因；亮屏 4 秒、息屏 20 秒刷新，拔线自动销毁零常驻；通知内附「停止通知」快捷按钮。Android 14+ 后台插电受系统后台启动限制时不会崩溃，可将应用设为不受电池优化限制或打开一次应用触发。
+- **WebChromeClient 与原生剪贴板**：APK 壳补齐 `WebChromeClient.onConsoleMessage`（按级别转发 logcat，Tag `MenghuaWebView`，格式 `sourceId:lineNumber message`）与原生 `ClipboardManager` 桥接 `readClipboardText()`（2048 字符上限、空 / 异常安全返回空串），修复分享码「读取剪贴板」按钮在壳内被拦截的问题；设置页新增「APK 壳集成」卡片（磁贴绑定选择 + 实时通知开关 + 权限回调），旧壳 / KSU WebUI 自动优雅降级为单行提示。
+
+### 修复
+
+- **分享码温度提示量纲**：温度越界报错由内部量纲 `300–500` 美化为可读温度 `30.0–50.0°C`（仅 `scale=10` 字段，校验区间与返回值结构不变）。
+- **诊断页反馈**：脱敏诊断包导出成功展示导出路径与格式化体积；失败时映射 `out_dir_not_found` / `out_dir_not_writable` / `archive_failed` 等错误码为中文说明并附原始错误码。
+
+### 升级与封版说明
+
+- **APK 壳更新**：本版本同步更新 APK 壳至 `V2.4.2 (20402)`，沿用原包名 `com.menghua.ace5pro` 与签名证书（SHA-256 `c50117aa…`），可无缝覆盖安装；刷入模块重启后建议同步覆盖安装新版 APK 以启用快捷磁贴、充电实时通知与原生剪贴板。
+- **兼容升级**：保留配置与日志，无破坏性配置变更。
+- **封版**：**V2.4.2 为 V2.x Shell 架构线最终功能封版**，后续主线转向 V3.0 Rust 重构（V2.x 仅保留应急安全热修）。
+
+---
+
 ## V2.4.1
 
 `versionCode=20401`
