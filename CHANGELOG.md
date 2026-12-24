@@ -6,6 +6,24 @@
 
 ---
 
+## V2.4.1
+
+`versionCode=20401`
+
+### 新增
+
+- **前端工程化**：`webroot/app.js` 拆分为 `webroot-src/` 下 12 个原生 ES 模块（零第三方依赖、零循环依赖），接入 `bun 1.4.5` 确定性构建（`bun run build`），CI 增加构建产物一致性校验（`git diff --exit-code -- webroot/app.js`）与模块 ZIP 白名单断言（禁止 `webroot-src/`、`package.json`、`bun.lock*`、`node_modules/` 入包）。
+- **一键场景预设**：新增 4 档开箱即用预设（日常均衡 / 极速快充 / 低温护电池 / 边玩边充），每档精准写入 9 项安全调参字段（`THERMAL_TARGET`、`DERATE_FLOOR_MA`、`CAP_MAX`、`PPS_CAP_MAX`、`RAMP_COARSE_MA`、`RAMP_COARSE_BELOW_PCT`、`BRIGHT_SCREEN_CAP_ENABLE`、`BRIGHT_SCREEN_CAP_MAX`、`SCREEN_OFF_CAP_MAX`），不触碰高温退回阈值、FAILSAFE、过压保护与协议开关；确认弹窗展示变更摘要后一次性原子写入。
+- **高级调参收敛**：底层 PID / 阈值 / 内核钩子 / 高压保护参数默认收纳进「高级调参（专家模式）」折叠区；预设徽标随实际配置自动匹配（如「当前：极速快充」），表单有未保存改动时显示「自定义 · 有未保存更改」。
+- **配置分享码（MHT1:）**：采用语义代号 + 直读真值 + 差量导出格式（如 `MHT1:T45,C8000,P4000,B1,BM6000`），仅导出与默认值不同的字段；40 字段严格白名单、24 项高危/受限字段显式隔离；温度支持 0.1°C 精度直读，导出弹层附中文摘要（`中文名 (代号) = 值`），导入先展示差异预览（原值 → 新值 + 已忽略字段）再一次性原子写入，编辑输入框即失效旧解析结果。
+
+### 修复
+
+- **状态同步**：补齐 `webui.sh status` 缺失的 11 个 `CFG_*` 配置键（`RAMP_COARSE_MA`、`RAMP_COARSE_BELOW_PCT`、`FV_TARGET`、`KP/KI/KD`、`TERM_CURR/TERM_SOC/TERM_COUNT`、`GAUGE_RATE`、`VOTABLE_DIV`），修复预设徽标恒为「自定义」与高级调参回填默认值的问题；写入成功后立即刷新预设状态，无需等待轮询。
+- **兼容升级**：保留配置与日志；本版本未改动 APK 壳源码，APK 壳保持 V2.3.6 / 20306，无需重复更新 APK；刷入模块重启后旧壳自动刷新新版 `webroot`。
+
+---
+
 ## V2.4.0
 
 `versionCode=20400`
