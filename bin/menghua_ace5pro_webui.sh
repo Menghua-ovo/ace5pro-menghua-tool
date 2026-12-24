@@ -1982,6 +1982,299 @@ cmd_ota_ack() {
     return 1
 }
 
+# ---------------------------------------------------------------- 脱敏诊断包（V2.4.2 阶段 A）
+# 子命令：menghua_ace5pro_webui.sh diag_bundle
+# stdout 契约：成功 RESULT=ok / PATH=<完整路径> / SIZE=<字节整数>；失败 RESULT=error / ERR=<原因>。
+# 所有文本入包前统一经 diag_redact_stream 过滤；sed -E 仅使用 POSIX ERE 与显式字符类，
+# 兼容 Android Toybox sed 与 WSL/Linux GNU sed。
+diag_redact_stream() {
+    sed -E \
+        -e 's/([Ss][Ee][Rr][Ii][Aa][Ll][Nn][Oo][[:space:]]*=[[:space:]]*)[^[:space:]]+/\1[REDACTED]/g' \
+        -e 's/(^|[^0-9])([0-9]{15,17})([^0-9]|$)/\1[REDACTED]\3/g' \
+        -e 's/(^|[^0-9A-Fa-f:])([0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5})([^0-9A-Fa-f:]|$)/\1[REDACTED]\4/g' \
+        -e 's/([A-Za-z0-9_.-]*([Ss][Ss][Ii][Dd]|[Pp][Ss][Kk]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Tt][Oo][Kk][Ee][Nn]|[Cc][Oo][Oo][Kk][Ii][Ee]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Aa][Uu][Tt][Hh])[A-Za-z0-9_.-]*[[:space:]]*[:=][[:space:]]*)("[^"]*"|[^[:space:]]+)/\1[REDACTED]/g' \
+        -e 's/([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/[REDACTED]/g'
+}
+
+# 读取文本文件并脱敏到目标；源缺失或过滤失败返回非 0（调用方 fail-closed）。
+diag_redact_to() {
+    local _src=$1 _dst=$2
+    [ -f "$_src" ] || return 1
+    diag_redact_stream < "$_src" > "$_dst" 2>/dev/null || return 1
+    return 0
+}
+
+_diag_tmp_dir=""
+_diag_pending_out=""
+_diag_probe_file=""
+
+diag_bundle_cleanup() {
+    if [ -n "$_diag_probe_file" ]; then
+        rm -f "$_diag_probe_file" 2>/dev/null
+        _diag_probe_file=""
+    fi
+    if [ -n "$_diag_tmp_dir" ] && [ -d "$_diag_tmp_dir" ]; then
+        rm -rf "$_diag_tmp_dir" 2>/dev/null
+    fi
+    _diag_tmp_dir=""
+    if [ -n "$_diag_pending_out" ]; then
+        rm -f "$_diag_pending_out" 2>/dev/null
+        _diag_pending_out=""
+    fi
+    return 0
+}
+
+diag_fail() {
+    printf 'RESULT=error\nERR=%s\n' "$1"
+    return 1
+}
+
+cmd_diag_bundle() {
+    local out_dir ts out_file size _mod_ver _apk_ver _root _kver _kmi _raw
+    local _sf _cf _bn _lf _sz _nsz _hdr_sz _keep _csv_n _vn _k _v _cf_found _log_found
+    local _vot="${VOT:-/proc/oplus-votable}"
+    out_dir=${MHT_DIAG_OUT_DIR:-/sdcard/Download}
+
+    if [ ! -d "$out_dir" ]; then
+        diag_fail "out_dir_not_found"
+        return 1
+    fi
+    _diag_probe_file="$out_dir/.mht_diag_probe.$$"
+    if ! ( : > "$_diag_probe_file" ) 2>/dev/null; then
+        _diag_probe_file=""
+        diag_fail "out_dir_not_writable"
+        return 1
+    fi
+    rm -f "$_diag_probe_file" 2>/dev/null
+    _diag_probe_file=""
+
+    if ! mkdir -p "$LOGDIR" 2>/dev/null; then
+        diag_fail "log_dir_unavailable"
+        return 1
+    fi
+
+    _diag_tmp_dir="$LOGDIR/.diag_tmp_$$"
+    rm -rf "$_diag_tmp_dir" 2>/dev/null
+    if ! mkdir -p "$_diag_tmp_dir/02_state" "$_diag_tmp_dir/04_config" \
+                  "$_diag_tmp_dir/05_logs" "$_diag_tmp_dir/06_csv" 2>/dev/null; then
+        diag_fail "tmp_dir_unavailable"
+        return 1
+    fi
+    trap 'webui_lock_trap; diag_bundle_cleanup' EXIT
+    trap 'webui_lock_trap; diag_bundle_cleanup; exit 130' INT
+    trap 'webui_lock_trap; diag_bundle_cleanup; exit 143' TERM
+    trap 'webui_lock_trap; diag_bundle_cleanup; exit 129' HUP
+
+    ts=$(date +%Y%m%d_%H%M%S 2>/dev/null)
+    case "$ts" in
+        ''|*[!0-9_]*) ts="19700101_000000" ;;
+    esac
+    out_file="$out_dir/menghua_diag_${ts}.tar.gz"
+
+    # ---- 01_summary.txt（严禁采集 ro.serialno / ro.boot.serialno）----
+    _mod_ver="unknown"
+    if [ -f "$PROP" ]; then
+        while IFS='=' read -r _k _v || [ -n "$_k" ]; do
+            case "$_k" in
+                version) _mod_ver=$_v ;;
+            esac
+        done < "$PROP"
+    fi
+    _apk_ver="unknown"
+    if [ -f "$MODDIR/apk/version" ]; then
+        _apk_ver=$(tr -d ' \r\n' < "$MODDIR/apk/version" 2>/dev/null)
+        [ -n "$_apk_ver" ] || _apk_ver="unknown"
+    fi
+    _kver=$(uname -r 2>/dev/null)
+    _kmi=$(menghua_kmi_key "$_kver" 2>/dev/null)
+    _root="none"
+    if [ -d /data/adb/ksu ]; then
+        _root="KernelSU"
+    elif [ -d /data/adb/ap ]; then
+        _root="APatch"
+    elif [ -d /data/adb/magisk ]; then
+        _root="Magisk"
+    fi
+    _raw="$_diag_tmp_dir/01_summary.raw"
+    {
+        echo "=== 梦华 Ace 5 Pro 脱敏诊断包摘要 ==="
+        echo "COLLECTED_AT=$(date '+%Y-%m-%d %H:%M:%S %z' 2>/dev/null)"
+        echo "MODEL=$(getprop ro.product.model 2>/dev/null)"
+        echo "DEVICE=$(getprop ro.product.device 2>/dev/null)"
+        echo "BUILD_DISPLAY_ID=$(getprop ro.build.display.id 2>/dev/null)"
+        echo "KERNEL_RELEASE=$_kver"
+        echo "KMI=${_kmi:-unknown}"
+        echo "MODULE_VERSION=$_mod_ver"
+        echo "APK_SHELL_VERSION=$_apk_ver"
+        echo "ROOT_SOLUTION=$_root"
+        echo "NOTE=已排除设备序列号等唯一标识字段；全部文本经统一脱敏过滤"
+    } > "$_raw" 2>/dev/null
+    diag_redact_to "$_raw" "$_diag_tmp_dir/01_summary.txt" || { diag_fail "redact_failed"; return 1; }
+    rm -f "$_raw" 2>/dev/null
+
+    # ---- 02_state/（cmd_status 快照 + 现网核定状态文件）----
+    _raw="$_diag_tmp_dir/02_state/status.raw"
+    cmd_status > "$_raw" 2>/dev/null
+    if [ -s "$_raw" ]; then
+        diag_redact_to "$_raw" "$_diag_tmp_dir/02_state/status.txt" || { diag_fail "redact_failed"; return 1; }
+    else
+        echo "(status 快照采集失败或为空)" > "$_diag_tmp_dir/02_state/status.txt"
+    fi
+    rm -f "$_raw" 2>/dev/null
+    {
+        echo "=== 02_state 说明 ==="
+        echo "status.txt: cmd_status 只读快照（已脱敏）"
+        echo "已采集状态文件："
+        for _sf in .state .thermal .dtbo_caps .ota_baseline .ota_alert .watchdog .touch_state .ht_hold .low_batt.pid .zram_managed .dtbo_tool .first_run_done; do
+            [ -f "$LOGDIR/$_sf" ] && echo "  $_sf"
+        done
+        echo "缺失状态文件（已占位跳过）："
+        for _sf in .state .thermal .dtbo_caps .ota_baseline .ota_alert .watchdog .touch_state .ht_hold .low_batt.pid .zram_managed .dtbo_tool .first_run_done; do
+            [ -f "$LOGDIR/$_sf" ] || echo "  $_sf"
+        done
+    } > "$_diag_tmp_dir/02_state/NOTE.txt" 2>/dev/null
+    for _sf in .state .thermal .dtbo_caps .ota_baseline .ota_alert .watchdog .touch_state .ht_hold .low_batt.pid .zram_managed .dtbo_tool .first_run_done; do
+        if [ -f "$LOGDIR/$_sf" ]; then
+            diag_redact_to "$LOGDIR/$_sf" "$_diag_tmp_dir/02_state/$_sf" || { diag_fail "redact_failed"; return 1; }
+        fi
+    done
+
+    # ---- 03_votable.txt（只读快照，缺失节点写占位）----
+    _raw="$_diag_tmp_dir/03_votable.raw"
+    {
+        echo "=== votable 只读快照（已脱敏） ==="
+        echo "VOT_DIR=$_vot"
+        for _vn in WIRED_FCC PPS_CURR UFCS_CURR VOOC_CURR; do
+            echo ""
+            echo "[$_vn]"
+            if [ -r "$_vot/$_vn/effective_client" ]; then
+                echo "effective_client=$(cat "$_vot/$_vn/effective_client" 2>/dev/null)"
+            else
+                echo "effective_client=(unavailable)"
+            fi
+            if [ -r "$_vot/$_vn/effective_result" ]; then
+                echo "effective_result=$(cat "$_vot/$_vn/effective_result" 2>/dev/null)"
+            else
+                echo "effective_result=(unavailable)"
+            fi
+            if [ -r "$_vot/$_vn/status" ]; then
+                echo "status_begin"
+                cat "$_vot/$_vn/status" 2>/dev/null
+                echo "status_end"
+            else
+                echo "status=(unavailable)"
+            fi
+        done
+    } > "$_raw" 2>/dev/null
+    diag_redact_to "$_raw" "$_diag_tmp_dir/03_votable.txt" || { diag_fail "redact_failed"; return 1; }
+    rm -f "$_raw" 2>/dev/null
+
+    # ---- 04_config/（$MODDIR/menghua_ace5pro.conf 与 $MODDIR/touch_rules.conf）----
+    _cf_found=0
+    for _cf in "$CONF" "$MODDIR/touch_rules.conf"; do
+        _bn=${_cf##*/}
+        if [ -f "$_cf" ]; then
+            diag_redact_to "$_cf" "$_diag_tmp_dir/04_config/$_bn" || { diag_fail "redact_failed"; return 1; }
+            _cf_found=1
+        else
+            echo "missing: $_cf (placeholder)" >> "$_diag_tmp_dir/04_config/MISSING.txt" 2>/dev/null
+        fi
+    done
+
+    # ---- 05_logs/（现网真实日志名；每文件末尾 300 行，统一脱敏）----
+    _log_found=0
+    for _lf in "$LOGFILE" "$LOGFILE.1" "$LOGDIR/touch.log" "$LOGDIR/touch-mount.log" "$LOGDIR/low_batt.log"; do
+        _bn=${_lf##*/}
+        if [ -f "$_lf" ]; then
+            if ! tail -n 300 "$_lf" 2>/dev/null | diag_redact_stream > "$_diag_tmp_dir/05_logs/$_bn" 2>/dev/null; then
+                diag_fail "redact_failed"
+                return 1
+            fi
+            _log_found=1
+        else
+            echo "missing: $_bn (placeholder)" >> "$_diag_tmp_dir/05_logs/MISSING.txt" 2>/dev/null
+        fi
+    done
+    if [ "$_log_found" = "0" ]; then
+        echo "(未发现可采集的业务日志)" > "$_diag_tmp_dir/05_logs/NO_LOGS.txt" 2>/dev/null
+    fi
+
+    # ---- 06_csv/（最近最多 2 个充电会话；单文件上限 512KB，超限保留表头 + 末尾截断）----
+    _csv_n=0
+    list_csv_files 2 > "$_diag_tmp_dir/.csv_list" 2>/dev/null
+    while IFS= read -r _cf; do
+        [ -n "$_cf" ] || continue
+        _bn=${_cf##*/}
+        case "$_bn" in
+            *.csv.gz) _bn=${_bn%.gz} ;;
+        esac
+        if ! csv_cat "$_cf" 2>/dev/null | diag_redact_stream > "$_diag_tmp_dir/.csv_stage" 2>/dev/null; then
+            echo "skip(redact_failed): ${_cf##*/}" >> "$_diag_tmp_dir/06_csv/NOTE.txt" 2>/dev/null
+            continue
+        fi
+        _sz=$(wc -c < "$_diag_tmp_dir/.csv_stage" 2>/dev/null)
+        trim_str "$_sz"; _sz=${_ts:-0}
+        case "$_sz" in ''|*[!0-9]*) _sz=0 ;; esac
+        if [ "$_sz" -le 524288 ]; then
+            if mv -f "$_diag_tmp_dir/.csv_stage" "$_diag_tmp_dir/06_csv/$_bn" 2>/dev/null; then
+                _csv_n=$((_csv_n + 1))
+                printf 'file=%s original_size=%s kept_size=%s truncated=0\n' "$_bn" "$_sz" "$_sz" >> "$_diag_tmp_dir/06_csv/NOTE.txt" 2>/dev/null
+            else
+                echo "skip(mv_failed): $_bn" >> "$_diag_tmp_dir/06_csv/NOTE.txt" 2>/dev/null
+            fi
+        else
+            _hdr_sz=$(head -n 1 "$_diag_tmp_dir/.csv_stage" 2>/dev/null | wc -c 2>/dev/null)
+            trim_str "$_hdr_sz"; _hdr_sz=${_ts:-0}
+            case "$_hdr_sz" in ''|*[!0-9]*) _hdr_sz=0 ;; esac
+            _keep=$((524288 - _hdr_sz - 2))
+            [ "$_keep" -lt 1024 ] && _keep=1024
+            {
+                head -n 1 "$_diag_tmp_dir/.csv_stage" 2>/dev/null
+                tail -c "$_keep" "$_diag_tmp_dir/.csv_stage" 2>/dev/null | sed '1d'
+            } > "$_diag_tmp_dir/06_csv/$_bn" 2>/dev/null
+            _nsz=$(wc -c < "$_diag_tmp_dir/06_csv/$_bn" 2>/dev/null)
+            trim_str "$_nsz"; _nsz=${_ts:-0}
+            case "$_nsz" in ''|*[!0-9]*) _nsz=0 ;; esac
+            if [ "$_nsz" -gt 524288 ]; then
+                head -c 524288 "$_diag_tmp_dir/06_csv/$_bn" > "$_diag_tmp_dir/.csv_trim" 2>/dev/null
+                mv -f "$_diag_tmp_dir/.csv_trim" "$_diag_tmp_dir/06_csv/$_bn" 2>/dev/null
+                _nsz=$(wc -c < "$_diag_tmp_dir/06_csv/$_bn" 2>/dev/null)
+                trim_str "$_nsz"; _nsz=${_ts:-0}
+                case "$_nsz" in ''|*[!0-9]*) _nsz=0 ;; esac
+            fi
+            _csv_n=$((_csv_n + 1))
+            printf 'file=%s original_size=%s kept_size=%s truncated=1 header_preserved=1\n' "$_bn" "$_sz" "$_nsz" >> "$_diag_tmp_dir/06_csv/NOTE.txt" 2>/dev/null
+        fi
+    done < "$_diag_tmp_dir/.csv_list"
+    rm -f "$_diag_tmp_dir/.csv_list" "$_diag_tmp_dir/.csv_stage" 2>/dev/null
+    if [ "$_csv_n" = "0" ]; then
+        echo "(未发现充电 CSV 会话)" > "$_diag_tmp_dir/06_csv/NO_CSV.txt" 2>/dev/null
+    fi
+
+    # ---- 打包（Android 原生 tar -czf）----
+    _diag_pending_out="$out_file"
+    if ! tar -czf "$out_file" -C "$_diag_tmp_dir" . >/dev/null 2>&1; then
+        rm -f "$out_file" 2>/dev/null
+        _diag_pending_out=""
+        diag_fail "archive_failed"
+        return 1
+    fi
+    size=$(wc -c < "$out_file" 2>/dev/null)
+    trim_str "$size"; size=${_ts:-0}
+    case "$size" in
+        ''|*[!0-9]*|0)
+            rm -f "$out_file" 2>/dev/null
+            _diag_pending_out=""
+            diag_fail "archive_empty"
+            return 1
+            ;;
+    esac
+    _diag_pending_out=""
+    diag_bundle_cleanup
+    printf 'RESULT=ok\nPATH=%s\nSIZE=%s\n' "$out_file" "$size"
+    return 0
+}
+
 sub=$1
 [ $# -gt 0 ] && shift
 case "$sub" in
@@ -2009,6 +2302,7 @@ case "$sub" in
     first_run_done)  cmd_first_run_done ;;
     install_apk)     cmd_install_apk ;;
     ota_ack)         cmd_ota_ack ;;
+    diag_bundle)     cmd_diag_bundle ;;
     *)
         printf 'RESULT=err\nCODE=unknown_cmd\nERR=unknown_cmd\nDETAIL=%s\n' "$sub"
         exit 1
