@@ -7,11 +7,14 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.webkit.ConsoleMessage;
 import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -43,6 +46,8 @@ public final class MainActivity extends Activity {
 
     private static final String ASSET_HOST = "appassets.local";
     private static final String START_URL = "https://" + ASSET_HOST + "/index.html";
+    private static final String TAG_WEBVIEW = "MenghuaWebView";
+    private static final int REQ_POST_NOTIFICATIONS = 20402;
 
     private FrameLayout root;
     private WebView webView;
@@ -220,6 +225,33 @@ public final class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 applyInsets();
+            }
+        });
+
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage cm) {
+                if (cm == null) {
+                    return true;
+                }
+                String message = cm.message();
+                if (message == null) {
+                    message = "";
+                }
+                String source = cm.sourceId();
+                if (source == null) {
+                    source = "";
+                }
+                String line = source + ":" + cm.lineNumber() + " " + message;
+                ConsoleMessage.MessageLevel level = cm.messageLevel();
+                if (level == ConsoleMessage.MessageLevel.ERROR) {
+                    Log.e(TAG_WEBVIEW, line);
+                } else if (level == ConsoleMessage.MessageLevel.WARNING) {
+                    Log.w(TAG_WEBVIEW, line);
+                } else {
+                    Log.d(TAG_WEBVIEW, line);
+                }
+                return true;
             }
         });
 
@@ -437,6 +469,61 @@ public final class MainActivity extends Activity {
     }
 
     // ==================== 生命周期 ====================
+
+    // ==================== 通知权限与充电实时通知（V2.4.2 阶段 B） ====================
+
+    /** 由 KsuBridge 在后台线程调用：切主线程发起 POST_NOTIFICATIONS 动态申请。 */
+    void requestNotificationPermission() {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (Build.VERSION.SDK_INT < 33) {
+                    return;
+                }
+                try {
+                    requestPermissions(
+                            new String[] { "android.permission.POST_NOTIFICATIONS" },
+                            REQ_POST_NOTIFICATIONS);
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions,
+                                           int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQ_POST_NOTIFICATIONS) {
+            return;
+        }
+        boolean granted = ShellState.hasNotifPermission(this);
+        if (granted) {
+            try {
+                ShellState.prefs(this).edit()
+                        .putBoolean(ShellState.KEY_LIVE_NOTIFY, true).commit();
+            } catch (Throwable ignored) {
+            }
+            if (ShellState.isPlugged(this)) {
+                ShellState.startChargingService(this);
+            }
+        }
+        evalJs("window.__menghuaShellNotifyPerm && window.__menghuaShellNotifyPerm("
+                + (granted ? "true" : "false") + ");");
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        try {
+            if (ShellState.isLiveNotifyEnabled(this)
+                    && ShellState.isPlugged(this)
+                    && ShellState.hasNotifPermission(this)) {
+                ShellState.startChargingService(this);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
 
     void evalJs(String js) {
         if (isFinishing() || isDestroyed()) {

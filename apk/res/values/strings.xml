@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">梦华工具箱</string>
+    <string name="tile_label">梦华充电</string>
+    <string name="charging_live_channel_name">充电实时状态</string>
+    <string name="charging_live_channel_desc">插电时显示实时充电功率、温度与限流归因</string>
+    <string name="charging_live_stop">停止通知</string>
 </resources>

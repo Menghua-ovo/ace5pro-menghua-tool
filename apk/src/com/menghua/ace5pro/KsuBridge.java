@@ -1,12 +1,20 @@
 package com.menghua.ace5pro;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.webkit.JavascriptInterface;
 
+import org.json.JSONObject;
+
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 向 WebView 注入 window.ksu 的等价实现。
@@ -113,6 +121,135 @@ public final class KsuBridge {
                     .getPackageInfo(activity.getPackageName(), 0).versionName;
         } catch (Exception e) {
             return "";
+        }
+    }
+
+    // ==================== V2.4.2 阶段 B 新增桥接 ====================
+
+    /** 壳能力探测（阶段 C 前端启动时调用）。 */
+    @JavascriptInterface
+    public String getShellFeaturesJson() {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("tile", true);
+            o.put("liveNotify", true);
+            o.put("clipboardRead", true);
+            o.put("consoleLogcat", true);
+            o.put("tileBinding", ShellState.getTileBinding(activity));
+            o.put("liveNotifyEnabled", ShellState.isLiveNotifyEnabled(activity));
+            o.put("notifPermGranted", ShellState.hasNotifPermission(activity));
+            o.put("sdkInt", Build.VERSION.SDK_INT);
+            return o.toString();
+        } catch (Throwable t) {
+            return "{\"tile\":false,\"liveNotify\":false,\"clipboardRead\":false,"
+                    + "\"consoleLogcat\":false,\"tileBinding\":\"bright_cap\","
+                    + "\"liveNotifyEnabled\":false,\"notifPermGranted\":false,\"sdkInt\":0}";
+        }
+    }
+
+    /** 原生读取主剪贴板纯文本（最大 2048 字符，空/异常返回空串）。 */
+    @JavascriptInterface
+    public String readClipboardText() {
+        try {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                return readClipboardOnMain();
+            }
+            final String[] holder = new String[] { "" };
+            final CountDownLatch latch = new CountDownLatch(1);
+            boolean posted = main.post(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        holder[0] = readClipboardOnMain();
+                    } catch (Throwable t) {
+                        holder[0] = "";
+                    } finally {
+                        latch.countDown();
+                    }
+                }
+            });
+            if (!posted) {
+                return "";
+            }
+            if (!latch.await(500L, TimeUnit.MILLISECONDS)) {
+                return "";
+            }
+            return holder[0] == null ? "" : holder[0];
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private String readClipboardOnMain() {
+        try {
+            ClipboardManager cm = (ClipboardManager) activity
+                    .getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null || !cm.hasPrimaryClip()) {
+                return "";
+            }
+            ClipData clip = cm.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) {
+                return "";
+            }
+            ClipData.Item item = clip.getItemAt(0);
+            if (item == null) {
+                return "";
+            }
+            CharSequence text = item.coerceToText(activity);
+            if (text == null) {
+                return "";
+            }
+            String s = text.toString();
+            if (s.length() > 2048) {
+                s = s.substring(0, 2048);
+            }
+            return s;
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /** 设置快捷磁贴绑定模式（严格白名单）。 */
+    @JavascriptInterface
+    public String setTileBinding(String mode) {
+        try {
+            if (!ShellState.isValidBinding(mode)) {
+                return "error:invalid_mode";
+            }
+            boolean ok = ShellState.prefs(activity).edit()
+                    .putString(ShellState.KEY_TILE_BINDING, mode).commit();
+            if (!ok) {
+                return "error:save_failed";
+            }
+            ShellState.requestTileRefresh(activity);
+            return "ok";
+        } catch (Throwable t) {
+            return "error:" + t.getClass().getSimpleName();
+        }
+    }
+
+    /** 开关充电实时常驻通知。 */
+    @JavascriptInterface
+    public String setLiveNotifyEnabled(boolean enable) {
+        try {
+            if (!enable) {
+                ShellState.prefs(activity).edit()
+                        .putBoolean(ShellState.KEY_LIVE_NOTIFY, false).commit();
+                ShellState.stopChargingService(activity);
+                return "ok";
+            }
+            if (Build.VERSION.SDK_INT >= 33 && !ShellState.hasNotifPermission(activity)) {
+                activity.requestNotificationPermission();
+                return "need_permission";
+            }
+            ShellState.prefs(activity).edit()
+                    .putBoolean(ShellState.KEY_LIVE_NOTIFY, true).commit();
+            if (ShellState.isPlugged(activity)) {
+                ShellState.startChargingService(activity);
+            }
+            return "ok";
+        } catch (Throwable t) {
+            return "error:" + t.getClass().getSimpleName();
         }
     }
 
