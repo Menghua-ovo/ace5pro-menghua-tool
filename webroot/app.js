@@ -1865,6 +1865,14 @@
         syncBaselineFromPairs(pairs);
         syncFormInputsFromPairs(pairs);
         setDirty(isFormDirty());
+        if (state.status) {
+          for (var si = 0;si < pairs.length; si++) {
+            var se = pairs[si].indexOf("=");
+            if (se > 0)
+              state.status["CFG_" + pairs[si].slice(0, se)] = pairs[si].slice(se + 1);
+          }
+          renderPresets(state.status);
+        }
         if (opts.successMsg) {
           var okMsg = opts.successMsg;
           if (kv.VOLUME_REBOOT_REQUIRED === "1")
@@ -2115,7 +2123,11 @@
   function readShareFromClipboard() {
     var inp = $("shareCodeInput");
     var fallback = function() {
-      toast("无法读取剪贴板，请手动粘贴");
+      try {
+        if (inp)
+          inp.focus();
+      } catch (e) {}
+      toast("当前壳限制自动读剪贴板，请长按输入框直接粘贴");
     };
     try {
       if (navigator.clipboard && navigator.clipboard.readText) {
