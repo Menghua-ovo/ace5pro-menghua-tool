@@ -147,6 +147,14 @@ export function isShareKey(key) {
   return typeof key === "string" && Object.prototype.hasOwnProperty.call(SHARE_FIELD_RULES, key);
 }
 
+/* 0.1 精度温度边界格式化：纯整数拆分，无浮点误差（如 300 -> 30.0） */
+function formatScaledBound(v) {
+  var n = Number(v);
+  var ip = Math.floor(n / 10);
+  var dec = n - ip * 10;
+  return ip + "." + dec;
+}
+
 export function shareKeyByCode(code) {
   return (typeof code === "string" && Object.prototype.hasOwnProperty.call(SHARE_CODE_TO_KEY, code))
     ? SHARE_CODE_TO_KEY[code] : "";
@@ -169,7 +177,10 @@ export function validateShareValue(key, value) {
         return { ok: false, error: "需为 0 或 5–100" };
       }
     } else if (value < rule.min || value > rule.max) {
-      return { ok: false, error: "超出范围 " + rule.min + "–" + rule.max };
+      var rangeText = rule.scale === 10
+        ? formatScaledBound(rule.min) + "–" + formatScaledBound(rule.max) + (rule.unit || "")
+        : rule.min + "–" + rule.max;
+      return { ok: false, error: "超出范围 " + rangeText };
     }
     return { ok: true, value: value };
   }

@@ -214,3 +214,76 @@ export function openExternal(scheme, fallback, label) {
     toFallback();
   }, 1500));
 }
+
+/* ================= V2.4.2 阶段 C：APK 壳能力封装 ================= */
+
+function shellFallbackFeatures() {
+  return {
+    available: false,
+    tile: false,
+    liveNotify: false,
+    clipboardRead: false,
+    consoleLogcat: false,
+    tileBinding: "bright_cap",
+    liveNotifyEnabled: false,
+    notifPermGranted: false,
+    sdkInt: 0
+  };
+}
+
+/* 探测 APK 壳能力；旧壳 / KSU WebUI 无桥接时返回降级对象，绝不抛错 */
+export function getShellFeatures() {
+  try {
+    if (window.ksu && typeof window.ksu.getShellFeaturesJson === "function") {
+      var raw = window.ksu.getShellFeaturesJson();
+      var obj = typeof raw === "string" ? JSON.parse(raw) : raw;
+      if (obj && typeof obj === "object") {
+        var f = shellFallbackFeatures();
+        f.available = true;
+        f.tile = !!obj.tile;
+        f.liveNotify = !!obj.liveNotify;
+        f.clipboardRead = !!obj.clipboardRead;
+        f.consoleLogcat = !!obj.consoleLogcat;
+        f.tileBinding = typeof obj.tileBinding === "string" && obj.tileBinding ? obj.tileBinding : "bright_cap";
+        f.liveNotifyEnabled = !!obj.liveNotifyEnabled;
+        f.notifPermGranted = !!obj.notifPermGranted;
+        f.sdkInt = Number(obj.sdkInt) || 0;
+        return f;
+      }
+    }
+  } catch (e) {}
+  return shellFallbackFeatures();
+}
+
+/* 设置快捷磁贴绑定模式；无桥接返回 error:unsupported */
+export function setShellTileBinding(mode) {
+  try {
+    if (window.ksu && typeof window.ksu.setTileBinding === "function") {
+      var r = window.ksu.setTileBinding(String(mode == null ? "" : mode));
+      return String(r == null ? "" : r);
+    }
+  } catch (e) {}
+  return "error:unsupported";
+}
+
+/* 开关充电实时常驻通知；显式传布尔值，无桥接返回 error:unsupported */
+export function setShellLiveNotify(enable) {
+  try {
+    if (window.ksu && typeof window.ksu.setLiveNotifyEnabled === "function") {
+      var r = window.ksu.setLiveNotifyEnabled(!!enable);
+      return String(r == null ? "" : r);
+    }
+  } catch (e) {}
+  return "error:unsupported";
+}
+
+/* 原生读取主剪贴板纯文本；无桥接返回 { supported: false, text: "" } */
+export function readShellClipboard() {
+  try {
+    if (window.ksu && typeof window.ksu.readClipboardText === "function") {
+      var t = window.ksu.readClipboardText();
+      return { supported: true, text: String(t == null ? "" : t) };
+    }
+  } catch (e) {}
+  return { supported: false, text: "" };
+}

@@ -598,6 +598,75 @@ export function bindUpdate() {
   }).catch(function () {});
 }
 
+/* ================= V2.4.2 阶段 C：一键脱敏诊断包 ================= */
+var DIAG_BUNDLE_ERR = {
+  out_dir_not_found: "导出目录不存在（/sdcard/Download）",
+  out_dir_not_writable: "导出目录不可写，请检查存储空间或权限",
+  archive_failed: "打包失败（tar 返回错误）",
+  archive_empty: "打包结果为空",
+  log_dir_unavailable: "模块日志目录不可用",
+  tmp_dir_unavailable: "临时目录创建失败",
+  redact_failed: "脱敏过滤失败，已中止导出"
+};
+
+var diagBundleBusy = false;
+
+function fmtBundleSize(n) {
+  n = Number(n);
+  if (!isFinite(n) || n < 0) return "未知大小";
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + " MB";
+  if (n >= 1024) return (n / 1024).toFixed(1) + " KB";
+  return n + " B";
+}
+
+function setDiagBundleResult(text, isErr) {
+  var box = $("diagBundleResult");
+  if (!box) return;
+  box.textContent = text || "";
+  box.hidden = !text;
+  if (isErr) box.classList.add("err"); else box.classList.remove("err");
+}
+
+function setDiagBundleBusy(on) {
+  var btn = $("exportDiagBundleBtn");
+  if (!btn) return;
+  btn.disabled = !!on;
+  btn.textContent = on ? "正在打包…" : "导出脱敏诊断包";
+}
+
+export function isDiagBundleBusy() { return diagBundleBusy; }
+
+export async function exportDiagBundle() {
+  if (diagBundleBusy) return false;
+  diagBundleBusy = true;
+  setDiagBundleBusy(true);
+  setDiagBundleResult("正在打包脱敏诊断包…", false);
+  try {
+    var res = await execAsync(sh("diag_bundle"), 30000);
+    var kv = parseKV(res.out);
+    if (isCmdOk(res, kv)) {
+      var p = kv.PATH || "";
+      setDiagBundleResult("已导出：" + p + "\n体积：" + fmtBundleSize(kv.SIZE), false);
+      toast("脱敏诊断包已导出");
+      return true;
+    }
+    var code = String((kv && (kv.ERR || kv.CODE)) || "");
+    var msg = DIAG_BUNDLE_ERR[code]
+      ? DIAG_BUNDLE_ERR[code] + "（" + code + "）"
+      : formatCmdError(res, kv, "导出脱敏诊断包失败");
+    setDiagBundleResult(msg, true);
+    toast("脱敏诊断包导出失败");
+    return false;
+  } catch (e) {
+    setDiagBundleResult("导出失败：" + ((e && e.message) || e), true);
+    toast("脱敏诊断包导出失败");
+    return false;
+  } finally {
+    diagBundleBusy = false;
+    setDiagBundleBusy(false);
+  }
+}
+
 /* ================= 首次设置向导 ================= */
 var wizard = {
   probe: null, page: 0, total: 6, timer: null, remain: 15,

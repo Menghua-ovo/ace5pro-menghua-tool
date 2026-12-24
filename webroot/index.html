@@ -1029,6 +1029,20 @@
         </div>
         <pre class="log-pre" id="logPre">加载中…</pre>
       </section>
+
+      <section class="miuix-card" id="diagBundleCard">
+        <div class="card-head">
+          <div>
+            <h2>脱敏诊断包</h2>
+            <p>打包版本、配置、状态、最近日志与 2 份充电 CSV；自动抹除序列号、IMEI、MAC、Wi-Fi 与口令</p>
+          </div>
+          <div class="head-btns">
+            <button class="text-btn" id="exportDiagBundleBtn" type="button">导出脱敏诊断包</button>
+          </div>
+        </div>
+        <p class="diag-bundle-tip">导出到 /sdcard/Download/menghua_diag_时间戳.tar.gz，可直接发给开发者排查问题。</p>
+        <pre class="diag-bundle-result" id="diagBundleResult" hidden></pre>
+      </section>
     </main>
 
     <!-- TAB 4: 设置与关于 -->
@@ -1084,6 +1098,40 @@
           </div>
           <p class="touch-tip" id="accentTip">点击色块快速切换，也可用取色器或输入 #RRGGBB 自定义；当前使用默认蓝。</p>
         </div>
+      </section>
+
+      <section class="miuix-card" id="shellIntegrationCard">
+        <div class="card-head">
+          <div>
+            <h2>APK 壳集成</h2>
+            <p>快捷磁贴与充电实时通知</p>
+          </div>
+        </div>
+        <div id="shellNativeControls" hidden>
+          <div class="setting-block">
+            <div class="setting-label">
+              <b>下拉快捷磁贴绑定</b>
+              <small>下拉通知栏快捷磁贴短按执行的动作</small>
+            </div>
+            <select class="mx-select" id="tileBindingSelect" aria-label="快捷磁贴绑定">
+              <option value="bright_cap">亮屏快充开关</option>
+              <option value="preset:daily">日常均衡</option>
+              <option value="preset:turbo">极速快充</option>
+              <option value="preset:gentle">低温护电池</option>
+              <option value="preset:gaming">边玩边充</option>
+            </select>
+          </div>
+          <div class="setting-block">
+            <div class="shell-switch-row">
+              <div class="setting-label">
+                <b>充电实时常驻通知</b>
+                <small>仅插电时显示实时功率、温度与限流归因，拔线自动销毁</small>
+              </div>
+              <button class="miuix-switch" id="liveNotifySwitch" type="button" role="switch" aria-checked="false"><span></span></button>
+            </div>
+          </div>
+        </div>
+        <p class="shell-fallback-tip" id="shellFallbackTip" hidden>快捷磁贴与充电实时通知需在 V2.4.2+ APK 壳中使用</p>
       </section>
 
       <section class="miuix-card" id="maintenanceCard">

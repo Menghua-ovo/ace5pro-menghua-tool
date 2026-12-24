@@ -7,7 +7,8 @@ import { applyConfPairs, closeShareSheet, confirmShareImport, copyShareCode, fmt
 import { RULE_EDIT, closeAppPicker, closeRuleEdit, doAppSearch, loadAppNames, loadTouchRules, openAppPicker, renderTouchAuto, renderTouchRate } from "./touch.js";
 import { closeCsvModal, closeCsvSheet, loadCsvData, openCsvModal, openCsvSheet, renderCsvChart, renderCsvDetailChart, requestDeleteCsv, scrubCsvAtClientX, syncSeriesChipsUi, updateCsvScrubVisual } from "./sessions.js";
 import { ackOta, closeHealthSheet, loadStatus, openDtboToolbox, openHealthSheet, renderStatus } from "./overview.js";
-import { bindUpdate, bindWizard, loadDiag, loadLogs, loadNodes, maybeStartWizard, renderLogs, triggerLoadDiag } from "./diag.js";
+import { bindUpdate, bindWizard, exportDiagBundle, loadDiag, loadLogs, loadNodes, maybeStartWizard, renderLogs, triggerLoadDiag } from "./diag.js";
+import { bindShellIntegration } from "./shell.js";
 
 function bindAboutLinks() {
   var pairs = [
@@ -1168,6 +1169,9 @@ function bindEvents() {
     } finally { setBusy(false); }
   });
 
+  // V2.4.2 一键脱敏诊断包
+  onEl("exportDiagBundleBtn", "click", function () { exportDiagBundle(); });
+
   var fBtns = $("logFilters").querySelectorAll(".chip-btn");
   for (var fi = 0; fi < fBtns.length; fi++) {
     fBtns[fi].addEventListener("click", function () {
@@ -1254,6 +1258,7 @@ bindLayerBack({
   shareSheet: closeShareSheet
 });
 bindWizard();
+bindShellIntegration();
 loadStatus(true).catch(function () {});
 maybeStartWizard();
 loadTouchRules().catch(function () {});

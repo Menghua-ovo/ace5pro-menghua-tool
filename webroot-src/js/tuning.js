@@ -1,6 +1,6 @@
 /* 梦华 Ace 5 Pro 工具箱 WebUI —— tuning 模块（由 webroot-src 构建为 webroot/app.js） */
 import { FORM_FIELDS } from "./constants.js";
-import { $, enqueueMutation, execAsync, formatCmdError, isCmdOk, num, parseKV, sh } from "./bridge.js";
+import { $, enqueueMutation, execAsync, formatCmdError, isCmdOk, num, parseKV, readShellClipboard, sh } from "./bridge.js";
 import { hooks, runtime, setBusy, state } from "./state.js";
 import { layerBackPush, layerBackRequestClose, openModal, setSwitch, syncScrollLock, toast } from "./ui-core.js";
 import { buildPresetChanges, matchPreset, presetById, validatePreset } from "./presets.js";
@@ -613,10 +613,25 @@ export function readShareFromClipboard() {
     try { if (inp) inp.focus(); } catch (e) {}
     toast("当前壳限制自动读剪贴板，请长按输入框直接粘贴");
   };
+  // V2.4.2：优先走 APK 壳原生剪贴板桥接（旧壳 20306 / KSU WebUI 自动回退）
+  var native = readShellClipboard();
+  if (native && native.supported) {
+    var text = String(native.text == null ? "" : native.text);
+    if (!text.trim()) {
+      toast("剪贴板为空");
+      return;
+    }
+    if (inp) inp.value = text.trim();
+    invalidateShareParse();
+    toast("已读取剪贴板");
+    return;
+  }
   try {
     if (navigator.clipboard && navigator.clipboard.readText) {
       navigator.clipboard.readText().then(function (t) {
-        if (inp) inp.value = String(t || "").trim();
+        var v = String(t || "").trim();
+        if (!v) { toast("剪贴板为空"); return; }
+        if (inp) inp.value = v;
         invalidateShareParse();
         toast("已读取剪贴板");
       }, fallback);

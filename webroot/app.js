@@ -508,6 +508,68 @@
       toFallback();
     }, 1500));
   }
+  function shellFallbackFeatures() {
+    return {
+      available: false,
+      tile: false,
+      liveNotify: false,
+      clipboardRead: false,
+      consoleLogcat: false,
+      tileBinding: "bright_cap",
+      liveNotifyEnabled: false,
+      notifPermGranted: false,
+      sdkInt: 0
+    };
+  }
+  function getShellFeatures() {
+    try {
+      if (window.ksu && typeof window.ksu.getShellFeaturesJson === "function") {
+        var raw = window.ksu.getShellFeaturesJson();
+        var obj = typeof raw === "string" ? JSON.parse(raw) : raw;
+        if (obj && typeof obj === "object") {
+          var f = shellFallbackFeatures();
+          f.available = true;
+          f.tile = !!obj.tile;
+          f.liveNotify = !!obj.liveNotify;
+          f.clipboardRead = !!obj.clipboardRead;
+          f.consoleLogcat = !!obj.consoleLogcat;
+          f.tileBinding = typeof obj.tileBinding === "string" && obj.tileBinding ? obj.tileBinding : "bright_cap";
+          f.liveNotifyEnabled = !!obj.liveNotifyEnabled;
+          f.notifPermGranted = !!obj.notifPermGranted;
+          f.sdkInt = Number(obj.sdkInt) || 0;
+          return f;
+        }
+      }
+    } catch (e) {}
+    return shellFallbackFeatures();
+  }
+  function setShellTileBinding(mode) {
+    try {
+      if (window.ksu && typeof window.ksu.setTileBinding === "function") {
+        var r = window.ksu.setTileBinding(String(mode == null ? "" : mode));
+        return String(r == null ? "" : r);
+      }
+    } catch (e) {}
+    return "error:unsupported";
+  }
+  function setShellLiveNotify(enable) {
+    try {
+      if (window.ksu && typeof window.ksu.setLiveNotifyEnabled === "function") {
+        var r = window.ksu.setLiveNotifyEnabled(!!enable);
+        return String(r == null ? "" : r);
+      }
+    } catch (e) {}
+    return "error:unsupported";
+  }
+  function readShellClipboard() {
+    try {
+      if (window.ksu && typeof window.ksu.readClipboardText === "function") {
+        var t = window.ksu.readClipboardText();
+        return { supported: true, text: String(t == null ? "" : t) };
+      }
+    } catch (e) {}
+    return { supported: false, text: "" };
+  }
 
   // webroot-src/js/state.js
   var state = {
@@ -1225,6 +1287,12 @@
   function isShareKey(key) {
     return typeof key === "string" && Object.prototype.hasOwnProperty.call(SHARE_FIELD_RULES, key);
   }
+  function formatScaledBound(v) {
+    var n = Number(v);
+    var ip = Math.floor(n / 10);
+    var dec = n - ip * 10;
+    return ip + "." + dec;
+  }
   function shareKeyByCode(code) {
     return typeof code === "string" && Object.prototype.hasOwnProperty.call(SHARE_CODE_TO_KEY, code) ? SHARE_CODE_TO_KEY[code] : "";
   }
@@ -1246,7 +1314,8 @@
           return { ok: false, error: "需为 0 或 5–100" };
         }
       } else if (value < rule.min || value > rule.max) {
-        return { ok: false, error: "超出范围 " + rule.min + "–" + rule.max };
+        var rangeText = rule.scale === 10 ? formatScaledBound(rule.min) + "–" + formatScaledBound(rule.max) + (rule.unit || "") : rule.min + "–" + rule.max;
+        return { ok: false, error: "超出范围 " + rangeText };
       }
       return { ok: true, value };
     }
@@ -2372,11 +2441,29 @@
       } catch (e) {}
       toast("当前壳限制自动读剪贴板，请长按输入框直接粘贴");
     };
+    var native = readShellClipboard();
+    if (native && native.supported) {
+      var text = String(native.text == null ? "" : native.text);
+      if (!text.trim()) {
+        toast("剪贴板为空");
+        return;
+      }
+      if (inp)
+        inp.value = text.trim();
+      invalidateShareParse();
+      toast("已读取剪贴板");
+      return;
+    }
     try {
       if (navigator.clipboard && navigator.clipboard.readText) {
         navigator.clipboard.readText().then(function(t) {
+          var v = String(t || "").trim();
+          if (!v) {
+            toast("剪贴板为空");
+            return;
+          }
           if (inp)
-            inp.value = String(t || "").trim();
+            inp.value = v;
           invalidateShareParse();
           toast("已读取剪贴板");
         }, fallback);
@@ -5669,6 +5756,74 @@
       }
     }).catch(function() {});
   }
+  var DIAG_BUNDLE_ERR = {
+    out_dir_not_found: "导出目录不存在（/sdcard/Download）",
+    out_dir_not_writable: "导出目录不可写，请检查存储空间或权限",
+    archive_failed: "打包失败（tar 返回错误）",
+    archive_empty: "打包结果为空",
+    log_dir_unavailable: "模块日志目录不可用",
+    tmp_dir_unavailable: "临时目录创建失败",
+    redact_failed: "脱敏过滤失败，已中止导出"
+  };
+  var diagBundleBusy = false;
+  function fmtBundleSize(n) {
+    n = Number(n);
+    if (!isFinite(n) || n < 0)
+      return "未知大小";
+    if (n >= 1048576)
+      return (n / 1048576).toFixed(1) + " MB";
+    if (n >= 1024)
+      return (n / 1024).toFixed(1) + " KB";
+    return n + " B";
+  }
+  function setDiagBundleResult(text, isErr) {
+    var box = $("diagBundleResult");
+    if (!box)
+      return;
+    box.textContent = text || "";
+    box.hidden = !text;
+    if (isErr)
+      box.classList.add("err");
+    else
+      box.classList.remove("err");
+  }
+  function setDiagBundleBusy(on) {
+    var btn = $("exportDiagBundleBtn");
+    if (!btn)
+      return;
+    btn.disabled = !!on;
+    btn.textContent = on ? "正在打包…" : "导出脱敏诊断包";
+  }
+  async function exportDiagBundle() {
+    if (diagBundleBusy)
+      return false;
+    diagBundleBusy = true;
+    setDiagBundleBusy(true);
+    setDiagBundleResult("正在打包脱敏诊断包…", false);
+    try {
+      var res = await execAsync(sh("diag_bundle"), 30000);
+      var kv = parseKV(res.out);
+      if (isCmdOk(res, kv)) {
+        var p = kv.PATH || "";
+        setDiagBundleResult("已导出：" + p + `
+体积：` + fmtBundleSize(kv.SIZE), false);
+        toast("脱敏诊断包已导出");
+        return true;
+      }
+      var code = String(kv && (kv.ERR || kv.CODE) || "");
+      var msg = DIAG_BUNDLE_ERR[code] ? DIAG_BUNDLE_ERR[code] + "（" + code + "）" : formatCmdError(res, kv, "导出脱敏诊断包失败");
+      setDiagBundleResult(msg, true);
+      toast("脱敏诊断包导出失败");
+      return false;
+    } catch (e) {
+      setDiagBundleResult("导出失败：" + (e && e.message || e), true);
+      toast("脱敏诊断包导出失败");
+      return false;
+    } finally {
+      diagBundleBusy = false;
+      setDiagBundleBusy(false);
+    }
+  }
   var wizard = {
     probe: null,
     page: 0,
@@ -6020,6 +6175,161 @@
     onEl("wizardNext", "click", wizNext);
     onEl("wizardSkip", "click", wizSkip);
     onEl("runWizardBtn", "click", wizProbeAndStart);
+  }
+
+  // webroot-src/js/shell.js
+  var TILE_BINDINGS = {
+    bright_cap: "亮屏快充开关",
+    "preset:daily": "日常均衡",
+    "preset:turbo": "极速快充",
+    "preset:gentle": "低温护电池",
+    "preset:gaming": "边玩边充"
+  };
+  var shellState = {
+    features: null,
+    tileBusy: false,
+    liveBusy: false
+  };
+  function renderShellIntegration(features) {
+    var f = features || getShellFeatures();
+    shellState.features = f;
+    var nativeBox = $("shellNativeControls");
+    var tip = $("shellFallbackTip");
+    var supported = !!(f && (f.tile || f.liveNotify));
+    if (nativeBox)
+      nativeBox.hidden = !supported;
+    if (tip)
+      tip.hidden = supported;
+    if (!supported)
+      return f;
+    var sel = $("tileBindingSelect");
+    if (sel) {
+      var want = TILE_BINDINGS[f.tileBinding] ? f.tileBinding : "bright_cap";
+      sel.value = want;
+      sel.disabled = !f.tile;
+    }
+    var sw = $("liveNotifySwitch");
+    if (sw) {
+      setSwitch("liveNotifySwitch", !!f.liveNotifyEnabled);
+      sw.disabled = !f.liveNotify;
+    }
+    return f;
+  }
+  function currentBinding() {
+    var f = shellState.features;
+    return f && TILE_BINDINGS[f.tileBinding] ? f.tileBinding : "bright_cap";
+  }
+  function bindTileSelect() {
+    var sel = $("tileBindingSelect");
+    if (!sel)
+      return;
+    sel.addEventListener("change", function() {
+      if (shellState.tileBusy)
+        return;
+      var mode = String(sel.value || "");
+      var prev = currentBinding();
+      if (!TILE_BINDINGS[mode]) {
+        sel.value = prev;
+        toast("无效的磁贴绑定");
+        return;
+      }
+      shellState.tileBusy = true;
+      var r = "";
+      try {
+        r = setShellTileBinding(mode);
+      } catch (e) {
+        r = "error:exception";
+      }
+      shellState.tileBusy = false;
+      if (r === "ok") {
+        if (shellState.features)
+          shellState.features.tileBinding = mode;
+        toast("磁贴绑定已更新");
+      } else {
+        sel.value = prev;
+        toast("磁贴绑定更新失败：" + (r || "error:unknown"));
+      }
+    });
+  }
+  function bindLiveNotifySwitch() {
+    var sw = $("liveNotifySwitch");
+    if (!sw)
+      return;
+    sw.addEventListener("click", function() {
+      if (shellState.liveBusy)
+        return;
+      var f = shellState.features;
+      if (!f || !f.liveNotify) {
+        setSwitch("liveNotifySwitch", false);
+        return;
+      }
+      if (f.liveNotifyEnabled) {
+        shellState.liveBusy = true;
+        var r0 = "";
+        try {
+          r0 = setShellLiveNotify(false);
+        } catch (e) {
+          r0 = "error:exception";
+        }
+        shellState.liveBusy = false;
+        if (r0 === "ok") {
+          f.liveNotifyEnabled = false;
+          setSwitch("liveNotifySwitch", false);
+          toast("充电实时通知已关闭");
+        } else {
+          setSwitch("liveNotifySwitch", true);
+          toast("关闭失败：" + (r0 || "error:unknown"));
+        }
+        return;
+      }
+      shellState.liveBusy = true;
+      setSwitch("liveNotifySwitch", false);
+      var r = "";
+      try {
+        r = setShellLiveNotify(true);
+      } catch (e) {
+        r = "error:exception";
+      }
+      shellState.liveBusy = false;
+      if (r === "ok") {
+        f.liveNotifyEnabled = true;
+        setSwitch("liveNotifySwitch", true);
+        toast("充电实时通知已开启");
+      } else if (r === "need_permission") {
+        f.liveNotifyEnabled = false;
+        setSwitch("liveNotifySwitch", false);
+        toast("请在系统弹窗中授予通知权限");
+      } else {
+        f.liveNotifyEnabled = false;
+        setSwitch("liveNotifySwitch", false);
+        toast("开启失败：" + (r || "error:unknown"));
+      }
+    });
+  }
+  function bindPermissionCallback() {
+    window.__menghuaShellNotifyPerm = function(granted) {
+      try {
+        if (!shellState.features)
+          shellState.features = getShellFeatures();
+        if (granted === true) {
+          shellState.features.liveNotifyEnabled = true;
+          shellState.features.notifPermGranted = true;
+          setSwitch("liveNotifySwitch", true);
+          toast("通知权限已授予，插电时将自动显示实时通知");
+        } else {
+          shellState.features.liveNotifyEnabled = false;
+          shellState.features.notifPermGranted = false;
+          setSwitch("liveNotifySwitch", false);
+          toast("未授予通知权限，可在系统应用设置中开启");
+        }
+      } catch (e) {}
+    };
+  }
+  function bindShellIntegration() {
+    renderShellIntegration();
+    bindTileSelect();
+    bindLiveNotifySwitch();
+    bindPermissionCallback();
   }
 
   // webroot-src/js/main.js
@@ -7271,6 +7581,9 @@
         setBusy(false);
       }
     });
+    onEl("exportDiagBundleBtn", "click", function() {
+      exportDiagBundle();
+    });
     var fBtns = $("logFilters").querySelectorAll(".chip-btn");
     for (var fi = 0;fi < fBtns.length; fi++) {
       fBtns[fi].addEventListener("click", function() {
@@ -7359,6 +7672,7 @@
     shareSheet: closeShareSheet
   });
   bindWizard();
+  bindShellIntegration();
   loadStatus(true).catch(function() {});
   maybeStartWizard();
   loadTouchRules().catch(function() {});
