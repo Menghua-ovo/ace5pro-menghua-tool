@@ -1,53 +1,110 @@
 /* 梦华 Ace 5 Pro 工具箱 WebUI —— sharecode 模块
- * 配置分享码（MHT1:<base64url(compact-json)>）的白名单、编解码与严格校验。
+ * 配置分享码（MHT1:<代号直读真值，差量导出>）的白名单、编解码与严格校验。
  * 白名单与取值范围逐项对齐 lib/menhua_ace5pro_common.sh:conf_validate_vars；
- * 严禁包含路径/命令/设备状态/高压保护阈值与电量计截止电压字段。
+ * 默认值逐项对齐 conf_set_defaults；严禁包含路径/命令/设备状态/高压保护阈值与电量计截止电压字段。
  */
 export var SHARE_PREFIX = "MHT1:";
-export var SHARE_MAX_LEN = 4096;
+export var SHARE_MAX_LEN = 1024;
 
-/* 允许导出/导入的安全调参字段（键名必须与 conf 完全一致） */
+/* 允许导出/导入的安全调参字段（键名必须与 conf 完全一致；code 为分享码唯一代号） */
 export var SHARE_FIELD_RULES = {
-  THERMAL_TARGET:        { kind: "int",  min: 300,   max: 500,   label: "目标平衡温度", unit: "°C", scale: 10 },
-  DERATE_FLOOR_MA:       { kind: "int",  min: 300,   max: 2000,  label: "温控最低电流", unit: "mA" },
-  ENGAGE_MAX_TEMP:       { kind: "int",  min: 350,   max: 500,   label: "高温退回阈值", unit: "°C", scale: 10 },
-  ENGAGE_RESUME_TEMP:    { kind: "int",  min: 300,   max: 499,   label: "高温恢复阈值", unit: "°C", scale: 10 },
-  CAP_MAX:               { kind: "int",  min: 500,   max: 13700, label: "全局封顶", unit: "mA" },
-  PPS_CAP_MAX:           { kind: "int",  min: 500,   max: 5000,  label: "PPS 电流封顶", unit: "mA" },
-  SOC_CV_ONLY:           { kind: "int",  min: 0,     max: 100,   label: "CV_ONLY SOC 门限", unit: "%" },
-  VBAT_CV_ONLY:          { kind: "int",  min: 4000,  max: 4600,  label: "CV_ONLY 电压门限", unit: "mV" },
-  MAX_REENGAGE:          { kind: "int",  min: 0,     max: 10,    label: "重接管次数" },
-  KP:                    { kind: "int",  min: 0,     max: 100,   label: "比例增益 KP" },
-  KI:                    { kind: "int",  min: 0,     max: 100,   label: "积分增益 KI" },
-  KD:                    { kind: "int",  min: 0,     max: 100,   label: "微分增益 KD" },
-  TERM_CURR:             { kind: "int",  min: 100,   max: 3000,  label: "截止电流", unit: "mA" },
-  TERM_SOC:              { kind: "int",  min: 90,    max: 100,   label: "截止 SOC", unit: "%" },
-  TERM_COUNT:            { kind: "int",  min: 1,     max: 10,    label: "连续确认次数" },
-  FULL_HOOK_MAX_TEMP:    { kind: "int",  min: 300,   max: 500,   label: "满充票温度阀", unit: "°C", scale: 10 },
-  LADDER_MV_MARGIN:      { kind: "int",  min: 0,     max: 40,    label: "阶梯抬压余量", unit: "mV" },
-  RAMP_COARSE_MA:        { kind: "int",  min: 0,     max: 2000,  label: "粗调步长", unit: "mA" },
-  RAMP_COARSE_BELOW_PCT: { kind: "int",  min: 0,     max: 100,   label: "粗调启用阈值", unit: "%cap" },
-  GAUGE_RATE:            { kind: "int",  min: 100,   max: 1000,  label: "电量计刷新", unit: "ms" },
-  VOTABLE_DIV:           { kind: "int",  min: 1,     max: 10,    label: "Votable 写入分频" },
-  UFCS_ENABLE:           { kind: "bool", label: "UFCS 协议" },
-  VOOC_ENABLE:           { kind: "bool", label: "SVOOC/VOOC 协议" },
-  PPS_ENABLE:            { kind: "bool", label: "PPS 协议" },
-  PPS_5A_ENABLE:         { kind: "bool", label: "5A PPS 策略" },
-  FULL_HOOK_ENABLE:      { kind: "bool", label: "满充票拦截" },
-  LADDER_HOOK_ENABLE:    { kind: "bool", label: "阶梯末档改写" },
-  TOUCH_ENABLE:          { kind: "bool", label: "触控优化" },
-  TOUCH_AUTO_SWITCH:     { kind: "bool", label: "按应用切换采样率" },
-  BRIGHT_SCREEN_CAP_ENABLE: { kind: "bool", label: "突破亮屏限流" },
-  BRIGHT_SCREEN_CAP_MAX: { kind: "int",  min: 500,   max: 13700, label: "亮屏上限", unit: "mA" },
-  SCREEN_OFF_CAP_MAX:    { kind: "int",  min: 500,   max: 13700, label: "息屏上限", unit: "mA" },
-  TOUCH_RATE:            { kind: "int",  min: 60,    max: 1000,  label: "触控采样率", unit: "Hz" },
-  TOUCH_RATE_GLOBAL:     { kind: "int",  min: 60,    max: 1000,  label: "全局触控档位", unit: "Hz" },
-  MEDIA_VOLUME_STEPS:    { kind: "media", label: "媒体音量总阶数" },
-  ZRAM_ENABLE:           { kind: "bool", label: "ZRAM" },
-  ZRAM_ALGO:             { kind: "algo", label: "ZRAM 压缩算法" },
-  ZRAM_SIZE_MB:          { kind: "int",  min: 256,   max: 32768, label: "ZRAM 容量", unit: "MB" },
-  LOW_BATT_HOLD_ENABLE:  { kind: "bool", label: "防超级省电" },
-  LOW_BATT_HOLD_MODE:    { kind: "enum", values: ["native", "dumpsys"], label: "防超级省电方式" }
+  THERMAL_TARGET:        { code: "T",  kind: "int",  min: 300,   max: 500,   label: "目标平衡温度", unit: "°C", scale: 10 },
+  DERATE_FLOOR_MA:       { code: "DF", kind: "int",  min: 300,   max: 2000,  label: "温控最低电流", unit: "mA" },
+  ENGAGE_MAX_TEMP:       { code: "TX", kind: "int",  min: 350,   max: 500,   label: "高温退回阈值", unit: "°C", scale: 10 },
+  ENGAGE_RESUME_TEMP:    { code: "TR", kind: "int",  min: 300,   max: 499,   label: "高温恢复阈值", unit: "°C", scale: 10 },
+  CAP_MAX:               { code: "C",  kind: "int",  min: 500,   max: 13700, label: "全局封顶", unit: "mA" },
+  PPS_CAP_MAX:           { code: "P",  kind: "int",  min: 500,   max: 5000,  label: "PPS 电流封顶", unit: "mA" },
+  SOC_CV_ONLY:           { code: "SC", kind: "int",  min: 0,     max: 100,   label: "CV_ONLY SOC 门限", unit: "%" },
+  VBAT_CV_ONLY:          { code: "VC", kind: "int",  min: 4000,  max: 4600,  label: "CV_ONLY 电压门限", unit: "mV" },
+  MAX_REENGAGE:          { code: "MR", kind: "int",  min: 0,     max: 10,    label: "重接管次数" },
+  KP:                    { code: "KP", kind: "int",  min: 0,     max: 100,   label: "比例增益 KP" },
+  KI:                    { code: "KI", kind: "int",  min: 0,     max: 100,   label: "积分增益 KI" },
+  KD:                    { code: "KD", kind: "int",  min: 0,     max: 100,   label: "微分增益 KD" },
+  TERM_CURR:             { code: "TI", kind: "int",  min: 100,   max: 3000,  label: "截止电流", unit: "mA" },
+  TERM_SOC:              { code: "TS", kind: "int",  min: 90,    max: 100,   label: "截止 SOC", unit: "%" },
+  TERM_COUNT:            { code: "TN", kind: "int",  min: 1,     max: 10,    label: "连续确认次数" },
+  FULL_HOOK_MAX_TEMP:    { code: "FT", kind: "int",  min: 300,   max: 500,   label: "满充票温度阀", unit: "°C", scale: 10 },
+  LADDER_MV_MARGIN:      { code: "LV", kind: "int",  min: 0,     max: 40,    label: "阶梯抬压余量", unit: "mV" },
+  RAMP_COARSE_MA:        { code: "RC", kind: "int",  min: 0,     max: 2000,  label: "粗调步长", unit: "mA" },
+  RAMP_COARSE_BELOW_PCT: { code: "RP", kind: "int",  min: 0,     max: 100,   label: "粗调启用阈值", unit: "%cap" },
+  GAUGE_RATE:            { code: "GR", kind: "int",  min: 100,   max: 1000,  label: "电量计刷新", unit: "ms" },
+  VOTABLE_DIV:           { code: "VD", kind: "int",  min: 1,     max: 10,    label: "Votable 写入分频" },
+  UFCS_ENABLE:           { code: "U",  kind: "bool", label: "UFCS 协议" },
+  VOOC_ENABLE:           { code: "V",  kind: "bool", label: "SVOOC/VOOC 协议" },
+  PPS_ENABLE:            { code: "PP", kind: "bool", label: "PPS 协议" },
+  PPS_5A_ENABLE:         { code: "PA", kind: "bool", label: "5A PPS 策略" },
+  FULL_HOOK_ENABLE:      { code: "FH", kind: "bool", label: "满充票拦截" },
+  LADDER_HOOK_ENABLE:    { code: "LH", kind: "bool", label: "阶梯末档改写" },
+  TOUCH_ENABLE:          { code: "TC", kind: "bool", label: "触控优化" },
+  TOUCH_AUTO_SWITCH:     { code: "TA", kind: "bool", label: "按应用切换采样率" },
+  BRIGHT_SCREEN_CAP_ENABLE: { code: "B", kind: "bool", label: "突破亮屏限流" },
+  BRIGHT_SCREEN_CAP_MAX: { code: "BM", kind: "int",  min: 500,   max: 13700, label: "亮屏上限", unit: "mA" },
+  SCREEN_OFF_CAP_MAX:    { code: "BO", kind: "int",  min: 500,   max: 13700, label: "息屏上限", unit: "mA" },
+  TOUCH_RATE:            { code: "TH", kind: "int",  min: 60,    max: 1000,  label: "触控采样率", unit: "Hz" },
+  TOUCH_RATE_GLOBAL:     { code: "TG", kind: "int",  min: 60,    max: 1000,  label: "全局触控档位", unit: "Hz" },
+  MEDIA_VOLUME_STEPS:    { code: "MV", kind: "media", label: "媒体音量总阶数" },
+  ZRAM_ENABLE:           { code: "Z",  kind: "bool", label: "ZRAM" },
+  ZRAM_ALGO:             { code: "ZA", kind: "algo", label: "ZRAM 压缩算法" },
+  ZRAM_SIZE_MB:          { code: "ZS", kind: "int",  min: 256,   max: 32768, label: "ZRAM 容量", unit: "MB" },
+  LOW_BATT_HOLD_ENABLE:  { code: "LB", kind: "bool", label: "防超级省电" },
+  LOW_BATT_HOLD_MODE:    { code: "LM", kind: "enum", values: ["native", "dumpsys"], label: "防超级省电方式" }
+};
+
+/* 固定导出顺序（高频充电项在前，专家项在后），保证确定性输出 */
+export var SHARE_ORDER = [
+  "THERMAL_TARGET", "DERATE_FLOOR_MA", "ENGAGE_MAX_TEMP", "ENGAGE_RESUME_TEMP",
+  "CAP_MAX", "PPS_CAP_MAX", "RAMP_COARSE_MA", "RAMP_COARSE_BELOW_PCT",
+  "BRIGHT_SCREEN_CAP_ENABLE", "BRIGHT_SCREEN_CAP_MAX", "SCREEN_OFF_CAP_MAX",
+  "UFCS_ENABLE", "VOOC_ENABLE", "PPS_ENABLE", "PPS_5A_ENABLE", "FULL_HOOK_ENABLE", "LADDER_HOOK_ENABLE",
+  "TOUCH_ENABLE", "TOUCH_AUTO_SWITCH", "TOUCH_RATE", "TOUCH_RATE_GLOBAL", "MEDIA_VOLUME_STEPS",
+  "ZRAM_ENABLE", "ZRAM_SIZE_MB", "ZRAM_ALGO", "LOW_BATT_HOLD_ENABLE", "LOW_BATT_HOLD_MODE",
+  "SOC_CV_ONLY", "VBAT_CV_ONLY", "MAX_REENGAGE", "KP", "KI", "KD", "TERM_CURR", "TERM_SOC", "TERM_COUNT",
+  "FULL_HOOK_MAX_TEMP", "LADDER_MV_MARGIN", "GAUGE_RATE", "VOTABLE_DIV"
+];
+
+/* 后端 conf_set_defaults 的真实默认值（用于差量导出，逐项一致）
+ * 注：TOUCH_RATE_GLOBAL 后端默认留空（回落 TOUCH_RATE），故此处同样为空串。 */
+export var SHARE_DEFAULTS = {
+  THERMAL_TARGET: 500,
+  DERATE_FLOOR_MA: 910,
+  ENGAGE_MAX_TEMP: 500,
+  ENGAGE_RESUME_TEMP: 480,
+  CAP_MAX: 13700,
+  PPS_CAP_MAX: 5000,
+  RAMP_COARSE_MA: 500,
+  RAMP_COARSE_BELOW_PCT: 85,
+  BRIGHT_SCREEN_CAP_ENABLE: 0,
+  BRIGHT_SCREEN_CAP_MAX: 8000,
+  SCREEN_OFF_CAP_MAX: 13700,
+  UFCS_ENABLE: 1,
+  VOOC_ENABLE: 1,
+  PPS_ENABLE: 1,
+  PPS_5A_ENABLE: 1,
+  FULL_HOOK_ENABLE: 1,
+  LADDER_HOOK_ENABLE: 1,
+  TOUCH_ENABLE: 1,
+  TOUCH_AUTO_SWITCH: 0,
+  TOUCH_RATE: 360,
+  TOUCH_RATE_GLOBAL: "",
+  MEDIA_VOLUME_STEPS: 30,
+  ZRAM_ENABLE: 0,
+  ZRAM_SIZE_MB: 16384,
+  ZRAM_ALGO: "zstd",
+  LOW_BATT_HOLD_ENABLE: 0,
+  LOW_BATT_HOLD_MODE: "native",
+  SOC_CV_ONLY: 85,
+  VBAT_CV_ONLY: 4560,
+  MAX_REENGAGE: 3,
+  KP: 2,
+  KI: 1,
+  KD: 6,
+  TERM_CURR: 1100,
+  TERM_SOC: 100,
+  TERM_COUNT: 3,
+  FULL_HOOK_MAX_TEMP: 500,
+  LADDER_MV_MARGIN: 15,
+  GAUGE_RATE: 1000,
+  VOTABLE_DIV: 1
 };
 
 /* 明确禁止导出/导入的高危或设备专属字段（即使出现在分享码里也只会被忽略） */
@@ -78,8 +135,21 @@ export var SHARE_RESTRICTED_FIELDS = {
   TIMER_RESET_VBAT_MARGIN: 1
 };
 
+/* 代号 → 字段名 反查表（构建期一次性生成） */
+var SHARE_CODE_TO_KEY = (function () {
+  var m = {};
+  var ks = Object.keys(SHARE_FIELD_RULES);
+  for (var i = 0; i < ks.length; i++) m[SHARE_FIELD_RULES[ks[i]].code] = ks[i];
+  return m;
+})();
+
 export function isShareKey(key) {
   return typeof key === "string" && Object.prototype.hasOwnProperty.call(SHARE_FIELD_RULES, key);
+}
+
+export function shareKeyByCode(code) {
+  return (typeof code === "string" && Object.prototype.hasOwnProperty.call(SHARE_CODE_TO_KEY, code))
+    ? SHARE_CODE_TO_KEY[code] : "";
 }
 
 /* 校验单个字段值：严格类型 + 合法区间，返回 { ok, value, error } */
@@ -148,27 +218,73 @@ export function collectShareValues(cfg) {
   return out;
 }
 
-function base64UrlEncode(text) {
-  var bin = btoa(text);
-  return bin.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-function base64UrlDecode(body) {
-  var b = body.replace(/-/g, "+").replace(/_/g, "/");
-  while (b.length % 4) b += "=";
-  return atob(b);
-}
-
-/* 编码：键名排序保证确定性输出 */
-export function encodeShareValues(values) {
-  var keys = Object.keys(values || {}).sort();
-  var obj = {};
-  for (var i = 0; i < keys.length; i++) {
-    if (!isShareKey(keys[i])) continue;
-    var r = validateShareValue(keys[i], values[keys[i]]);
-    if (r.ok) obj[keys[i]] = r.value;
+/* 单字段编码：布尔/枚举/算法/整数/0.1 精度温度（整数拆分，无浮点误差） */
+function encodeFieldValue(key, value) {
+  var rule = SHARE_FIELD_RULES[key];
+  if (!rule) return "";
+  if (rule.kind === "bool") return rule.code + (value ? "1" : "0");
+  if (rule.kind === "enum") return rule.code + (value === "dumpsys" ? "2" : "1");
+  if (rule.kind === "algo") return rule.code + "=" + value;
+  var n = Number(value);
+  if (rule.scale === 10) {
+    var ip = Math.floor(n / 10);
+    var dec = n - ip * 10;
+    return rule.code + ip + (dec ? "." + dec : "");
   }
-  return SHARE_PREFIX + base64UrlEncode(JSON.stringify(obj));
+  return rule.code + String(n);
+}
+
+/* 收集本次实际导出的字段：仅与 SHARE_DEFAULTS 不同的项；全默认时兜底 4 项 */
+function collectEncodedEntries(values) {
+  var src = values || {};
+  var entries = [];
+  var i, k, r;
+  for (i = 0; i < SHARE_ORDER.length; i++) {
+    k = SHARE_ORDER[i];
+    if (!Object.prototype.hasOwnProperty.call(src, k)) continue;
+    r = validateShareValue(k, src[k]);
+    if (!r.ok) continue;
+    if (r.value === SHARE_DEFAULTS[k]) continue;
+    entries.push({ key: k, value: r.value });
+  }
+  if (!entries.length) {
+    var fb = ["THERMAL_TARGET", "CAP_MAX", "PPS_CAP_MAX", "BRIGHT_SCREEN_CAP_ENABLE"];
+    for (i = 0; i < fb.length; i++) {
+      k = fb[i];
+      var v = Object.prototype.hasOwnProperty.call(src, k) ? src[k] : SHARE_DEFAULTS[k];
+      r = validateShareValue(k, v);
+      entries.push({ key: k, value: r.ok ? r.value : SHARE_DEFAULTS[k] });
+    }
+  }
+  return entries;
+}
+
+/* 编码：差量导出，固定顺序，逗号分隔；总长度受 SHARE_MAX_LEN 约束 */
+export function encodeShareValues(values) {
+  var entries = collectEncodedEntries(values);
+  var parts = [];
+  for (var i = 0; i < entries.length; i++) {
+    parts.push(encodeFieldValue(entries[i].key, entries[i].value));
+  }
+  return SHARE_PREFIX + parts.join(",");
+}
+
+/* 导出摘要：供导出弹层展示「中文名(代号) = 值」与项数 */
+export function summarizeShareValues(values) {
+  var entries = collectEncodedEntries(values);
+  var out = [];
+  for (var i = 0; i < entries.length; i++) {
+    var k = entries[i].key;
+    var rule = SHARE_FIELD_RULES[k];
+    out.push({
+      key: k,
+      code: rule.code,
+      label: rule.label,
+      value: entries[i].value,
+      text: formatShareValue(k, entries[i].value)
+    });
+  }
+  return out;
 }
 
 function effValue(cfg, values, key) {
@@ -195,44 +311,115 @@ function validateCrossKeys(cfg, values) {
   return "";
 }
 
-/* 解析分享码：前缀/长度/字符集/JSON/白名单/类型/范围/跨键，任何一步失败都不产生可写入 pairs */
+function shareFieldError(key, msg) {
+  var rule = SHARE_FIELD_RULES[key];
+  return (rule ? rule.label + " (" + rule.code + ")" : key) + "：" + msg;
+}
+
+/* 解析数值型片段：温度（scale:10）严格 2 位整数或 1 位小数，纯整数拆分 */
+function parseShareNumber(key, raw) {
+  var rule = SHARE_FIELD_RULES[key];
+  if (rule.scale === 10) {
+    if (!/^\d{2}(?:\.\d)?$/.test(raw)) {
+      return { ok: false, error: shareFieldError(key, "温度需为 2 位整数或 1 位小数（如 45 / 45.5）") };
+    }
+    var dot = raw.indexOf(".");
+    var ip = parseInt(dot >= 0 ? raw.slice(0, dot) : raw, 10);
+    var dec = dot >= 0 ? parseInt(raw.slice(dot + 1), 10) : 0;
+    var val = ip * 10 + dec;
+    var vr = validateShareValue(key, val);
+    if (!vr.ok) return { ok: false, error: shareFieldError(key, vr.error) };
+    return { ok: true, value: val };
+  }
+  if (!/^\d+$/.test(raw)) return { ok: false, error: shareFieldError(key, "需为整数") };
+  var n = parseInt(raw, 10);
+  var r = validateShareValue(key, n);
+  if (!r.ok) return { ok: false, error: shareFieldError(key, r.error) };
+  return { ok: true, value: n };
+}
+
+/* 解析代号值：布尔 0/1、枚举 1/2、算法字母串、整数/温度 */
+function decodeCodeValue(key, raw) {
+  var rule = SHARE_FIELD_RULES[key];
+  if (rule.kind === "bool") {
+    if (raw !== "0" && raw !== "1") return { ok: false, error: shareFieldError(key, "需为 0 或 1") };
+    return { ok: true, value: raw === "1" ? 1 : 0 };
+  }
+  if (rule.kind === "enum") {
+    if (raw === "1") return { ok: true, value: "native" };
+    if (raw === "2") return { ok: true, value: "dumpsys" };
+    return { ok: false, error: shareFieldError(key, "仅支持 1=原生策略 / 2=电量伪装") };
+  }
+  if (rule.kind === "algo") {
+    var ar = validateShareValue(key, raw);
+    if (!ar.ok) return { ok: false, error: shareFieldError(key, ar.error) };
+    return { ok: true, value: raw };
+  }
+  return parseShareNumber(key, raw);
+}
+
+/* 解析单个片段：代号 / 受限全名 / 未知键 / 非法片段 */
+function parseSegment(seg) {
+  var m = /^([A-Z]{1,3})=?([A-Za-z0-9_.-]+)$/.exec(seg);
+  if (m) {
+    var ck = shareKeyByCode(m[1]);
+    if (ck) {
+      var dr = decodeCodeValue(ck, m[2]);
+      if (!dr.ok) return { kind: "error", error: dr.error };
+      return { kind: "value", key: ck, value: dr.value };
+    }
+  }
+  m = /^([A-Z][A-Z0-9_]*)=([A-Za-z0-9_.-]+)$/.exec(seg);
+  if (m) {
+    var fk = m[1];
+    if (isShareKey(fk)) {
+      var fr = decodeCodeValue(fk, m[2]);
+      if (!fr.ok) return { kind: "error", error: fr.error };
+      return { kind: "value", key: fk, value: fr.value };
+    }
+    if (Object.prototype.hasOwnProperty.call(SHARE_RESTRICTED_FIELDS, fk)) {
+      return { kind: "ignored", key: fk, reason: "受限字段，已忽略" };
+    }
+    return { kind: "ignored", key: fk, reason: "未知字段，已忽略" };
+  }
+  if (/^[A-Z]{1,3}[A-Za-z0-9_-]*$/.test(seg)) {
+    return { kind: "ignored", key: seg, reason: "未知字段，已忽略" };
+  }
+  return { kind: "error", error: "分享码片段无效：" + seg };
+}
+
+/* 解析分享码：前缀/长度/字符集/片段/重复/白名单/类型/范围/跨键，任何一步失败都不产生可写入 pairs */
 export function parseShareCode(text, cfg) {
   var s = String(text == null ? "" : text).trim();
   if (!s) return { ok: false, error: "请粘贴配置分享码" };
   if (s.length > SHARE_MAX_LEN) return { ok: false, error: "分享码过长（上限 " + SHARE_MAX_LEN + " 字符）" };
   if (s.indexOf(SHARE_PREFIX) !== 0) return { ok: false, error: "分享码前缀无效（需以 " + SHARE_PREFIX + " 开头）" };
   var body = s.slice(SHARE_PREFIX.length);
-  if (!body || !/^[A-Za-z0-9_-]+$/.test(body)) return { ok: false, error: "分享码字符不合法或已截断" };
-  var json;
-  try {
-    json = base64UrlDecode(body);
-  } catch (e) {
-    return { ok: false, error: "分享码解码失败（内容损坏或已截断）" };
-  }
-  var raw;
-  try {
-    raw = JSON.parse(json);
-  } catch (e) {
-    return { ok: false, error: "分享码内容不是合法 JSON" };
-  }
-  if (!raw || typeof raw !== "object" || Object.prototype.toString.call(raw) !== "[object Object]") {
-    return { ok: false, error: "分享码内容格式无效" };
-  }
+  if (!body) return { ok: false, error: "分享码内容为空" };
+  if (/[\s;`$|&<>()'"\\]/.test(body)) return { ok: false, error: "分享码包含空格或非法字符" };
+  if (!/^[A-Za-z0-9_,.=-]+$/.test(body)) return { ok: false, error: "分享码包含非法字符" };
+  var segs = body.split(",");
   var values = {};
   var ignored = [];
-  var keys = Object.keys(raw);
-  for (var i = 0; i < keys.length; i++) {
-    var k = keys[i];
-    var v = raw[k];
-    if (isShareKey(k)) {
-      var r = validateShareValue(k, v);
-      if (!r.ok) return { ok: false, error: "字段 " + k + " 无效：" + r.error };
-      values[k] = r.value;
-    } else if (Object.prototype.hasOwnProperty.call(SHARE_RESTRICTED_FIELDS, k)) {
-      ignored.push({ key: k, reason: "受限字段，已忽略" });
-    } else {
-      ignored.push({ key: k, reason: "未知字段，已忽略" });
+  var ignoredSeen = {};
+  var seen = {};
+  for (var i = 0; i < segs.length; i++) {
+    var seg = segs[i];
+    if (!seg) return { ok: false, error: "分享码包含空片段" };
+    var pr = parseSegment(seg);
+    if (pr.kind === "error") return { ok: false, error: pr.error };
+    if (pr.kind === "ignored") {
+      if (!Object.prototype.hasOwnProperty.call(ignoredSeen, pr.key)) {
+        ignoredSeen[pr.key] = 1;
+        ignored.push({ key: pr.key, reason: pr.reason });
+      }
+      continue;
     }
+    if (Object.prototype.hasOwnProperty.call(seen, pr.key)) {
+      return { ok: false, error: "重复字段：" + shareFieldError(pr.key, "已出现多次") };
+    }
+    seen[pr.key] = 1;
+    values[pr.key] = pr.value;
   }
   if (!Object.keys(values).length) return { ok: false, error: "分享码不包含可导入的白名单字段" };
   var crossErr = validateCrossKeys(cfg, values);
@@ -264,6 +451,11 @@ export function formatShareValue(key, value) {
     return String(value);
   }
   if (value === undefined || value === null || value === "") return "—";
-  if (rule.scale === 10) return (Number(value) / 10).toFixed(1) + (rule.unit || "");
+  if (rule.scale === 10) {
+    var n = Number(value);
+    var ip = Math.floor(n / 10);
+    var dec = n - ip * 10;
+    return ip + (dec ? "." + dec : ".0") + (rule.unit || "");
+  }
   return String(value) + (rule.unit || "");
 }

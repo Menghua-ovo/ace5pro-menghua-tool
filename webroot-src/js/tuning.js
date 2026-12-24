@@ -4,7 +4,7 @@ import { $, enqueueMutation, execAsync, formatCmdError, isCmdOk, num, parseKV, s
 import { hooks, runtime, setBusy, state } from "./state.js";
 import { layerBackPush, layerBackRequestClose, openModal, setSwitch, syncScrollLock, toast } from "./ui-core.js";
 import { buildPresetChanges, matchPreset, presetById, validatePreset } from "./presets.js";
-import { SHARE_FIELD_RULES, collectShareValues, encodeShareValues, formatShareValue, parseShareCode } from "./sharecode.js";
+import { SHARE_FIELD_RULES, collectShareValues, encodeShareValues, formatShareValue, parseShareCode, summarizeShareValues } from "./sharecode.js";
 
 export function readNumInput(id, label, scale) {
   var el = $(id);
@@ -487,6 +487,29 @@ function showShareError(msg) {
   el.hidden = !msg;
 }
 
+/* 导出摘要：项数 + 「中文名(代号) = 值」列表（仅 textContent，不拼 HTML） */
+function renderShareExportSummary(values) {
+  var box = $("shareExportSummary");
+  if (!box) return;
+  box.textContent = "";
+  var items = values ? summarizeShareValues(values) : [];
+  if (!items.length) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  var title = document.createElement("div");
+  title.className = "share-export-summary-title";
+  title.textContent = "本次导出 " + items.length + " 项（仅差量，默认值不写入）";
+  box.appendChild(title);
+  for (var i = 0; i < items.length; i++) {
+    var row = document.createElement("div");
+    row.className = "share-export-summary-row";
+    row.textContent = items[i].label + " (" + items[i].code + ") = " + items[i].text;
+    box.appendChild(row);
+  }
+}
+
 function resetSharePreview() {
   var box = $("sharePreview");
   if (!box) return;
@@ -529,6 +552,7 @@ export function openShareSheet(mode) {
   if (input) input.value = "";
   var out = $("shareCodeOutput");
   if (out) out.value = (m === "export" && state.status) ? encodeShareValues(collectShareValues(state.status)) : "";
+  renderShareExportSummary((m === "export" && state.status) ? collectShareValues(state.status) : null);
   showShareError("");
   resetSharePreview();
   if (m === "export" && !state.status) showShareError("状态尚未加载，无法导出分享码");
@@ -618,7 +642,7 @@ function renderSharePreview(res) {
     row.className = "share-preview-row";
     var keyEl = document.createElement("span");
     keyEl.className = "share-preview-key";
-    keyEl.textContent = (rule ? rule.label : c.key) + " (" + c.key + ")";
+    keyEl.textContent = (rule ? rule.label : c.key) + " (" + (rule && rule.code ? rule.code : c.key) + ")";
     var valEl = document.createElement("span");
     valEl.className = "share-preview-val";
     var oldEl = document.createElement("span");

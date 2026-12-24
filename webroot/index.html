@@ -1350,12 +1350,13 @@
       <h2 class="mx-sheet__title" id="shareSheetTitle">配置分享码</h2>
       <div class="share-sheet-body">
         <div id="shareExportBox">
-          <p class="share-tip" id="shareExportTip">仅包含白名单安全调参项；已自动尝试复制到剪贴板，失败时可长按文本框全选复制。</p>
+          <p class="share-tip" id="shareExportTip">仅导出与默认值不同的安全调参项（代号直读真值，如 T45,C8000）；已自动尝试复制到剪贴板，失败时可长按文本框全选复制。</p>
           <textarea class="share-code-area" id="shareCodeOutput" readonly rows="5" spellcheck="false" autocomplete="off" aria-label="导出的配置分享码"></textarea>
+          <div class="share-export-summary" id="shareExportSummary" hidden></div>
         </div>
         <div id="shareImportBox" hidden>
-          <p class="share-tip">粘贴以 MHT1: 开头的分享码；解析后会先展示差异预览，确认后一次性写入。</p>
-          <textarea class="share-code-area" id="shareCodeInput" rows="5" spellcheck="false" autocomplete="off" placeholder="MHT1:..." aria-label="导入的配置分享码"></textarea>
+          <p class="share-tip">粘贴以 MHT1: 开头的分享码（如 MHT1:T45,C8000,P4000,B1,BM6000）；解析后先展示差异预览，确认后一次性写入。</p>
+          <textarea class="share-code-area" id="shareCodeInput" rows="5" spellcheck="false" autocomplete="off" placeholder="MHT1:T45,C8000,P4000,B1,BM6000" aria-label="导入的配置分享码"></textarea>
         </div>
         <p class="share-error" id="shareError" hidden></p>
         <div class="share-preview" id="sharePreview" hidden></div>
