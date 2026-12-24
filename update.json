@@ -1,10 +1,10 @@
 {
-  "version": "V2.4.1",
-  "versionCode": 20401,
-  "apkVersionCode": 20306,
-  "zipUrl": "https://github.com/Menghua-ovo/ace5pro-menghua-tool/releases/download/V2.4.1/ace5pro-menghua-tool-V2.4.1.zip",
-  "changelog": "https://raw.githubusercontent.com/Menghua-ovo/ace5pro-menghua-tool/main/changelog/V2.4.1.md",
-  "sha256": "5d19d6e4db4b85a05758cd39fbd60301694991a2c56fef27211c8662eeb94104",
-  "apkUrl": "https://github.com/Menghua-ovo/ace5pro-menghua-tool/releases/download/V2.4.1/menghua-ace5pro-toolbox-V2.4.1.apk",
-  "apkSha256": "666b4cd935da5d5605af1f093802a88b344ab690cef9d0f52f70e9e8dd4b73d3"
+  "version": "V2.4.2",
+  "versionCode": 20402,
+  "apkVersionCode": 20402,
+  "zipUrl": "https://github.com/Menghua-ovo/ace5pro-menghua-tool/releases/download/V2.4.2/ace5pro-menghua-tool-V2.4.2.zip",
+  "changelog": "https://raw.githubusercontent.com/Menghua-ovo/ace5pro-menghua-tool/main/changelog/V2.4.2.md",
+  "sha256": "98fe598152315f6c0dfa1ca2b2b18cfd1fe21eec4290392715379e61866ba722",
+  "apkUrl": "https://github.com/Menghua-ovo/ace5pro-menghua-tool/releases/download/V2.4.2/menghua-ace5pro-toolbox-V2.4.2.apk",
+  "apkSha256": "67bf79f6d986c5eae513d3868aaafc154c2f7f3212ef10d9584839b4ec550f60"
 }
