@@ -88,33 +88,6 @@ fn read_dmesg_charging(max_lines: usize) -> (String, usize) {
     filter_dmesg_charging_lines(&raw, max_lines)
 }
 
-fn read_tail_capped(path: &Path, max_bytes: usize) -> Option<Vec<u8>> {
-    let data = fs::read(path).ok()?;
-    if data.len() <= max_bytes {
-        return Some(data);
-    }
-    let mut start = data.len() - max_bytes;
-    if let Some(nl) = data[start..].iter().position(|&b| b == b'\n') {
-        start += nl + 1;
-    }
-    let mut out = b"[... truncated older log lines ...]\n".to_vec();
-    out.extend_from_slice(&data[start..]);
-    Some(out)
-}
-
-fn sanitize_model_tag(model: &str) -> String {
-    let clean: String = model
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .take(24)
-        .collect();
-    if clean.is_empty() {
-        "UNKNOWN".to_string()
-    } else {
-        clean
-    }
-}
-
 fn pick_non_empty_csvs(env: &SysEnv, selected_csv: Option<&str>) -> Vec<(String, PathBuf)> {
     let all = list_csv_files_sorted(&env.log_dir, false);
     let (cache, _) = load_csv_row_cache(&env.csv_cache_file());
@@ -255,7 +228,7 @@ pub fn redact_line(line: &str) -> String {
     while i < bytes.len() {
         if line
             .get(i..i.saturating_add(17))
-            .is_some_and(|cand| is_mac(cand))
+            .is_some_and(is_mac)
         {
             s.push_str("[REDACTED]");
             i += 17;
@@ -351,6 +324,9 @@ pub fn export_diag_bundle(
         files += 1;
     }
     if write_redacted(&tmp, "02_state/diag.txt", &diag_txt) {
+        files += 1;
+    }
+    if write_redacted(&tmp, "02_state/recon.txt", &recon_txt) {
         files += 1;
     }
     let snap = format!(
