@@ -23,13 +23,13 @@ use std::thread;
 use std::time::Duration;
 
 use crate::config::load_config_and_policy;
-use crate::device::{PlatformCaps, ProtoDisableMode};
+use crate::device::{probe_dtbo_pps_5a, PlatformCaps, ProtoDisableMode};
 use crate::sys::{
     classify_module_argv, clear_all_forces, clear_control_forces, clear_kernel_hooks_opts, cv_set,
     cvchg_loaded, epoch_secs, epoch_secs_f64, find_cmd, format_hms, ht_hold_clear, ht_hold_exists,
     ht_hold_set, is_valid_cell_vbat_mv, mmi_restore, now_ms, parse_kernel_bool, pid_alive,
     plc_bypass_status, read_adapter_imax, read_battery_log, read_num_val, read_proc_argv,
-    read_trimmed, set_disable_node, shell_temp_inject_active, shell_temp_inject_clear,
+    read_trimmed, screen_is_on, set_disable_node, shell_temp_inject_active, shell_temp_inject_clear,
     shell_temp_inject_set, sync_plc_force_buck, sync_protocol_disables, vset, write_atomic,
     BatteryLog, SysEnv,
 };
@@ -714,7 +714,8 @@ impl Controller {
         let conf_meta = file_meta_sig(&env.conf_path);
         let (cfg, policy) = load_config_and_policy(&env);
         let caps = PlatformCaps::probe(&env);
-        let (engine, init_logs) = ControlEngine::new(cfg, policy, caps, cvchg_loaded(&env));
+        let (mut engine, init_logs) = ControlEngine::new(cfg, policy, caps, cvchg_loaded(&env));
+        engine.dtbo_pps_5a = probe_dtbo_pps_5a(&env).unwrap_or(true);
         for line in init_logs {
             log_line(&line);
         }
@@ -787,9 +788,10 @@ impl Controller {
             ""
         };
         let body = format!(
-            "PHASE={}\nENGAGED={}\nCV_ONLY={}\nTARGET_MA={}\nCEILING_MA={}\nTHERMAL_PRED={}\nTIMER_COUNT={}\nDROP_COUNT={}\nPROTO_REPLUG_MASK={}\nCSV_FILE={}\n",
+            "PHASE={}\nENGAGED={}\nCV_ONLY={}\nTARGET_MA={}\nCEILING_MA={}\nTHERMAL_PRED={}\nTIMER_COUNT={}\nDROP_COUNT={}\nPROTO_REPLUG_MASK={}\nCSV_FILE={}\nLIMIT_CODE={}\nLIMIT_LEVEL={}\nLIMIT_TEXT={}\nLIMIT_VOTER={}\nLIMIT_VAL_MA={}\n",
             st.phase, u8::from(st.engaged), u8::from(st.cv_only), st.target_ma,
-            st.ceiling_ma, st.thermal_pred, st.timer_count, st.drop_count, st.proto_replug_mask, csv_base
+            st.ceiling_ma, st.thermal_pred, st.timer_count, st.drop_count, st.proto_replug_mask, csv_base,
+            st.limit_code, st.limit_level, st.limit_text, st.limit_voter, st.limit_val_ma
         );
         let path = self.env.state_file();
         if (body != self.last_state_line || !path.is_file())
@@ -883,6 +885,8 @@ impl Controller {
             svooc_init_cap_ma: read_num_val(&self.env.cvchg_param_dir.join("svooc_init_cap_ma")),
             shell_inject_on: self.rec.shell_inject_val.is_some(),
         });
+        // 梦华独占：亮屏/息屏软上限用；未知时按亮屏处理（与 Shell `screen_is_on` 兜底一致）。
+        let screen_on = screen_is_on(&self.env);
         TickObs {
             now_ms: now,
             usb_online,
@@ -899,6 +903,7 @@ impl Controller {
             ht_hold_exists: ht_hold_exists(&self.env),
             kernel_safety: ks,
             health,
+            screen_on,
         }
     }
 
@@ -1320,6 +1325,7 @@ impl Controller {
 
     fn cleanup(&mut self) {
         self.rec.clear_hooks(&self.env, false);
+        let _ = self.engine.bright_fcc_release();
         if self.cleanup_done {
             return;
         }

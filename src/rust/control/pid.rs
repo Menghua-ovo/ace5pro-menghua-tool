@@ -546,6 +546,7 @@ pub struct RegInput<'a> {
     pub cap: BusMa,
     pub tfg_protect: Option<BusMa>,
     pub thermal_ceil: BusMa,
+    pub bright_cap: Option<BusMa>,
     pub pps_env: Option<BusMa>,
     pub kernel_safety: Option<BusMa>,
     pub dt_ms: i64,
@@ -914,6 +915,7 @@ impl PidState {
             cap: Some(inp.cap),
             tfg_protect: inp.tfg_protect,
             thermal: Some(inp.thermal_ceil),
+            bright_cap: inp.bright_cap,
             pps_env: inp.pps_env,
             kernel_safety: inp.kernel_safety,
         };

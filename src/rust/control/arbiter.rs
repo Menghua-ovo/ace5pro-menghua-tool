@@ -17,6 +17,8 @@ pub enum VoteSource {
     Cap,
     TfgProtect,
     Thermal,
+    /// 梦华独占：亮屏/息屏软上限（低于安全/温控，仅作为用户态软约束）。
+    BrightCap,
     PpsEnv,
     OverVoltCut,
     Candidate,
@@ -29,6 +31,7 @@ impl VoteSource {
             VoteSource::Cap => "CAP",
             VoteSource::TfgProtect => "TFG_PROTECT",
             VoteSource::Thermal => "THERMAL",
+            VoteSource::BrightCap => "BRIGHT_CAP",
             VoteSource::PpsEnv => "PPS_ENV",
             VoteSource::OverVoltCut => "OVERVOLT_CUT",
             VoteSource::Candidate => "CANDIDATE",
@@ -60,6 +63,9 @@ pub struct StageBVotes {
     /// Read-only `T_FG` protection-board soft-derate ceiling (keeps high-power UFCS/PPS/SVOOC below 80.0°C `TFG_VOTER`).
     pub tfg_protect: Option<BusMa>,
     pub thermal: Option<BusMa>,
+    /// 梦华独占：亮屏/息屏软上限（`BRIGHT_SCREEN_CAP_*` / `SCREEN_OFF_CAP_MAX`）。
+    /// 位于安全/温控约束之下，不会覆盖 `KernelSafety`/`TfgProtect`/`Thermal`。
+    pub bright_cap: Option<BusMa>,
     pub pps_env: Option<BusMa>,
     /// Active OEM hardware/connector safety upper bound enforced in Stage B (highest priority).
     pub kernel_safety: Option<BusMa>,
@@ -93,6 +99,7 @@ impl TwoStageArbiter {
             votes.cap,
             votes.tfg_protect,
             votes.thermal,
+            votes.bright_cap,
             apply_pps_env.then_some(votes.pps_env).flatten(),
             votes.kernel_safety,
         ]
@@ -110,6 +117,8 @@ impl TwoStageArbiter {
             VoteSource::TfgProtect
         } else if votes.thermal.is_some_and(|v| v.0.max(0) == min_val) {
             VoteSource::Thermal
+        } else if votes.bright_cap.is_some_and(|v| v.0.max(0) == min_val) {
+            VoteSource::BrightCap
         } else if apply_pps_env && votes.pps_env.is_some_and(|v| v.0.max(0) == min_val) {
             VoteSource::PpsEnv
         } else if candidate.kind == CandidateKind::OverVoltCut {

@@ -295,7 +295,13 @@ pub fn export_diag_bundle(
     payload.push(("nodes.txt".to_string(), nodes_txt.into_bytes()));
 
     if let Ok(conf) = fs::read(&env.conf_path) {
-        payload.push(("cvchg.conf".to_string(), conf));
+        let conf_name = env
+            .conf_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("menghua_ace5pro.conf")
+            .to_string();
+        payload.push((conf_name, conf));
     }
     if let Ok(st) = fs::read(env.state_file()) {
         payload.push(("state.txt".to_string(), st));
@@ -303,12 +309,18 @@ pub fn export_diag_bundle(
     if let Ok(th) = fs::read(env.thermal_file()) {
         payload.push(("thermal.txt".to_string(), th));
     }
-    if let Some(log0) = read_tail_capped(&env.log_file(), MAX_LOG_BYTES) {
-        payload.push(("logs/cvchg.log".to_string(), log0));
+    let log_path = env.log_file();
+    let log_name = log_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("menghua_ace5pro.log")
+        .to_string();
+    if let Some(log0) = read_tail_capped(&log_path, MAX_LOG_BYTES) {
+        payload.push((format!("logs/{}", log_name), log0));
     }
-    let log1_path = env.log_dir.join("cvchg.log.1");
+    let log1_path = log_path.with_file_name(format!("{}.1", log_name));
     if let Some(log1) = read_tail_capped(&log1_path, MAX_LOG_BYTES) {
-        payload.push(("logs/cvchg.log.1".to_string(), log1));
+        payload.push((format!("logs/{}.1", log_name), log1));
     }
 
     let csvs = pick_non_empty_csvs(env, selected_csv);

@@ -13,13 +13,14 @@ use std::time::{Duration, UNIX_EPOCH};
 use crate::config::{conf_write_default_for_policy, load_config_and_policy, Config};
 use crate::control::read_effective_temp_bounds;
 use crate::device::{select_ko_for_kernel, DevicePolicy, KoSelection, PlatformCaps};
+use crate::dtbo;
 use crate::netlink::wait_for_charger;
 use crate::sys::{
     classify_module_argv, clear_all_forces, clear_control_forces, clear_kernel_hooks, cvchg_loaded,
-    find_cmd, find_module_pids, format_ymd_hms, ht_hold_clear, ht_hold_exists, ht_hold_is_active,
-    ht_hold_set, kill_module_procs, loaded_ko_abi, other_service_running, pid_alive,
+    detect_kmi_status, find_cmd, find_module_pids, format_ymd_hms, ht_hold_clear, ht_hold_exists,
+    ht_hold_is_active, ht_hold_set, kill_module_procs, loaded_ko_abi, other_service_running, pid_alive,
     read_battery_log, read_proc_argv, read_trimmed, refresh_local_tz_offset, send_signal,
-    shell_temp_inject_clear, sync_plc_force_buck, sync_protocol_disables, write_atomic, SysEnv,
+    shell_temp_inject_clear, sync_plc_force_buck, sync_protocol_disables, vset, write_atomic, SysEnv,
     EXPECTED_KO_ABI,
 };
 
@@ -176,6 +177,112 @@ pub fn should_skip_insmod(guard_file: &Path, sig: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// IDEA-05：`insmod` 失败归因（`HOOK_FAIL_REASON` 取值之一）。
+pub fn classify_insmod_failure(stderr: &str) -> &'static str {
+    let s = stderr.to_ascii_lowercase();
+    if s.contains("avc: denied")
+        || s.contains("permission denied")
+        || s.contains("selinux")
+        || s.contains("operation not permitted")
+    {
+        "selinux_denied"
+    } else if s.contains("invalid module format")
+        || s.contains("version magic")
+        || s.contains("disagrees about version")
+        || s.contains("no symbol version")
+        || s.contains("exec format error")
+    {
+        "vermagic_crc_mismatch"
+    } else {
+        "kprobe_register_failed"
+    }
+}
+
+/// IDEA-05：KMI 门禁决策。`Some(reason)` = 拒绝盲插 `.ko` 并降级纯用户态。
+pub fn kmi_gate_decision(kmi_status: &str, insmod_pending: bool) -> Option<&'static str> {
+    if insmod_pending {
+        return Some("insmod_pending_guard");
+    }
+    match kmi_status {
+        "ok" => None,
+        "uname_spoof_suspect" => Some("susfs_uname_spoof"),
+        "nonstandard_kmi" | "unknown" => Some("nonstandard_kmi"),
+        _ => Some("nonstandard_kmi"),
+    }
+}
+
+/// 解容双电压节点（对齐 Shell `shutdown_volt_nodes`）。
+const SHUTDOWN_VOLT_NODES: [&str; 4] = [
+    "GAUGE_SHUTDOWN_VOLTAGE",
+    "GAUGE_TERM_VOLTAGE",
+    "TARGET_SHUTDOWN_VOLTAGE",
+    "TARGET_TERM_VOLTAGE",
+];
+
+/// 解容双电压安全应用（对齐 Shell `sync_shutdown_voltage`）：
+/// `SHUTDOWN_ENABLE=1` 强制 SHUTDOWN 节点；TERM 节点仅 `SHUTDOWN_TERM_ENABLE=1` 时强制，
+/// 否则释放；`SHUTDOWN_ENABLE=0` 全部释放。电压越界按默认 2800mV。
+pub fn sync_shutdown_voltage(
+    env: &SysEnv,
+    enable: u8,
+    shutdown_mv: i64,
+    term_mv: i64,
+    term_enable: u8,
+) -> bool {
+    if env.dry_run {
+        return true;
+    }
+    let sval = if (2500..=3500).contains(&shutdown_mv) {
+        shutdown_mv
+    } else {
+        2800
+    };
+    let tval = if (2500..=3500).contains(&term_mv) {
+        term_mv
+    } else {
+        sval
+    };
+    let mut ok = true;
+    for node in SHUTDOWN_VOLT_NODES {
+        let is_term = node == "GAUGE_TERM_VOLTAGE" || node == "TARGET_TERM_VOLTAGE";
+        let force = enable == 1 && (!is_term || term_enable == 1);
+        let fa = env.vot_dir.join(node).join("force_active");
+        let fv = env.vot_dir.join(node).join("force_val");
+        if !fa.exists() || !fv.exists() {
+            continue;
+        }
+        if force {
+            let v = if is_term { tval } else { sval };
+            ok &= vset(env, &fv, &v.to_string());
+            ok &= vset(env, &fa, "1");
+        } else {
+            ok &= vset(env, &fa, "0");
+            ok &= vset(env, &fv, "0");
+        }
+    }
+    ok
+}
+
+fn run_insmod(path: &Path) -> (i32, String) {
+    match Command::new(find_cmd("insmod")).arg(path).output() {
+        Ok(o) => (
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stderr).to_string(),
+        ),
+        Err(e) => (-1, e.to_string()),
+    }
+}
+
+fn read_build_display_id() -> String {
+    Command::new(find_cmd("getprop"))
+        .arg("ro.build.display.id")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum KoLoadPlan {
     AlreadyCurrent(i64),
@@ -256,7 +363,7 @@ fn try_rmmod_cvchg(env: &SysEnv, log_path: &Path) -> bool {
     !cvchg_loaded(env)
 }
 
-fn insmod_selected_ko(env: &SysEnv, log_path: &Path, osrel: &str, sel: KoSelection) {
+fn insmod_selected_ko(env: &SysEnv, log_path: &Path, osrel: &str, sel: KoSelection) -> &'static str {
     let ko_guard = env.ko_guard_file();
     match sel {
         KoSelection::MatchedKmi { path, kmi } => {
@@ -271,32 +378,30 @@ fn insmod_selected_ko(env: &SysEnv, log_path: &Path, osrel: &str, sel: KoSelecti
                         ko_sig
                     ),
                 );
+                return "insmod_pending_guard";
+            }
+            if let Ok(mut f) = OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&ko_guard)
+            {
+                let _ = writeln!(f, "{}", ko_sig);
+                let _ = f.sync_all();
+            }
+            let (rc, err) = run_insmod(&path);
+            if !err.trim().is_empty() {
+                append_log(log_path, &format!("insmod stderr: {}", err.trim()));
+            }
+            let _ = fs::remove_file(&ko_guard);
+            append_log(
+                log_path,
+                &format!("insmod {} (kmi={}) rc={}", path.display(), kmi, rc),
+            );
+            if rc == 0 {
+                "none"
             } else {
-                if let Ok(mut f) = OpenOptions::new()
-                    .create(true)
-                    .write(true)
-                    .truncate(true)
-                    .open(&ko_guard)
-                {
-                    let _ = writeln!(f, "{}", ko_sig);
-                    let _ = f.sync_all();
-                }
-                let rc = Command::new(find_cmd("insmod"))
-                    .arg(&path)
-                    .output()
-                    .map(|o| {
-                        let err = String::from_utf8_lossy(&o.stderr);
-                        if !err.trim().is_empty() {
-                            append_log(log_path, &format!("insmod stderr: {}", err.trim()));
-                        }
-                        o.status.code().unwrap_or(-1)
-                    })
-                    .unwrap_or(-1);
-                let _ = fs::remove_file(&ko_guard);
-                append_log(
-                    log_path,
-                    &format!("insmod {} (kmi={}) rc={}", path.display(), kmi, rc),
-                );
+                classify_insmod_failure(&err)
             }
         }
         KoSelection::LegacyFallback { path } => {
@@ -310,29 +415,27 @@ fn insmod_selected_ko(env: &SysEnv, log_path: &Path, osrel: &str, sel: KoSelecti
                         ko_guard.display()
                     ),
                 );
+                return "insmod_pending_guard";
+            }
+            if let Ok(mut f) = OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&ko_guard)
+            {
+                let _ = writeln!(f, "{}", ko_sig);
+                let _ = f.sync_all();
+            }
+            let (rc, err) = run_insmod(&path);
+            if !err.trim().is_empty() {
+                append_log(log_path, &format!("insmod stderr: {}", err.trim()));
+            }
+            let _ = fs::remove_file(&ko_guard);
+            append_log(log_path, &format!("insmod cvchg.ko rc={}", rc));
+            if rc == 0 {
+                "none"
             } else {
-                if let Ok(mut f) = OpenOptions::new()
-                    .create(true)
-                    .write(true)
-                    .truncate(true)
-                    .open(&ko_guard)
-                {
-                    let _ = writeln!(f, "{}", ko_sig);
-                    let _ = f.sync_all();
-                }
-                let rc = Command::new(find_cmd("insmod"))
-                    .arg(&path)
-                    .output()
-                    .map(|o| {
-                        let err = String::from_utf8_lossy(&o.stderr);
-                        if !err.trim().is_empty() {
-                            append_log(log_path, &format!("insmod stderr: {}", err.trim()));
-                        }
-                        o.status.code().unwrap_or(-1)
-                    })
-                    .unwrap_or(-1);
-                let _ = fs::remove_file(&ko_guard);
-                append_log(log_path, &format!("insmod cvchg.ko rc={}", rc));
+                classify_insmod_failure(&err)
             }
         }
         KoSelection::MajorMismatch {
@@ -350,6 +453,7 @@ fn insmod_selected_ko(env: &SysEnv, log_path: &Path, osrel: &str, sel: KoSelecti
                     kernel_ver
                 ),
             );
+            "nonstandard_kmi"
         }
         KoSelection::NoneAvailable { kmi } => {
             let _ = fs::remove_file(&ko_guard);
@@ -361,6 +465,7 @@ fn insmod_selected_ko(env: &SysEnv, log_path: &Path, osrel: &str, sel: KoSelecti
                     osrel
                 ),
             );
+            "nonstandard_kmi"
         }
     }
 }
@@ -774,52 +879,94 @@ pub fn run_service(mut env: SysEnv) -> i32 {
     //    skip insmod and degrade safely to userspace-only mode.
     let osrel = read_trimmed(&env.osrelease_file).unwrap_or_default();
     let ko_guard = env.ko_guard_file();
-    match plan_ko_load(&env, &osrel, controller_running(&env)) {
-        KoLoadPlan::AlreadyCurrent(abi) => {
-            let _ = fs::remove_file(&ko_guard);
-            append_log(&log_path, &format!("cvchg.ko already loaded (abi={})", abi));
-        }
-        KoLoadPlan::KeepStale { loaded_abi, reason } => {
-            append_log(
-                &log_path,
-                &format!(
-                    "stale cvchg.ko kept (loaded_abi={:?} want={} reason={})",
-                    loaded_abi, EXPECTED_KO_ABI, reason
-                ),
-            );
-        }
-        KoLoadPlan::HotReplace {
-            loaded_abi,
-            selection,
-        } => {
-            service_clear_hooks(&env);
-            if try_rmmod_cvchg(&env, &log_path) {
+    // IDEA-05：uname -r 与 /proc/version 交叉核验；疑似 SuSFS 伪装/非标 KMI 时严禁盲插 .ko。
+    let proc_version = fs::read_to_string("/proc/version").unwrap_or_default();
+    let kmi_status = detect_kmi_status(&osrel, &proc_version);
+    let mut hook_fail_reason: &'static str = "none";
+    if let Some(reason) = kmi_gate_decision(kmi_status, false) {
+        append_log(
+            &log_path,
+            &format!(
+                "KMI_GATE reject insmod: kmi_status={} reason={} osrel={} (fail-closed userspace-only)",
+                kmi_status, reason, osrel
+            ),
+        );
+        hook_fail_reason = reason;
+    } else {
+        match plan_ko_load(&env, &osrel, controller_running(&env)) {
+            KoLoadPlan::AlreadyCurrent(abi) => {
+                let _ = fs::remove_file(&ko_guard);
+                append_log(&log_path, &format!("cvchg.ko already loaded (abi={})", abi));
+            }
+            KoLoadPlan::KeepStale { loaded_abi, reason } => {
                 append_log(
                     &log_path,
                     &format!(
-                        "stale cvchg.ko unloaded (loaded_abi={:?} -> want={}); hot-loading replacement",
-                        loaded_abi, EXPECTED_KO_ABI
+                        "stale cvchg.ko kept (loaded_abi={:?} want={} reason={})",
+                        loaded_abi, EXPECTED_KO_ABI, reason
                     ),
                 );
-                insmod_selected_ko(&env, &log_path, &osrel, selection);
-            } else {
-                append_log(
-                    &log_path,
-                    &format!(
-                        "stale cvchg.ko rmmod failed (loaded_abi={:?} want={}); keeping existing ko (full reboot recommended)",
-                        loaded_abi, EXPECTED_KO_ABI
-                    ),
-                );
+                if reason == "insmod_guard" {
+                    hook_fail_reason = "insmod_pending_guard";
+                }
+            }
+            KoLoadPlan::HotReplace {
+                loaded_abi,
+                selection,
+            } => {
+                service_clear_hooks(&env);
+                if try_rmmod_cvchg(&env, &log_path) {
+                    append_log(
+                        &log_path,
+                        &format!(
+                            "stale cvchg.ko unloaded (loaded_abi={:?} -> want={}); hot-loading replacement",
+                            loaded_abi, EXPECTED_KO_ABI
+                        ),
+                    );
+                    hook_fail_reason = insmod_selected_ko(&env, &log_path, &osrel, selection);
+                } else {
+                    append_log(
+                        &log_path,
+                        &format!(
+                            "stale cvchg.ko rmmod failed (loaded_abi={:?} want={}); keeping existing ko (full reboot recommended)",
+                            loaded_abi, EXPECTED_KO_ABI
+                        ),
+                    );
+                    hook_fail_reason = "kprobe_register_failed";
+                }
+            }
+            KoLoadPlan::FreshLoad(selection) => {
+                hook_fail_reason = insmod_selected_ko(&env, &log_path, &osrel, selection);
             }
         }
-        KoLoadPlan::FreshLoad(selection) => {
-            insmod_selected_ko(&env, &log_path, &osrel, selection);
-        }
     }
+    env.write_kmi_gate(kmi_status, hook_fail_reason);
 
     service_clear_hooks(&env);
 
     let (cfg0, policy0) = load_config_and_policy(&env);
+    // 梦华独占：解容双电压安全应用（对齐 Shell `sync_shutdown_voltage`）。
+    let _ = sync_shutdown_voltage(
+        &env,
+        cfg0.shutdown_enable,
+        cfg0.gauge_shutdown_voltage,
+        cfg0.gauge_term_voltage,
+        cfg0.shutdown_term_enable,
+    );
+    // 梦华独占：DTBO 能力缓存 + OTA 自检（产出 OTA_* 状态供 C2 消费）。
+    let dtbo_caps = dtbo::read_dtbo_caps(&env);
+    let _ota_alert = dtbo::check_ota_boot(
+        &env,
+        if hook_fail_reason == "none" {
+            "ok"
+        } else {
+            "kmi_mismatch"
+        },
+        &read_build_display_id(),
+        &osrel,
+        &dev.kmi_key,
+        &dtbo_caps,
+    );
     if let Some(warn) = cfg0.above_device_fv_warning(&policy0) {
         append_log(&log_path, &warn);
     }

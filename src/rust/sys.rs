@@ -71,6 +71,33 @@ pub fn detect_kmi_status(uname_r: &str, proc_version: &str) -> &'static str {
     }
 }
 
+/// 梦华独占：屏幕是否点亮（对齐 Shell `screen_is_on`）。
+/// 主判据 `debug.tracing.screen_state`（2=ON，1/3/4/5/6=OFF），失败回退背光亮度，
+/// 都取不到时按亮屏处理（宁可接管也不误清）。
+#[allow(dead_code)] // 阶段 C2 `webui` 诊断页复用
+pub fn screen_is_on(_env: &SysEnv) -> bool {
+    let screen_state = Command::new(find_cmd("getprop"))
+        .arg("debug.tracing.screen_state")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    match screen_state.as_str() {
+        "2" => return true,
+        "1" | "3" | "4" | "5" | "6" => return false,
+        _ => {}
+    }
+    if let Some(v) = read_trimmed(Path::new(
+        "/sys/class/backlight/panel0-backlight/brightness",
+    )) {
+        if let Ok(n) = v.parse::<i64>() {
+            return n > 0;
+        }
+    }
+    true
+}
+
 /// Control-plane votables cleared during routine releases (`PROTO_LOST`, `BUS_DROP`,
 /// `PLC_BYPASS`, `DONE_FULL`, pre-start/pre-wait cleanup). Never touches `PROTO_DISABLE_NODES`.
 pub const CONTROL_VOT_NODES: &[&str] = &[
@@ -423,7 +450,20 @@ impl SysEnv {
     }
 
     pub fn log_file(&self) -> PathBuf {
-        self.log_dir.join("cvchg.log")
+        self.log_dir.join("menghua_ace5pro.log")
+    }
+
+    pub fn kmi_gate_file(&self) -> PathBuf {
+        self.log_dir.join(".kmi_gate")
+    }
+
+    /// 落盘 IDEA-05 门禁状态（`KMI_STATUS` / `HOOK_FAIL_REASON`），供 C2 `status` 读取。
+    pub fn write_kmi_gate(&self, kmi_status: &str, hook_fail_reason: &str) {
+        let body = format!(
+            "KMI_STATUS={}\nHOOK_FAIL_REASON={}\n",
+            kmi_status, hook_fail_reason
+        );
+        let _ = write_atomic(&self.kmi_gate_file(), &body, 0o644, false);
     }
 
     pub fn csv_cache_file(&self) -> PathBuf {

@@ -31,8 +31,8 @@ use crate::device::{
 use crate::netlink::uevent_is_power_supply;
 use crate::power::{cap_for_proto_with_imax, cap_from_power};
 use crate::service::{
-    cgroup_needs_detach, ko_guard_signature, plan_ko_load, should_skip_insmod,
-    wait_child_interruptible, KoLoadPlan,
+    cgroup_needs_detach, classify_insmod_failure, kmi_gate_decision, ko_guard_signature,
+    plan_ko_load, should_skip_insmod, sync_shutdown_voltage, wait_child_interruptible, KoLoadPlan,
 };
 use crate::sys::{
     classify_module_argv, clear_all_forces, clear_control_forces, find_shell_back_tz,
@@ -240,6 +240,7 @@ impl PidTestExt for PidState {
             cap: BusMa(cap_current),
             tfg_protect: None,
             thermal_ceil: BusMa(ceiling),
+            bright_cap: None,
             pps_env: (pps_env > 0).then_some(BusMa(pps_env)),
             kernel_safety: ctx.kernel_safety,
             dt_ms,
@@ -2490,6 +2491,7 @@ fn test_phase3_two_stage_arbiter_priority_and_op13_differential_replay() {
             cap: Some(BusMa(5000)),
             tfg_protect: None,
             thermal: Some(BusMa(5000)),
+            bright_cap: None,
             pps_env: Some(BusMa(5000)),
             kernel_safety: Some(BusMa(5000)),
         },
@@ -2503,6 +2505,7 @@ fn test_phase3_two_stage_arbiter_priority_and_op13_differential_replay() {
             cap: Some(BusMa(5000)),
             tfg_protect: None,
             thermal: Some(BusMa(5000)),
+            bright_cap: None,
             pps_env: Some(BusMa(5000)),
             kernel_safety: None,
         },
@@ -2516,6 +2519,7 @@ fn test_phase3_two_stage_arbiter_priority_and_op13_differential_replay() {
             cap: Some(BusMa(6000)),
             tfg_protect: None,
             thermal: Some(BusMa(5000)),
+            bright_cap: None,
             pps_env: Some(BusMa(5000)),
             kernel_safety: None,
         },
@@ -2529,6 +2533,7 @@ fn test_phase3_two_stage_arbiter_priority_and_op13_differential_replay() {
             cap: Some(BusMa(6000)),
             tfg_protect: None,
             thermal: Some(BusMa(6000)),
+            bright_cap: None,
             pps_env: Some(BusMa(5000)),
             kernel_safety: None,
         },
@@ -2549,6 +2554,7 @@ fn test_phase3_two_stage_arbiter_priority_and_op13_differential_replay() {
             cap: Some(BusMa(5000)),
             tfg_protect: None,
             thermal: Some(BusMa(5000)),
+            bright_cap: None,
             pps_env: Some(BusMa(3000)), // ignored for OverVoltCut
             kernel_safety: None,
         },
@@ -2570,6 +2576,7 @@ fn test_phase3_two_stage_arbiter_priority_and_op13_differential_replay() {
             cap: Some(BusMa(5000)),
             tfg_protect: None,
             thermal: Some(BusMa(5000)),
+            bright_cap: None,
             pps_env: Some(BusMa(2340)),
             kernel_safety: None,
         },
@@ -2582,6 +2589,7 @@ fn test_phase3_two_stage_arbiter_priority_and_op13_differential_replay() {
             cap: Some(BusMa(5000)),
             tfg_protect: None,
             thermal: Some(BusMa(2200)),
+            bright_cap: None,
             pps_env: Some(BusMa(2340)),
             kernel_safety: None,
         },
@@ -4968,7 +4976,7 @@ fn test_diag_bundle_pure_rust_zip_crc32_and_dmesg_whitelist() {
     assert!(names.contains(&"nodes.txt".to_string()));
     assert!(names.contains(&"cvchg.conf".to_string()));
     assert!(names.contains(&"state.txt".to_string()));
-    assert!(names.contains(&"logs/cvchg.log".to_string()));
+    assert!(names.contains(&"logs/menghua_ace5pro.log".to_string()));
     assert!(names.contains(&"csv/cvchg-run-1700000002.csv".to_string()));
     assert!(!names.contains(&"csv/cvchg-run-1700000001.csv".to_string()));
 
@@ -5208,6 +5216,7 @@ fn test_audit_fixes_failsafe_failclosed_last_written_and_single_observe() {
             cap: BusMa(5000),
             tfg_protect: None,
             thermal_ceil: BusMa(5000),
+            bright_cap: None,
             pps_env: None,
             kernel_safety: None,
             dt_ms: 1000,
@@ -6345,6 +6354,7 @@ fn test_universal_cp_vbus_headroom_and_hw_trip_protection() {
             cap: BusMa(7300),
             tfg_protect: None,
             thermal_ceil: BusMa(7300),
+            bright_cap: None,
             pps_env: None,
             kernel_safety: None,
             dt_ms: 1000,
@@ -6521,6 +6531,7 @@ fn test_high_soc_coarse_lead_guards_and_calm_ocv_failsafe_recover() {
             cap: BusMa(7300),
             tfg_protect: None,
             thermal_ceil: BusMa(7300),
+            bright_cap: None,
             pps_env: None,
             kernel_safety: None,
             dt_ms: 1000,
@@ -7665,6 +7676,7 @@ fn test_pps_stop_brake_series_scaling_and_vbus_floor_guard() {
             cap: BusMa(5000),
             tfg_protect: None,
             thermal_ceil: BusMa(thermal),
+            bright_cap: None,
             pps_env: Some(BusMa(ibat_ibus + 100)),
             kernel_safety: ks,
             dt_ms: 500,
@@ -8083,4 +8095,276 @@ fn test_detect_kmi_status_matrix() {
         "uname_spoof_suspect"
     );
     assert_eq!(detect_kmi_status("", ""), "unknown");
+}
+
+// ============================================================================
+// V3.0 阶段 C1 梦华独占测试：亮屏软上限 / PPS 5A / UI-1 / 解容双电压 / KMI 门禁
+// ============================================================================
+
+#[test]
+fn test_c1_bright_cap_arbiter_and_safety_priority() {
+    let cand = StageACandidate {
+        kind: CandidateKind::PidStep,
+        target: BusMa(5000),
+        adjust: 0,
+        wants_write: true,
+        force_write: false,
+    };
+    let mk_votes = |bright: Option<i64>, thermal: Option<i64>, ks: Option<i64>| StageBVotes {
+        cap: Some(BusMa(5000)),
+        tfg_protect: None,
+        thermal: thermal.map(BusMa),
+        bright_cap: bright.map(BusMa),
+        pps_env: None,
+        kernel_safety: ks.map(BusMa),
+    };
+    let d = TwoStageArbiter::arbitrate(cand, mk_votes(Some(3000), Some(4500), None), BusMa(5000));
+    assert_eq!(
+        (d.target, d.win_voter),
+        (BusMa(3000), VoteSource::BrightCap)
+    );
+    // FAILSAFE/内核安全票优先级高于亮屏软上限
+    let d_ks =
+        TwoStageArbiter::arbitrate(cand, mk_votes(Some(3000), Some(4500), Some(2500)), BusMa(5000));
+    assert_eq!(
+        (d_ks.target, d_ks.win_voter),
+        (BusMa(2500), VoteSource::KernelSafety)
+    );
+    // 高温温控优先级高于亮屏软上限
+    let d_th =
+        TwoStageArbiter::arbitrate(cand, mk_votes(Some(3000), Some(2000), None), BusMa(5000));
+    assert_eq!(
+        (d_th.target, d_th.win_voter),
+        (BusMa(2000), VoteSource::Thermal)
+    );
+
+    let (base, env) = make_temp_env("c1_bright");
+    let mut ctl = Controller::new(env.clone());
+    ctl.engine.cfg.bright_screen_cap_enable = 1;
+    ctl.engine.cfg.bright_screen_cap_max = 3000;
+    ctl.engine.cfg.screen_off_cap_max = 13700;
+    assert_eq!(ctl.engine.bright_cap_for_screen(true), Some(BusMa(3000)));
+    assert_eq!(ctl.engine.bright_cap_for_screen(false), None);
+    ctl.engine.cfg.screen_off_cap_max = 4000;
+    assert_eq!(ctl.engine.bright_cap_for_screen(false), Some(BusMa(4000)));
+    ctl.engine.cfg.bright_screen_cap_enable = 0;
+    assert_eq!(ctl.engine.bright_cap_for_screen(true), None);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_c1_pps_5a_hard_cap_3000_vs_5000() {
+    for (enable, expect_max) in [(0u8, 3000i64), (1u8, 5000i64)] {
+        let (base, env) = make_temp_env(&format!("c1_pps5a_{}", enable));
+        let mut ctl = Controller::new(env.clone());
+        ctl.engine.cfg.pps_cap_max = 5000;
+        ctl.engine.cfg.pps_5a_enable = enable;
+        let _ = ctl.engine.step_tick(&TickObs {
+            now_ms: 1000,
+            adapter_power: 55_000,
+            cpa_power: 55_000,
+            batt: Some(BatteryLog {
+                charge_type: 8,
+                wired_online: 1,
+                vbat_mv: 4100,
+                ibat_ma: 3000,
+                wired_vbus_mv: 9000,
+                ui_soc: 50,
+                batt_temp: 350,
+                ..Default::default()
+            }),
+            ..TickObs::default()
+        });
+        assert_eq!(
+            ctl.engine.effective_cap_ma(),
+            expect_max,
+            "pps_5a_enable={}",
+            enable
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+}
+
+#[test]
+fn test_c1_ui1_limit_attribution_codes() {
+    let (base, env) = make_temp_env("c1_ui1");
+    let mut ctl = Controller::new(env.clone());
+    // 未插电
+    assert_eq!(ctl.engine.limit_attribution().code, "unplugged");
+    ctl.engine.batt.wired_online = 1;
+    ctl.engine.batt.charge_type = 14;
+    assert_eq!(ctl.engine.limit_attribution().code, "stock_auto");
+    // 高温 hold
+    ctl.engine.phase = ChargePhase::Hold(crate::control::engine::HoldState::HighTemp);
+    assert_eq!(ctl.engine.limit_attribution().code, "high_temp");
+    // 恢复 idle：PPS 3A DTBO / 关闭 5A 开关
+    ctl.engine.phase = ChargePhase::Idle;
+    ctl.engine.batt.charge_type = 8;
+    ctl.engine.batt.ui_soc = 0;
+    ctl.engine.dtbo_pps_5a = false;
+    ctl.engine.cfg.pps_5a_enable = 1;
+    assert_eq!(ctl.engine.limit_attribution().code, "dtbo_3a");
+    ctl.engine.cfg.pps_5a_enable = 0;
+    assert_eq!(ctl.engine.limit_attribution().code, "cfg_pps_3a");
+    // 亮屏快充归因
+    ctl.engine.batt.charge_type = 15;
+    ctl.engine.cfg.pps_5a_enable = 1;
+    ctl.engine.cfg.bright_screen_cap_enable = 1;
+    ctl.engine.cfg.bright_screen_cap_max = 3000;
+    ctl.engine.bright_fcc_active = true;
+    ctl.engine.screen_on = true;
+    let lim = ctl.engine.limit_attribution();
+    assert_eq!((lim.code, lim.level), ("bright_fcc", "ok"));
+    assert_eq!(lim.val_ma, 3000);
+    assert!(lim.text.contains("3000"), "{}", lim.text);
+    // 适配器协商能力
+    ctl.engine.cfg.bright_screen_cap_enable = 0;
+    ctl.engine.bright_fcc_active = false;
+    ctl.engine.last_adapter_power = 30_000;
+    let lim_adp = ctl.engine.limit_attribution();
+    assert_eq!(lim_adp.code, "adapter_cap");
+    assert!(lim_adp.text.contains("30W"), "{}", lim_adp.text);
+    ctl.engine.last_adapter_power = 0;
+    assert_eq!(ctl.engine.limit_attribution().code, "stock_auto");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_c1_shutdown_dual_voltage_bounds_and_legacy_migration() {
+    const NODES: [&str; 4] = [
+        "GAUGE_SHUTDOWN_VOLTAGE",
+        "GAUGE_TERM_VOLTAGE",
+        "TARGET_SHUTDOWN_VOLTAGE",
+        "TARGET_TERM_VOLTAGE",
+    ];
+    let (base, env) = make_temp_env("c1_shutdown");
+    for node in NODES {
+        let d = env.vot_dir.join(node);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("force_active"), "0\n").unwrap();
+        fs::write(d.join("force_val"), "0\n").unwrap();
+    }
+    // SHUTDOWN_ENABLE=1, TERM 关闭：SHUTDOWN 节点强制，TERM 节点释放
+    assert!(sync_shutdown_voltage(&env, 1, 2800, 2900, 0));
+    assert_eq!(
+        fs::read_to_string(env.vot_dir.join("GAUGE_SHUTDOWN_VOLTAGE/force_val"))
+            .unwrap()
+            .trim(),
+        "2800"
+    );
+    assert_eq!(
+        fs::read_to_string(env.vot_dir.join("TARGET_SHUTDOWN_VOLTAGE/force_active"))
+            .unwrap()
+            .trim(),
+        "1"
+    );
+    assert_eq!(
+        fs::read_to_string(env.vot_dir.join("GAUGE_TERM_VOLTAGE/force_active"))
+            .unwrap()
+            .trim(),
+        "0"
+    );
+    // TERM 打开
+    assert!(sync_shutdown_voltage(&env, 1, 2800, 2900, 1));
+    assert_eq!(
+        fs::read_to_string(env.vot_dir.join("GAUGE_TERM_VOLTAGE/force_val"))
+            .unwrap()
+            .trim(),
+        "2900"
+    );
+    assert_eq!(
+        fs::read_to_string(env.vot_dir.join("TARGET_TERM_VOLTAGE/force_active"))
+            .unwrap()
+            .trim(),
+        "1"
+    );
+    // 越界回落 2800
+    assert!(sync_shutdown_voltage(&env, 1, 1000, 9999, 1));
+    assert_eq!(
+        fs::read_to_string(env.vot_dir.join("GAUGE_SHUTDOWN_VOLTAGE/force_val"))
+            .unwrap()
+            .trim(),
+        "2800"
+    );
+    assert_eq!(
+        fs::read_to_string(env.vot_dir.join("GAUGE_TERM_VOLTAGE/force_val"))
+            .unwrap()
+            .trim(),
+        "2800"
+    );
+    // 关闭 → 全部释放
+    assert!(sync_shutdown_voltage(&env, 0, 2800, 2800, 1));
+    for node in NODES {
+        assert_eq!(
+            fs::read_to_string(env.vot_dir.join(node).join("force_active"))
+                .unwrap()
+                .trim(),
+            "0"
+        );
+    }
+    // 旧键 SHUTDOWN_VOLTAGE 迁移
+    let (base2, env2) = make_temp_env("c1_shutdown_cfg");
+    fs::write(env2.device_model_cache_file(), "PKR110\n").unwrap();
+    let (_, pol) = load_config_and_policy(&env2);
+    let cfg = Config::parse_str_for("SHUTDOWN_VOLTAGE=2900\n", &pol);
+    assert_eq!(
+        (cfg.gauge_shutdown_voltage, cfg.gauge_term_voltage),
+        (2900, 2900)
+    );
+    let cfg2 = Config::parse_str_for(
+        "SHUTDOWN_VOLTAGE=2900\nGAUGE_SHUTDOWN_VOLTAGE=2700\n",
+        &pol,
+    );
+    assert_eq!(
+        (cfg2.gauge_shutdown_voltage, cfg2.gauge_term_voltage),
+        (2700, 2900)
+    );
+    let _ = fs::remove_dir_all(&base);
+    let _ = fs::remove_dir_all(&base2);
+}
+
+#[test]
+fn test_c1_kmi_gate_and_hook_fail_reason() {
+    assert_eq!(kmi_gate_decision("ok", false), None);
+    assert_eq!(
+        kmi_gate_decision("uname_spoof_suspect", false),
+        Some("susfs_uname_spoof")
+    );
+    assert_eq!(
+        kmi_gate_decision("nonstandard_kmi", false),
+        Some("nonstandard_kmi")
+    );
+    assert_eq!(kmi_gate_decision("unknown", false), Some("nonstandard_kmi"));
+    assert_eq!(
+        kmi_gate_decision("ok", true),
+        Some("insmod_pending_guard")
+    );
+    assert_eq!(
+        classify_insmod_failure("avc: denied { module_request }"),
+        "selinux_denied"
+    );
+    assert_eq!(
+        classify_insmod_failure("insmod: Invalid module format"),
+        "vermagic_crc_mismatch"
+    );
+    assert_eq!(
+        classify_insmod_failure("no symbol version for module_layout"),
+        "vermagic_crc_mismatch"
+    );
+    assert_eq!(
+        classify_insmod_failure("some unknown failure"),
+        "kprobe_register_failed"
+    );
+    // 端到端：SuSFS 伪装 uname → 拒绝盲插
+    let proc_std = "Linux version 6.6.118-android15-8-g9bc34d5b0c79-abogki537459655-4k (kleaf@build-host) #1";
+    let st = detect_kmi_status("6.6.118-4k", proc_std);
+    assert_eq!(st, "uname_spoof_suspect");
+    assert_eq!(kmi_gate_decision(st, false), Some("susfs_uname_spoof"));
+    // 标准 KMI 放行
+    let st_ok = detect_kmi_status(
+        "6.6.118-android15-8-g9bc34d5b0c79-abogki537459655-4k",
+        proc_std,
+    );
+    assert_eq!(st_ok, "ok");
+    assert_eq!(kmi_gate_decision(st_ok, false), None);
 }

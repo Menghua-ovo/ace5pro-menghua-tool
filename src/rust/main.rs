@@ -6,6 +6,7 @@ mod bundle;
 mod config;
 mod control;
 mod device;
+mod dtbo;
 mod netlink;
 mod power;
 mod service;

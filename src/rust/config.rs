@@ -341,6 +341,8 @@ impl Config {
 
     fn apply_raw_str(&mut self, content: &str, mut errors: Option<&mut Vec<String>>) {
         let mut saw_ufcs_cap_max = false;
+        let mut saw_gauge_shutdown = false;
+        let mut saw_gauge_term = false;
         for (idx, raw) in content.lines().enumerate() {
             let line = raw.split('#').next().unwrap_or("").trim();
             if line.is_empty() {
@@ -357,10 +359,27 @@ impl Config {
                         if let Some(ref mut errs) = errors {
                             errs.push(format!("line {} ({}={}): {}", idx + 1, k, v, e.code));
                         }
-                    } else if k == "UFCS_CAP_MAX" {
-                        saw_ufcs_cap_max = true;
+                    } else {
+                        if k == "UFCS_CAP_MAX" {
+                            saw_ufcs_cap_max = true;
+                        }
+                        if k == "GAUGE_SHUTDOWN_VOLTAGE" {
+                            saw_gauge_shutdown = true;
+                        }
+                        if k == "GAUGE_TERM_VOLTAGE" {
+                            saw_gauge_term = true;
+                        }
                     }
                 }
+            }
+        }
+        // 旧键 SHUTDOWN_VOLTAGE 迁移：仅当新键未显式设置时继承（对齐 Shell）。
+        if self.shutdown_voltage > 0 {
+            if !saw_gauge_shutdown {
+                self.gauge_shutdown_voltage = self.shutdown_voltage;
+            }
+            if !saw_gauge_term {
+                self.gauge_term_voltage = self.shutdown_voltage;
             }
         }
     }
@@ -779,6 +798,9 @@ impl Config {
         }
         if self.shutdown_term_enable > 1 {
             return err("invalid_value", "SHUTDOWN_TERM_ENABLE");
+        }
+        if self.shutdown_voltage != 0 && !(2500..=3500).contains(&self.shutdown_voltage) {
+            return err("invalid_value", "SHUTDOWN_VOLTAGE");
         }
         if !(2500..=3500).contains(&self.gauge_shutdown_voltage) {
             return err("invalid_value", "GAUGE_SHUTDOWN_VOLTAGE");

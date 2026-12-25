@@ -578,6 +578,7 @@ fn replay_csv_records(
             ht_hold_exists: engine.is_high_temp_hold(),
             kernel_safety: Default::default(),
             health: None,
+            screen_on: true,
         };
 
         let pre_eff_cap = engine.effective_cap_ma();
@@ -895,6 +896,7 @@ fn replay_csv_counterfactual(
             ht_hold_exists: engine.is_high_temp_hold(),
             kernel_safety: Default::default(),
             health: None,
+            screen_on: true,
         };
 
         let pre_eff_cap = engine.effective_cap_ma();

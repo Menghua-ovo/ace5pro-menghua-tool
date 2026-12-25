@@ -148,6 +148,8 @@ pub struct TickObs {
     pub ht_hold_exists: bool,
     pub kernel_safety: KernelSafetyParseResult,
     pub health: Option<HealthSample>,
+    /// 梦华独占：屏幕是否点亮（未知时按亮屏处理，与 Shell `screen_is_on` 兜底一致）。
+    pub screen_on: bool,
 }
 
 impl Default for TickObs {
@@ -168,6 +170,7 @@ impl Default for TickObs {
             ht_hold_exists: false,
             kernel_safety: KernelSafetyParseResult::default(),
             health: None,
+            screen_on: true,
         }
     }
 }
@@ -305,6 +308,22 @@ pub struct StateSnapshot {
     pub timer_count: i64,
     pub drop_count: i64,
     pub proto_replug_mask: u8,
+    /// 梦华 UI-1：实时限流归因（口径对齐现网 Shell `diagnose_charge_limit`）。
+    pub limit_code: &'static str,
+    pub limit_level: &'static str,
+    pub limit_text: String,
+    pub limit_voter: String,
+    pub limit_val_ma: i64,
+}
+
+/// 梦华 UI-1：实时限流归因结果（口径对齐现网 Shell `diagnose_charge_limit`）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LimitAttribution {
+    pub code: &'static str,
+    pub level: &'static str,
+    pub text: String,
+    pub voter: String,
+    pub val_ma: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -482,6 +501,15 @@ pub struct ControlEngine {
     pub(crate) write_fail: bool,
     pub(crate) preserve_chg_disable: bool,
     pub(crate) clean_unplug_exit: bool,
+    /// 梦华独占：DTBO 5A PPS 能力（由 service 从 `.dtbo_caps` 注入；未知按 true，不误报 3A）。
+    pub(crate) dtbo_pps_5a: bool,
+    pub(crate) screen_on: bool,
+    pub(crate) last_adapter_power: i64,
+    pub(crate) last_ks_voter: String,
+    pub(crate) last_ks_val: i64,
+    pub(crate) last_cvchg_loaded: bool,
+    /// 亮屏/息屏软上限当前是否生效（用于 `bright_fcc_release` 与 UI-1 归因）。
+    pub(crate) bright_fcc_active: bool,
 }
 
 impl ControlEngine {
@@ -531,6 +559,13 @@ impl ControlEngine {
             write_fail: false,
             preserve_chg_disable: false,
             clean_unplug_exit: false,
+            dtbo_pps_5a: true,
+            screen_on: true,
+            last_adapter_power: 0,
+            last_ks_voter: String::new(),
+            last_ks_val: 0,
+            last_cvchg_loaded: cvchg_loaded,
+            bright_fcc_active: false,
         };
         (engine, logs)
     }
@@ -625,6 +660,7 @@ impl ControlEngine {
         let mask = u8::from(self.cfg.ufcs_enable != self.boot_proto.0)
             | (u8::from(self.cfg.vooc_enable != self.boot_proto.1) << 1)
             | (u8::from(self.cfg.pps_enable != self.boot_proto.2) << 2);
+        let lim = self.limit_attribution();
         StateSnapshot {
             phase: self.phase_name(),
             engaged,
@@ -635,7 +671,181 @@ impl ControlEngine {
             timer_count: self.session.timer_reset_count,
             drop_count: self.session.drop_count,
             proto_replug_mask: mask,
+            limit_code: lim.code,
+            limit_level: lim.level,
+            limit_text: lim.text,
+            limit_voter: lim.voter,
+            limit_val_ma: lim.val_ma,
         }
+    }
+
+    /// 梦华 UI-1：实时限流归因（供 C2 `status` 直接输出 `LIMIT_CODE/LEVEL/TEXT/VOTER/VAL_MA`）。
+    pub fn limit_attribution(&self) -> LimitAttribution {
+        let mk = |code: &'static str,
+                  level: &'static str,
+                  text: &str,
+                  voter: &str,
+                  val_ma: i64| LimitAttribution {
+            code,
+            level,
+            text: text.to_string(),
+            voter: voter.to_string(),
+            val_ma,
+        };
+        let online = self.batt.wired_online == 1;
+        let proto = self.batt.charge_type;
+        let engaged = self.is_engaged();
+        let cv_only = matches!(&self.phase, ChargePhase::Active(a) if a.cv_stage.is_cv_only());
+        let ceiling = match &self.phase {
+            ChargePhase::Active(a) => a.ceiling.0,
+            _ => 0,
+        };
+        let target = self.target_ma();
+        let cap = self.effective_cap_ma();
+
+        if !online {
+            return mk("unplugged", "info", "未接入电源", "", 0);
+        }
+        match &self.phase {
+            ChargePhase::Hold(HoldState::FailsafeLatch { .. })
+            | ChargePhase::Hold(HoldState::FailsafeBreaker) => {
+                return mk(
+                    "failsafe",
+                    "danger",
+                    "过压锁存保护（FAILSAFE），需拔线或电压回落解锁",
+                    "",
+                    0,
+                );
+            }
+            ChargePhase::Hold(HoldState::HighTemp) => {
+                return mk(
+                    "high_temp",
+                    "warn",
+                    "电池高温（≥退回阈值），已交还原厂温控保护",
+                    "",
+                    0,
+                );
+            }
+            ChargePhase::Hold(HoldState::PlcBypass { .. }) => {
+                return mk(
+                    "plc_bypass",
+                    "info",
+                    "系统旁路供电（PLC）生效中，直供主板不给电池充电",
+                    "",
+                    0,
+                );
+            }
+            ChargePhase::Hold(HoldState::DoneFull) => {
+                return mk("done_full", "ok", "已充满，进入涓流待拔线状态", "", 0);
+            }
+            _ => {}
+        }
+        if proto == 14 {
+            return mk(
+                "stock_auto",
+                "info",
+                "SuperVOOC 由原厂控充（模块不接管）",
+                "",
+                0,
+            );
+        }
+        let ks_temp = {
+            let v = self.last_ks_voter.as_str();
+            v.contains("TEMP")
+                || v.contains("THERM")
+                || v.contains("COOL_DOWN")
+                || v.contains("SHELL")
+        };
+        if ks_temp {
+            return mk(
+                "stock_thermal",
+                "warn",
+                &format!(
+                    "受限于原厂温控（{} · {}mA）",
+                    self.last_ks_voter, self.last_ks_val
+                ),
+                &self.last_ks_voter,
+                self.last_ks_val,
+            );
+        }
+        if engaged && ceiling > 0 && cap > 0 && ceiling < cap && target <= ceiling + 100 {
+            return mk(
+                "mod_thermal",
+                "warn",
+                &format!("受限于模块闭环温控（当前温限 {}mA）", ceiling),
+                "",
+                0,
+            );
+        }
+        if cv_only || self.batt.ui_soc >= self.cfg.soc_cv_only {
+            return mk(
+                "cv_stage",
+                "info",
+                "进入恒压末段（CV），电流随电芯饱和自然收窄",
+                "",
+                0,
+            );
+        }
+        if proto == 8 && !self.dtbo_pps_5a && self.cfg.pps_5a_enable == 1 {
+            return mk(
+                "dtbo_3a",
+                "warn",
+                "受限于原厂 DTBO（硬件锁 3A），需刷修改版 DTBO 解锁 5A PPS",
+                "",
+                0,
+            );
+        }
+        if proto == 8 && self.cfg.pps_5a_enable == 0 {
+            return mk(
+                "cfg_pps_3a",
+                "info",
+                "已关闭 5A PPS 开关，当前封顶 3A（约 33W）",
+                "",
+                0,
+            );
+        }
+        if self.last_adapter_power > 0 && self.last_adapter_power <= 33000 {
+            let w = (self.last_adapter_power + 500) / 1000;
+            return mk(
+                "adapter_cap",
+                "info",
+                &format!("受限于充电头/线材协商能力（约 {}W）", w),
+                "",
+                0,
+            );
+        }
+        if !self.last_cvchg_loaded {
+            return mk(
+                "ko_fallback",
+                "warn",
+                "KO 钩子不可用，当前处于纯用户态安全降级包络",
+                "",
+                0,
+            );
+        }
+        if self.cfg.bright_screen_cap_enable == 1 && self.bright_fcc_active {
+            let v = if self.screen_on {
+                self.cfg.bright_screen_cap_max
+            } else {
+                self.cfg.screen_off_cap_max
+            };
+            let text = if self.screen_on {
+                format!("亮屏快充接管中（FCC 上限 {}mA）", v)
+            } else {
+                format!("息屏快充上限生效中（FCC 上限 {}mA）", v)
+            };
+            return mk("bright_fcc", "ok", &text, "DEBUG_FORCE_CLIENT", v);
+        }
+        if engaged {
+            return mk("normal_fast", "ok", "模块全速控充中，无明显外部限流", "", 0);
+        }
+        mk(
+            "stock_auto",
+            "info",
+            "原厂协议自主控充中（模块未干预）",
+            "",
+            0,
+        )
     }
 
     pub fn thermal_snapshot(&self) -> ThermalSnapshot {
@@ -689,6 +899,31 @@ impl ControlEngine {
             Some(ovp) => ovp.0,
             None => self.cap_current,
         }
+    }
+
+    /// 梦华独占：亮屏/息屏软上限（独立软约束，优先级低于 KernelSafety/TfgProtect/Thermal）。
+    pub fn bright_cap_for_screen(&self, screen_on: bool) -> Option<BusMa> {
+        if self.cfg.bright_screen_cap_enable != 1 {
+            return None;
+        }
+        let target = if screen_on {
+            self.cfg.bright_screen_cap_max
+        } else {
+            self.cfg.screen_off_cap_max
+        };
+        if target >= 13700 {
+            None
+        } else {
+            Some(BusMa(target.clamp(500, 13700)))
+        }
+    }
+
+    /// 梦华独占：释放亮屏快充软上限（等价 Shell `bright_fcc_release`）。
+    /// Rust 侧不写 `WIRED_FCC` force 节点，仅清除内部软上限状态，避免遗留限流。
+    pub fn bright_fcc_release(&mut self) -> bool {
+        let was = self.bright_fcc_active;
+        self.bright_fcc_active = false;
+        was
     }
 
     pub fn temp_bounds(
@@ -1142,7 +1377,13 @@ impl ControlEngine {
             adapter_imax,
         }) {
             Some(pc) => {
-                self.cap_current = pc.cap_ma;
+                // 梦华 U4：PPS_5A_ENABLE=0 时在协议上限层硬封顶 3000mA。
+                let cap_ma = if self.batt.charge_type == 8 && self.cfg.pps_5a_enable == 0 {
+                    pc.cap_ma.min(3000)
+                } else {
+                    pc.cap_ma
+                };
+                self.cap_current = cap_ma;
                 if self.cap_current != self.cap_logged {
                     Self::log(
                         ev,
@@ -1562,6 +1803,16 @@ impl ControlEngine {
     pub fn step_tick(&mut self, obs: &TickObs) -> TickOutput {
         let mut ev = Vec::new();
         self.tick += 1;
+        self.screen_on = obs.screen_on;
+        self.last_adapter_power = obs.adapter_power;
+        self.last_cvchg_loaded = obs.cvchg_loaded;
+        if let Some(v) = obs.kernel_safety.vote.as_ref() {
+            self.last_ks_voter = v.voter.clone();
+            self.last_ks_val = v.limit.0;
+        } else {
+            self.last_ks_voter.clear();
+            self.last_ks_val = 0;
+        }
         let tlog = self.tick <= 5 || self.tick % 10 == 0;
         let usb_str = match obs.usb_online {
             Some(true) => "1",
@@ -2264,6 +2515,8 @@ impl ControlEngine {
         let v_high = self.v_high_ok();
         let ibat_ibus = self.ibat_ibus();
         let eff_cap = self.effective_cap_ma();
+        let bright_cap = self.bright_cap_for_screen(obs.screen_on);
+        self.bright_fcc_active = bright_cap.is_some();
 
         let kernel_safety = {
             let a = self.active_mut().expect("active");
@@ -2407,6 +2660,10 @@ impl ControlEngine {
         // cutback and PID step start from the active safety/thermal ceiling rather than a stale peak.
         let mut bound = ceiling;
         let mut bound_voter = VoteSource::Thermal;
+        if let Some(bc) = bright_cap.filter(|bc| bc.0 <= bound.0) {
+            bound = bc;
+            bound_voter = VoteSource::BrightCap;
+        }
         if let Some(tc) = tfg_protect.filter(|tc| tc.0 <= bound.0) {
             bound = tc;
             bound_voter = VoteSource::TfgProtect;
@@ -2506,6 +2763,7 @@ impl ControlEngine {
                 cap: BusMa(eff_cap),
                 tfg_protect,
                 thermal_ceil: ceiling,
+                bright_cap,
                 pps_env,
                 kernel_safety,
                 dt_ms,
@@ -2873,6 +3131,7 @@ impl ControlEngine {
                 cap: Some(BusMa(req.eff_cap.max(300))),
                 tfg_protect: req.tfg_protect,
                 thermal: Some(BusMa(req.ceiling.0.max(300))),
+                bright_cap: self.bright_cap_for_screen(obs.screen_on),
                 pps_env: None,
                 kernel_safety: req.kernel_safety,
             },

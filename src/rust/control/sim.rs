@@ -1040,6 +1040,7 @@ fn run_closed_loop_sim(sc: &SimScenario) -> SimReport {
             ht_hold_exists: ht_hold_file,
             kernel_safety: ks,
             health: None,
+            screen_on: true,
         };
 
         let pre_eff_cap = engine.effective_cap_ma();
