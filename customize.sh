@@ -15,15 +15,15 @@ case "$_model$_device" in
     *PKR110*|*Ace5Pro*|*Ace\ 5\ Pro*|*ace5pro*) ;;
     *) ui_print "- 警告: 未识别到 PKR110，默认电压/电流按 Ace 5 Pro 设定，请确认机型后再使用" ;;
 esac
-ui_print "- 内置组件: power_policy / charge_monitor / touch_policy / webui_config"
-ui_print "- power_policy: UFCS/PPS 恒压、5A PPS、解容、亮屏快充、智能温控与协议控制"
+ui_print "- 内置组件: menghua_core（Rust 主控）/ charge_monitor / touch / zram / volume / webui_config"
+ui_print "- menghua_core: UFCS/PPS 恒压、5A PPS、解容、亮屏快充、智能温控、触控采样率、ZRAM、媒体音量与 2% 防超级省电"
 ui_print "- charge_monitor: 充电曲线 CSV 记录、会话历史与 WebUI 图表"
-ui_print "- touch_policy: 触控 XML 覆盖 + 120/240/360Hz 或 60–1000Hz 自定义采样率"
+ui_print "- touch: 触控 XML 覆盖 + 120/240/360Hz 或 60–1000Hz 自定义采样率"
 ui_print "- media_volume: 媒体音量 原厂(不做修改)/适中(30，默认)/均衡(50) 或 5–100 自定义总档位（重启生效）"
 ui_print "- zram: 开机按配置重建 zram0，容量 10–24G 预设/自定义，算法自动检测内核支持"
 ui_print "- webui_config: KernelSU/Magisk WebUI 配置、状态与监控"
 ui_print "- 5A PPS 的硬前提是已刷入修改版 dtbo；未刷时 5A 请求会被原厂过流/满充判据打断"
-ui_print "- 内置 menghua_ace5pro_power_policy.ko（6.6-android15-8-4k KMI）已在一加 Ace 5 Pro 内核实测可加载；启动时按 KMI 自动判断并用 puc_stat 校验钩子，不可用时降级用户态控充"
+ui_print "- 内置 bin/ko/6.6-android15-8-4k.ko（ko_abi=7，GKI 6.6 KMI）已在一加 Ace 5 Pro 内核实测可加载；启动时按 KMI 自动判断并用 puc_stat 校验钩子，不可用时降级用户态控充"
 
 # ---- 兼容性检测摘要（只读，不修改配置）----
 _mh_kmi_key() {
@@ -308,6 +308,11 @@ if [ -d "$_old" ] && [ "$_old" != "$_modpath_norm" ]; then
     fi
 fi
 
+# V3.0 兼容提示：旧键 CAP_MAX 原样保留（由 Rust config.rs 平滑映射到 UFCS_CAP_MAX，不改写不删除）
+if [ -f "$_new_conf" ] && grep -q '^[[:space:]]*CAP_MAX[[:space:]]*=' "$_new_conf" 2>/dev/null; then
+    ui_print "- 检测到旧键 CAP_MAX：V3.0 自动兼容为 UFCS_CAP_MAX（保留原键，可无损回退 V2.4.2）"
+fi
+
 # ---- 接管独立触控模块 OPlusTouchOptimize_ACE5P 的配置并移除，避免双写 ----
 _touch_old=/data/adb/modules/OPlusTouchOptimize_ACE5P
 if [ -d "$_touch_old" ] && [ "$_touch_old" != "$_modpath_norm" ]; then
@@ -345,7 +350,7 @@ if [ -d "$_touch_old" ] && [ "$_touch_old" != "$_modpath_norm" ]; then
     if [ -d "$_touch_old" ]; then
         ui_print "- 警告: 独立触控模块未能完全删除，已标记 remove（重启后不再加载）"
     else
-        ui_print "- 已移除独立触控模块，触控功能由 touch_policy 接管"
+        ui_print "- 已移除独立触控模块，触控功能由 menghua_core 接管"
     fi
 fi
 
@@ -534,7 +539,13 @@ else
 fi
 
 set_perm_recursive "$MODPATH/bin" 0 0 0755 0755
-[ -f "$MODPATH/bin/menghua_ace5pro_power_policy.ko" ] && set_perm "$MODPATH/bin/menghua_ace5pro_power_policy.ko" 0 0 0644
+[ -f "$MODPATH/bin/menghua_core" ] && set_perm "$MODPATH/bin/menghua_core" 0 0 0755
+[ -f "$MODPATH/bin/menghua_ace5pro_webui.sh" ] && set_perm "$MODPATH/bin/menghua_ace5pro_webui.sh" 0 0 0755
+[ -d "$MODPATH/bin/ko" ] && set_perm_recursive "$MODPATH/bin/ko" 0 0 0755 0644
+for _ko in "$MODPATH"/bin/ko/*.ko; do
+    [ -f "$_ko" ] || continue
+    set_perm "$_ko" 0 0 0644
+done
 [ -d "$MODPATH/lib" ] && set_perm_recursive "$MODPATH/lib" 0 0 0755 0644
 [ -d "$MODPATH/webroot" ] && set_perm_recursive "$MODPATH/webroot" 0 0 0755 0644
 [ -d "$MODPATH/touch" ] && set_perm_recursive "$MODPATH/touch" 0 0 0755 0644

@@ -53,7 +53,8 @@ jobs:
           set -e
           SH_BIN=$(command -v mksh || command -v sh)
           echo "shell: $SH_BIN"
-          for f in customize.sh service.sh post-fs-data.sh uninstall.sh lib/*.sh bin/*.sh; do
+          for f in customize.sh service.sh post-fs-data.sh uninstall.sh lib/*.sh bin/*.sh META-INF/com/google/android/update-binary; do
+            [ -f "$f" ] || continue
             echo "$SH_BIN -n $f"
             "$SH_BIN" -n "$f"
           done
@@ -119,8 +120,9 @@ jobs:
               if not re.search(r'["\']' + re.escape(asset) + r'(\?v=[^"\']*)?["\']', html):
                   errors.append('index.html 未引用 ' + asset)
           required = ['module.prop', 'service.sh', 'post-fs-data.sh', 'uninstall.sh',
-                      'customize.sh', 'lib/menghua_ace5pro_common.sh',
-                      'bin/menghua_ace5pro_webui.sh', 'bin/menghua_ace5pro_power_policy.sh']
+                      'customize.sh', 'bin/menghua_ace5pro_webui.sh',
+                      'META-INF/com/google/android/update-binary',
+                      'META-INF/com/google/android/updater-script']
           for rel in required:
               if not os.path.isfile(rel):
                   errors.append('缺少必需文件 ' + rel)
@@ -140,11 +142,12 @@ jobs:
           PY
 
   build:
-    needs: validate
-    if: startsWith(github.ref, 'refs/tags/V') || github.event_name == 'workflow_dispatch'
+    needs: [validate, build-rust, build-ko]
+    if: startsWith(github.ref, 'refs/tags/V') || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -236,6 +239,18 @@ jobs:
         if: always()
         run: rm -f "${{ runner.temp }}/menghua.jks"
 
+      - name: Download menghua_core artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: menghua_core-aarch64-musl
+          path: _artifacts/core
+
+      - name: Download cvchg.ko artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ko-6.6-android15-8-4k
+          path: _artifacts/ko
+
       # ==================== 模块 ZIP ====================
 
       - name: Build module ZIP
@@ -250,8 +265,10 @@ jobs:
               'module.prop', 'customize.sh', 'service.sh', 'post-fs-data.sh',
               'uninstall.sh', 'menghua_ace5pro.conf', 'README.md',
               'banner_custom.jpg', 'LICENSE',
+              'META-INF/com/google/android/update-binary',
+              'META-INF/com/google/android/updater-script',
           }
-          ALLOW_DIRS = ('lib/', 'bin/', 'webroot/', 'touch/')
+          ALLOW_DIRS = ('bin/', 'webroot/', 'touch/')
 
           # 刷新资源版本号，避免 WebView 缓存
           hp = os.path.join(BASE, 'webroot', 'index.html')
@@ -285,12 +302,33 @@ jobs:
                           continue
                       full = os.path.join(r, n)
                       rel = os.path.relpath(full, BASE).replace('\\', '/')
+                      # 旧版 V2.4.2 .ko 不再入包；V3.0 .ko 由 build-ko artifact 注入
+                      if rel == 'bin/menghua_ace5pro_power_policy.ko':
+                          continue
                       files.append((full, rel))
 
           files.sort(key=lambda x: x[1])
+
+          core_src = os.path.join(BASE, '_artifacts', 'core', 'menghua_core')
+          if not os.path.isfile(core_src):
+              raise SystemExit('缺少 build-rust 产物: _artifacts/core/menghua_core')
+          ko_src = os.path.join(BASE, '_artifacts', 'ko', '6.6-android15-8-4k.ko')
+          if not os.path.isfile(ko_src):
+              raise SystemExit('缺少 build-ko 产物: _artifacts/ko/6.6-android15-8-4k.ko')
+
+          def add_artifact(zf, arcname, src, mode):
+              zi = zipfile.ZipInfo(arcname)
+              zi.external_attr = (0o100000 | mode) << 16
+              zi.compress_type = zipfile.ZIP_DEFLATED
+              with open(src, 'rb') as f:
+                  zf.writestr(zi, f.read(), compresslevel=9)
+
           with zipfile.ZipFile(out_name, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
               for full, rel in files:
                   zf.write(full, rel)
+              # V3.0 Rust 主控与 ko_abi=7 .ko
+              add_artifact(zf, 'bin/menghua_core', core_src, 0o755)
+              add_artifact(zf, 'bin/ko/6.6-android15-8-4k.ko', ko_src, 0o644)
               # 内置 APK 壳（首次设置向导里一键安装/更新）
               apk_dir = os.path.join(BASE, 'apk')
               apk_cands = sorted([n for n in os.listdir(apk_dir)
@@ -303,14 +341,15 @@ jobs:
               zf.writestr('apk/version', sv + '\n')
 
           size = os.path.getsize(out_name)
-          print('打包: %.1f KB  条目 %d' % (size / 1024, len(files) + 2))
+          print('打包: %.1f KB  条目 %d' % (size / 1024, len(files) + 4))
 
           # 校验：白名单断言
           with zipfile.ZipFile(out_name) as zf:
               names = zf.namelist()
               bad = [n for n in names if '\\' in n]
               assert not bad, '发现反斜杠路径: %s' % bad[:3]
-              allowed = set(ALLOW_FILES) | {'apk/menghua_ace5pro_toolbox.apk', 'apk/version'}
+              allowed = set(ALLOW_FILES) | {'apk/menghua_ace5pro_toolbox.apk', 'apk/version',
+                                             'bin/menghua_core', 'bin/ko/6.6-android15-8-4k.ko'}
               unexpected = [n for n in names
                             if n not in allowed and not any(n.startswith(d) for d in ALLOW_DIRS)]
               assert not unexpected, 'ZIP 包含白名单外文件: %s' % unexpected[:5]
@@ -324,11 +363,19 @@ jobs:
                   assert n not in banned_names and not n.startswith('bun.lock'), 'ZIP 包含构建配置: ' + n
                   assert not n.lower().endswith(sensitive_ext), 'ZIP 包含敏感文件: ' + n
                   assert not n.lower().endswith('.md') or n == 'README.md', 'ZIP 包含非 README 文档: ' + n
-              assert 'module.prop' in names, '缺少 module.prop'
-              assert 'banner_custom.jpg' in names, '缺少 banner'
-              assert 'webroot/app.js' in names, '缺少 webroot/app.js'
-              assert 'apk/menghua_ace5pro_toolbox.apk' in names, '缺少内置 APK'
-              assert 'apk/version' in names, '缺少 apk/version'
+              for req in ('module.prop', 'banner_custom.jpg', 'webroot/app.js',
+                          'service.sh', 'post-fs-data.sh', 'uninstall.sh', 'customize.sh',
+                          'bin/menghua_core', 'bin/menghua_ace5pro_webui.sh',
+                          'bin/ko/6.6-android15-8-4k.ko',
+                          'META-INF/com/google/android/update-binary',
+                          'META-INF/com/google/android/updater-script',
+                          'apk/menghua_ace5pro_toolbox.apk', 'apk/version'):
+                  assert req in names, '缺少必需文件: ' + req
+              assert 'bin/menghua_ace5pro_power_policy.ko' not in names, 'ZIP 包含旧版 V2.4.2 .ko'
+              assert 'bin/menghua_ace5pro_power_policy.sh' not in names, 'ZIP 包含已归档 Shell 主控'
+              assert 'bin/menghua_ace5pro_touch_policy.sh' not in names, 'ZIP 包含已归档 Shell 触控'
+              assert 'bin/menghua_ace5pro_charger_wait' not in names, 'ZIP 包含已归档等待二进制'
+              assert 'lib/menghua_ace5pro_common.sh' not in names, 'ZIP 包含已归档公共库'
 
           with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
               f.write('zip=%s\n' % out_name)
@@ -444,7 +491,7 @@ jobs:
 
   # ==================== V3.0 阶段 A：GKI 6.6 内核钩子构建与 ELF/ABI/CRC 门禁 ====================
   # 仅保留 Ace 5 Pro 的 6.6-android15-8-4k 专精构建；push / pull_request / workflow_dispatch 均触发。
-  # 产物仅作为 artifact 供验货，不写入仓库、不打入模块 ZIP、不切换现网加载入口。
+  # 产物供 `build` 作业注入模块 ZIP 的 `bin/ko/6.6-android15-8-4k.ko`（ko_abi=7），不写入仓库。
   build-ko:
     name: Build cvchg.ko (6.6-android15-8-4k)
     runs-on: ubuntu-24.04
@@ -553,7 +600,7 @@ jobs:
           retention-days: 7
 
   # ==================== V3.0 阶段 B：纯 std Rust 主控构建与单测门禁 ====================
-  # 零外部 crate；产物仅作为 artifact 供验货，不写入仓库、不打入模块 ZIP、不切换现网加载入口。
+  # 零外部 crate；产物供 `build` 作业注入模块 ZIP 的 `bin/menghua_core`（0755），不写入仓库。
   build-rust:
     name: Rust Static Controller (menghua_core aarch64-musl)
     runs-on: ubuntu-24.04

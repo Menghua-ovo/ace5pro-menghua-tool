@@ -1,0 +1,43 @@
+#!/sbin/sh
+
+#################
+# Initialization
+#################
+
+umask 022
+
+# echo before loading util_functions
+ui_print() { echo "$1"; }
+
+require_installer() {
+  ui_print "*******************************"
+  ui_print " Please install Magisk v20.4+ / KernelSU / APatch! "
+  ui_print "*******************************"
+  exit 1
+}
+
+#########################
+# Load util_functions.sh
+#########################
+
+OUTFD=$2
+ZIPFILE=$3
+
+mount /data 2>/dev/null
+
+UTIL=""
+for f in /data/adb/magisk/util_functions.sh /data/adb/ksu/bin/util_functions.sh /data/adb/ap/bin/util_functions.sh; do
+  if [ -f "$f" ]; then
+    UTIL=$f
+    break
+  fi
+done
+[ -n "$UTIL" ] || require_installer
+. "$UTIL"
+command -v install_module >/dev/null 2>&1 || require_installer
+if [ -n "${MAGISK_VER_CODE:-}" ] && [ "$MAGISK_VER_CODE" -lt 20400 ]; then
+  require_installer
+fi
+
+install_module
+exit 0
