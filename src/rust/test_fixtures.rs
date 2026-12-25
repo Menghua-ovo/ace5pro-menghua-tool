@@ -85,6 +85,7 @@ dev_profile!("PJX110",  "OnePlus Ace 3 Pro",       SocVendor::Qcom, 2, fv: 4540,
 dev_profile!("PKG110",  "OnePlus Ace 5",           SocVendor::Qcom, 1, fv: 4550, sp: 4550, pps_sp: 4540, pps_clamp: 4480, vmax: 4555, hred: 4560, fs: 4565, ufcs_cap: 3000,  pps_cap: 5000, vooc_w: 80,  cal: true),
 dev_profile!("PHZ110",  "OPPO Find X7",            SocVendor::Mtk,  2, fv: 4470, sp: 4470, pps_sp: 4460, pps_clamp: 4450, vmax: 4475, hred: 4480, fs: 4490, ufcs_cap: 3000,  pps_cap: 3000, vooc_w: 100, cal: true),
 dev_profile!("RMX5060", "realme Neo7",             SocVendor::Mtk,  1, fv: 4500, sp: 4500, pps_sp: 4490, pps_clamp: 4470, vmax: 4505, hred: 4510, fs: 4520, ufcs_cap: 4000,  pps_cap: 5000, vooc_w: 80,  cal: true),
+dev_profile!("RMX5010", "realme GT7 Pro",          SocVendor::Qcom, 2, fv: 4560, sp: 4560, pps_sp: 4550, pps_clamp: 4480, vmax: 4565, hred: 4570, fs: 4575, ufcs_cap: 10900, pps_cap: 5000, vooc_w: 120, cal: true),
 ];
 
 /// 与 device.rs::lookup_profile 相同的分隔符边界匹配。
