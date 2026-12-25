@@ -362,6 +362,51 @@ function bindEvents() {
     });
   });
 
+  /* ---- V3.0 阶段 E：门控壳温注入 / 系统旁路供电增强 ---- */
+  onEl("shellInjectSwitch", "click", function () {
+    enqueueMutation(async function () {
+      if (!state.status) return;
+      var prev = state.status.CFG_SHELL_TEMP_INJECT === "1" ? "1" : "0";
+      var next = prev === "1" ? "0" : "1";
+      setSwitch("shellInjectSwitch", next === "1");
+      state.status.CFG_SHELL_TEMP_INJECT = next;
+      await applyConfPairs(["SHELL_TEMP_INJECT=" + next], {
+        quiet: true,
+        revertOnFail: true,
+        keepDirty: true,
+        successMsg: next === "1"
+          ? "门控壳温注入已开启；接管期按配置注入壳温"
+          : "门控壳温注入已关闭；恢复原厂壳温",
+        onRollback: function () {
+          if (state.status) state.status.CFG_SHELL_TEMP_INJECT = prev;
+          setSwitch("shellInjectSwitch", prev === "1");
+        }
+      });
+    });
+  });
+
+  onEl("bypassForceBuckSwitch", "click", function () {
+    enqueueMutation(async function () {
+      if (!state.status) return;
+      var prev = state.status.CFG_BYPASS_FORCE_BUCK === "1" ? "1" : "0";
+      var next = prev === "1" ? "0" : "1";
+      setSwitch("bypassForceBuckSwitch", next === "1");
+      state.status.CFG_BYPASS_FORCE_BUCK = next;
+      await applyConfPairs(["BYPASS_FORCE_BUCK=" + next], {
+        quiet: true,
+        revertOnFail: true,
+        keepDirty: true,
+        successMsg: next === "1"
+          ? "系统旁路供电增强已开启；仅在 ColorOS 旁路充电时生效"
+          : "系统旁路供电增强已关闭",
+        onRollback: function () {
+          if (state.status) state.status.CFG_BYPASS_FORCE_BUCK = prev;
+          setSwitch("bypassForceBuckSwitch", prev === "1");
+        }
+      });
+    });
+  });
+
 
   /* ---- 按应用自动切换 ---- */
   onEl("touchAutoSwitch", "click", function () {

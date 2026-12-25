@@ -1,9 +1,9 @@
 /* 梦华 Ace 5 Pro 工具箱 WebUI —— overview 模块（由 webroot-src 构建为 webroot/app.js） */
-import { DTBO_REPO_URL, DTBO_TOOL_PKG, LIVE_MAX, PHASE_MAP, PROTO_MAP } from "./constants.js";
+import { DTBO_REPO_URL, DTBO_TOOL_PKG, HOOK_FAIL_SHORT, HOOK_FAIL_TEXT, KMI_STATUS_TEXT, LIVE_MAX, PHASE_MAP, PROTO_MAP, SHELL_INJECT_STATE_TEXT } from "./constants.js";
 import { $, execAsync, hasKsu, isCmdOk, num, openExternal, parseKV, sh, shQuote } from "./bridge.js";
 import { runtime, setBusy, state } from "./state.js";
 import { layerBackPush, layerBackRequestClose, setSwitch, syncScrollLock, toast } from "./ui-core.js";
-import { fillTuningForm, fmtZramSize, jierongAdviceText, renderBrightCap, renderPresets, renderVolumeControls, renderZramControls } from "./tuning.js";
+import { fillTuningForm, fmtZramSize, jierongAdviceText, renderBrightCap, renderBypassBuckControls, renderPresets, renderShellInjectControls, renderVolumeControls, renderZramControls } from "./tuning.js";
 import { renderTouchAuto, renderTouchRate } from "./touch.js";
 
 var polling = false;
@@ -145,6 +145,82 @@ function renderKvTwoLine(el, mainText, subText) {
     sub.textContent = subText;
     el.appendChild(sub);
   }
+}
+
+/* SVOOC_STAT 仅解析前 3 列（curr_ok/full_ok/warm_ok），其余原样展示；列数随 ko_abi 变化，前端不做硬绑定。 */
+function parseSvoocStat(d) {
+  var raw = String((d && d.SVOOC_STAT) || "").trim();
+  var parts = raw ? raw.split(/\s+/) : [];
+  if (parts.length < 3) {
+    return { valid: false, currOk: false, fullOk: false, warmOk: false, raw: raw };
+  }
+  return {
+    valid: true,
+    currOk: parts[0] === "1",
+    fullOk: parts[1] === "1",
+    warmOk: parts[2] === "1",
+    raw: raw
+  };
+}
+
+function hookFailReasonText(reason) {
+  var k = String(reason || "none");
+  if (k === "none") return "";
+  return HOOK_FAIL_TEXT[k] || HOOK_FAIL_TEXT.unknown;
+}
+
+function kmiStatusReasonText(status) {
+  var k = String(status || "");
+  if (k === "uname_spoof_suspect") return HOOK_FAIL_TEXT.susfs_uname_spoof;
+  if (k === "nonstandard_kmi") return HOOK_FAIL_TEXT.nonstandard_kmi;
+  if (k === "unknown") return "无法识别内核 KMI：uname -r 与 /proc/version 均无法解析出标准 GKI KMI。请确认内核是否为官方 6.6-android15-8-4k；模块已 fail-closed 降级用户态控流，不会盲插 KO。";
+  return "";
+}
+
+function renderDiagHookStates(d, hookLoaded) {
+  var kmi = String(d.KMI_STATUS || "unknown");
+  var kmiLabel = KMI_STATUS_TEXT[kmi] || KMI_STATUS_TEXT.unknown;
+  renderKvTwoLine(
+    $("kmiState"),
+    kmiLabel,
+    "KMI_KEY " + (d.KMI_KEY || "—") + " · HOOK_LOADED " + (hookLoaded ? "1" : "0") + " · KO_FALLBACK " + (d.KO_FALLBACK || "0")
+  );
+  var reason = String(d.HOOK_FAIL_REASON || "none");
+  var reasonShort = reason === "none" ? "未发现钩子失败" : (HOOK_FAIL_SHORT[reason] || HOOK_FAIL_SHORT.unknown);
+  var reasonLong = reason === "none" ? "HOOK_FAIL_REASON=none" : (HOOK_FAIL_TEXT[reason] || HOOK_FAIL_TEXT.unknown) + " (" + reason + ")";
+  renderKvTwoLine($("hookFailState"), reasonShort, reasonLong);
+  renderKvTwoLine(
+    $("hookAbiState"),
+    hookLoaded ? "ko_abi=7" : "未加载",
+    hookLoaded ? ("KMI " + (d.KMI_KEY || "—")) : "目标 ABI 7 · 等待加载"
+  );
+  var tfgT = num(d.TFG_TEMP, -1);
+  renderKvTwoLine(
+    $("tfgState"),
+    tfgT >= 0 ? (tfgT / 10).toFixed(1) + "°C" : "不可用",
+    String(d.TFG_STAT || "").trim() || "TFG_STAT 为空"
+  );
+  var svs = parseSvoocStat(d);
+  var svMain = svs.valid
+    ? ("SVOOC 加速 · curr " + (svs.currOk ? "✓" : "✗") + " / full " + (svs.fullOk ? "✓" : "✗") + " / warm " + (svs.warmOk ? "✓" : "✗"))
+    : "SVOOC 状态不可用";
+  var svSub = "IBUS " + num(d.SVOOC_IBUS_MA, 0) + "mA · INIT " + num(d.SVOOC_INIT_CAP_MA, 0) + "mA · " + (svs.raw || "svooc_stat 为空");
+  renderKvTwoLine($("svoocState"), svMain, svSub);
+  var siState = String(d.SHELL_INJECT_STATE || "");
+  var siText = SHELL_INJECT_STATE_TEXT[siState] || (siState || "—");
+  renderKvTwoLine(
+    $("diagShellInjectState"),
+    siText,
+    "ACTIVE " + (d.SHELL_INJECT_ACTIVE || "0") + " · NODE " + (d.SHELL_INJECT_NODE_OK || "0") + " · GATE " + (num(d.SHELL_INJECT_GATE_TEMP, 0) / 10).toFixed(1) + "°C"
+  );
+  var bbOn = d.CFG_BYPASS_FORCE_BUCK === "1";
+  var bbActive = d.BYPASS_FORCE_BUCK === "1";
+  var bbNode = d.PLC_FORCE_BUCK_NODE_OK === "1";
+  renderKvTwoLine(
+    $("diagBypassBuckState"),
+    bbOn ? (bbActive ? "已开启 · 生效中" : "已开启 · 待触发") : "已关闭",
+    "NODE " + (bbNode ? "可用" : "不可用") + " · ACTIVE " + (bbActive ? "1" : "0")
+  );
 }
 
 function setStatusTile(id, cls, mainText, subText) {
@@ -318,7 +394,19 @@ function renderNotices(d) {
     d.ZRAM_MANAGED || "",
     d.ZRAM_ALGO_ACTIVE || "",
     d.RUN_MODE || "",
-    d.WATCHDOG_ACTIVE || ""
+    d.WATCHDOG_ACTIVE || "",
+    d.TFG_TEMP || "",
+    d.SVOOC_STAT || "",
+    d.SHELL_INJECT_STATE || "",
+    d.SHELL_INJECT_ACTIVE || "",
+    d.SHELL_INJECT_NODE_OK || "",
+    d.BYPASS_FORCE_BUCK || "",
+    d.PLC_FORCE_BUCK_ACTIVE || "",
+    d.PLC_FORCE_BUCK_NODE_OK || "",
+    d.KMI_STATUS || "",
+    d.HOOK_FAIL_REASON || "",
+    d.CFG_SHELL_TEMP_INJECT || "",
+    d.CFG_BYPASS_FORCE_BUCK || ""
   ].join("|");
   if (key === lastNoticeKey) return;
   lastNoticeKey = key;
@@ -341,6 +429,23 @@ function renderNotices(d) {
     } else if (d.CFG_FULL_HOOK_ENABLE !== "1") {
       addNotice("warn", "满充票拦截未开启（FULL_HOOK_ENABLE=0），PPS/UFCS 可能在原厂满充阈值附近误判满充而掉回 5V。");
     }
+  }
+  var hookReason = String(d.HOOK_FAIL_REASON || "none");
+  if (hookReason !== "none") {
+    addNotice("warn", hookFailReasonText(hookReason));
+  } else if (d.KMI_STATUS && d.KMI_STATUS !== "ok") {
+    var kmiText = kmiStatusReasonText(d.KMI_STATUS);
+    if (kmiText) addNotice("warn", kmiText);
+  }
+  var tfgT = num(d.TFG_TEMP, -1);
+  if (tfgT >= 720) {
+    addNotice("warn", "保护板温度 T_FG " + (tfgT / 10).toFixed(1) + "°C，已进入 72.0–77.5°C 软降流区间；请降低负载或暂停快充，避免接近 80.0°C 原厂硬切断。");
+  }
+  if (d.CFG_SHELL_TEMP_INJECT === "1" && d.SHELL_INJECT_NODE_OK !== "1") {
+    addNotice("warn", "门控壳温注入已开启，但未检测到 shell_back 节点，当前不可用。");
+  }
+  if (d.CFG_BYPASS_FORCE_BUCK === "1" && d.PLC_FORCE_BUCK_NODE_OK !== "1") {
+    addNotice("warn", "系统旁路供电增强已开启，但未检测到 PLC_FORCE_BUCK 节点，当前不可用。");
   }
   if (isHt) {
     var mxT = (num(d.CFG_ENGAGE_MAX_TEMP, 500) / 10).toFixed(1);
@@ -697,6 +802,8 @@ export function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "
   d.CFG_TOUCH_ENABLE       = d.CFG_TOUCH_ENABLE       === "0" ? "0" : "1";
   var isHt = d.CTL_PHASE === "high_temp" || d.HT_HOLD === "1";
   var isBypass = d.CTL_PHASE === "bypass" || d.PLC_BYPASS === "1";
+  var tfgT = num(d.TFG_TEMP, -1);
+  var svs = parseSvoocStat(d);
 
   state.status = d;
   if ($("verText")) $("verText").textContent = d.MOD_VERSION || "—";
@@ -724,6 +831,16 @@ export function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "
   var protoName = PROTO_MAP[d.CHARGE_TYPE] || ("type=" + d.CHARGE_TYPE);
   $("protoChip").textContent = "协议 " + protoName;
   $("socChip").textContent = "真实SOC " + (d.BATT_SOC || "—") + "%";
+  var svoocActive = d.CHARGE_TYPE === "14" || d.SVOOC_WARM_HOOK === "1" || d.SVOOC_FULL_HOOK === "1";
+  var svoocIbus = num(d.SVOOC_IBUS_MA, 0);
+  if ($("svoocChip")) {
+    var scEl = $("svoocChip");
+    scEl.className = "chip" + (svoocActive ? " accent" : "");
+    scEl.textContent = svoocActive
+      ? ("SVOOC " + (svoocIbus > 0 ? svoocIbus + "mA" : "加速"))
+      : "SVOOC —";
+    scEl.title = svs.raw || "svooc_stat 为空";
+  }
   var hookLoaded0 = d.HOOK_LOADED === "1";
   var koFb0 = d.KO_FALLBACK === "1";
   if (!hookLoaded0) {
@@ -737,8 +854,11 @@ export function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "
   } else {
     var activeHooks = [];
     if (d.WARM_HOOK === "1") activeHooks.push("WARM");
+    if (d.SVOOC_WARM_HOOK === "1") activeHooks.push("SVOOC温控");
+    if (d.SVOOC_FULL_HOOK === "1") activeHooks.push("SVOOC满充");
     if (d.LADDER_HOOK === "1") activeHooks.push("阶梯");
     if (d.FULL_HOOK === "1") activeHooks.push("满充(" + fullBlocked(d) + ")");
+    if (tfgT >= 720) activeHooks.push("T_FG降流");
     if (activeHooks.length === 1 && d.WARM_HOOK === "1") {
       $("hookChip").textContent = "WARM 50°C";
     } else if (activeHooks.length > 0) {
@@ -760,6 +880,7 @@ export function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "
   var bt = (num(d.BATT_TEMP, 0) / 10).toFixed(1);
   var st = (num(d.SHELL_TEMP, 0) / 10).toFixed(1);
   $("tempVal").textContent = bt + " / " + st;
+  if ($("tfgVal")) $("tfgVal").textContent = tfgT >= 0 ? (tfgT / 10).toFixed(1) : "—";
   var adpW = (num(d.ADAPTER_POWER, 0) / 1000).toFixed(1);
   $("vbusVal").textContent = d.VBUS_MV || "—";
   $("vbusUnit").textContent = "mV · " + adpW + "W";
@@ -900,6 +1021,8 @@ export function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "
   var touchEffRate = num(d.TOUCH_RATE, touchCfgRate);
   setSwitch("touchSwitch", touchOn);
   renderBrightCap(d);
+  renderShellInjectControls(d);
+  renderBypassBuckControls(d);
   renderTouchAuto(d);
   renderTouchRate(touchCfgRate, touchAvail, touchOn);
   if ($("touchNodePill")) {
@@ -1052,6 +1175,7 @@ export function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "
     : (d.CTL_PHASE === "bus_drop" ? "掉 5V 释放中"
     : (dropCnt > 0 ? "已触发重接管保护" : (zwUp ? "本次会话正常" : "待机")));
   renderKvTwoLine($("dropState"), dropCnt + " / " + maxRe + " 次", dropSub);
+  renderDiagHookStates(d, hookLoaded);
 
   renderModuleStatus(d);
   renderVolumeControls(d);

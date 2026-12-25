@@ -83,8 +83,9 @@ export var FORM_FIELDS = [
   ["DERATE_FLOOR_MA",         "inThermalFloor",     "温控最低电流",             1,  910,   false],
   ["ENGAGE_MAX_TEMP",         "inEngageMaxTemp",    "退回阈值 MAX_TEMP",        10, 500,   false],
   ["ENGAGE_RESUME_TEMP",      "inEngageResumeTemp", "恢复阈值 RESUME_TEMP",     10, 480,   false],
-  ["CAP_MAX",                 "inCapMax",           "CAP_MAX",                 1,  13700, false],
-  ["PPS_CAP_MAX",             "inPpsCapMax",        "PPS_CAP_MAX",             1,  5000,  false],
+  ["CAP_MAX",                 "inCapMax",           "UFCS 上限",               1,  13700, false],
+  ["PPS_CAP_MAX",             "inPpsCapMax",        "PPS 电流封顶",            1,  5000,  false],
+  ["SVOOC_CAP_MAX",           "inSvoocCapMax",      "SVOOC 电流封顶",          1,  9100,  false],
   ["SOC_CV_ONLY",             "inSocCv",            "SOC_CV_ONLY",             1,  85,    false],
   ["VBAT_CV_ONLY",            "inVbatCv",           "VBAT_CV_ONLY",            1,  4560,  false],
   ["MAX_REENGAGE",            "inMaxReengage",      "MAX_REENGAGE",            1,  3,     false],
@@ -113,7 +114,8 @@ export var FORM_FIELDS = [
   ["BRIGHT_SCREEN_CAP_MAX",   "inBrightCapMax",     "亮屏上限",                1,  8000, false],
   ["SCREEN_OFF_CAP_MAX",      "inScreenOffCap",     "息屏上限",                1,  13700, false],
   ["GAUGE_SHUTDOWN_VOLTAGE",  "inShutdownVolt",     "软件关机电压",            1,  2800, false],
-  ["GAUGE_TERM_VOLTAGE",      "inTermVolt",         "电量计截止电压",          1,  2800, false]
+  ["GAUGE_TERM_VOLTAGE",      "inTermVolt",         "电量计截止电压",          1,  2800, false],
+  ["SHELL_TEMP_INJECT_VAL",   "inShellInjectVal",   "注入壳温",                10, 360,   false]
 ];
 
 export var NOTE_EVENT_MAP = {
@@ -137,7 +139,68 @@ export var NOTE_EVENT_MAP = {
   HIGH_TEMP_HOLD:    "高温保持",
   HIGH_TEMP_RESUME:  "高温恢复",
   TERMINATE:         "满充终止",
-  ENGAGE:            "开始接管"
+  ENGAGE:            "开始接管",
+  TFG_PROTECT:       "T_FG 降流保护",
+  TFG_DERATE:        "T_FG 降流保护",
+  PPS_FLOOR_RELIEF:  "PPS 底线释放",
+  TR_GRACE_EXIT:     "高温恢复宽限退出",
+  SVOOC_TR_LATCH:    "SVOOC 温控锁存",
+  SVOOC_TR_VERIFY:   "SVOOC 温控校验",
+  SVOOC_INIT_CAP:    "SVOOC 初始封顶",
+  SHELL_INJECT:      "门控壳温注入",
+  WARM_HOOK:         "WARM 温区扩展",
+  FULL_HOOK:         "满充票拦截",
+  LADDER_HOOK:       "阶梯末档改写",
+  PLC_BYPASS:        "系统旁路供电",
+  PLC_RESUME:        "旁路供电恢复",
+  FAILSAFE_BREAKER:  "FAILSAFE 熔断",
+  SOFT_CAP_LOCK:     "软上限锁定",
+  HIGH_R_MODE:       "高内阻模式",
+  IR_DROP_HOLD:      "内阻压降保持",
+  LOW_TEMP_HOLD:     "低温保持",
+  LOW_TEMP_RELEASE:  "低温释放",
+  LOW_TEMP_RESUME:   "低温恢复"
+};
+
+/* V3.0 阶段 E：KMI / 钩子失败归因 / 门控壳温状态文案（与 src/rust/webui.rs、service.rs 取值对齐） */
+export var KMI_STATUS_TEXT = {
+  ok: "KMI 匹配",
+  uname_spoof_suspect: "疑似 SuSFS 伪装 uname",
+  nonstandard_kmi: "非标准 KMI",
+  unknown: "KMI 未知"
+};
+
+export var HOOK_FAIL_SHORT = {
+  none: "无",
+  susfs_uname_spoof: "疑似 SuSFS 伪装 uname",
+  nonstandard_kmi: "非标准 KMI",
+  insmod_pending_guard: "防砖崩溃循环守卫",
+  selinux_denied: "SELinux/权限拒载",
+  vermagic_crc_mismatch: "vermagic/CRC 不匹配",
+  kprobe_register_failed: "kprobe 注册失败",
+  unknown: "未知原因"
+};
+
+export var HOOK_FAIL_TEXT = {
+  none: "",
+  susfs_uname_spoof: "检测到非标准 KMI / 疑似 SuSFS 伪装 uname：/proc/version 可解析出标准 GKI KMI，但 uname -r 被改写或两者不一致。请关闭 SuSFS 的 uname 伪装（或恢复原厂 GKI 内核）后重启；模块已 fail-closed 降级用户态控流，不会盲插 KO。",
+  nonstandard_kmi: "检测到非标准 KMI：/proc/version 与 uname -r 均无法解析出标准 GKI KMI（内核被改动或非官方内核）。请刷回官方 6.6-android15-8-4k GKI 内核，或接受用户态降级控流；模块不会盲插 KO。",
+  insmod_pending_guard: "上次 insmod 未返回，已触发防砖崩溃循环守卫：本次开机暂停加载 KO。请确认内核与模块版本匹配后重启；若已更换内核，删除 logs/.ko_insmod_pending 后再试。",
+  selinux_denied: "KO 加载被 SELinux/权限拒绝（avc denied / permission denied）。请检查 KernelSU 的模块加载权限与 SELinux 策略，不要用强制 insmod 绕过。",
+  vermagic_crc_mismatch: "KO vermagic/CRC 不匹配（invalid module format / version magic / no symbol version）。请确认内核为 6.6-android15-8-4k 且 KO 为同版本构建产物，禁止跨 KMI 搬运。",
+  kprobe_register_failed: "KO 已插入但 kprobe 注册失败（探针未就绪）。请查看 dmesg 与 logs/menghua_ace5pro.log；模块已降级用户态控流，不会继续写内核钩子。",
+  unknown: "未知钩子失败原因，已 fail-closed 降级用户态控流。请导出诊断包查看 logs/menghua_ace5pro.log 与 dmesg。"
+};
+
+export var SHELL_INJECT_STATE_TEXT = {
+  unavailable: "节点不可用",
+  off: "已关闭",
+  active: "注入生效中",
+  ht_restored: "高温恢复原厂",
+  bypass_restored: "旁路恢复原厂",
+  unplugged: "未插电",
+  standby: "待接管",
+  idle_proto: "协议未接管"
 };
 
 // 实时曲线：每 POLL_MS 采一点，保留最近 10 分钟（240 点）

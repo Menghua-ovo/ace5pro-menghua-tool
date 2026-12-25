@@ -79,8 +79,9 @@
     ["DERATE_FLOOR_MA", "inThermalFloor", "温控最低电流", 1, 910, false],
     ["ENGAGE_MAX_TEMP", "inEngageMaxTemp", "退回阈值 MAX_TEMP", 10, 500, false],
     ["ENGAGE_RESUME_TEMP", "inEngageResumeTemp", "恢复阈值 RESUME_TEMP", 10, 480, false],
-    ["CAP_MAX", "inCapMax", "CAP_MAX", 1, 13700, false],
-    ["PPS_CAP_MAX", "inPpsCapMax", "PPS_CAP_MAX", 1, 5000, false],
+    ["CAP_MAX", "inCapMax", "UFCS 上限", 1, 13700, false],
+    ["PPS_CAP_MAX", "inPpsCapMax", "PPS 电流封顶", 1, 5000, false],
+    ["SVOOC_CAP_MAX", "inSvoocCapMax", "SVOOC 电流封顶", 1, 9100, false],
     ["SOC_CV_ONLY", "inSocCv", "SOC_CV_ONLY", 1, 85, false],
     ["VBAT_CV_ONLY", "inVbatCv", "VBAT_CV_ONLY", 1, 4560, false],
     ["MAX_REENGAGE", "inMaxReengage", "MAX_REENGAGE", 1, 3, false],
@@ -109,7 +110,8 @@
     ["BRIGHT_SCREEN_CAP_MAX", "inBrightCapMax", "亮屏上限", 1, 8000, false],
     ["SCREEN_OFF_CAP_MAX", "inScreenOffCap", "息屏上限", 1, 13700, false],
     ["GAUGE_SHUTDOWN_VOLTAGE", "inShutdownVolt", "软件关机电压", 1, 2800, false],
-    ["GAUGE_TERM_VOLTAGE", "inTermVolt", "电量计截止电压", 1, 2800, false]
+    ["GAUGE_TERM_VOLTAGE", "inTermVolt", "电量计截止电压", 1, 2800, false],
+    ["SHELL_TEMP_INJECT_VAL", "inShellInjectVal", "注入壳温", 10, 360, false]
   ];
   var NOTE_EVENT_MAP = {
     BUS_DROP: "掉 5V 释放",
@@ -132,7 +134,63 @@
     HIGH_TEMP_HOLD: "高温保持",
     HIGH_TEMP_RESUME: "高温恢复",
     TERMINATE: "满充终止",
-    ENGAGE: "开始接管"
+    ENGAGE: "开始接管",
+    TFG_PROTECT: "T_FG 降流保护",
+    TFG_DERATE: "T_FG 降流保护",
+    PPS_FLOOR_RELIEF: "PPS 底线释放",
+    TR_GRACE_EXIT: "高温恢复宽限退出",
+    SVOOC_TR_LATCH: "SVOOC 温控锁存",
+    SVOOC_TR_VERIFY: "SVOOC 温控校验",
+    SVOOC_INIT_CAP: "SVOOC 初始封顶",
+    SHELL_INJECT: "门控壳温注入",
+    WARM_HOOK: "WARM 温区扩展",
+    FULL_HOOK: "满充票拦截",
+    LADDER_HOOK: "阶梯末档改写",
+    PLC_BYPASS: "系统旁路供电",
+    PLC_RESUME: "旁路供电恢复",
+    FAILSAFE_BREAKER: "FAILSAFE 熔断",
+    SOFT_CAP_LOCK: "软上限锁定",
+    HIGH_R_MODE: "高内阻模式",
+    IR_DROP_HOLD: "内阻压降保持",
+    LOW_TEMP_HOLD: "低温保持",
+    LOW_TEMP_RELEASE: "低温释放",
+    LOW_TEMP_RESUME: "低温恢复"
+  };
+  var KMI_STATUS_TEXT = {
+    ok: "KMI 匹配",
+    uname_spoof_suspect: "疑似 SuSFS 伪装 uname",
+    nonstandard_kmi: "非标准 KMI",
+    unknown: "KMI 未知"
+  };
+  var HOOK_FAIL_SHORT = {
+    none: "无",
+    susfs_uname_spoof: "疑似 SuSFS 伪装 uname",
+    nonstandard_kmi: "非标准 KMI",
+    insmod_pending_guard: "防砖崩溃循环守卫",
+    selinux_denied: "SELinux/权限拒载",
+    vermagic_crc_mismatch: "vermagic/CRC 不匹配",
+    kprobe_register_failed: "kprobe 注册失败",
+    unknown: "未知原因"
+  };
+  var HOOK_FAIL_TEXT = {
+    none: "",
+    susfs_uname_spoof: "检测到非标准 KMI / 疑似 SuSFS 伪装 uname：/proc/version 可解析出标准 GKI KMI，但 uname -r 被改写或两者不一致。请关闭 SuSFS 的 uname 伪装（或恢复原厂 GKI 内核）后重启；模块已 fail-closed 降级用户态控流，不会盲插 KO。",
+    nonstandard_kmi: "检测到非标准 KMI：/proc/version 与 uname -r 均无法解析出标准 GKI KMI（内核被改动或非官方内核）。请刷回官方 6.6-android15-8-4k GKI 内核，或接受用户态降级控流；模块不会盲插 KO。",
+    insmod_pending_guard: "上次 insmod 未返回，已触发防砖崩溃循环守卫：本次开机暂停加载 KO。请确认内核与模块版本匹配后重启；若已更换内核，删除 logs/.ko_insmod_pending 后再试。",
+    selinux_denied: "KO 加载被 SELinux/权限拒绝（avc denied / permission denied）。请检查 KernelSU 的模块加载权限与 SELinux 策略，不要用强制 insmod 绕过。",
+    vermagic_crc_mismatch: "KO vermagic/CRC 不匹配（invalid module format / version magic / no symbol version）。请确认内核为 6.6-android15-8-4k 且 KO 为同版本构建产物，禁止跨 KMI 搬运。",
+    kprobe_register_failed: "KO 已插入但 kprobe 注册失败（探针未就绪）。请查看 dmesg 与 logs/menghua_ace5pro.log；模块已降级用户态控流，不会继续写内核钩子。",
+    unknown: "未知钩子失败原因，已 fail-closed 降级用户态控流。请导出诊断包查看 logs/menghua_ace5pro.log 与 dmesg。"
+  };
+  var SHELL_INJECT_STATE_TEXT = {
+    unavailable: "节点不可用",
+    off: "已关闭",
+    active: "注入生效中",
+    ht_restored: "高温恢复原厂",
+    bypass_restored: "旁路恢复原厂",
+    unplugged: "未插电",
+    standby: "待接管",
+    idle_proto: "协议未接管"
   };
   var LIVE_MAX = 240;
   var UPDATE_URLS = [
@@ -1992,6 +2050,75 @@
       blk.style.pointerEvents = on ? "" : "none";
     }
   }
+  function renderShellInjectControls(d) {
+    var on = d.CFG_SHELL_TEMP_INJECT === "1";
+    setSwitch("shellInjectSwitch", on);
+    var valEl = $("inShellInjectVal");
+    if (valEl)
+      valEl.disabled = !on;
+    var stateKey = String(d.SHELL_INJECT_STATE || "");
+    var stateText = SHELL_INJECT_STATE_TEXT[stateKey] || (stateKey || "—");
+    var nodeOk = d.SHELL_INJECT_NODE_OK === "1";
+    var active = d.SHELL_INJECT_ACTIVE === "1";
+    var pill = $("shellInjectPill");
+    if (pill) {
+      pill.className = "node-pill";
+      if (!nodeOk) {
+        pill.classList.add("warn");
+        pill.textContent = "节点不可用";
+      } else if (!on) {
+        pill.classList.add("offline");
+        pill.textContent = "已关闭";
+      } else if (active) {
+        pill.classList.add("ok");
+        pill.textContent = "注入中";
+      } else if (stateKey === "ht_restored" || stateKey === "bypass_restored") {
+        pill.classList.add("warn");
+        pill.textContent = stateText;
+      } else {
+        pill.classList.add("offline");
+        pill.textContent = stateText;
+      }
+    }
+    if ($("shellInjectState"))
+      $("shellInjectState").textContent = stateText;
+    if ($("shellInjectGate")) {
+      var gate = num(d.SHELL_INJECT_GATE_TEMP, 0);
+      $("shellInjectGate").textContent = gate > 0 ? (gate / 10).toFixed(1) + "°C" : "—";
+    }
+    if ($("shellInjectNode"))
+      $("shellInjectNode").textContent = nodeOk ? "节点可用" : "节点不可用";
+    if ($("shellInjectActive"))
+      $("shellInjectActive").textContent = active ? "1 · 生效中" : "0 · 未生效";
+  }
+  function renderBypassBuckControls(d) {
+    var on = d.CFG_BYPASS_FORCE_BUCK === "1";
+    setSwitch("bypassForceBuckSwitch", on);
+    var nodeOk = d.PLC_FORCE_BUCK_NODE_OK === "1";
+    var active = d.BYPASS_FORCE_BUCK === "1";
+    var pill = $("bypassForceBuckPill");
+    if (pill) {
+      pill.className = "node-pill";
+      if (!nodeOk) {
+        pill.classList.add("warn");
+        pill.textContent = "节点不可用";
+      } else if (!on) {
+        pill.classList.add("offline");
+        pill.textContent = "已关闭";
+      } else if (active) {
+        pill.classList.add("ok");
+        pill.textContent = "旁路生效中";
+      } else {
+        pill.classList.add("warn");
+        pill.textContent = "待旁路触发";
+      }
+    }
+    if ($("bypassBuckState")) {
+      $("bypassBuckState").textContent = on ? active ? "已开启 · 生效中" : "已开启 · 待触发" : "已关闭";
+    }
+    if ($("bypassBuckNode"))
+      $("bypassBuckNode").textContent = nodeOk ? "节点可用" : "节点不可用";
+  }
   function jierongAdviceText(d) {
     var soh = num(d.HEALTH_SOH, num(d.BATT_SOH, 0));
     if (!(soh > 0))
@@ -2013,7 +2140,11 @@
     for (var i = 0;i < FORM_FIELDS.length; i++) {
       var f = FORM_FIELDS[i];
       var confKey = f[0], inputId = f[1], scale = f[3], defVal = f[4];
-      var intVal = Math.round(num(d["CFG_" + confKey], defVal));
+      var rawCfg = d["CFG_" + confKey];
+      if (confKey === "CAP_MAX" && d.CFG_UFCS_CAP_MAX !== undefined && d.CFG_UFCS_CAP_MAX !== "") {
+        rawCfg = d.CFG_UFCS_CAP_MAX;
+      }
+      var intVal = Math.round(num(rawCfg, defVal));
       baseline[confKey] = intVal;
       var el = $(inputId);
       if (el)
@@ -2047,9 +2178,17 @@
     }
     if (state.status) {
       for (var k in kvMap) {
-        if (kvMap.hasOwnProperty(k))
+        if (kvMap.hasOwnProperty(k)) {
           state.status["CFG_" + k] = kvMap[k];
+          if (k === "CAP_MAX")
+            state.status.CFG_UFCS_CAP_MAX = kvMap[k];
+          else if (k === "UFCS_CAP_MAX")
+            state.status.CFG_CAP_MAX = kvMap[k];
+        }
       }
+    }
+    if (kvMap.hasOwnProperty("UFCS_CAP_MAX") && !kvMap.hasOwnProperty("CAP_MAX")) {
+      kvMap.CAP_MAX = kvMap.UFCS_CAP_MAX;
     }
     if (!state.formBaseline)
       return;
@@ -2072,6 +2211,9 @@
       var eq = pairs[i].indexOf("=");
       if (eq > 0)
         kvMap[pairs[i].slice(0, eq)] = pairs[i].slice(eq + 1);
+    }
+    if (kvMap.hasOwnProperty("UFCS_CAP_MAX") && !kvMap.hasOwnProperty("CAP_MAX")) {
+      kvMap.CAP_MAX = kvMap.UFCS_CAP_MAX;
     }
     for (var j = 0;j < FORM_FIELDS.length; j++) {
       var f = FORM_FIELDS[j];
@@ -2157,8 +2299,15 @@
         if (state.status) {
           for (var si = 0;si < pairs.length; si++) {
             var se = pairs[si].indexOf("=");
-            if (se > 0)
-              state.status["CFG_" + pairs[si].slice(0, se)] = pairs[si].slice(se + 1);
+            if (se > 0) {
+              var sk = pairs[si].slice(0, se);
+              var sv = pairs[si].slice(se + 1);
+              state.status["CFG_" + sk] = sv;
+              if (sk === "CAP_MAX")
+                state.status.CFG_UFCS_CAP_MAX = sv;
+              else if (sk === "UFCS_CAP_MAX")
+                state.status.CFG_CAP_MAX = sv;
+            }
           }
           renderPresets(state.status);
         }
@@ -4033,6 +4182,59 @@
       el.appendChild(sub);
     }
   }
+  function parseSvoocStat(d) {
+    var raw = String(d && d.SVOOC_STAT || "").trim();
+    var parts = raw ? raw.split(/\s+/) : [];
+    if (parts.length < 3) {
+      return { valid: false, currOk: false, fullOk: false, warmOk: false, raw };
+    }
+    return {
+      valid: true,
+      currOk: parts[0] === "1",
+      fullOk: parts[1] === "1",
+      warmOk: parts[2] === "1",
+      raw
+    };
+  }
+  function hookFailReasonText(reason) {
+    var k = String(reason || "none");
+    if (k === "none")
+      return "";
+    return HOOK_FAIL_TEXT[k] || HOOK_FAIL_TEXT.unknown;
+  }
+  function kmiStatusReasonText(status) {
+    var k = String(status || "");
+    if (k === "uname_spoof_suspect")
+      return HOOK_FAIL_TEXT.susfs_uname_spoof;
+    if (k === "nonstandard_kmi")
+      return HOOK_FAIL_TEXT.nonstandard_kmi;
+    if (k === "unknown")
+      return "无法识别内核 KMI：uname -r 与 /proc/version 均无法解析出标准 GKI KMI。请确认内核是否为官方 6.6-android15-8-4k；模块已 fail-closed 降级用户态控流，不会盲插 KO。";
+    return "";
+  }
+  function renderDiagHookStates(d, hookLoaded) {
+    var kmi = String(d.KMI_STATUS || "unknown");
+    var kmiLabel = KMI_STATUS_TEXT[kmi] || KMI_STATUS_TEXT.unknown;
+    renderKvTwoLine($("kmiState"), kmiLabel, "KMI_KEY " + (d.KMI_KEY || "—") + " · HOOK_LOADED " + (hookLoaded ? "1" : "0") + " · KO_FALLBACK " + (d.KO_FALLBACK || "0"));
+    var reason = String(d.HOOK_FAIL_REASON || "none");
+    var reasonShort = reason === "none" ? "未发现钩子失败" : HOOK_FAIL_SHORT[reason] || HOOK_FAIL_SHORT.unknown;
+    var reasonLong = reason === "none" ? "HOOK_FAIL_REASON=none" : (HOOK_FAIL_TEXT[reason] || HOOK_FAIL_TEXT.unknown) + " (" + reason + ")";
+    renderKvTwoLine($("hookFailState"), reasonShort, reasonLong);
+    renderKvTwoLine($("hookAbiState"), hookLoaded ? "ko_abi=7" : "未加载", hookLoaded ? "KMI " + (d.KMI_KEY || "—") : "目标 ABI 7 · 等待加载");
+    var tfgT = num(d.TFG_TEMP, -1);
+    renderKvTwoLine($("tfgState"), tfgT >= 0 ? (tfgT / 10).toFixed(1) + "°C" : "不可用", String(d.TFG_STAT || "").trim() || "TFG_STAT 为空");
+    var svs = parseSvoocStat(d);
+    var svMain = svs.valid ? "SVOOC 加速 · curr " + (svs.currOk ? "✓" : "✗") + " / full " + (svs.fullOk ? "✓" : "✗") + " / warm " + (svs.warmOk ? "✓" : "✗") : "SVOOC 状态不可用";
+    var svSub = "IBUS " + num(d.SVOOC_IBUS_MA, 0) + "mA · INIT " + num(d.SVOOC_INIT_CAP_MA, 0) + "mA · " + (svs.raw || "svooc_stat 为空");
+    renderKvTwoLine($("svoocState"), svMain, svSub);
+    var siState = String(d.SHELL_INJECT_STATE || "");
+    var siText = SHELL_INJECT_STATE_TEXT[siState] || (siState || "—");
+    renderKvTwoLine($("diagShellInjectState"), siText, "ACTIVE " + (d.SHELL_INJECT_ACTIVE || "0") + " · NODE " + (d.SHELL_INJECT_NODE_OK || "0") + " · GATE " + (num(d.SHELL_INJECT_GATE_TEMP, 0) / 10).toFixed(1) + "°C");
+    var bbOn = d.CFG_BYPASS_FORCE_BUCK === "1";
+    var bbActive = d.BYPASS_FORCE_BUCK === "1";
+    var bbNode = d.PLC_FORCE_BUCK_NODE_OK === "1";
+    renderKvTwoLine($("diagBypassBuckState"), bbOn ? bbActive ? "已开启 · 生效中" : "已开启 · 待触发" : "已关闭", "NODE " + (bbNode ? "可用" : "不可用") + " · ACTIVE " + (bbActive ? "1" : "0"));
+  }
   function setStatusTile(id, cls, mainText, subText) {
     var el = $(id);
     if (!el)
@@ -4247,7 +4449,19 @@
       d.ZRAM_MANAGED || "",
       d.ZRAM_ALGO_ACTIVE || "",
       d.RUN_MODE || "",
-      d.WATCHDOG_ACTIVE || ""
+      d.WATCHDOG_ACTIVE || "",
+      d.TFG_TEMP || "",
+      d.SVOOC_STAT || "",
+      d.SHELL_INJECT_STATE || "",
+      d.SHELL_INJECT_ACTIVE || "",
+      d.SHELL_INJECT_NODE_OK || "",
+      d.BYPASS_FORCE_BUCK || "",
+      d.PLC_FORCE_BUCK_ACTIVE || "",
+      d.PLC_FORCE_BUCK_NODE_OK || "",
+      d.KMI_STATUS || "",
+      d.HOOK_FAIL_REASON || "",
+      d.CFG_SHELL_TEMP_INJECT || "",
+      d.CFG_BYPASS_FORCE_BUCK || ""
     ].join("|");
     if (key === lastNoticeKey)
       return;
@@ -4270,6 +4484,24 @@
       } else if (d.CFG_FULL_HOOK_ENABLE !== "1") {
         addNotice("warn", "满充票拦截未开启（FULL_HOOK_ENABLE=0），PPS/UFCS 可能在原厂满充阈值附近误判满充而掉回 5V。");
       }
+    }
+    var hookReason = String(d.HOOK_FAIL_REASON || "none");
+    if (hookReason !== "none") {
+      addNotice("warn", hookFailReasonText(hookReason));
+    } else if (d.KMI_STATUS && d.KMI_STATUS !== "ok") {
+      var kmiText = kmiStatusReasonText(d.KMI_STATUS);
+      if (kmiText)
+        addNotice("warn", kmiText);
+    }
+    var tfgT = num(d.TFG_TEMP, -1);
+    if (tfgT >= 720) {
+      addNotice("warn", "保护板温度 T_FG " + (tfgT / 10).toFixed(1) + "°C，已进入 72.0–77.5°C 软降流区间；请降低负载或暂停快充，避免接近 80.0°C 原厂硬切断。");
+    }
+    if (d.CFG_SHELL_TEMP_INJECT === "1" && d.SHELL_INJECT_NODE_OK !== "1") {
+      addNotice("warn", "门控壳温注入已开启，但未检测到 shell_back 节点，当前不可用。");
+    }
+    if (d.CFG_BYPASS_FORCE_BUCK === "1" && d.PLC_FORCE_BUCK_NODE_OK !== "1") {
+      addNotice("warn", "系统旁路供电增强已开启，但未检测到 PLC_FORCE_BUCK 节点，当前不可用。");
     }
     if (isHt) {
       var mxT = (num(d.CFG_ENGAGE_MAX_TEMP, 500) / 10).toFixed(1);
@@ -4625,6 +4857,8 @@
     d.CFG_TOUCH_ENABLE = d.CFG_TOUCH_ENABLE === "0" ? "0" : "1";
     var isHt = d.CTL_PHASE === "high_temp" || d.HT_HOLD === "1";
     var isBypass = d.CTL_PHASE === "bypass" || d.PLC_BYPASS === "1";
+    var tfgT = num(d.TFG_TEMP, -1);
+    var svs = parseSvoocStat(d);
     state.status = d;
     if ($("verText"))
       $("verText").textContent = d.MOD_VERSION || "—";
@@ -4647,6 +4881,14 @@
     var protoName = PROTO_MAP[d.CHARGE_TYPE] || "type=" + d.CHARGE_TYPE;
     $("protoChip").textContent = "协议 " + protoName;
     $("socChip").textContent = "真实SOC " + (d.BATT_SOC || "—") + "%";
+    var svoocActive = d.CHARGE_TYPE === "14" || d.SVOOC_WARM_HOOK === "1" || d.SVOOC_FULL_HOOK === "1";
+    var svoocIbus = num(d.SVOOC_IBUS_MA, 0);
+    if ($("svoocChip")) {
+      var scEl = $("svoocChip");
+      scEl.className = "chip" + (svoocActive ? " accent" : "");
+      scEl.textContent = svoocActive ? "SVOOC " + (svoocIbus > 0 ? svoocIbus + "mA" : "加速") : "SVOOC —";
+      scEl.title = svs.raw || "svooc_stat 为空";
+    }
     var hookLoaded0 = d.HOOK_LOADED === "1";
     var koFb0 = d.KO_FALLBACK === "1";
     if (!hookLoaded0) {
@@ -4661,10 +4903,16 @@
       var activeHooks = [];
       if (d.WARM_HOOK === "1")
         activeHooks.push("WARM");
+      if (d.SVOOC_WARM_HOOK === "1")
+        activeHooks.push("SVOOC温控");
+      if (d.SVOOC_FULL_HOOK === "1")
+        activeHooks.push("SVOOC满充");
       if (d.LADDER_HOOK === "1")
         activeHooks.push("阶梯");
       if (d.FULL_HOOK === "1")
         activeHooks.push("满充(" + fullBlocked(d) + ")");
+      if (tfgT >= 720)
+        activeHooks.push("T_FG降流");
       if (activeHooks.length === 1 && d.WARM_HOOK === "1") {
         $("hookChip").textContent = "WARM 50°C";
       } else if (activeHooks.length > 0) {
@@ -4685,6 +4933,8 @@
     var bt = (num(d.BATT_TEMP, 0) / 10).toFixed(1);
     var st = (num(d.SHELL_TEMP, 0) / 10).toFixed(1);
     $("tempVal").textContent = bt + " / " + st;
+    if ($("tfgVal"))
+      $("tfgVal").textContent = tfgT >= 0 ? (tfgT / 10).toFixed(1) : "—";
     var adpW = (num(d.ADAPTER_POWER, 0) / 1000).toFixed(1);
     $("vbusVal").textContent = d.VBUS_MV || "—";
     $("vbusUnit").textContent = "mV · " + adpW + "W";
@@ -4831,6 +5081,8 @@
     var touchEffRate = num(d.TOUCH_RATE, touchCfgRate);
     setSwitch("touchSwitch", touchOn);
     renderBrightCap(d);
+    renderShellInjectControls(d);
+    renderBypassBuckControls(d);
     renderTouchAuto(d);
     renderTouchRate(touchCfgRate, touchAvail, touchOn);
     if ($("touchNodePill")) {
@@ -4968,6 +5220,7 @@
     var maxRe = num(d.CFG_MAX_REENGAGE, 3);
     var dropSub = d.CTL_PHASE === "drop_latched" ? "已熔断（降温/5min 恢复）" : d.CTL_PHASE === "bus_drop" ? "掉 5V 释放中" : dropCnt > 0 ? "已触发重接管保护" : zwUp ? "本次会话正常" : "待机";
     renderKvTwoLine($("dropState"), dropCnt + " / " + maxRe + " 次", dropSub);
+    renderDiagHookStates(d, hookLoaded);
     renderModuleStatus(d);
     renderVolumeControls(d);
     renderZramControls(d);
@@ -5209,10 +5462,10 @@
       if (!l)
         continue;
       if (f === "events") {
-        if (/ENGAGE|RE-ENGAGE|CAP |CV_ONLY|CV_UNLATCH|HIGH_TEMP_RELEASE|HIGH_TEMP_HOLD|HIGH_TEMP_BOOT_HOLD|HIGH_TEMP_RESUME|TIMER_RESET|TERMINATE|DONE_FULL_RESUME|WARM_HOOK|FULL_HOOK|LADDER_HOOK|LADDER_MV|BUS_DROP|DROP_RESET|DROP_DECAY|FAILSAFE|HARD_RED|EMERG|PROTO_SWITCH|PROTO_LOST|UFCS_ENABLE|VOOC_ENABLE|PPS_ENABLE|ALL_PROTOCOLS_DISABLED|STOP_AND_CLEAR|start /.test(l))
+        if (/ENGAGE|RE-ENGAGE|CAP |CV_ONLY|CV_UNLATCH|HIGH_TEMP_RELEASE|HIGH_TEMP_HOLD|HIGH_TEMP_BOOT_HOLD|HIGH_TEMP_RESUME|TIMER_RESET|TERMINATE|DONE_FULL_RESUME|WARM_HOOK|FULL_HOOK|LADDER_HOOK|LADDER_MV|BUS_DROP|DROP_RESET|DROP_DECAY|FAILSAFE|HARD_RED|EMERG|PROTO_SWITCH|PROTO_LOST|UFCS_ENABLE|VOOC_ENABLE|PPS_ENABLE|ALL_PROTOCOLS_DISABLED|STOP_AND_CLEAR|TFG_PROTECT|TFG_DERATE|PPS_FLOOR_RELIEF|TR_GRACE_EXIT|SVOOC_TR_LATCH|SVOOC_TR_VERIFY|SVOOC_INIT_CAP|SHELL_INJECT|PLC_BYPASS|PLC_RESUME|SOFT_CAP_LOCK|FAILSAFE_BREAKER|HIGH_R_MODE|IR_DROP_HOLD|LOW_TEMP_HOLD|LOW_TEMP_RELEASE|LOW_TEMP_RESUME|start /.test(l))
           filtered.push(l);
       } else if (f === "warn") {
-        if (/FAILSAFE|HARD_RED|EMERG|BUS_DROP|DROP_GATE|drop limit|HIGH_TEMP_RELEASE|HIGH_TEMP_HOLD|HIGH_TEMP_BOOT_HOLD|LADDER_HOOK_DEAD|ALL_PROTOCOLS_DISABLED|STOP_AND_CLEAR|FAIL|ERROR|MISSING|REPLUG|RELEASE_ALL|CLEANUP|PROTO_LOST/.test(l))
+        if (/FAILSAFE|HARD_RED|EMERG|BUS_DROP|DROP_GATE|drop limit|HIGH_TEMP_RELEASE|HIGH_TEMP_HOLD|HIGH_TEMP_BOOT_HOLD|LADDER_HOOK_DEAD|ALL_PROTOCOLS_DISABLED|STOP_AND_CLEAR|FAIL|ERROR|MISSING|REPLUG|RELEASE_ALL|CLEANUP|PROTO_LOST|TFG_PROTECT|TFG_DERATE|PPS_FLOOR_RELIEF|TR_GRACE_EXIT|SVOOC_TR_LATCH|SHELL_INJECT|FAILSAFE_BREAKER|IR_DROP_HOLD|LOW_TEMP_HOLD/.test(l))
           filtered.push(l);
       } else {
         filtered.push(l);
@@ -6697,6 +6950,48 @@
           }
         });
         renderBrightCap(state.status || {});
+      });
+    });
+    onEl("shellInjectSwitch", "click", function() {
+      enqueueMutation(async function() {
+        if (!state.status)
+          return;
+        var prev = state.status.CFG_SHELL_TEMP_INJECT === "1" ? "1" : "0";
+        var next = prev === "1" ? "0" : "1";
+        setSwitch("shellInjectSwitch", next === "1");
+        state.status.CFG_SHELL_TEMP_INJECT = next;
+        await applyConfPairs(["SHELL_TEMP_INJECT=" + next], {
+          quiet: true,
+          revertOnFail: true,
+          keepDirty: true,
+          successMsg: next === "1" ? "门控壳温注入已开启；接管期按配置注入壳温" : "门控壳温注入已关闭；恢复原厂壳温",
+          onRollback: function() {
+            if (state.status)
+              state.status.CFG_SHELL_TEMP_INJECT = prev;
+            setSwitch("shellInjectSwitch", prev === "1");
+          }
+        });
+      });
+    });
+    onEl("bypassForceBuckSwitch", "click", function() {
+      enqueueMutation(async function() {
+        if (!state.status)
+          return;
+        var prev = state.status.CFG_BYPASS_FORCE_BUCK === "1" ? "1" : "0";
+        var next = prev === "1" ? "0" : "1";
+        setSwitch("bypassForceBuckSwitch", next === "1");
+        state.status.CFG_BYPASS_FORCE_BUCK = next;
+        await applyConfPairs(["BYPASS_FORCE_BUCK=" + next], {
+          quiet: true,
+          revertOnFail: true,
+          keepDirty: true,
+          successMsg: next === "1" ? "系统旁路供电增强已开启；仅在 ColorOS 旁路充电时生效" : "系统旁路供电增强已关闭",
+          onRollback: function() {
+            if (state.status)
+              state.status.CFG_BYPASS_FORCE_BUCK = prev;
+            setSwitch("bypassForceBuckSwitch", prev === "1");
+          }
+        });
       });
     });
     onEl("touchAutoSwitch", "click", function() {

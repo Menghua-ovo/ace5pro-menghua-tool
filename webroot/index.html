@@ -89,6 +89,7 @@
               <span class="chip accent" id="protoChip">协议 —</span>
               <span class="chip" id="socChip">SOC —%</span>
               <span class="chip" id="hookChip">钩子 —</span>
+              <span class="chip" id="svoocChip">SVOOC —</span>
             </div>
           </div>
           <div class="hero-ring-wrap">
@@ -178,6 +179,10 @@
           <div class="tele-item">
             <span title="电池温度 / 壳体温度">电池 / 壳温</span>
             <b class="tele-val"><span id="tempVal">—</span> <small>°C</small></b>
+          </div>
+          <div class="tele-item tele-wide">
+            <span title="保护板温度 T_FG；72.0–77.5°C 软降流，80.0°C 原厂硬切断">保护板温度 T_FG</span>
+            <b class="tele-val"><span id="tfgVal">—</span> <small>°C</small></b>
           </div>
         </div>
         <div class="stat-group-label">健康度</div>
@@ -787,21 +792,79 @@
         </div>
       </section>
 
+      <section class="miuix-card" id="bypassBuckCard">
+        <div class="card-head">
+          <div>
+            <h2>系统旁路供电增强 (BYPASS_FORCE_BUCK)</h2>
+            <p>仅影响 ColorOS 旁路充电；开启后旁路期间向 PLC_FORCE_BUCK 投票强制走 5V Buck 0W 真断充。默认关闭，代价是旁路输入功率上限约 5V/2A（10W）。</p>
+          </div>
+        </div>
+        <div class="miuix-row compact">
+          <div class="row-text">
+            <div class="row-title-line">
+              <b>旁路强制 Buck</b>
+              <small class="node-pill" id="bypassForceBuckPill">—</small>
+            </div>
+            <span id="bypassBuckHint">节点不可用时保持关闭，不影响正常快充；开启后仅在系统旁路充电时生效。</span>
+          </div>
+          <button class="miuix-switch" id="bypassForceBuckSwitch" type="button" role="switch" aria-checked="false"><span></span></button>
+        </div>
+        <div class="kv-grid">
+          <div class="kv-cell"><span>生效状态 BYPASS_FORCE_BUCK</span><b id="bypassBuckState">—</b></div>
+          <div class="kv-cell"><span>节点 PLC_FORCE_BUCK_NODE_OK</span><b id="bypassBuckNode">—</b></div>
+        </div>
+      </section>
+
+      <section class="miuix-card" id="shellInjectCard">
+        <div class="card-head">
+          <div>
+            <h2>门控壳温注入 (SHELL_TEMP_INJECT)</h2>
+            <p>接管期向内核上报门控壳温，避免原厂 WARM 门槛提前退回；默认开启，严格读取后端 CFG_SHELL_TEMP_INJECT / CFG_SHELL_TEMP_INJECT_VAL。</p>
+          </div>
+        </div>
+        <div class="miuix-row compact">
+          <div class="row-text">
+            <div class="row-title-line">
+              <b>门控壳温注入</b>
+              <small class="node-pill" id="shellInjectPill">—</small>
+            </div>
+            <span id="shellInjectHint">开启后按 SHELL_TEMP_INJECT_VAL 注入壳温（35.0–45.0°C）；节点不可用或高温/旁路时自动恢复原厂。</span>
+          </div>
+          <button class="miuix-switch" id="shellInjectSwitch" type="button" role="switch" aria-checked="false"><span></span></button>
+        </div>
+        <div class="form-grid">
+          <label class="field">
+            <span>注入壳温 SHELL_TEMP_INJECT_VAL (°C, 35.0–45.0)</span>
+            <input id="inShellInjectVal" type="number" step="0.1" min="35" max="45">
+          </label>
+        </div>
+        <div class="kv-grid">
+          <div class="kv-cell"><span>门控状态 SHELL_INJECT_STATE</span><b id="shellInjectState">—</b></div>
+          <div class="kv-cell"><span>门控温度 SHELL_INJECT_GATE_TEMP</span><b id="shellInjectGate">—</b></div>
+          <div class="kv-cell"><span>节点 SHELL_INJECT_NODE_OK</span><b id="shellInjectNode">—</b></div>
+          <div class="kv-cell"><span>生效 SHELL_INJECT_ACTIVE</span><b id="shellInjectActive">—</b></div>
+        </div>
+      </section>
+
       <section class="miuix-card">
         <div class="card-head">
           <div>
             <h2>电流封顶、CV_ONLY 与重接管</h2>
-            <p>CAP_MAX 范围 500–13700 mA，按充电器实际协商功率自适应；PPS 实际请求由 PPS_CAP_MAX 与 5A 开关共同决定（5A 开启时最高 5000mA，关闭时封顶 3000mA），并叠加原厂温度档。PPS 5A 需先刷入修改版 dtbo。</p>
+            <p>三协议独立封顶：UFCS_CAP_MAX 500–13700 mA、PPS_CAP_MAX 500–6000 mA（5A DTBO 默认 5000，关闭 5A 策略时封顶 3000）、SVOOC_CAP_MAX 500–12700 mA；按充电器实际协商功率自适应，并叠加原厂温度档。PPS 5A 需先刷入修改版 dtbo。</p>
           </div>
         </div>
         <div class="form-grid">
           <label class="field">
-            <span>全局封顶 CAP_MAX (mA, 500–13700)</span>
+            <span>UFCS 上限 UFCS_CAP_MAX (mA, 500–13700)</span>
             <input id="inCapMax" type="number" step="100" min="500" max="13700">
           </label>
           <label class="field">
-            <span>PPS 电流封顶 PPS_CAP_MAX (mA)</span>
-            <input id="inPpsCapMax" type="number" step="100" min="500" max="5000">
+            <span>PPS 电流封顶 PPS_CAP_MAX (mA, 500–6000；5A DTBO 默认 5000)</span>
+            <input id="inPpsCapMax" type="number" step="100" min="500" max="6000">
+          </label>
+          <label class="field">
+            <span>SVOOC 电流封顶 SVOOC_CAP_MAX (mA, 500–12700)</span>
+            <input id="inSvoocCapMax" type="number" step="100" min="500" max="12700">
           </label>
           <label class="field">
             <span>CV_ONLY SOC 门限 (%)</span>
@@ -994,6 +1057,13 @@
           <div class="kv-cell"><span>满充票拦截 (full)</span><b id="fullHookState">—</b></div>
           <div class="kv-cell"><span>阶梯钩子 (ladder)</span><b id="ladderState">—</b></div>
           <div class="kv-cell"><span>掉 5V / 重接管</span><b id="dropState">—</b></div>
+          <div class="kv-cell"><span>目标 ABI / 加载状态</span><b id="hookAbiState">—</b></div>
+          <div class="kv-cell"><span>KMI 状态</span><b id="kmiState">—</b></div>
+          <div class="kv-cell wide"><span>钩子失败归因 HOOK_FAIL_REASON</span><b id="hookFailState">—</b></div>
+          <div class="kv-cell"><span>保护板温度 T_FG</span><b id="tfgState">—</b></div>
+          <div class="kv-cell"><span>SVOOC 加速 / svooc_stat</span><b id="svoocState">—</b></div>
+          <div class="kv-cell wide"><span>门控壳温注入</span><b id="diagShellInjectState">—</b></div>
+          <div class="kv-cell wide"><span>旁路供电增强</span><b id="diagBypassBuckState">—</b></div>
         </div>
       </section>
 

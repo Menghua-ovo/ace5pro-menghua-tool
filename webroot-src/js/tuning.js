@@ -1,5 +1,5 @@
 /* 梦华 Ace 5 Pro 工具箱 WebUI —— tuning 模块（由 webroot-src 构建为 webroot/app.js） */
-import { FORM_FIELDS } from "./constants.js";
+import { FORM_FIELDS, SHELL_INJECT_STATE_TEXT } from "./constants.js";
 import { $, enqueueMutation, execAsync, formatCmdError, isCmdOk, num, parseKV, readShellClipboard, sh } from "./bridge.js";
 import { hooks, runtime, setBusy, state } from "./state.js";
 import { layerBackPush, layerBackRequestClose, openModal, setSwitch, syncScrollLock, toast } from "./ui-core.js";
@@ -210,6 +210,74 @@ export function renderBrightCap(d) {
   if (blk) { blk.style.opacity = on ? "" : "0.55"; blk.style.pointerEvents = on ? "" : "none"; }
 }
 
+/* V3.0 阶段 E：门控壳温注入（开关即时生效；SHELL_TEMP_INJECT_VAL 由 FORM_FIELDS 统一保存） */
+export function renderShellInjectControls(d) {
+  var on = d.CFG_SHELL_TEMP_INJECT === "1";
+  setSwitch("shellInjectSwitch", on);
+  var valEl = $("inShellInjectVal");
+  if (valEl) valEl.disabled = !on;
+  var stateKey = String(d.SHELL_INJECT_STATE || "");
+  var stateText = SHELL_INJECT_STATE_TEXT[stateKey] || (stateKey || "—");
+  var nodeOk = d.SHELL_INJECT_NODE_OK === "1";
+  var active = d.SHELL_INJECT_ACTIVE === "1";
+  var pill = $("shellInjectPill");
+  if (pill) {
+    pill.className = "node-pill";
+    if (!nodeOk) {
+      pill.classList.add("warn");
+      pill.textContent = "节点不可用";
+    } else if (!on) {
+      pill.classList.add("offline");
+      pill.textContent = "已关闭";
+    } else if (active) {
+      pill.classList.add("ok");
+      pill.textContent = "注入中";
+    } else if (stateKey === "ht_restored" || stateKey === "bypass_restored") {
+      pill.classList.add("warn");
+      pill.textContent = stateText;
+    } else {
+      pill.classList.add("offline");
+      pill.textContent = stateText;
+    }
+  }
+  if ($("shellInjectState")) $("shellInjectState").textContent = stateText;
+  if ($("shellInjectGate")) {
+    var gate = num(d.SHELL_INJECT_GATE_TEMP, 0);
+    $("shellInjectGate").textContent = gate > 0 ? (gate / 10).toFixed(1) + "°C" : "—";
+  }
+  if ($("shellInjectNode")) $("shellInjectNode").textContent = nodeOk ? "节点可用" : "节点不可用";
+  if ($("shellInjectActive")) $("shellInjectActive").textContent = active ? "1 · 生效中" : "0 · 未生效";
+}
+
+/* V3.0 阶段 E：系统旁路供电增强（BYPASS_FORCE_BUCK） */
+export function renderBypassBuckControls(d) {
+  var on = d.CFG_BYPASS_FORCE_BUCK === "1";
+  setSwitch("bypassForceBuckSwitch", on);
+  var nodeOk = d.PLC_FORCE_BUCK_NODE_OK === "1";
+  var active = d.BYPASS_FORCE_BUCK === "1";
+  var pill = $("bypassForceBuckPill");
+  if (pill) {
+    pill.className = "node-pill";
+    if (!nodeOk) {
+      pill.classList.add("warn");
+      pill.textContent = "节点不可用";
+    } else if (!on) {
+      pill.classList.add("offline");
+      pill.textContent = "已关闭";
+    } else if (active) {
+      pill.classList.add("ok");
+      pill.textContent = "旁路生效中";
+    } else {
+      pill.classList.add("warn");
+      pill.textContent = "待旁路触发";
+    }
+  }
+  if ($("bypassBuckState")) {
+    $("bypassBuckState").textContent = on ? (active ? "已开启 · 生效中" : "已开启 · 待触发") : "已关闭";
+  }
+  if ($("bypassBuckNode")) $("bypassBuckNode").textContent = nodeOk ? "节点可用" : "节点不可用";
+}
+
 // 解容建议：按电量计健康度给出关机电压参考，仅提示不写配置
 export function jierongAdviceText(d) {
   var soh = num(d.HEALTH_SOH, num(d.BATT_SOH, 0));
@@ -233,7 +301,12 @@ export function fillTuningForm(d) {
   for (var i = 0; i < FORM_FIELDS.length; i++) {
     var f = FORM_FIELDS[i];
     var confKey = f[0], inputId = f[1], scale = f[3], defVal = f[4];
-    var intVal = Math.round(num(d["CFG_" + confKey], defVal));
+    var rawCfg = d["CFG_" + confKey];
+    // E1 保持内部键 CAP_MAX 不变；优先读后端新键 CFG_UFCS_CAP_MAX，缺失时回退旧键 CFG_CAP_MAX。
+    if (confKey === "CAP_MAX" && d.CFG_UFCS_CAP_MAX !== undefined && d.CFG_UFCS_CAP_MAX !== "") {
+      rawCfg = d.CFG_UFCS_CAP_MAX;
+    }
+    var intVal = Math.round(num(rawCfg, defVal));
     baseline[confKey] = intVal;
     var el = $(inputId);
     if (el) el.value = formatFieldValue(intVal, scale);
@@ -265,8 +338,15 @@ function syncBaselineFromPairs(pairs) {
   }
   if (state.status) {
     for (var k in kvMap) {
-      if (kvMap.hasOwnProperty(k)) state.status["CFG_" + k] = kvMap[k];
+      if (kvMap.hasOwnProperty(k)) {
+        state.status["CFG_" + k] = kvMap[k];
+        if (k === "CAP_MAX") state.status.CFG_UFCS_CAP_MAX = kvMap[k];
+        else if (k === "UFCS_CAP_MAX") state.status.CFG_CAP_MAX = kvMap[k];
+      }
     }
+  }
+  if (kvMap.hasOwnProperty("UFCS_CAP_MAX") && !kvMap.hasOwnProperty("CAP_MAX")) {
+    kvMap.CAP_MAX = kvMap.UFCS_CAP_MAX;
   }
   if (!state.formBaseline) return;
   for (var j = 0; j < FORM_FIELDS.length; j++) {
@@ -288,6 +368,9 @@ function syncFormInputsFromPairs(pairs) {
   for (var i = 0; i < pairs.length; i++) {
     var eq = pairs[i].indexOf("=");
     if (eq > 0) kvMap[pairs[i].slice(0, eq)] = pairs[i].slice(eq + 1);
+  }
+  if (kvMap.hasOwnProperty("UFCS_CAP_MAX") && !kvMap.hasOwnProperty("CAP_MAX")) {
+    kvMap.CAP_MAX = kvMap.UFCS_CAP_MAX;
   }
   for (var j = 0; j < FORM_FIELDS.length; j++) {
     var f = FORM_FIELDS[j];
@@ -365,7 +448,13 @@ export async function applyConfPairs(pairs, opts) {
       if (state.status) {
         for (var si = 0; si < pairs.length; si++) {
           var se = pairs[si].indexOf("=");
-          if (se > 0) state.status["CFG_" + pairs[si].slice(0, se)] = pairs[si].slice(se + 1);
+          if (se > 0) {
+            var sk = pairs[si].slice(0, se);
+            var sv = pairs[si].slice(se + 1);
+            state.status["CFG_" + sk] = sv;
+            if (sk === "CAP_MAX") state.status.CFG_UFCS_CAP_MAX = sv;
+            else if (sk === "UFCS_CAP_MAX") state.status.CFG_CAP_MAX = sv;
+          }
         }
         renderPresets(state.status);
       }
