@@ -232,12 +232,12 @@ pub fn sync_shutdown_voltage(
     if env.dry_run {
         return true;
     }
-    let sval = if (2500..=3500).contains(&shutdown_mv) {
+    let sval = if (2600..=3500).contains(&shutdown_mv) {
         shutdown_mv
     } else {
         2800
     };
-    let tval = if (2500..=3500).contains(&term_mv) {
+    let tval = if (2600..=3500).contains(&term_mv) {
         term_mv
     } else {
         sval

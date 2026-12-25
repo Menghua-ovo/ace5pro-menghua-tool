@@ -9,7 +9,6 @@ use crate::sys::{write_atomic, SysEnv};
 
 /// DTBO 能力缓存（`logs/.dtbo_caps`）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[allow(dead_code)] // 字段供阶段 C2 `webui status` 消费
 pub struct DtboCaps {
     /// `DTBO_PPS_5A`：`None` = unknown，`Some(true)` = 5A，`Some(false)` = 3A。
     pub pps_5a: Option<bool>,
@@ -76,7 +75,6 @@ pub fn write_dtbo_caps(env: &SysEnv, caps: &DtboCaps) -> bool {
 
 /// OTA 基线（`logs/.ota_baseline`）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[allow(dead_code)] // 字段供阶段 C2 `webui status` 消费
 pub struct OtaBaseline {
     pub build_id: String,
     pub kernel: String,
@@ -88,7 +86,6 @@ pub struct OtaBaseline {
 
 /// OTA 告警（`logs/.ota_alert` 与 `OTA_*` 状态）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[allow(dead_code)] // 字段供阶段 C2 `webui status` 消费
 pub struct OtaAlert {
     pub prev_build: String,
     pub cur_build: String,
@@ -135,7 +132,6 @@ pub fn write_ota_baseline(env: &SysEnv, b: &OtaBaseline) -> bool {
 }
 
 /// 读取 `logs/.ota_alert`。
-#[allow(dead_code)] // 阶段 C2 `webui status` 读取 OTA_* 时使用
 pub fn read_ota_alert(env: &SysEnv) -> Option<OtaAlert> {
     let txt = fs::read_to_string(env.log_dir.join(".ota_alert")).ok()?;
     let mut a = OtaAlert::default();
@@ -238,4 +234,14 @@ pub fn check_ota_boot(
     };
     let _ = write_ota_alert(env, &alert);
     Some(alert)
+}
+
+/// 以当前 build/kernel/kmi 与 `.dtbo_caps` 重写 OTA 基线并清除告警（`ota_ack`）。
+pub fn ack_ota_baseline(env: &SysEnv, build: &str, kernel: &str, kmi: &str) -> bool {
+    let caps = read_dtbo_caps(env);
+    if !write_ota_baseline(env, &baseline_from(build, kernel, kmi, &caps)) {
+        return false;
+    }
+    let _ = fs::remove_file(env.log_dir.join(".ota_alert"));
+    true
 }

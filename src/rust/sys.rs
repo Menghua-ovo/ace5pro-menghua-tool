@@ -26,7 +26,6 @@ pub const PPS_CAP_MAX_LIMIT: i64 = 6000;
 pub const SVOOC_CAP_MAX_LIMIT: i64 = 12700;
 
 /// 从 `/proc/version` 文本中提取内核 release（`Linux version <release> ...`）。
-#[allow(dead_code)] // 阶段 B 预埋，阶段 C 接入 status/加载门禁后移除
 pub fn proc_version_release(proc_version: &str) -> Option<&str> {
     let s = proc_version.trim();
     if s.is_empty() {
@@ -49,7 +48,6 @@ pub fn proc_version_release(proc_version: &str) -> Option<&str> {
 ///   伪装），或两者都解析出标准 KMI 但不一致（`uname` 被改写）；
 /// - `nonstandard_kmi`：`/proc/version` 本身即非标准 KMI（内核被改），或两者均非标准；
 /// - `unknown`：输入为空/无法解析。
-#[allow(dead_code)] // 阶段 B 预埋，阶段 C 接入 status/加载门禁后移除
 pub fn detect_kmi_status(uname_r: &str, proc_version: &str) -> &'static str {
     let uname_rel = uname_r.trim();
     let proc_rel = proc_version_release(proc_version);
@@ -74,7 +72,6 @@ pub fn detect_kmi_status(uname_r: &str, proc_version: &str) -> &'static str {
 /// 梦华独占：屏幕是否点亮（对齐 Shell `screen_is_on`）。
 /// 主判据 `debug.tracing.screen_state`（2=ON，1/3/4/5/6=OFF），失败回退背光亮度，
 /// 都取不到时按亮屏处理（宁可接管也不误清）。
-#[allow(dead_code)] // 阶段 C2 `webui` 诊断页复用
 pub fn screen_is_on(_env: &SysEnv) -> bool {
     let screen_state = Command::new(find_cmd("getprop"))
         .arg("debug.tracing.screen_state")

@@ -562,10 +562,10 @@ impl Config {
         if self.shutdown_term_enable > 1 {
             self.shutdown_term_enable = 0;
         }
-        if !(2500..=3500).contains(&self.gauge_shutdown_voltage) {
+        if !(2600..=3500).contains(&self.gauge_shutdown_voltage) {
             self.gauge_shutdown_voltage = 2800;
         }
-        if !(2500..=3500).contains(&self.gauge_term_voltage) {
+        if !(2600..=3500).contains(&self.gauge_term_voltage) {
             self.gauge_term_voltage = 2800;
         }
         if self.low_batt_hold_enable > 1 {
@@ -799,13 +799,13 @@ impl Config {
         if self.shutdown_term_enable > 1 {
             return err("invalid_value", "SHUTDOWN_TERM_ENABLE");
         }
-        if self.shutdown_voltage != 0 && !(2500..=3500).contains(&self.shutdown_voltage) {
+        if self.shutdown_voltage != 0 && !(2600..=3500).contains(&self.shutdown_voltage) {
             return err("invalid_value", "SHUTDOWN_VOLTAGE");
         }
-        if !(2500..=3500).contains(&self.gauge_shutdown_voltage) {
+        if !(2600..=3500).contains(&self.gauge_shutdown_voltage) {
             return err("invalid_value", "GAUGE_SHUTDOWN_VOLTAGE");
         }
-        if !(2500..=3500).contains(&self.gauge_term_voltage) {
+        if !(2600..=3500).contains(&self.gauge_term_voltage) {
             return err("invalid_value", "GAUGE_TERM_VOLTAGE");
         }
         if self.low_batt_hold_enable > 1 {

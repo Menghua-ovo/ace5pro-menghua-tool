@@ -73,7 +73,7 @@ pub(crate) fn list_csv_files_sorted(log_dir: &Path, plain_only: bool) -> Vec<(St
     out
 }
 
-fn read_csv_text(path: &Path) -> Option<String> {
+pub(crate) fn read_csv_text(path: &Path) -> Option<String> {
     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
     if name.ends_with(".gz") {
         let out = Command::new(find_cmd("gzip"))
@@ -720,6 +720,336 @@ pub fn cmd_status(env: &SysEnv) -> String {
     ));
     out.push_str(&format!("CAPS_SHELL_INJECT={}\n", sh_inj_ok));
     out.push_str(&format!("CAPS_PLC_BUCK={}\n", plc_buck_ok));
+
+    // ---- 梦华 V2.4.2 兼容扩展键（160 键全集 + V3.0 新增）----
+    let puc_ok = {
+        let parts: Vec<&str> = puc_stat.split_whitespace().collect();
+        parts.len() >= 4 && parts[2] == "1" && parts[3] == "0"
+    };
+    let ko_fb = u8::from(!(hook_ld == 1 && puc_ok));
+    let (eff_thermal, eff_sp, eff_pps_sp, eff_fv) = if ko_fb == 0 {
+        (
+            cfg.thermal_target,
+            cfg.setpoint,
+            cfg.pps_setpoint,
+            cfg.fv_target,
+        )
+    } else {
+        let sp = cfg.setpoint.min(4500);
+        let pps_sp = cfg.pps_setpoint.min(4480);
+        let fv = if cfg.fv_target > 4500 || cfg.fv_target < sp {
+            sp
+        } else {
+            cfg.fv_target
+        };
+        (cfg.thermal_target.min(430), sp, pps_sp, fv)
+    };
+
+    let mut x_limit_code = String::new();
+    let mut x_limit_level = String::new();
+    let mut x_limit_text = String::new();
+    let mut x_limit_voter = String::new();
+    let mut x_limit_val: i64 = 0;
+    let mut x_pps_cap_eff: i64 = 0;
+    if let Some(st_text) = read_full(&env.state_file()) {
+        for line in st_text.lines() {
+            if let Some((k, v)) = line.split_once('=') {
+                match k.trim() {
+                    "LIMIT_CODE" => x_limit_code = v.trim().to_string(),
+                    "LIMIT_LEVEL" => x_limit_level = v.trim().to_string(),
+                    "LIMIT_TEXT" => x_limit_text = v.trim().to_string(),
+                    "LIMIT_VOTER" => x_limit_voter = v.trim().to_string(),
+                    "LIMIT_VAL_MA" => x_limit_val = v.trim().parse().unwrap_or(0),
+                    "PPS_CAP_EFF" => x_pps_cap_eff = v.trim().parse().unwrap_or(0),
+                    _ => {}
+                }
+            }
+        }
+    }
+    if x_limit_code.is_empty() {
+        x_limit_code = "stock_auto".into();
+        x_limit_level = "info".into();
+        x_limit_text = "原厂协议自主控充中（模块未干预）".into();
+    }
+    if x_pps_cap_eff <= 0 {
+        let base = if cfg.pps_5a_enable == 0 {
+            3000
+        } else {
+            cfg.pps_cap_max.min(5000)
+        };
+        x_pps_cap_eff = if batt_temp >= 430 {
+            base.min(2000)
+        } else if batt_temp >= 410 {
+            base.min(3000)
+        } else {
+            base
+        };
+    }
+
+    let h_cycle = read_trimmed(&env.batt_dir.join("battery_cc")).unwrap_or_default();
+    let h_soh = read_trimmed(&env.batt_dir.join("battery_soh")).unwrap_or_default();
+    let h_rm = read_trimmed(&env.batt_dir.join("battery_rm")).unwrap_or_default();
+    let h_fcc = read_trimmed(&env.batt_dir.join("battery_fcc")).unwrap_or_default();
+    let h_vdiff = read_trimmed(&env.batt_dir.join("battery_vdiff")).unwrap_or_default();
+    let h_manu = read_trimmed(&env.batt_dir.join("battery_manu_date")).unwrap_or_default();
+    let h_notify = read_trimmed(&env.batt_dir.join("battery_notify_code")).unwrap_or_default();
+    let h_ttf = read_trimmed(&env.ps_batt_dir.join("time_to_full_avg")).unwrap_or_default();
+
+    let mut touch_available = 0u8;
+    let mut touch_enabled = cfg.touch_enable;
+    let mut touch_rate = cfg.touch_rate;
+    let mut touch_applied = 0u8;
+    let mut touch_note = String::new();
+    let mut touch_pid: i64 = 0;
+    if let Some(tt) = read_full(&env.log_dir.join(".touch_state")) {
+        for line in tt.lines() {
+            if let Some((k, v)) = line.split_once('=') {
+                match k.trim() {
+                    "available" => touch_available = v.trim().parse().unwrap_or(0),
+                    "enabled" => touch_enabled = v.trim().parse().unwrap_or(cfg.touch_enable),
+                    "rate" => touch_rate = v.trim().parse().unwrap_or(cfg.touch_rate),
+                    "applied" => touch_applied = v.trim().parse().unwrap_or(0),
+                    "note" => touch_note = v.trim().to_string(),
+                    "pid" => touch_pid = v.trim().parse().unwrap_or(0),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let media_raw = Command::new(find_cmd("getprop"))
+        .arg("ro.config.media_vol_steps")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    let media_active = media_raw.parse::<i64>().map(|n| n + 1).unwrap_or(0);
+    let media_managed = u8::from(env.mod_dir.join("system.prop").is_file());
+
+    let zram_root = Path::new("/sys/block/zram0");
+    let zram_sup = u8::from(zram_root.join("disksize").exists());
+    let zram_bytes = read_trimmed(&zram_root.join("disksize"))
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(0);
+    let zram_active = u8::from(zram_bytes > 0);
+    let zram_mb = zram_bytes / (1024 * 1024);
+    let comp = read_trimmed(&zram_root.join("comp_algorithm")).unwrap_or_default();
+    let zram_algos: Vec<String> = comp
+        .split_whitespace()
+        .map(|s| s.trim_matches(|c| c == '[' || c == ']').to_string())
+        .collect();
+    let zram_algo_active = comp
+        .split_whitespace()
+        .find(|s| s.starts_with('['))
+        .map(|s| s.trim_matches(|c| c == '[' || c == ']').to_string())
+        .unwrap_or_default();
+    let zram_managed = u8::from(
+        cfg.zram_enable == 1
+            && zram_active == 1
+            && zram_mb == cfg.zram_size_mb
+            && (zram_algo_active == cfg.zram_algo || zram_algo_active.is_empty()),
+    );
+
+    let super_ps_applied = u8::from(env.log_dir.join(".devicepolicy.applied").is_file());
+    let super_ps_backup = u8::from(
+        env.log_dir.join("devicepolicy.orig.xml").is_file()
+            || env.log_dir.join(".devicepolicy.orig").is_file(),
+    );
+    let low_batt_pid = read_trimmed(&env.log_dir.join(".low_batt.pid")).unwrap_or_default();
+    let csv_sessions = list_csv_files_sorted(&env.log_dir, false).len();
+
+    let dtbo = crate::dtbo::read_dtbo_caps(env);
+    let tri = |v: Option<bool>| match v {
+        Some(true) => "1",
+        Some(false) => "0",
+        None => "unknown",
+    };
+    let ota = crate::dtbo::read_ota_alert(env);
+    let (ota_alert, ota_prev_build, ota_cur_build, ota_prev_kernel, ota_cur_kernel) =
+        match &ota {
+            Some(a) => (
+                1u8,
+                a.prev_build.clone(),
+                a.cur_build.clone(),
+                a.prev_kernel.clone(),
+                a.cur_kernel.clone(),
+            ),
+            None => (0u8, String::new(), String::new(), String::new(), String::new()),
+        };
+    let (ota_ko_status, ota_dtbo_reverted, ota_super_ps_warn) = match &ota {
+        Some(a) => (
+            a.ko_status.clone(),
+            u8::from(a.dtbo_reverted),
+            u8::from(a.super_ps_warn),
+        ),
+        None => (String::new(), 0u8, 0u8),
+    };
+
+    let mut kmi_status = String::new();
+    let mut hook_fail_reason = String::new();
+    if let Some(kg) = read_full(&env.kmi_gate_file()) {
+        for line in kg.lines() {
+            if let Some((k, v)) = line.split_once('=') {
+                match k.trim() {
+                    "KMI_STATUS" => kmi_status = v.trim().to_string(),
+                    "HOOK_FAIL_REASON" => hook_fail_reason = v.trim().to_string(),
+                    _ => {}
+                }
+            }
+        }
+    }
+    if kmi_status.is_empty() {
+        kmi_status = "unknown".into();
+    }
+    if hook_fail_reason.is_empty() {
+        hook_fail_reason = "none".into();
+    }
+
+    let mut watchdog_active = 0u8;
+    if let Some(wd) = read_full(&env.log_dir.join(".watchdog")) {
+        let mut tripped_at: i64 = 0;
+        let mut cooldown: i64 = 0;
+        for line in wd.lines() {
+            if let Some((k, v)) = line.split_once('=') {
+                match k.trim() {
+                    "tripped_at" => tripped_at = v.trim().parse().unwrap_or(0),
+                    "cooldown" => cooldown = v.trim().parse().unwrap_or(0),
+                    _ => {}
+                }
+            }
+        }
+        let now_s = (crate::sys::now_ms() / 1000) as i64;
+        if tripped_at > 0
+            && cooldown > 0
+            && now_s >= tripped_at
+            && now_s < tripped_at.saturating_add(cooldown)
+        {
+            watchdog_active = 1;
+        }
+    }
+
+    let mut prot_failsafe: i64 = 0;
+    let mut prot_drop: i64 = 0;
+    let mut prot_last = String::new();
+    if let Some(logtxt) = read_full(&env.log_file()) {
+        for line in logtxt.lines() {
+            if line.contains("FAILSAFE") {
+                prot_failsafe += 1;
+            }
+            if line.contains("DROP_LATCH")
+                || line.contains("drop_latched")
+                || line.contains("BUS_DROP")
+            {
+                prot_drop += 1;
+            }
+            if line.contains("FAILSAFE")
+                || line.contains("DROP_LATCH")
+                || line.contains("WATCHDOG")
+                || line.contains("HARD_RED")
+                || line.contains("EMERG")
+            {
+                prot_last = line.trim().to_string();
+            }
+        }
+    }
+
+    let (run_mode, run_reason) = if ko_fb == 1 {
+        ("user_fallback", "内核钩子不可用，已降级用户态控流")
+    } else if ctl_phase == "failsafe" || ctl_phase == "failsafe_latched" {
+        ("failsafe", "FAILSAFE 锁存：CHG_DISABLE=1，等待重新插拔")
+    } else if hook_ld == 1 {
+        ("ko", "内核钩子已加载（KMI 匹配）")
+    } else {
+        (
+            "user_fallback",
+            "KO 未加载（KMI 不匹配或加载失败），已降级用户态控流",
+        )
+    };
+    let tfg_temp = tfg_stat
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(-1);
+
+    out.push_str(&format!("CFG_CAP_MAX={}\n", cfg.ufcs_cap_max));
+    out.push_str(&format!("KO_FALLBACK={}\n", ko_fb));
+    out.push_str(&format!("EFF_THERMAL_TARGET={}\n", eff_thermal));
+    out.push_str(&format!("EFF_SETPOINT={}\n", eff_sp));
+    out.push_str(&format!("EFF_PPS_SETPOINT={}\n", eff_pps_sp));
+    out.push_str(&format!("EFF_FV_TARGET={}\n", eff_fv));
+    out.push_str(&format!(
+        "EFF_SHUTDOWN_VOLTAGE={}\n",
+        cfg.gauge_shutdown_voltage
+    ));
+    out.push_str(&format!(
+        "EFF_GAUGE_TERM_VOLTAGE={}\n",
+        cfg.gauge_term_voltage
+    ));
+    out.push_str(&format!("EFF_SHUTDOWN_ENABLE={}\n", cfg.shutdown_enable));
+    out.push_str(&format!("PPS_5A_ENABLE={}\n", cfg.pps_5a_enable));
+    out.push_str(&format!("PPS_CAP_EFF={}\n", x_pps_cap_eff));
+    out.push_str(&format!("HEALTH_CYCLE={}\n", h_cycle));
+    out.push_str(&format!("HEALTH_SOH={}\n", h_soh));
+    out.push_str(&format!("HEALTH_RM={}\n", h_rm));
+    out.push_str(&format!("HEALTH_FCC={}\n", h_fcc));
+    out.push_str(&format!("HEALTH_VDIFF={}\n", h_vdiff));
+    out.push_str(&format!("HEALTH_MANU={}\n", h_manu));
+    out.push_str(&format!("HEALTH_NOTIFY={}\n", h_notify));
+    out.push_str(&format!("HEALTH_TTF={}\n", h_ttf));
+    out.push_str(&format!("RUN_MODE={}\n", run_mode));
+    out.push_str(&format!("RUN_MODE_REASON={}\n", run_reason));
+    out.push_str(&format!("WATCHDOG_ACTIVE={}\n", watchdog_active));
+    out.push_str(&format!("PROT_FAILSAFE_COUNT={}\n", prot_failsafe));
+    out.push_str(&format!("PROT_DROP_COUNT={}\n", prot_drop));
+    out.push_str(&format!("PROT_LAST_EVENT={}\n", prot_last));
+    out.push_str(&format!("LIMIT_CODE={}\n", x_limit_code));
+    out.push_str(&format!("LIMIT_LEVEL={}\n", x_limit_level));
+    out.push_str(&format!("LIMIT_TEXT={}\n", x_limit_text));
+    out.push_str(&format!("LIMIT_VOTER={}\n", x_limit_voter));
+    out.push_str(&format!("LIMIT_VAL_MA={}\n", x_limit_val));
+    out.push_str(&format!("DTBO_PPS_5A={}\n", tri(dtbo.pps_5a)));
+    out.push_str(&format!("DTBO_PPS_MA={}\n", dtbo.pps_ma));
+    out.push_str(&format!("DTBO_UFCS_7A={}\n", tri(dtbo.ufcs_7a)));
+    out.push_str(&format!(
+        "DTBO_OC_HZ={}\n",
+        dtbo.oc_hz.map_or("unknown".to_string(), |v| v.to_string())
+    ));
+    out.push_str(&format!(
+        "DTBO_TOOL_INSTALLED={}\n",
+        u8::from(dtbo.tool_installed)
+    ));
+    out.push_str(&format!("OTA_ALERT={}\n", ota_alert));
+    out.push_str(&format!("OTA_PREV_BUILD={}\n", ota_prev_build));
+    out.push_str(&format!("OTA_CUR_BUILD={}\n", ota_cur_build));
+    out.push_str(&format!("OTA_PREV_KERNEL={}\n", ota_prev_kernel));
+    out.push_str(&format!("OTA_CUR_KERNEL={}\n", ota_cur_kernel));
+    out.push_str(&format!("OTA_KO_STATUS={}\n", ota_ko_status));
+    out.push_str(&format!("OTA_DTBO_REVERTED={}\n", ota_dtbo_reverted));
+    out.push_str(&format!("OTA_SUPER_PS_WARN={}\n", ota_super_ps_warn));
+    out.push_str(&format!("TOUCH_AVAILABLE={}\n", touch_available));
+    out.push_str(&format!("TOUCH_ENABLED={}\n", touch_enabled));
+    out.push_str(&format!("TOUCH_RATE={}\n", touch_rate));
+    out.push_str(&format!("TOUCH_APPLIED={}\n", touch_applied));
+    out.push_str(&format!("TOUCH_LOOP_PID={}\n", touch_pid));
+    out.push_str(&format!("TOUCH_NOTE={}\n", touch_note));
+    out.push_str(&format!("MEDIA_VOLUME_ACTIVE={}\n", media_active));
+    out.push_str(&format!("MEDIA_VOLUME_RAW={}\n", media_raw));
+    out.push_str(&format!("MEDIA_VOLUME_PROP_MANAGED={}\n", media_managed));
+    out.push_str(&format!("ZRAM_SUPPORTED={}\n", zram_sup));
+    out.push_str(&format!("ZRAM_ACTIVE={}\n", zram_active));
+    out.push_str(&format!("ZRAM_SIZE_ACTIVE_MB={}\n", zram_mb));
+    out.push_str(&format!("ZRAM_ALGO_ACTIVE={}\n", zram_algo_active));
+    out.push_str(&format!("ZRAM_AVAILABLE_ALGOS={}\n", zram_algos.join(" ")));
+    out.push_str(&format!("ZRAM_MANAGED={}\n", zram_managed));
+    out.push_str(&format!("SUPER_PS_NATIVE_APPLIED={}\n", super_ps_applied));
+    out.push_str(&format!("SUPER_PS_BACKUP_EXISTS={}\n", super_ps_backup));
+    out.push_str(&format!("LOW_BATT_PID={}\n", low_batt_pid));
+    out.push_str(&format!("CSV_SESSIONS={}\n", csv_sessions));
+    out.push_str(&format!("TFG_TEMP={}\n", tfg_temp));
+    out.push_str(&format!("BYPASS_FORCE_BUCK={}\n", plc_buck_act));
+    out.push_str(&format!("KMI_STATUS={}\n", kmi_status));
+    out.push_str(&format!("HOOK_FAIL_REASON={}\n", hook_fail_reason));
     out
 }
 
@@ -1033,6 +1363,10 @@ pub fn cmd_clear_forces(env: &SysEnv) -> (i32, String) {
 }
 
 pub fn cmd_restart_service(env: &SysEnv) -> (i32, String) {
+    // 单测中 current_exe() 是测试 harness，禁止递归拉起 service-daemon。
+    if cfg!(test) {
+        return (0, "RESULT=ok\nCODE=ok\n".to_string());
+    }
     kill_module_procs(env, true);
     clear_control_forces(env, false);
     let _ = sync_plc_force_buck(env, false);
@@ -1686,8 +2020,9 @@ pub fn cmd_export(env: &SysEnv, kind: &str, args: &[String]) -> (i32, String) {
                 Ok(rep) => (
                     0,
                     format!(
-                        "RESULT=ok\nCODE=ok\nPATH={}\nBYTES={}\nFILES={}\nCSV_COUNT={}\nDMESG_LINES={}\n",
+                        "RESULT=ok\nCODE=ok\nPATH={}\nSIZE={}\nBYTES={}\nFILES={}\nCSV_COUNT={}\nDMESG_LINES={}\n",
                         rep.path.display(),
+                        rep.bytes,
                         rep.bytes,
                         rep.files,
                         rep.csv_count,
@@ -1698,6 +2033,697 @@ pub fn cmd_export(env: &SysEnv, kind: &str, args: &[String]) -> (i32, String) {
             }
         }
         _ => (1, err_out("invalid_arg", None)),
+    }
+}
+
+fn validate_pkg(pkg: &str) -> bool {
+    !pkg.is_empty()
+        && pkg.len() <= 128
+        && pkg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+}
+
+fn read_kv_file(path: &Path) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if let Some(txt) = read_full(path) {
+        for raw in txt.lines() {
+            let line = raw.split('#').next().unwrap_or("").trim();
+            if let Some((k, v)) = line.split_once('=') {
+                let k = k.trim();
+                let v = v.trim();
+                if !k.is_empty() {
+                    out.push((k.to_string(), v.to_string()));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn write_kv_file(path: &Path, pairs: &[(String, String)]) -> bool {
+    let mut body = String::new();
+    for (k, v) in pairs {
+        body.push_str(k);
+        body.push('=');
+        body.push_str(v);
+        body.push('\n');
+    }
+    write_atomic(path, &body, 0o644, true).is_ok()
+}
+
+pub(crate) fn getprop_value(key: &str) -> String {
+    Command::new(find_cmd("getprop"))
+        .arg(key)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
+pub(crate) fn uname_r() -> String {
+    Command::new(find_cmd("uname"))
+        .arg("-r")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
+fn foreground_pkg() -> String {
+    let Ok(out) = Command::new(find_cmd("dumpsys"))
+        .args(["activity", "activities"])
+        .output()
+    else {
+        return String::new();
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        if !line.contains("ResumedActivity") {
+            continue;
+        }
+        for tok in line.split_whitespace() {
+            if let Some((pkg, _act)) = tok.split_once('/') {
+                if validate_pkg(pkg) {
+                    return pkg.to_string();
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+pub(crate) fn read_tail_text(path: &Path, max_lines: usize) -> Option<String> {
+    let txt = read_full(path)?;
+    let lines: Vec<&str> = txt.lines().collect();
+    let start = lines.len().saturating_sub(max_lines);
+    Some(lines[start..].join("\n") + "\n")
+}
+
+fn read_mem_total_mb() -> i64 {
+    if let Some(txt) = read_full(Path::new("/proc/meminfo")) {
+        for line in txt.lines() {
+            if let Some(rest) = line.strip_prefix("MemTotal:") {
+                let kb = rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .unwrap_or(0);
+                return kb / 1024;
+            }
+        }
+    }
+    0
+}
+
+fn read_zram_probe(ram_mb: i64) -> (String, String, i64) {
+    let comp = read_trimmed(Path::new("/sys/block/zram0/comp_algorithm")).unwrap_or_default();
+    let algos: Vec<String> = comp
+        .split_whitespace()
+        .map(|s| s.trim_matches(|c| c == '[' || c == ']').to_string())
+        .collect();
+    let default_algo = if algos.iter().any(|a| a == "lz4") {
+        "lz4".to_string()
+    } else {
+        algos.first().cloned().unwrap_or_default()
+    };
+    let mut best_mb = 16384i64;
+    let mut best_diff = i64::MAX;
+    for p in [10240i64, 12288, 16384, 20480, 24576] {
+        let d = (ram_mb - p).abs();
+        if d < best_diff {
+            best_diff = d;
+            best_mb = p;
+        }
+    }
+    (algos.join(" "), default_algo, best_mb)
+}
+
+fn dumpsys_field(text: &str, key: &str) -> String {
+    for line in text.lines() {
+        if let Some(pos) = line.find(key) {
+            let rest = &line[pos + key.len()..];
+            if let Some(tok) = rest.split_whitespace().next() {
+                return tok.trim_matches(|c| c == ',' || c == '"').to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+fn probe_apk() -> (u8, String, String) {
+    let Ok(out) = Command::new(find_cmd("pm"))
+        .args(["list", "packages"])
+        .output()
+    else {
+        return (0, String::new(), String::new());
+    };
+    let listed = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .any(|l| l.trim() == "package:com.menghua.ace5pro");
+    if !listed {
+        return (0, String::new(), String::new());
+    }
+    let ver = Command::new(find_cmd("dumpsys"))
+        .args(["package", "com.menghua.ace5pro"])
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default();
+    (
+        1,
+        dumpsys_field(&ver, "versionCode="),
+        dumpsys_field(&ver, "versionName="),
+    )
+}
+
+pub fn cmd_touch_rules(env: &SysEnv, args: &[String]) -> (i32, String) {
+    let act = args.first().map(|s| s.as_str()).unwrap_or("");
+    let rules_path = env.mod_dir.join("touch_rules.conf");
+    match act {
+        "list" => {
+            let rules = read_kv_file(&rules_path);
+            let mut out = String::from("RESULT=ok\n");
+            for (i, (k, v)) in rules.iter().enumerate() {
+                out.push_str(&format!(
+                    "RULE_{}_PKG={}\nRULE_{}_RATE={}\n",
+                    i + 1,
+                    k,
+                    i + 1,
+                    v
+                ));
+            }
+            out.push_str(&format!("RULE_COUNT={}\n", rules.len()));
+            (0, out)
+        }
+        "add" => {
+            let pkg = args.get(1).map(|s| s.as_str()).unwrap_or("").trim();
+            let rate_s = args.get(2).map(|s| s.as_str()).unwrap_or("").trim();
+            if !validate_pkg(pkg) {
+                return (1, "RESULT=err\nCODE=bad_pkg\n".into());
+            }
+            let Ok(rate) = rate_s.parse::<i64>() else {
+                return (1, "RESULT=err\nCODE=bad_rate\n".into());
+            };
+            let rate = rate.clamp(60, 1000);
+            let mut rules = read_kv_file(&rules_path);
+            rules.retain(|(k, _)| k != pkg);
+            rules.push((pkg.to_string(), rate.to_string()));
+            if write_kv_file(&rules_path, &rules) {
+                (0, "RESULT=ok\n".into())
+            } else {
+                (1, "RESULT=err\nCODE=write_failed\n".into())
+            }
+        }
+        "del" => {
+            let pkg = args.get(1).map(|s| s.as_str()).unwrap_or("").trim();
+            if !validate_pkg(pkg) {
+                return (1, "RESULT=err\nCODE=bad_pkg\n".into());
+            }
+            let mut rules = read_kv_file(&rules_path);
+            rules.retain(|(k, _)| k != pkg);
+            if write_kv_file(&rules_path, &rules) {
+                (0, "RESULT=ok\n".into())
+            } else {
+                (1, "RESULT=err\nCODE=write_failed\n".into())
+            }
+        }
+        "clear" => {
+            let _ = fs::write(&rules_path, "");
+            (0, "RESULT=ok\n".into())
+        }
+        "fg" => (0, format!("RESULT=ok\nFG_PKG={}\n", foreground_pkg())),
+        _ => (1, "RESULT=err\nCODE=unknown_action\n".into()),
+    }
+}
+
+pub fn cmd_touch_apps(args: &[String]) -> (i32, String) {
+    let kw = args.first().map(|s| s.as_str()).unwrap_or("").trim();
+    let limit = args
+        .get(1)
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(80)
+        .clamp(1, 200);
+    let mut cmd = Command::new(find_cmd("pm"));
+    cmd.args(["list", "packages"]);
+    if kw.is_empty() {
+        cmd.arg("-3");
+    }
+    let mut pkgs: Vec<String> = Vec::new();
+    if let Ok(o) = cmd.output() {
+        if o.status.success() {
+            for line in String::from_utf8_lossy(&o.stdout).lines() {
+                let pkg = line.trim().trim_start_matches("package:");
+                if pkg.is_empty() {
+                    continue;
+                }
+                if !kw.is_empty() && !pkg.contains(kw) {
+                    continue;
+                }
+                pkgs.push(pkg.to_string());
+            }
+        }
+    }
+    pkgs.sort();
+    pkgs.dedup();
+    let mut out = String::from("RESULT=ok\n");
+    let shown = pkgs.len().min(limit);
+    for (i, p) in pkgs.iter().take(limit).enumerate() {
+        out.push_str(&format!("APP_{}={}\n", i + 1, p));
+    }
+    out.push_str(&format!("APP_COUNT={}\nKW={}\n", shown, kw));
+    (0, out)
+}
+
+pub fn cmd_touch_names(env: &SysEnv, args: &[String]) -> (i32, String) {
+    let act = args.first().map(|s| s.as_str()).unwrap_or("");
+    let names_path = env.mod_dir.join("app_names.conf");
+    match act {
+        "list" => {
+            let names = read_kv_file(&names_path);
+            let mut out = String::from("RESULT=ok\n");
+            for (i, (k, v)) in names.iter().enumerate() {
+                out.push_str(&format!(
+                    "NAME_{}_PKG={}\nNAME_{}_VAL={}\n",
+                    i + 1,
+                    k,
+                    i + 1,
+                    v
+                ));
+            }
+            out.push_str(&format!("NAME_COUNT={}\n", names.len()));
+            (0, out)
+        }
+        "setname" => {
+            let pkg = args.get(1).map(|s| s.as_str()).unwrap_or("").trim();
+            let name = args.get(2).map(|s| s.as_str()).unwrap_or("").trim();
+            if !validate_pkg(pkg) {
+                return (1, "RESULT=err\nCODE=bad_pkg\n".into());
+            }
+            if name.is_empty() {
+                return (1, "RESULT=err\nCODE=empty_name\n".into());
+            }
+            let name = name.replace('=', "/").replace(&['\n', '\r'][..], "");
+            let mut names = read_kv_file(&names_path);
+            names.retain(|(k, _)| k != pkg);
+            names.push((pkg.to_string(), name));
+            if write_kv_file(&names_path, &names) {
+                (0, "RESULT=ok\n".into())
+            } else {
+                (1, "RESULT=err\nCODE=write_failed\n".into())
+            }
+        }
+        "delname" => {
+            let pkg = args.get(1).map(|s| s.as_str()).unwrap_or("").trim();
+            if !validate_pkg(pkg) {
+                return (1, "RESULT=err\nCODE=bad_pkg\n".into());
+            }
+            let mut names = read_kv_file(&names_path);
+            names.retain(|(k, _)| k != pkg);
+            if write_kv_file(&names_path, &names) {
+                (0, "RESULT=ok\n".into())
+            } else {
+                (1, "RESULT=err\nCODE=write_failed\n".into())
+            }
+        }
+        _ => (1, "RESULT=err\nCODE=bad_action\n".into()),
+    }
+}
+
+const SUPER_PS_POLICY_XML: &str = "/data/system/oplus_devicepolicy_data_customize.xml";
+
+pub fn cmd_super_ps_backup(env: &SysEnv) -> (i32, String) {
+    if env.log_dir.join(".devicepolicy.applied").is_file() {
+        return (
+            1,
+            "RESULT=err\nCODE=already_applied\nERR=already_applied\nDETAIL=restore_first\n".into(),
+        );
+    }
+    let _ = fs::create_dir_all(&env.log_dir);
+    let backup = env.log_dir.join("devicepolicy.orig.xml");
+    let orig_state = env.log_dir.join(".devicepolicy.orig");
+    let src = Path::new(SUPER_PS_POLICY_XML);
+    if src.is_file() {
+        if fs::copy(src, &backup).is_err() {
+            return (1, "RESULT=err\nCODE=backup_failed\nERR=backup_failed\n".into());
+        }
+        let _ = fs::write(&orig_state, "existed\n");
+    } else {
+        let _ = fs::remove_file(&backup);
+        let _ = fs::write(&orig_state, "absent\n");
+    }
+    let _ = fs::write(
+        env.log_dir.join(".devicepolicy.ver"),
+        getprop_value("ro.build.display.id"),
+    );
+    (0, "RESULT=ok\nCODE=ok\n".into())
+}
+
+pub fn cmd_super_ps_restore(env: &SysEnv) -> (i32, String) {
+    let backup = env.log_dir.join("devicepolicy.orig.xml");
+    let orig_state = read_trimmed(&env.log_dir.join(".devicepolicy.orig")).unwrap_or_default();
+    let src = Path::new(SUPER_PS_POLICY_XML);
+    if orig_state == "existed" && backup.is_file() {
+        let _ = fs::copy(&backup, src);
+    } else if orig_state == "absent" && src.is_file() {
+        let _ = fs::remove_file(src);
+    }
+    let _ = fs::remove_file(env.log_dir.join(".devicepolicy.applied"));
+    let _ = conf_update_keys(env, &["LOW_BATT_HOLD_ENABLE=0".to_string()], false);
+    let _ = Command::new(find_cmd("dumpsys"))
+        .args(["battery", "reset"])
+        .output();
+    (0, "RESULT=ok\nCODE=ok\n".into())
+}
+
+pub fn cmd_snapshot(env: &SysEnv) -> (i32, String) {
+    let out_dir = if cfg!(test) {
+        env.export_dir.clone()
+    } else {
+        std::env::var("MHT_SNAPSHOT_OUT_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                let d = PathBuf::from("/sdcard/Download/梦华 Ace 5 Pro 工具箱");
+                if d.is_dir() {
+                    d
+                } else {
+                    env.export_dir.clone()
+                }
+            })
+    };
+    if fs::create_dir_all(&out_dir).is_err() {
+        return (1, err_out("mkdir_failed", None));
+    }
+    let tmp = env.log_dir.join(format!(".snapshot.{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    if fs::create_dir_all(&tmp).is_err() {
+        return (1, err_out("mkdir_failed", None));
+    }
+    let summary = format!(
+        "=== module.prop ===\n{}\n=== status ===\n{}\n=== nodes ===\n{}\n",
+        read_full(&env.prop_file()).unwrap_or_default(),
+        cmd_status(env),
+        cmd_nodes(env)
+    );
+    let _ = fs::write(tmp.join("summary.txt"), summary);
+    if let Some(log) = read_tail_text(&env.log_file(), 400) {
+        let _ = fs::write(tmp.join("log-tail.txt"), log);
+    }
+    for (src, dst) in [
+        (env.state_file(), "state.txt"),
+        (env.thermal_file(), "thermal.txt"),
+        (env.log_dir.join(".watchdog"), "watchdog.txt"),
+        (env.log_dir.join(".touch_state"), "touch_state.txt"),
+        (env.conf_path.clone(), "menghua_ace5pro.conf"),
+    ] {
+        if src.is_file() {
+            let _ = fs::copy(&src, tmp.join(dst));
+        }
+    }
+    let name = format!("menghua_ace5pro-snapshot-{}.tar.gz", format_compact_ts());
+    let out_path = out_dir.join(&name);
+    let status = Command::new(find_cmd("tar"))
+        .arg("-czf")
+        .arg(&out_path)
+        .arg("-C")
+        .arg(&tmp)
+        .arg(".")
+        .status();
+    let _ = fs::remove_dir_all(&tmp);
+    if !matches!(status, Ok(s) if s.success()) {
+        let _ = fs::remove_file(&out_path);
+        return (1, err_out("archive_failed", None));
+    }
+    (0, format!("RESULT=ok\nCODE=ok\nPATH={}\n", out_path.display()))
+}
+
+pub fn cmd_probe(env: &SysEnv) -> (i32, String) {
+    let model = getprop_value("ro.product.model");
+    let device = getprop_value("ro.product.device");
+    let android = getprop_value("ro.build.version.release");
+    let build = getprop_value("ro.build.display.id");
+    let kernel = uname_r();
+    let kmi = crate::device::parse_kmi_key(&kernel).unwrap_or_default();
+    let root = if Path::new("/data/adb/ksu").is_dir() {
+        "KernelSU"
+    } else if Path::new("/data/adb/ap").is_dir() {
+        "APatch"
+    } else if Path::new("/data/adb/magisk").is_dir() {
+        "Magisk"
+    } else {
+        ""
+    };
+    let kmi_ok = u8::from(kmi == "6.6-android15-8-4k");
+    let ko_loaded = u8::from(cvchg_loaded(env));
+    let puc = read_trimmed(&env.cvchg_param_dir.join("puc_stat")).unwrap_or_default();
+    let hook_ok = {
+        let p: Vec<&str> = puc.split_whitespace().collect();
+        u8::from(p.len() >= 4 && p[2] == "1" && p[3] == "0")
+    };
+    let dtbo = crate::dtbo::read_dtbo_caps(env);
+    let dtbo_5a = match dtbo.pps_5a {
+        Some(true) => "1",
+        Some(false) => "0",
+        None => "unknown",
+    };
+    let curl = u8::from(find_cmd("curl").exists());
+    let busybox = u8::from(find_cmd("busybox").exists());
+    let soh = read_trimmed(&env.batt_dir.join("battery_soh")).unwrap_or_default();
+    let ram_mb = read_mem_total_mb();
+    let (algos, default_algo, default_mb) = read_zram_probe(ram_mb);
+    let (apk_installed, apk_ver, apk_name) = probe_apk();
+    let bundled = u8::from(env.mod_dir.join("apk/menghua_ace5pro_toolbox.apk").is_file());
+    let bundled_ver = if bundled == 1 {
+        read_trimmed(&env.mod_dir.join("apk/version")).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let first = u8::from(env.log_dir.join(".first_run_done").is_file());
+    let mut out = String::from("RESULT=ok\n");
+    out.push_str(&format!("PROBE_MODEL={}\n", model));
+    out.push_str(&format!("PROBE_DEVICE={}\n", device));
+    out.push_str(&format!("PROBE_ANDROID={}\n", android));
+    out.push_str(&format!("PROBE_BUILD={}\n", build));
+    out.push_str(&format!("PROBE_KERNEL={}\n", kernel));
+    out.push_str(&format!("PROBE_KMI={}\n", kmi));
+    out.push_str(&format!("PROBE_ROOT={}\n", root));
+    out.push_str(&format!("PROBE_KO_KMI_OK={}\n", kmi_ok));
+    out.push_str(&format!("PROBE_KO_LOADED={}\n", ko_loaded));
+    out.push_str(&format!("PROBE_HOOK_OK={}\n", hook_ok));
+    out.push_str(&format!("PROBE_PUC_STAT={}\n", puc));
+    out.push_str(&format!("PROBE_DTBO_5A={}\n", dtbo_5a));
+    out.push_str(&format!("PROBE_CURL={}\n", curl));
+    out.push_str(&format!("PROBE_BUSYBOX={}\n", busybox));
+    out.push_str(&format!("PROBE_SOH={}\n", soh));
+    out.push_str(&format!("PROBE_RAM_MB={}\n", ram_mb));
+    out.push_str(&format!("PROBE_ZRAM_ALGOS={}\n", algos));
+    out.push_str(&format!("PROBE_ZRAM_DEFAULT_ALGO={}\n", default_algo));
+    out.push_str(&format!("PROBE_ZRAM_DEFAULT_MB={}\n", default_mb));
+    out.push_str(&format!("PROBE_APK_INSTALLED={}\n", apk_installed));
+    out.push_str(&format!("PROBE_APK_VERSION={}\n", apk_ver));
+    out.push_str(&format!("PROBE_APK_NAME={}\n", apk_name));
+    out.push_str(&format!("PROBE_BUNDLED_APK={}\n", bundled));
+    out.push_str(&format!("PROBE_BUNDLED_VER={}\n", bundled_ver));
+    out.push_str(&format!("PROBE_FIRST_RUN_DONE={}\n", first));
+    (0, out)
+}
+
+pub fn cmd_first_run_done(env: &SysEnv) -> (i32, String) {
+    let _ = fs::create_dir_all(&env.log_dir);
+    if fs::write(env.log_dir.join(".first_run_done"), "").is_ok() {
+        (0, "RESULT=ok\nCODE=ok\n".into())
+    } else {
+        (1, "RESULT=err\nCODE=write_failed\nERR=write_failed\n".into())
+    }
+}
+
+pub fn cmd_install_apk(env: &SysEnv) -> (i32, String) {
+    let apk = env.mod_dir.join("apk/menghua_ace5pro_toolbox.apk");
+    let Ok(meta) = fs::metadata(&apk) else {
+        return (1, "RESULT=err\nCODE=no_apk\nERR=no_apk\n".into());
+    };
+    let sz = meta.len();
+    if sz == 0 {
+        return (1, "RESULT=err\nCODE=bad_apk\nERR=bad_apk\n".into());
+    }
+    let Ok(f) = fs::File::open(&apk) else {
+        return (1, "RESULT=err\nCODE=bad_apk\nERR=bad_apk\n".into());
+    };
+    let out = Command::new(find_cmd("pm"))
+        .args(["install", "-r", "-S"])
+        .arg(sz.to_string())
+        .stdin(Stdio::from(f))
+        .output();
+    let text = match out {
+        Ok(o) => format!(
+            "{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        ),
+        Err(e) => e.to_string(),
+    };
+    if text.contains("Success") {
+        (0, "RESULT=ok\nCODE=ok\n".into())
+    } else {
+        let detail: String = text
+            .replace(&['\n', '\r'][..], " ")
+            .chars()
+            .take(200)
+            .collect();
+        (
+            1,
+            format!(
+                "RESULT=err\nCODE=install_failed\nERR=install_failed\nDETAIL={}\n",
+                detail.trim()
+            ),
+        )
+    }
+}
+
+pub fn cmd_ota_ack(env: &SysEnv) -> (i32, String) {
+    let build = getprop_value("ro.build.display.id");
+    let kernel = uname_r();
+    let kmi = crate::device::parse_kmi_key(&kernel).unwrap_or_default();
+    if crate::dtbo::ack_ota_baseline(env, &build, &kernel, &kmi) {
+        (
+            0,
+            format!(
+                "RESULT=ok\nCODE=ok\nOTA_BASELINE_BUILD={}\nOTA_BASELINE_KERNEL={}\n",
+                build, kernel
+            ),
+        )
+    } else {
+        (1, "RESULT=err\nCODE=write_failed\nERR=write_failed\n".into())
+    }
+}
+
+pub fn cmd_csv_sessions(env: &SysEnv, args: &[String]) -> (i32, String) {
+    let limit = args
+        .first()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(10)
+        .clamp(1, 50);
+    let files = list_csv_files_sorted(&env.log_dir, false);
+    let mut out = String::from("RESULT=ok\n");
+    let mut idx = 0usize;
+    for (bn, path, _, _) in files.iter().take(limit) {
+        let Some(text) = read_csv_text(path) else {
+            continue;
+        };
+        idx += 1;
+        let mut soc0: i64 = 0;
+        let mut soc1: i64 = 0;
+        let mut ep0: f64 = 0.0;
+        let mut ep1: f64 = 0.0;
+        let mut n = 0usize;
+        let mut pwmax = 0.0f64;
+        let mut tpmax: i64 = 0;
+        let mut note = String::new();
+        let mut points: Vec<i64> = Vec::new();
+        for line in text.lines().skip(1) {
+            let f: Vec<&str> = line.split(',').collect();
+            if f.len() < 2 || f[1] == "init" || f[1].is_empty() {
+                continue;
+            }
+            let soc = f[1].parse::<i64>().unwrap_or(0);
+            let ep = f[0].parse::<f64>().unwrap_or(0.0);
+            let vb = f.get(2).and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+            let ib = f.get(3).and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+            let tp = f.get(4).and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+            if n == 0 {
+                soc0 = soc;
+                ep0 = ep;
+            }
+            soc1 = soc;
+            ep1 = ep;
+            n += 1;
+            let pw = (2.0 * (vb / 1000.0) * (ib / 1000.0)).abs();
+            if pw > pwmax {
+                pwmax = pw;
+            }
+            if tp > tpmax {
+                tpmax = tp;
+            }
+            if let Some(s) = f.get(8) {
+                if !s.trim().is_empty() {
+                    note = s.trim().to_string();
+                }
+            }
+            points.push(soc);
+        }
+        if n == 0 {
+            out.push_str(&format!(
+                "SESSION_{}_FILE={}\nSESSION_{}_EMPTY=1\n",
+                idx, bn, idx
+            ));
+            continue;
+        }
+        out.push_str(&format!("SESSION_{}_FILE={}\n", idx, bn));
+        out.push_str(&format!("SESSION_{}_START={}\n", idx, soc0));
+        out.push_str(&format!("SESSION_{}_END={}\n", idx, soc1));
+        out.push_str(&format!("SESSION_{}_DELTA={}\n", idx, soc1 - soc0));
+        out.push_str(&format!(
+            "SESSION_{}_DUR={}\n",
+            idx,
+            (ep1 - ep0).max(0.0) as i64
+        ));
+        out.push_str(&format!("SESSION_{}_EPOCH={}\n", idx, ep1 as i64));
+        out.push_str(&format!("SESSION_{}_PEAK_W={:.1}\n", idx, pwmax));
+        out.push_str(&format!(
+            "SESSION_{}_PEAK_T={:.1}\n",
+            idx,
+            tpmax as f64 / 10.0
+        ));
+        out.push_str(&format!("SESSION_{}_POINTS={}\n", idx, n));
+        out.push_str(&format!("SESSION_{}_NOTE={}\n", idx, note));
+        let step = (n / 24).max(1);
+        let spark: Vec<String> = points
+            .iter()
+            .step_by(step)
+            .take(24)
+            .map(|v| v.to_string())
+            .collect();
+        out.push_str(&format!("SESSION_{}_SPARK={}\n", idx, spark.join(" ")));
+    }
+    out.push_str(&format!("SESSION_COUNT={}\n", idx));
+    (0, out)
+}
+
+pub fn cmd_diag_bundle(env: &SysEnv, args: &[String]) -> (i32, String) {
+    let mut selected_csv: Option<&str> = None;
+    let mut include_dmesg = true;
+    for raw in args {
+        if let Some(v) = raw.strip_prefix("dmesg=") {
+            include_dmesg = v != "0" && !v.eq_ignore_ascii_case("false");
+        } else if let Some(v) = raw.strip_prefix("csv=") {
+            if !v.is_empty() {
+                selected_csv = Some(v);
+            }
+        } else if validate_csv_name(raw) {
+            selected_csv = Some(raw.as_str());
+        }
+    }
+    match crate::bundle::export_diag_bundle(env, selected_csv, include_dmesg) {
+        Ok(rep) => (
+            0,
+            format!(
+                "RESULT=ok\nCODE=ok\nPATH={}\nSIZE={}\nBYTES={}\nFILES={}\nCSV_COUNT={}\nDMESG_LINES={}\n",
+                rep.path.display(),
+                rep.bytes,
+                rep.bytes,
+                rep.files,
+                rep.csv_count,
+                rep.dmesg_lines
+            ),
+        ),
+        Err(code) => (
+            1,
+            format!("RESULT=error\nCODE={}\nERR={}\n", code, code),
+        ),
     }
 }
 
@@ -1727,6 +2753,18 @@ pub fn dispatch_webui(env: &SysEnv, args: &[String]) -> (i32, String) {
             rest.first().map(|s| s.as_str()).unwrap_or(""),
             if rest.len() > 1 { &rest[1..] } else { &[] },
         ),
+        "csv_sessions" => cmd_csv_sessions(env, rest),
+        "super_ps_backup" => cmd_super_ps_backup(env),
+        "super_ps_restore" => cmd_super_ps_restore(env),
+        "touch_rules" => cmd_touch_rules(env, rest),
+        "touch_apps" => cmd_touch_apps(rest),
+        "touch_names" => cmd_touch_names(env, rest),
+        "snapshot" => cmd_snapshot(env),
+        "probe" => cmd_probe(env),
+        "first_run_done" => cmd_first_run_done(env),
+        "install_apk" => cmd_install_apk(env),
+        "ota_ack" => cmd_ota_ack(env),
+        "diag_bundle" => cmd_diag_bundle(env, rest),
         _ => (1, err_out("unknown_cmd", Some(sub))),
     }
 }

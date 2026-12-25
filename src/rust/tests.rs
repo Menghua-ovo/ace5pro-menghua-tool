@@ -4944,41 +4944,39 @@ fn test_diag_bundle_pure_rust_zip_crc32_and_dmesg_whitelist() {
     assert!(out.contains("CSV_COUNT=1\n"), "must skip 1-row empty CSV: {}", out);
     assert!(out.contains("DMESG_LINES=0\n"), "dmesg=0 must skip dmesg: {}", out);
 
-    let zip_path = out
+    assert!(out.contains("SIZE="), "unified SIZE key missing: {}", out);
+    assert!(out.contains("BYTES="), "unified BYTES key missing: {}", out);
+    let path = out
         .lines()
         .find_map(|l| l.strip_prefix("PATH="))
         .expect("PATH line missing");
-    let raw = fs::read(zip_path).expect("zip file must exist");
+    assert!(path.ends_with(".tar.gz"), "expected tar.gz bundle: {}", path);
+    let raw = fs::read(path).expect("bundle file must exist");
     assert!(raw.len() > 100);
-    // Verify PKZIP local header magic & EOCD signature
-    assert_eq!(&raw[0..4], b"PK\x03\x04");
-    assert_eq!(&raw[raw.len() - 22..raw.len() - 18], b"PK\x05\x06");
+    assert_eq!(&raw[0..2], b"\x1f\x8b", "gzip magic expected");
+    let listing = std::process::Command::new("tar")
+        .args(["-tzf", path])
+        .output()
+        .expect("tar must be available");
+    assert!(listing.status.success(), "tar -tzf failed");
+    let names = String::from_utf8_lossy(&listing.stdout);
+    assert!(names.contains("01_summary.txt"));
+    assert!(names.contains("02_state/status.txt"));
+    assert!(names.contains("03_votable.txt"));
+    assert!(names.contains("04_config/"));
+    assert!(names.contains("05_logs/"));
+    assert!(names.contains("06_csv/"));
 
-    // Walk all local file headers, verifying CRC-32 and collecting archive filenames
-    let mut off = 0usize;
-    let mut names = Vec::new();
-    while off + 30 <= raw.len() && &raw[off..off + 4] == b"PK\x03\x04" {
-        let method = u16::from_le_bytes([raw[off + 8], raw[off + 9]]);
-        let crc = u32::from_le_bytes([raw[off + 14], raw[off + 15], raw[off + 16], raw[off + 17]]);
-        let sz = u32::from_le_bytes([raw[off + 18], raw[off + 19], raw[off + 20], raw[off + 21]]) as usize;
-        let nlen = u16::from_le_bytes([raw[off + 26], raw[off + 27]]) as usize;
-        let elen = u16::from_le_bytes([raw[off + 28], raw[off + 29]]) as usize;
-        assert_eq!(method, 0, "expected STORE method");
-        let name = std::str::from_utf8(&raw[off + 30..off + 30 + nlen]).unwrap().to_string();
-        let payload_start = off + 30 + nlen + elen;
-        let payload = &raw[payload_start..payload_start + sz];
-        assert_eq!(crc32_ieee(payload), crc, "CRC-32 mismatch for {}", name);
-        names.push(name);
-        off = payload_start + sz;
-    }
-    assert!(names.contains(&"manifest.txt".to_string()));
-    assert!(names.contains(&"recon.txt".to_string()));
-    assert!(names.contains(&"nodes.txt".to_string()));
-    assert!(names.contains(&"cvchg.conf".to_string()));
-    assert!(names.contains(&"state.txt".to_string()));
-    assert!(names.contains(&"logs/menghua_ace5pro.log".to_string()));
-    assert!(names.contains(&"csv/cvchg-run-1700000002.csv".to_string()));
-    assert!(!names.contains(&"csv/cvchg-run-1700000001.csv".to_string()));
+    // Unified redaction: serialno / 15-17 digit / MAC / secret key / email
+    let red = crate::bundle::redact_text(
+        "androidboot.serialno=SECRET123\nid=1234567890123456\nmac=AA:BB:CC:DD:EE:FF\ntoken=abc\nuser@example.com\n",
+    );
+    assert!(!red.contains("SECRET123"));
+    assert!(!red.contains("1234567890123456"));
+    assert!(!red.contains("AA:BB:CC:DD:EE:FF"));
+    assert!(!red.contains("token=abc"));
+    assert!(!red.contains("user@example.com"));
+    assert!(red.contains("[REDACTED]"));
 
     let _ = fs::remove_dir_all(&base);
 }
@@ -8367,4 +8365,307 @@ fn test_c1_kmi_gate_and_hook_fail_reason() {
     );
     assert_eq!(st_ok, "ok");
     assert_eq!(kmi_gate_decision(st_ok, false), None);
+}
+
+// ============================================================================
+// V3.0 阶段 C2 测试：status 契约 / 20402 预设 / 25 子命令 / diag_bundle / 探针 / 解容下限
+// ============================================================================
+
+#[test]
+fn test_c2_status_contract_160_keys_and_no_duplicates() {
+    let (base, env) = make_temp_env("c2_status");
+    let (rc, out) = dispatch_webui(&env, &["status".into()]);
+    assert_eq!(rc, 0);
+    assert!(out.starts_with("RESULT=ok\n"), "{}", out);
+    let mut seen = std::collections::HashSet::new();
+    let mut dup = Vec::new();
+    let mut kv: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+    for line in out.lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            if !seen.insert(k.to_string()) {
+                dup.push(k.to_string());
+            }
+            kv.insert(k, v);
+        }
+    }
+    assert!(dup.is_empty(), "duplicate status keys: {:?}", dup);
+    let required = [
+        "MOD_VERSION", "MOD_DISABLED", "SVC_PID", "ZW_PID", "CW_PID", "CTL_PHASE", "HT_HOLD",
+        "PLC_BYPASS", "PLC_STATUS", "HOOK_LOADED", "KO_FALLBACK", "EFF_THERMAL_TARGET",
+        "EFF_SETPOINT", "EFF_PPS_SETPOINT", "EFF_FV_TARGET", "EFF_SHUTDOWN_VOLTAGE",
+        "EFF_GAUGE_TERM_VOLTAGE", "EFF_SHUTDOWN_ENABLE", "FULL_HOOK", "LADDER_HOOK", "WARM_HOOK",
+        "PUC_STAT", "FULL_STAT", "WARM_STAT", "PUC_PATCHED", "PUC_SKIPPED", "VBAT_MV", "IBAT_MA",
+        "PACK_MW", "UI_SOC", "BATT_SOC", "BATT_TEMP", "SHELL_TEMP", "WIRED_ONLINE", "CHARGE_TYPE",
+        "VBUS_MV", "BATT_RM", "BATT_FCC", "BATT_SOH", "HEALTH_CYCLE", "HEALTH_SOH", "HEALTH_RM",
+        "HEALTH_FCC", "HEALTH_VDIFF", "HEALTH_MANU", "HEALTH_NOTIFY", "HEALTH_TTF", "ADAPTER_POWER",
+        "DYN_CAP", "DYN_CEILING", "PPS_5A_ENABLE", "PPS_CAP_EFF", "THERMAL_PRED", "UFCS_DIS_ACTIVE",
+        "UFCS_DIS_VAL", "VOOC_DIS_ACTIVE", "VOOC_DIS_VAL", "PPS_DIS_ACTIVE", "PPS_DIS_VAL",
+        "LAST_TARGET_MA", "TIMER_COUNT", "DROP_COUNT", "RUN_MODE", "RUN_MODE_REASON",
+        "WATCHDOG_ACTIVE", "PROT_FAILSAFE_COUNT", "PROT_DROP_COUNT", "PROT_LAST_EVENT", "LIMIT_CODE",
+        "LIMIT_LEVEL", "LIMIT_TEXT", "LIMIT_VOTER", "LIMIT_VAL_MA", "DTBO_PPS_5A", "DTBO_PPS_MA",
+        "DTBO_UFCS_7A", "DTBO_OC_HZ", "DTBO_TOOL_INSTALLED", "OTA_ALERT", "OTA_PREV_BUILD",
+        "OTA_CUR_BUILD", "OTA_PREV_KERNEL", "OTA_CUR_KERNEL", "OTA_KO_STATUS", "OTA_DTBO_REVERTED",
+        "OTA_SUPER_PS_WARN", "CFG_THERMAL_TARGET", "CFG_DERATE_FLOOR_MA", "CFG_ENGAGE_MAX_TEMP",
+        "CFG_ENGAGE_RESUME_TEMP", "CFG_UFCS_ENABLE", "CFG_VOOC_ENABLE", "CFG_PPS_ENABLE",
+        "CFG_PPS_5A_ENABLE", "CFG_FULL_HOOK_ENABLE", "CFG_LADDER_HOOK_ENABLE", "CFG_CAP_MAX",
+        "CFG_PPS_CAP_MAX", "CFG_RAMP_COARSE_MA", "CFG_RAMP_COARSE_BELOW_PCT", "CFG_SOC_CV_ONLY",
+        "CFG_VBAT_CV_ONLY", "CFG_SETPOINT", "CFG_PPS_SETPOINT", "CFG_VOLT_MAX", "CFG_WARN_ZONE",
+        "CFG_STOP_ZONE", "CFG_HARD_RED", "CFG_FAILSAFE", "CFG_FAILSAFE_HOLD_TICKS",
+        "CFG_FAILSAFE_RECOVER_MV", "CFG_FV_TARGET", "CFG_MAX_REENGAGE", "CFG_KP", "CFG_KI",
+        "CFG_KD", "CFG_TERM_CURR", "CFG_TERM_SOC", "CFG_TERM_COUNT", "CFG_GAUGE_RATE",
+        "CFG_VOTABLE_DIV", "CFG_FULL_HOOK_MAX_TEMP", "CFG_LADDER_MV_MARGIN", "CFG_SHUTDOWN_ENABLE",
+        "CFG_SHUTDOWN_TERM_ENABLE", "CFG_SHUTDOWN_VOLTAGE", "CFG_GAUGE_SHUTDOWN_VOLTAGE",
+        "CFG_GAUGE_TERM_VOLTAGE", "CFG_LOW_BATT_HOLD_ENABLE", "CFG_LOW_BATT_HOLD_MODE",
+        "SUPER_PS_NATIVE_APPLIED", "SUPER_PS_BACKUP_EXISTS", "LOW_BATT_PID", "CFG_TOUCH_ENABLE",
+        "CFG_TOUCH_RATE", "CFG_TOUCH_AUTO_SWITCH", "CFG_TOUCH_RATE_GLOBAL",
+        "CFG_BRIGHT_SCREEN_CAP_ENABLE", "CFG_BRIGHT_SCREEN_CAP_MAX", "CFG_SCREEN_OFF_CAP_MAX",
+        "TOUCH_AVAILABLE", "TOUCH_ENABLED", "TOUCH_RATE", "TOUCH_APPLIED", "TOUCH_LOOP_PID",
+        "TOUCH_NOTE", "CFG_MEDIA_VOLUME_STEPS", "MEDIA_VOLUME_ACTIVE", "MEDIA_VOLUME_RAW",
+        "MEDIA_VOLUME_PROP_MANAGED", "CFG_ZRAM_ENABLE", "CFG_ZRAM_ALGO", "CFG_ZRAM_SIZE_MB",
+        "ZRAM_SUPPORTED", "ZRAM_ACTIVE", "ZRAM_SIZE_ACTIVE_MB", "ZRAM_ALGO_ACTIVE",
+        "ZRAM_AVAILABLE_ALGOS", "ZRAM_MANAGED", "CSV_SESSIONS",
+    ];
+    let missing: Vec<&&str> = required.iter().filter(|k| !kv.contains_key(*k)).collect();
+    assert!(missing.is_empty(), "missing status keys: {:?}", missing);
+    assert_eq!(kv.get("CFG_CAP_MAX"), kv.get("CFG_UFCS_CAP_MAX"));
+    for k in [
+        "TFG_TEMP",
+        "TFG_STAT",
+        "SVOOC_STAT",
+        "KMI_STATUS",
+        "HOOK_FAIL_REASON",
+        "BYPASS_FORCE_BUCK",
+    ] {
+        assert!(kv.contains_key(k), "missing new key {}", k);
+    }
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_c2_quicktile_preset_roundtrip_cfg_cap_max_alias() {
+    let (base, env) = make_temp_env("c2_preset");
+    let preset = [
+        ("THERMAL_TARGET", "450"),
+        ("DERATE_FLOOR_MA", "910"),
+        ("CAP_MAX", "13700"),
+        ("PPS_CAP_MAX", "5000"),
+        ("RAMP_COARSE_MA", "500"),
+        ("RAMP_COARSE_BELOW_PCT", "85"),
+        ("BRIGHT_SCREEN_CAP_ENABLE", "0"),
+        ("BRIGHT_SCREEN_CAP_MAX", "8000"),
+        ("SCREEN_OFF_CAP_MAX", "13700"),
+    ];
+    let mut cmd = vec!["set_conf".to_string()];
+    for (k, v) in preset {
+        cmd.push(format!("{}={}", k, v));
+    }
+    let (rc, out) = dispatch_webui(&env, &cmd);
+    assert_eq!(rc, 0, "set_conf failed: {}", out);
+    assert!(out.contains("RESULT=ok"), "{}", out);
+    let (_, st) = dispatch_webui(&env, &["status".into()]);
+    for (k, v) in preset {
+        assert!(
+            st.contains(&format!("CFG_{}={}\n", k, v)),
+            "missing CFG_{}={} in status",
+            k,
+            v
+        );
+    }
+    assert!(st.contains("CFG_CAP_MAX=13700\n"));
+    assert!(st.contains("CFG_UFCS_CAP_MAX=13700\n"));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_c2_all_25_subcommands_routing_and_unknown() {
+    let (base, env) = make_temp_env("c2_routes");
+    let cases: Vec<Vec<&str>> = vec![
+        vec!["status"],
+        vec!["nodes"],
+        vec!["diag"],
+        vec!["set_conf", "THERMAL_TARGET=450"],
+        vec!["reset_conf"],
+        vec!["super_ps_backup"],
+        vec!["super_ps_restore"],
+        vec!["stop_and_clear"],
+        vec!["clear_forces"],
+        vec!["restart_service"],
+        vec!["set_hook", "full", "0"],
+        vec!["touch_rules", "list"],
+        vec!["touch_apps"],
+        vec!["touch_names", "list"],
+        vec!["logs", "50"],
+        vec!["csv_read", "x.csv"],
+        vec!["csv_sessions", "5"],
+        vec!["csv_delete", "x.csv"],
+        vec!["export", "log"],
+        vec!["snapshot"],
+        vec!["probe"],
+        vec!["first_run_done"],
+        vec!["install_apk"],
+        vec!["ota_ack"],
+        vec!["diag_bundle"],
+    ];
+    assert_eq!(cases.len(), 25);
+    for c in &cases {
+        let args: Vec<String> = c.iter().map(|s| s.to_string()).collect();
+        let (_, out) = dispatch_webui(&env, &args);
+        assert!(
+            !out.contains("CODE=unknown_cmd") && !out.contains("ERR=unknown_cmd"),
+            "subcommand {} not routed: {}",
+            c[0],
+            out
+        );
+    }
+    let (rc, out) = dispatch_webui(&env, &["definitely_not_a_cmd".into()]);
+    assert_eq!(rc, 1);
+    assert!(out.contains("CODE=unknown_cmd"));
+    assert!(out.contains("ERR=unknown_cmd"));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_c2_diag_bundle_dual_exit_and_redaction() {
+    let (base, env) = make_temp_env("c2_diag");
+    fs::write(env.log_file(), "androidboot.serialno=SECRET123\n").unwrap();
+    let (rc1, out1) = dispatch_webui(&env, &["diag_bundle".into(), "dmesg=0".into()]);
+    assert_eq!(rc1, 0, "diag_bundle failed: {}", out1);
+    for key in ["RESULT=ok", "CODE=ok", "PATH=", "SIZE=", "BYTES=", "FILES=", "CSV_COUNT=", "DMESG_LINES="] {
+        assert!(out1.contains(key), "diag_bundle missing {}: {}", key, out1);
+    }
+    let p1 = out1
+        .lines()
+        .find_map(|l| l.strip_prefix("PATH="))
+        .expect("PATH missing");
+    assert!(p1.ends_with(".tar.gz"));
+    assert!(fs::metadata(p1).map(|m| m.len() > 100).unwrap_or(false));
+    let (rc2, out2) = dispatch_webui(&env, &["export".into(), "bundle".into(), "dmesg=0".into()]);
+    assert_eq!(rc2, 0, "export bundle failed: {}", out2);
+    for key in ["RESULT=ok", "PATH=", "SIZE=", "BYTES="] {
+        assert!(out2.contains(key), "export bundle missing {}: {}", key, out2);
+    }
+    assert!(out2
+        .lines()
+        .find_map(|l| l.strip_prefix("PATH="))
+        .unwrap_or("")
+        .ends_with(".tar.gz"));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_c2_probe_snapshot_ota_ack_first_run_touch_rules() {
+    let (base, env) = make_temp_env("c2_misc");
+    let (_, p0) = dispatch_webui(&env, &["probe".into()]);
+    assert!(p0.contains("RESULT=ok"));
+    assert!(p0.contains("PROBE_FIRST_RUN_DONE=0"), "{}", p0);
+    assert!(p0.contains("PROBE_MODEL="));
+    for k in [
+        "PROBE_MODEL",
+        "PROBE_DEVICE",
+        "PROBE_ANDROID",
+        "PROBE_BUILD",
+        "PROBE_KERNEL",
+        "PROBE_KMI",
+        "PROBE_ROOT",
+        "PROBE_KO_KMI_OK",
+        "PROBE_KO_LOADED",
+        "PROBE_HOOK_OK",
+        "PROBE_PUC_STAT",
+        "PROBE_DTBO_5A",
+        "PROBE_CURL",
+        "PROBE_BUSYBOX",
+        "PROBE_SOH",
+        "PROBE_RAM_MB",
+        "PROBE_ZRAM_ALGOS",
+        "PROBE_ZRAM_DEFAULT_ALGO",
+        "PROBE_ZRAM_DEFAULT_MB",
+        "PROBE_APK_INSTALLED",
+        "PROBE_APK_VERSION",
+        "PROBE_APK_NAME",
+        "PROBE_BUNDLED_APK",
+        "PROBE_BUNDLED_VER",
+        "PROBE_FIRST_RUN_DONE",
+    ] {
+        assert!(
+            p0.contains(&format!("{}=", k)),
+            "probe missing key {}: {}",
+            k,
+            p0
+        );
+    }
+    let (rc, _) = dispatch_webui(&env, &["first_run_done".into()]);
+    assert_eq!(rc, 0);
+    let (_, p1) = dispatch_webui(&env, &["probe".into()]);
+    assert!(p1.contains("PROBE_FIRST_RUN_DONE=1"), "{}", p1);
+
+    let (_, r) = dispatch_webui(&env, &["touch_rules".into(), "add".into(), "com.example.game".into(), "240".into()]);
+    assert!(r.contains("RESULT=ok"), "{}", r);
+    let (_, l) = dispatch_webui(&env, &["touch_rules".into(), "list".into()]);
+    assert!(l.contains("RULE_1_PKG=com.example.game"), "{}", l);
+    assert!(l.contains("RULE_1_RATE=240"), "{}", l);
+    let (_, d) = dispatch_webui(&env, &["touch_rules".into(), "del".into(), "com.example.game".into()]);
+    assert!(d.contains("RESULT=ok"));
+    let (_, l2) = dispatch_webui(&env, &["touch_rules".into(), "list".into()]);
+    assert!(l2.contains("RULE_COUNT=0"), "{}", l2);
+
+    let (rc, ota) = dispatch_webui(&env, &["ota_ack".into()]);
+    assert_eq!(rc, 0, "{}", ota);
+    assert!(ota.contains("RESULT=ok"));
+    assert!(ota.contains("OTA_BASELINE_BUILD="));
+
+    let (rc, snap) = dispatch_webui(&env, &["snapshot".into()]);
+    assert_eq!(rc, 0, "snapshot failed: {}", snap);
+    let p = snap
+        .lines()
+        .find_map(|l| l.strip_prefix("PATH="))
+        .expect("snapshot PATH missing");
+    assert!(p.ends_with(".tar.gz"));
+    assert!(fs::metadata(p).map(|m| m.len() > 50).unwrap_or(false));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_c2_gauge_shutdown_lower_bound_2600() {
+    let (base, env) = make_temp_env("c2_gauge");
+    fs::write(env.device_model_cache_file(), "PKR110\n").unwrap();
+    let (_, pol) = load_config_and_policy(&env);
+    let cfg_lo = Config::parse_str_for("GAUGE_SHUTDOWN_VOLTAGE=2599\nGAUGE_TERM_VOLTAGE=2599\n", &pol);
+    assert_eq!(cfg_lo.gauge_shutdown_voltage, 2800);
+    assert_eq!(cfg_lo.gauge_term_voltage, 2800);
+    let cfg_ok = Config::parse_str_for("GAUGE_SHUTDOWN_VOLTAGE=2600\nGAUGE_TERM_VOLTAGE=2600\n", &pol);
+    assert_eq!(cfg_ok.gauge_shutdown_voltage, 2600);
+    assert_eq!(cfg_ok.gauge_term_voltage, 2600);
+    let mut bad = cfg_ok.clone();
+    bad.gauge_shutdown_voltage = 2599;
+    assert_eq!(
+        bad.validate_for(&pol).unwrap_err().detail,
+        "GAUGE_SHUTDOWN_VOLTAGE"
+    );
+    // service 侧同步收紧：2599 回落 2800，2600 通过
+    for node in [
+        "GAUGE_SHUTDOWN_VOLTAGE",
+        "GAUGE_TERM_VOLTAGE",
+        "TARGET_SHUTDOWN_VOLTAGE",
+        "TARGET_TERM_VOLTAGE",
+    ] {
+        let d = env.vot_dir.join(node);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("force_active"), "0\n").unwrap();
+        fs::write(d.join("force_val"), "0\n").unwrap();
+    }
+    assert!(sync_shutdown_voltage(&env, 1, 2599, 2599, 1));
+    assert_eq!(
+        fs::read_to_string(env.vot_dir.join("GAUGE_SHUTDOWN_VOLTAGE/force_val"))
+            .unwrap()
+            .trim(),
+        "2800"
+    );
+    assert!(sync_shutdown_voltage(&env, 1, 2600, 2600, 1));
+    assert_eq!(
+        fs::read_to_string(env.vot_dir.join("GAUGE_SHUTDOWN_VOLTAGE/force_val"))
+            .unwrap()
+            .trim(),
+        "2600"
+    );
+    let _ = fs::remove_dir_all(&base);
 }

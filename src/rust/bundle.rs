@@ -1,28 +1,26 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Zero-dependency pure-Rust PKZIP (STORE + IEEE CRC-32) diagnostic bundle exporter.
-// Packages sanitized hardware recon, votable status, active config/state, logs, recent valid CSVs,
-// and whitelist-filtered charging kernel dmesg lines into a single `.zip` for issue reporting.
+// Sanitized `.tar.gz` diagnostic bundle exporter (unified `diag_bundle` / `export bundle`).
+// Packages redacted status/nodes/diag/snapshot, votable/config/state/logs, recent valid CSVs,
+// and whitelist-filtered charging kernel dmesg lines for issue reporting.
 
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::device::{run_recon, DevicePolicy};
+use crate::device::run_recon;
 use crate::sys::{
-    epoch_secs, find_cmd, format_compact_ts, local_tz_offset_secs, unix_to_civil_with_offset,
-    SysEnv, MODULE_VERSION,
+    find_cmd, format_compact_ts, format_ymd_hms, read_full, read_trimmed, SysEnv,
 };
 use crate::webui::{
-    cmd_nodes, cmd_status, count_csv_rows, list_csv_files_sorted, load_csv_row_cache,
-    validate_csv_name,
+    cmd_diag, cmd_nodes, cmd_status, count_csv_rows, getprop_value, list_csv_files_sorted,
+    load_csv_row_cache, read_csv_text, read_tail_text, uname_r, validate_csv_name,
 };
 
-const MAX_LOG_BYTES: usize = 512 * 1024;
 const MAX_RECENT_CSVS: usize = 3;
 const MAX_DMESG_LINES: usize = 400;
 
 /// Standard IEEE 802.3 CRC-32 (`0xEDB88320` reflected polynomial).
+#[cfg(test)]
 pub fn crc32_ieee(data: &[u8]) -> u32 {
     let mut crc = 0xffff_ffffu32;
     for &b in data {
@@ -33,118 +31,6 @@ pub fn crc32_ieee(data: &[u8]) -> u32 {
         }
     }
     !crc
-}
-
-fn dos_datetime_from_unix(epoch: u64, tz_off: i64) -> (u16, u16) {
-    let (y, mo, d, h, mi, s) = unix_to_civil_with_offset(epoch, tz_off);
-    let dos_year = (y.clamp(1980, 2107) - 1980) as u16;
-    let dos_date = (dos_year << 9) | ((mo as u16) << 5) | (d as u16);
-    let dos_time = ((h as u16) << 11) | ((mi as u16) << 5) | ((s as u16) / 2);
-    (dos_time, dos_date)
-}
-
-struct ZipEntryMeta {
-    name: Vec<u8>,
-    crc32: u32,
-    size: u32,
-    offset: u32,
-    dos_time: u16,
-    dos_date: u16,
-}
-
-/// Minimal pure-Rust PKZIP writer (method 0 = STORE, UTF-8 names, standard CRC-32).
-pub struct ZipWriter {
-    buf: Vec<u8>,
-    entries: Vec<ZipEntryMeta>,
-    dos_time: u16,
-    dos_date: u16,
-}
-
-impl ZipWriter {
-    pub fn new(epoch: u64, tz_off: i64) -> Self {
-        let (dos_time, dos_date) = dos_datetime_from_unix(epoch, tz_off);
-        Self {
-            buf: Vec::with_capacity(64 * 1024),
-            entries: Vec::new(),
-            dos_time,
-            dos_date,
-        }
-    }
-
-    pub fn add_file(&mut self, name: &str, data: &[u8]) -> Result<(), &'static str> {
-        let name_bytes = name.as_bytes();
-        if name_bytes.len() > u16::MAX as usize || data.len() > u32::MAX as usize {
-            return Err("entry_too_large");
-        }
-        let offset = u32::try_from(self.buf.len()).map_err(|_| "archive_too_large")?;
-        let crc = crc32_ieee(data);
-        let size = data.len() as u32;
-
-        // Local file header (30 bytes + filename + payload)
-        self.buf.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
-        self.buf.extend_from_slice(&20u16.to_le_bytes()); // version needed: 2.0
-        self.buf.extend_from_slice(&0x0800u16.to_le_bytes()); // UTF-8 filename flag
-        self.buf.extend_from_slice(&0u16.to_le_bytes()); // method 0 = STORE
-        self.buf.extend_from_slice(&self.dos_time.to_le_bytes());
-        self.buf.extend_from_slice(&self.dos_date.to_le_bytes());
-        self.buf.extend_from_slice(&crc.to_le_bytes());
-        self.buf.extend_from_slice(&size.to_le_bytes());
-        self.buf.extend_from_slice(&size.to_le_bytes());
-        self.buf.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
-        self.buf.extend_from_slice(&0u16.to_le_bytes()); // extra len
-        self.buf.extend_from_slice(name_bytes);
-        self.buf.extend_from_slice(data);
-
-        self.entries.push(ZipEntryMeta {
-            name: name_bytes.to_vec(),
-            crc32: crc,
-            size,
-            offset,
-            dos_time: self.dos_time,
-            dos_date: self.dos_date,
-        });
-        Ok(())
-    }
-
-    pub fn finish(mut self) -> Result<Vec<u8>, &'static str> {
-        let cd_offset = u32::try_from(self.buf.len()).map_err(|_| "archive_too_large")?;
-        for e in &self.entries {
-            // Central directory file header (46 bytes + filename)
-            self.buf.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
-            self.buf.extend_from_slice(&0x0314u16.to_le_bytes()); // Unix + v2.0
-            self.buf.extend_from_slice(&20u16.to_le_bytes()); // version needed: 2.0
-            self.buf.extend_from_slice(&0x0800u16.to_le_bytes()); // UTF-8 flag
-            self.buf.extend_from_slice(&0u16.to_le_bytes()); // method 0 = STORE
-            self.buf.extend_from_slice(&e.dos_time.to_le_bytes());
-            self.buf.extend_from_slice(&e.dos_date.to_le_bytes());
-            self.buf.extend_from_slice(&e.crc32.to_le_bytes());
-            self.buf.extend_from_slice(&e.size.to_le_bytes());
-            self.buf.extend_from_slice(&e.size.to_le_bytes());
-            self.buf.extend_from_slice(&(e.name.len() as u16).to_le_bytes());
-            self.buf.extend_from_slice(&0u16.to_le_bytes()); // extra len
-            self.buf.extend_from_slice(&0u16.to_le_bytes()); // comment len
-            self.buf.extend_from_slice(&0u16.to_le_bytes()); // disk start
-            self.buf.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
-            self.buf.extend_from_slice(&(0o100644u32 << 16).to_le_bytes()); // external attrs (-rw-r--r--)
-            self.buf.extend_from_slice(&e.offset.to_le_bytes());
-            self.buf.extend_from_slice(&e.name);
-        }
-        let cd_size = u32::try_from(self.buf.len())
-            .map_err(|_| "archive_too_large")?
-            .saturating_sub(cd_offset);
-        let count = u16::try_from(self.entries.len()).map_err(|_| "too_many_entries")?;
-
-        // End of central directory record (22 bytes)
-        self.buf.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
-        self.buf.extend_from_slice(&0u16.to_le_bytes()); // disk number
-        self.buf.extend_from_slice(&0u16.to_le_bytes()); // cd start disk
-        self.buf.extend_from_slice(&count.to_le_bytes());
-        self.buf.extend_from_slice(&count.to_le_bytes());
-        self.buf.extend_from_slice(&cd_size.to_le_bytes());
-        self.buf.extend_from_slice(&cd_offset.to_le_bytes());
-        self.buf.extend_from_slice(&0u16.to_le_bytes()); // comment len
-        Ok(self.buf)
-    }
 }
 
 /// Strict charging-driver whitelist filter for kernel `dmesg` output.
@@ -277,120 +163,342 @@ pub struct BundleReport {
     pub dmesg_lines: usize,
 }
 
-/// Build and atomically write a sanitized `.zip` diagnostic bundle into `env.export_dir`.
+fn diag_out_dir(env: &SysEnv) -> PathBuf {
+    if cfg!(test) {
+        return env.export_dir.clone();
+    }
+    if let Ok(v) = std::env::var("MHT_DIAG_OUT_DIR") {
+        if !v.trim().is_empty() {
+            return PathBuf::from(v);
+        }
+    }
+    let d = PathBuf::from("/sdcard/Download");
+    if d.is_dir() {
+        d
+    } else {
+        env.export_dir.clone()
+    }
+}
+
+fn is_secret_key(k: &str) -> bool {
+    let l = k.to_ascii_lowercase();
+    [
+        "serialno", "ssid", "psk", "password", "passwd", "token", "cookie", "secret", "auth",
+    ]
+    .iter()
+    .any(|w| l.contains(w))
+}
+
+fn is_mac(s: &str) -> bool {
+    if s.len() != 17 {
+        return false;
+    }
+    let b = s.as_bytes();
+    for (idx, &c) in b.iter().enumerate() {
+        if idx % 3 == 2 {
+            if c != b':' {
+                return false;
+            }
+        } else if !c.is_ascii_hexdigit() {
+            return false;
+        }
+    }
+    true
+}
+
+fn redact_digits(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i].is_ascii_digit() {
+            let start = i;
+            while i < b.len() && b[i].is_ascii_digit() {
+                i += 1;
+            }
+            if (15..=17).contains(&(i - start)) {
+                out.push_str("[REDACTED]");
+            } else {
+                out.push_str(&s[start..i]);
+            }
+        } else {
+            out.push(b[i] as char);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn redact_emails(s: &str) -> String {
+    s.split_whitespace()
+        .map(|w| {
+            if w.contains('@') && w.contains('.') {
+                "[REDACTED]"
+            } else {
+                w
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 统一脱敏单行：serialno/SSID/PSK/密码/token/cookie/secret/auth、15–17 位数字、MAC、邮箱。
+pub fn redact_line(line: &str) -> String {
+    if let Some(eq) = line.find('=') {
+        if is_secret_key(&line[..eq]) {
+            return format!("{}=[REDACTED]", &line[..eq]);
+        }
+    }
+    let mut s = String::with_capacity(line.len());
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if let Some(cand) = line.get(i..i.saturating_add(17)) {
+            if is_mac(cand) {
+                s.push_str("[REDACTED]");
+                i += 17;
+                continue;
+            }
+        }
+        s.push(bytes[i] as char);
+        i += 1;
+    }
+    let s = redact_digits(&s);
+    redact_emails(&s)
+}
+
+/// 统一脱敏（逐行）。
+pub fn redact_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for line in input.lines() {
+        out.push_str(&redact_line(line));
+        out.push('\n');
+    }
+    out
+}
+
+fn write_redacted(dir: &Path, name: &str, content: &str) -> bool {
+    let p = dir.join(name);
+    if let Some(parent) = p.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    fs::write(&p, redact_text(content)).is_ok()
+}
+
+/// Build and write a sanitized `.tar.gz` diagnostic bundle (`menghua_diag_*.tar.gz`).
 pub fn export_diag_bundle(
     env: &SysEnv,
     selected_csv: Option<&str>,
     include_dmesg: bool,
 ) -> Result<BundleReport, &'static str> {
-    fs::create_dir_all(&env.export_dir).map_err(|_| "mkdir_failed")?;
+    let out_dir = diag_out_dir(env);
+    fs::create_dir_all(&out_dir).map_err(|_| "mkdir_failed")?;
+    let tmp = env.log_dir.join(format!(".diag_tmp_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    for sub in ["02_state", "04_config", "05_logs", "06_csv"] {
+        fs::create_dir_all(tmp.join(sub)).map_err(|_| "tmp_dir_unavailable")?;
+    }
 
-    let policy = DevicePolicy::resolve(env, 0);
     let status_txt = cmd_status(env);
     let recon_txt = run_recon(env);
     let nodes_txt = cmd_nodes(env);
+    let diag_txt = cmd_diag(env);
+    let kernel = uname_r();
+    let kmi = crate::device::parse_kmi_key(&kernel).unwrap_or_default();
+    let build = getprop_value("ro.build.display.id");
+    let mut mod_ver = String::from("unknown");
+    if let Some(prop) = read_full(&env.prop_file()) {
+        for line in prop.lines() {
+            if let Some(v) = line.strip_prefix("version=") {
+                mod_ver = v.trim().to_string();
+            }
+        }
+    }
+    let apk_ver = read_trimmed(&env.mod_dir.join("apk/version"))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".to_string());
+    let root = if Path::new("/data/adb/ksu").is_dir() {
+        "KernelSU"
+    } else if Path::new("/data/adb/ap").is_dir() {
+        "APatch"
+    } else if Path::new("/data/adb/magisk").is_dir() {
+        "Magisk"
+    } else {
+        "none"
+    };
 
-    let mut payload: Vec<(String, Vec<u8>)> = Vec::new();
-    payload.push(("recon.txt".to_string(), recon_txt.into_bytes()));
-    payload.push(("nodes.txt".to_string(), nodes_txt.into_bytes()));
+    let mut files = 0usize;
+    let summary = format!(
+        "=== 梦华 Ace 5 Pro 脱敏诊断包摘要 ===\nCOLLECTED_AT={}\nMODEL={}\nDEVICE={}\nBUILD_DISPLAY_ID={}\nKERNEL_RELEASE={}\nKMI={}\nMODULE_VERSION={}\nAPK_SHELL_VERSION={}\nROOT_SOLUTION={}\nNOTE=已排除设备序列号等唯一标识字段；全部文本经统一脱敏过滤\n",
+        format_ymd_hms(),
+        getprop_value("ro.product.model"),
+        getprop_value("ro.product.device"),
+        build,
+        kernel,
+        if kmi.is_empty() { "unknown".to_string() } else { kmi },
+        mod_ver,
+        apk_ver,
+        root,
+    );
+    if write_redacted(&tmp, "01_summary.txt", &summary) {
+        files += 1;
+    }
+    if write_redacted(&tmp, "02_state/status.txt", &status_txt) {
+        files += 1;
+    }
+    if write_redacted(&tmp, "02_state/nodes.txt", &nodes_txt) {
+        files += 1;
+    }
+    if write_redacted(&tmp, "02_state/diag.txt", &diag_txt) {
+        files += 1;
+    }
+    let snap = format!(
+        "=== module.prop ===\n{}\n=== build props ===\nro.build.display.id={}\nro.product.model={}\n=== uname ===\n{}\n=== status ===\n{}\n=== nodes ===\n{}\n",
+        read_full(&env.prop_file()).unwrap_or_default(),
+        getprop_value("ro.build.display.id"),
+        getprop_value("ro.product.model"),
+        kernel,
+        status_txt,
+        nodes_txt
+    );
+    if write_redacted(&tmp, "02_state/snapshot.txt", &snap) {
+        files += 1;
+    }
 
-    if let Ok(conf) = fs::read(&env.conf_path) {
-        let conf_name = env
+    for name in [
+        ".state",
+        ".thermal",
+        ".dtbo_caps",
+        ".ota_baseline",
+        ".ota_alert",
+        ".kmi_gate",
+        ".watchdog",
+        ".touch_state",
+        ".first_run_done",
+    ] {
+        if let Some(txt) = read_full(&env.log_dir.join(name)) {
+            let dst = format!("02_state/{}", name.trim_start_matches('.'));
+            if write_redacted(&tmp, &dst, &txt) {
+                files += 1;
+            }
+        }
+    }
+
+    let mut vot = String::new();
+    for node in crate::sys::VOT_NODES {
+        for f in ["force_active", "force_val", "status"] {
+            if let Some(v) = read_trimmed(&env.vot_dir.join(node).join(f)) {
+                vot.push_str(&format!("{}/{}={}\n", node, f, v));
+            }
+        }
+    }
+    if write_redacted(&tmp, "03_votable.txt", &vot) {
+        files += 1;
+    }
+
+    if let Some(conf) = read_full(&env.conf_path) {
+        let name = env
             .conf_path
             .file_name()
             .and_then(|s| s.to_str())
-            .unwrap_or("menghua_ace5pro.conf")
-            .to_string();
-        payload.push((conf_name, conf));
+            .unwrap_or("menghua_ace5pro.conf");
+        if write_redacted(&tmp, &format!("04_config/{}", name), &conf) {
+            files += 1;
+        }
     }
-    if let Ok(st) = fs::read(env.state_file()) {
-        payload.push(("state.txt".to_string(), st));
-    }
-    if let Ok(th) = fs::read(env.thermal_file()) {
-        payload.push(("thermal.txt".to_string(), th));
-    }
-    let log_path = env.log_file();
-    let log_name = log_path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("menghua_ace5pro.log")
-        .to_string();
-    if let Some(log0) = read_tail_capped(&log_path, MAX_LOG_BYTES) {
-        payload.push((format!("logs/{}", log_name), log0));
-    }
-    let log1_path = log_path.with_file_name(format!("{}.1", log_name));
-    if let Some(log1) = read_tail_capped(&log1_path, MAX_LOG_BYTES) {
-        payload.push((format!("logs/{}.1", log_name), log1));
+    for (src, name) in [
+        (
+            env.mod_dir.join("touch_rules.conf"),
+            "04_config/touch_rules.conf",
+        ),
+        (
+            env.mod_dir.join("app_names.conf"),
+            "04_config/app_names.conf",
+        ),
+    ] {
+        if let Some(txt) = read_full(&src) {
+            if write_redacted(&tmp, name, &txt) {
+                files += 1;
+            }
+        }
     }
 
-    let csvs = pick_non_empty_csvs(env, selected_csv);
+    if let Some(log) = read_tail_text(&env.log_file(), 400) {
+        let name = env
+            .log_file()
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("menghua_ace5pro.log")
+            .to_string();
+        if write_redacted(&tmp, &format!("05_logs/{}", name), &log) {
+            files += 1;
+        }
+    }
+    for name in ["touch.log", "touch-mount.log"] {
+        if let Some(txt) = read_tail_text(&env.log_dir.join(name), 200) {
+            if write_redacted(&tmp, &format!("05_logs/{}", name), &txt) {
+                files += 1;
+            }
+        }
+    }
+
     let mut csv_count = 0usize;
-    for (bn, path) in csvs {
-        if let Ok(bytes) = fs::read(&path) {
-            payload.push((format!("csv/{}", bn), bytes));
-            csv_count += 1;
+    for (bn, path, _, _) in pick_non_empty_csvs(env, selected_csv)
+        .into_iter()
+        .take(2)
+    {
+        if let Some(txt) = read_csv_text(&path) {
+            if write_redacted(&tmp, &format!("06_csv/{}", bn), &txt) {
+                files += 1;
+                csv_count += 1;
+            }
         }
     }
 
     let mut dmesg_lines = 0usize;
     if include_dmesg {
         let (dm_txt, n) = read_dmesg_charging(MAX_DMESG_LINES);
-        if n > 0 {
+        if n > 0 && write_redacted(&tmp, "dmesg_chg.txt", &dm_txt) {
             dmesg_lines = n;
-            payload.push(("dmesg_chg.txt".to_string(), dm_txt.into_bytes()));
+            files += 1;
         }
     }
 
-    let ts_tag = format_compact_ts();
-    let model_tag = sanitize_model_tag(&policy.model);
-    let mut manifest = String::with_capacity(4096);
-    manifest.push_str("# cvchg diagnostic bundle (sanitized — safe to attach to GitHub issue)\n\n");
-    manifest.push_str("[BUNDLE]\n");
-    manifest.push_str(&format!("module_version={}\n", MODULE_VERSION));
-    manifest.push_str(&format!("exported_at={}\n", ts_tag));
-    manifest.push_str(&format!("model={}\n", policy.model));
-    manifest.push_str(&format!("cell_series={}\n", policy.cell_series.as_str()));
-    manifest.push_str(&format!("soc_vendor={}\n", policy.soc_vendor.as_str()));
-    manifest.push_str(&format!("kmi_key={}\n", policy.kmi_key));
-    manifest.push_str(&format!("profile={}\n", policy.profile_label));
-    manifest.push_str(&format!("csv_count={}\n", csv_count));
-    manifest.push_str(&format!("dmesg_lines={}\n\n", dmesg_lines));
-    manifest.push_str("[FILES]\n");
-    for (name, bytes) in &payload {
-        manifest.push_str(&format!("{} ({} B)\n", name, bytes.len()));
+    let manifest = format!(
+        "# menghua_ace5pro diagnostic bundle (sanitized)\n[FILES]\nfiles={}\ncsv_count={}\ndmesg_lines={}\n",
+        files, csv_count, dmesg_lines
+    );
+    if write_redacted(&tmp, "manifest.txt", &manifest) {
+        files += 1;
     }
-    manifest.push_str("\n[LIVE_STATUS]\n");
-    manifest.push_str(&status_txt);
 
-    let mut zip = ZipWriter::new(epoch_secs(), local_tz_offset_secs());
-    zip.add_file("manifest.txt", manifest.as_bytes())?;
-    for (name, bytes) in &payload {
-        zip.add_file(name, bytes)?;
+    let ts = format_compact_ts().replace('-', "_");
+    let out_name = format!("menghua_diag_{}.tar.gz", ts);
+    let out_path = out_dir.join(&out_name);
+    let tmp_out = out_dir.join(format!(".{}.tmp.{}", out_name, std::process::id()));
+    let status = Command::new(find_cmd("tar"))
+        .arg("-czf")
+        .arg(&tmp_out)
+        .arg("-C")
+        .arg(&tmp)
+        .arg(".")
+        .status();
+    let ok = matches!(status, Ok(s) if s.success());
+    let _ = fs::remove_dir_all(&tmp);
+    if !ok {
+        let _ = fs::remove_file(&tmp_out);
+        return Err("archive_failed");
     }
-    let files = 1 + payload.len();
-    let archive = zip.finish()?;
-
-    let out_name = format!("cvchg-diag-{}-{}.zip", model_tag, ts_tag);
-    let out_path = env.export_dir.join(&out_name);
-    let tmp_path = env.export_dir.join(format!(".{}.tmp.{}", out_name, std::process::id()));
-    let write_res = (|| -> std::io::Result<()> {
-        let mut f = File::create(&tmp_path)?;
-        f.write_all(&archive)?;
-        f.sync_all()?;
-        Ok(())
-    })();
-    if write_res.is_err() {
-        let _ = fs::remove_file(&tmp_path);
-        return Err("write_failed");
-    }
-    if fs::rename(&tmp_path, &out_path).is_err() {
-        let _ = fs::remove_file(&tmp_path);
+    if fs::rename(&tmp_out, &out_path).is_err() {
+        let _ = fs::remove_file(&tmp_out);
         return Err("rename_failed");
     }
-
+    let bytes = fs::metadata(&out_path)
+        .map(|m| m.len() as usize)
+        .unwrap_or(0);
     Ok(BundleReport {
         path: out_path,
-        bytes: archive.len(),
+        bytes,
         files,
         csv_count,
         dmesg_lines,
