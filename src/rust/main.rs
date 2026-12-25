@@ -7,16 +7,21 @@ mod config;
 mod control;
 mod device;
 mod dtbo;
+mod low_batt;
 mod netlink;
 mod power;
 mod service;
 mod sys;
+mod touch;
 mod units;
+mod volume;
 mod webui;
+mod zram;
 
+use std::path::Path;
 use std::process::ExitCode;
 
-use crate::config::{check_conf_file, conf_write_default_for_policy};
+use crate::config::{check_conf_file, conf_write_default_for_policy, load_config_and_policy};
 use crate::control::run_controller;
 use crate::device::{check_platform_support, run_recon, DevicePolicy};
 use crate::netlink::wait_for_charger;
@@ -40,6 +45,10 @@ fn usage_text() -> String {
            menghua_core init-conf        Generate device-calibrated default menghua_ace5pro.conf\n  \
            menghua_core check-conf       Read-only safety check of menghua_ace5pro.conf against active device policy\n  \
            menghua_core webui <cmd> ...  WebUI backend CLI (status/nodes/diag/set_conf/...)\n  \
+           menghua_core touch [--loop <pid>|--once|--restore]  Touch sampling rate policy\n  \
+           menghua_core zram [apply|reset]  ZRAM management\n  \
+           menghua_core volume           Sync media volume steps to system.prop\n  \
+           menghua_core low-batt [--parent <pid>|stop|ensure]  2% low-battery hold daemon\n  \
            menghua_core --version        Print version\n  \
            menghua_core --help           Show this help\n",
         MODULE_VERSION
@@ -115,6 +124,57 @@ fn main() -> ExitCode {
             let (code, output) = dispatch_webui(&env, &args[2..]);
             print!("{}", output);
             code
+        }
+        "touch" => {
+            let mode = args.get(2).map(|s| s.as_str()).unwrap_or("--loop");
+            match mode {
+                "--restore" => touch::restore(&env),
+                "--once" => touch::apply_once(&env),
+                _ => {
+                    let parent = args
+                        .get(3)
+                        .and_then(|s| s.parse::<u32>().ok())
+                        .unwrap_or(0);
+                    touch::run_loop(&env, parent)
+                }
+            }
+        }
+        "zram" => {
+            let act = args.get(2).map(|s| s.as_str()).unwrap_or("apply");
+            let (cfg, _) = load_config_and_policy(&env);
+            let root = Path::new(zram::ZRAM_ROOT);
+            let dev = Path::new(zram::ZRAM_DEV);
+            if act == "reset" {
+                zram::reset(&env, root, dev)
+            } else {
+                zram::apply(&env, &cfg, root, dev)
+            }
+        }
+        "volume" => {
+            let (cfg, _) = load_config_and_policy(&env);
+            if volume::sync_media_volume_prop(&env, cfg.media_volume_steps) {
+                0
+            } else {
+                1
+            }
+        }
+        "low-batt" => {
+            let act = args.get(2).map(|s| s.as_str()).unwrap_or("loop");
+            let parent = args
+                .iter()
+                .position(|a| a == "--parent")
+                .and_then(|i| args.get(i + 1))
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(0);
+            let xml = low_batt::policy_xml();
+            match act {
+                "stop" => {
+                    low_batt::stop(&env, &xml);
+                    0
+                }
+                "ensure" => low_batt::ensure(&env, &xml),
+                _ => low_batt::hold_loop(&env, parent, &xml),
+            }
         }
         "--version" | "-V" | "version" => {
             println!("menghua_core {} (Rust / Ace 5 Pro)", MODULE_VERSION);

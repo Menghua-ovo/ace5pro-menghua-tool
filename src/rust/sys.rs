@@ -651,6 +651,11 @@ pub fn now_ms() -> u64 {
     }
 }
 
+/// 单调时钟整数秒（`/proc/uptime`），供看门狗/低电驻留/触控缓存使用。
+pub fn mono_secs() -> i64 {
+    (now_ms() / 1000) as i64
+}
+
 pub fn epoch_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

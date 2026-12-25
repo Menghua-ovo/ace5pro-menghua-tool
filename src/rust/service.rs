@@ -14,6 +14,7 @@ use crate::config::{conf_write_default_for_policy, load_config_and_policy, Confi
 use crate::control::read_effective_temp_bounds;
 use crate::device::{select_ko_for_kernel, DevicePolicy, KoSelection, PlatformCaps};
 use crate::dtbo;
+use crate::low_batt;
 use crate::netlink::wait_for_charger;
 use crate::sys::{
     classify_module_argv, clear_all_forces, clear_control_forces, clear_kernel_hooks, cvchg_loaded,
@@ -23,6 +24,7 @@ use crate::sys::{
     shell_temp_inject_clear, sync_plc_force_buck, sync_protocol_disables, vset, write_atomic, SysEnv,
     EXPECTED_KO_ABI,
 };
+use crate::{touch, volume, zram};
 
 const KEEP_LOG: usize = 2;
 const LOG_MAX_BYTES: u64 = 524_288;
@@ -505,6 +507,24 @@ fn clean_stale_cvchg_lock(env: &SysEnv) {
     }
 }
 
+/// 看门狗状态机：10 分钟内连续 3 次异常退出（非 0 / 非 42）触发熔断。
+/// 返回 `(new_streak, new_last_ts, trip)`。
+pub fn watchdog_next(streak: i64, last_ts: i64, now: i64, rc: i32) -> (i64, i64, bool) {
+    let mut s = streak;
+    let mut ts = last_ts;
+    if now > 0 && rc != 0 && rc != 42 {
+        if ts > 0 && now - ts <= 600 {
+            s += 1;
+        } else {
+            s = 1;
+        }
+        ts = now;
+    } else {
+        s = 0;
+    }
+    (s, ts, s >= 3)
+}
+
 fn is_failsafe_latched(env: &SysEnv) -> bool {
     read_trimmed(&env.vot_dir.join("CHG_DISABLE/force_active")).as_deref() == Some("1")
         && read_trimmed(&env.vot_dir.join("CHG_DISABLE/force_val")).as_deref() == Some("1")
@@ -967,6 +987,23 @@ pub fn run_service(mut env: SysEnv) -> i32 {
         &dev.kmi_key,
         &dtbo_caps,
     );
+    // 阶段 D1：系统增强子系统（失败只记日志，不影响充电服务）。
+    let zram_rc = zram::apply(
+        &env,
+        &cfg0,
+        Path::new(zram::ZRAM_ROOT),
+        Path::new(zram::ZRAM_DEV),
+    );
+    append_log(
+        &log_path,
+        &format!(
+            "ZRAM_APPLY rc={} size={}MB algo={}",
+            zram_rc, cfg0.zram_size_mb, cfg0.zram_algo
+        ),
+    );
+    let _ = volume::sync_media_volume_prop(&env, cfg0.media_volume_steps);
+    let _ = touch::ensure(&env);
+    let _ = low_batt::ensure(&env, &low_batt::policy_xml());
     if let Some(warn) = cfg0.above_device_fv_warning(&policy0) {
         append_log(&log_path, &warn);
     }
@@ -1022,10 +1059,16 @@ pub fn run_service(mut env: SysEnv) -> i32 {
 
     let self_exe = std::env::current_exe().unwrap_or_else(|_| env.mod_dir.join("bin/cvchg"));
 
+    let mut wd_streak: i64 = 0;
+    let mut wd_last_ts: i64 = 0;
+    let _ = fs::remove_file(env.log_dir.join(".watchdog"));
+
     loop {
         if SVC_STOP.load(Ordering::Relaxed) {
             break;
         }
+        let _ = touch::ensure(&env);
+        let _ = low_batt::ensure(&env, &low_batt::policy_xml());
         if controller_running(&env) {
             append_log(
                 &log_path,
@@ -1183,6 +1226,38 @@ pub fn run_service(mut env: SysEnv) -> i32 {
             continue;
         }
 
+        // 看门狗：10 分钟内连续 3 次异常退出（非 0 / 非 42）→ 清空强控并冷却 300s。
+        let wd_now = crate::sys::mono_secs();
+        let (ns, nts, trip) = watchdog_next(wd_streak, wd_last_ts, wd_now, rc);
+        wd_streak = ns;
+        wd_last_ts = nts;
+        if trip {
+            append_log(
+                &log_path,
+                &format!(
+                    "WATCHDOG_TRIP fail_streak={} rc={} -> clear forces, cooldown 300s",
+                    wd_streak, rc
+                ),
+            );
+            service_clear_hooks(&env);
+            clear_all_forces(&env, is_failsafe_latched(&env));
+            let _ = write_atomic(
+                &env.log_dir.join(".watchdog"),
+                &format!(
+                    "tripped_at={}\nrc={}\nstreak={}\ncooldown=300\n",
+                    wd_now, rc, wd_streak
+                ),
+                0o644,
+                false,
+            );
+            wd_streak = 0;
+            wd_last_ts = 0;
+            sleep_stop_aware(300_000);
+            let _ = fs::remove_file(env.log_dir.join(".watchdog"));
+            rotate_log_if_large(&log_path);
+            continue;
+        }
+
         let _ = service_sync_lifecycle(&env, &log_path, true);
         rotate_log_if_large(&log_path);
         if read_trimmed(&env.usb_online_file).as_deref() == Some("1") {
@@ -1195,7 +1270,9 @@ pub fn run_service(mut env: SysEnv) -> i32 {
 }
 
 pub fn run_post_fs_data(env: SysEnv) -> i32 {
-    kill_module_procs(&env, true);
+    if !cfg!(test) {
+        kill_module_procs(&env, true);
+    }
     clear_all_forces(&env, false);
     let _ = sync_plc_force_buck(&env, false);
     clear_kernel_hooks(&env);
@@ -1203,11 +1280,14 @@ pub fn run_post_fs_data(env: SysEnv) -> i32 {
     ht_hold_clear(&env);
     // NOTE: do NOT delete .ko_insmod_pending here; service.rs checks it after reboot!
     cleanup_transient_files(&env, false);
+    let _ = touch::apply_post_fs_data_mount(&env);
     0
 }
 
 pub fn run_uninstall(env: SysEnv) -> i32 {
-    kill_module_procs(&env, true);
+    if !cfg!(test) {
+        kill_module_procs(&env, true);
+    }
     clear_kernel_hooks(&env);
     shell_temp_inject_clear(&env);
     if cvchg_loaded(&env) {
@@ -1234,6 +1314,9 @@ pub fn run_uninstall(env: SysEnv) -> i32 {
     clear_all_forces(&env, false);
     let _ = sync_plc_force_buck(&env, false);
     ht_hold_clear(&env);
+    let _ = touch::restore(&env);
+    let _ = zram::reset(&env, Path::new(zram::ZRAM_ROOT), Path::new(zram::ZRAM_DEV));
+    low_batt::stop(&env, &low_batt::policy_xml());
     cleanup_transient_files(&env, true);
     0
 }
@@ -1248,6 +1331,11 @@ fn cleanup_transient_files(env: &SysEnv, include_ko_guard: bool) {
     let _ = fs::remove_file(logs.join(".shell_inject"));
     let _ = fs::remove_file(logs.join(".wait.pid"));
     let _ = fs::remove_file(logs.join(".shell_back_tz"));
+    let _ = fs::remove_file(logs.join(".touch_state"));
+    let _ = fs::remove_file(logs.join(".touch_fg"));
+    let _ = fs::remove_file(logs.join(".touch_fg.ts"));
+    let _ = fs::remove_file(logs.join(".low_batt.pid"));
+    let _ = fs::remove_file(logs.join(".watchdog"));
     let _ = fs::remove_file(logs.join(".device_model"));
     let _ = fs::remove_file(logs.join(".soc_vendor"));
     let _ = fs::remove_file(logs.join(".batt_num"));

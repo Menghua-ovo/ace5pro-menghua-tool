@@ -1212,6 +1212,16 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
     let old_svooc_cap = cfg.svooc_cap_max;
     let old_bypass_buck = cfg.bypass_force_buck;
     let old_cell_series = cfg.cell_series;
+    let old_touch_en = cfg.touch_enable;
+    let old_touch_rate = cfg.touch_rate;
+    let old_touch_auto = cfg.touch_auto_switch;
+    let old_touch_global = cfg.touch_rate_global;
+    let old_media = cfg.media_volume_steps;
+    let old_zram_en = cfg.zram_enable;
+    let old_zram_algo = cfg.zram_algo.clone();
+    let old_zram_size = cfg.zram_size_mb;
+    let old_low_batt = cfg.low_batt_hold_enable;
+    let old_low_batt_mode = cfg.low_batt_hold_mode.clone();
 
     for arg in args {
         let Some((k, v)) = arg.split_once('=') else {
@@ -1281,11 +1291,79 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
         shell_temp_inject_clear(env);
     }
 
+    let mut vol_changed = 0u8;
+    let mut zram_changed = 0u8;
+    let mut zram_rc = 0i32;
+    let mut zram_applied_mb: i64 = 0;
+    let mut zram_applied_algo = String::new();
+    let mut zram_fallback = 0u8;
+    if cfg.touch_enable != old_touch_en
+        || cfg.touch_rate != old_touch_rate
+        || cfg.touch_auto_switch != old_touch_auto
+        || cfg.touch_rate_global != old_touch_global
+    {
+        let _ = crate::touch::apply_once(env);
+    }
+    if cfg.media_volume_steps != old_media
+        || (cfg.media_volume_steps != 0 && !crate::volume::system_prop_path(env).is_file())
+    {
+        vol_changed = 1;
+        let _ = crate::volume::sync_media_volume_prop(env, cfg.media_volume_steps);
+    }
+    if cfg.zram_enable == 1
+        && (cfg.zram_enable != old_zram_en
+            || cfg.zram_algo != old_zram_algo
+            || cfg.zram_size_mb != old_zram_size)
+    {
+        zram_changed = 1;
+        zram_rc = crate::zram::apply(
+            env,
+            &cfg,
+            Path::new(crate::zram::ZRAM_ROOT),
+            Path::new(crate::zram::ZRAM_DEV),
+        );
+        if zram_rc == 0 {
+            zram_applied_mb = cfg.zram_size_mb;
+            let applied = crate::zram::active_algo(Path::new(crate::zram::ZRAM_ROOT));
+            if !applied.is_empty() {
+                zram_applied_algo = applied;
+                if zram_applied_algo != cfg.zram_algo {
+                    zram_fallback = 1;
+                    let _ = conf_update_keys(
+                        env,
+                        &[format!("ZRAM_ALGO={}", zram_applied_algo)],
+                        true,
+                    );
+                }
+            }
+        }
+    }
+    if cfg.low_batt_hold_enable != old_low_batt || cfg.low_batt_hold_mode != old_low_batt_mode {
+        if cfg.low_batt_hold_enable != 1 {
+            let _ = Command::new(find_cmd("dumpsys"))
+                .args(["battery", "reset"])
+                .output();
+        }
+        let _ = crate::low_batt::sync(
+            env,
+            cfg.low_batt_hold_enable,
+            &cfg.low_batt_hold_mode,
+            &crate::low_batt::policy_xml(),
+        );
+    }
+
     (
         0,
         format!(
-            "RESULT=ok\nCODE=ok\nREPLUG_REQUIRED={}\nDEFERRED_HIGH_TEMP={}\n",
-            replug, deferred_ht
+            "RESULT=ok\nCODE=ok\nREPLUG_REQUIRED={}\nDEFERRED_HIGH_TEMP={}\nVOLUME_REBOOT_REQUIRED={}\nZRAM_CHANGED={}\nZRAM_APPLY_RC={}\nZRAM_APPLIED_MB={}\nZRAM_APPLIED_ALGO={}\nZRAM_FALLBACK={}\n",
+            replug,
+            deferred_ht,
+            vol_changed,
+            zram_changed,
+            zram_rc,
+            zram_applied_mb,
+            zram_applied_algo,
+            zram_fallback
         ),
     )
 }
@@ -1325,11 +1403,35 @@ pub fn cmd_reset_conf(env: &SysEnv) -> (i32, String) {
     } else {
         0
     };
+    let mut vol_changed = 0u8;
+    if cfg.media_volume_steps != old.media_volume_steps
+        || !crate::volume::system_prop_path(env).is_file()
+    {
+        vol_changed = 1;
+        let _ = crate::volume::sync_media_volume_prop(env, cfg.media_volume_steps);
+    }
+    let _ = crate::touch::apply_once(env);
+    let _ = crate::service::sync_shutdown_voltage(
+        env,
+        cfg.shutdown_enable,
+        cfg.gauge_shutdown_voltage,
+        cfg.gauge_term_voltage,
+        cfg.shutdown_term_enable,
+    );
+    let _ = crate::low_batt::sync(
+        env,
+        cfg.low_batt_hold_enable,
+        &cfg.low_batt_hold_mode,
+        &crate::low_batt::policy_xml(),
+    );
+    let _ = Command::new(find_cmd("dumpsys"))
+        .args(["battery", "reset"])
+        .output();
     (
         0,
         format!(
-            "RESULT=ok\nCODE=ok\nREPLUG_REQUIRED={}\nDEFERRED_HIGH_TEMP={}\n",
-            replug, deferred_ht
+            "RESULT=ok\nCODE=ok\nREPLUG_REQUIRED={}\nDEFERRED_HIGH_TEMP={}\nVOLUME_REBOOT_REQUIRED={}\nZRAM_CHANGED=0\nZRAM_APPLY_RC=0\n",
+            replug, deferred_ht, vol_changed
         ),
     )
 }
@@ -1341,6 +1443,9 @@ pub fn cmd_stop_and_clear(env: &SysEnv) -> String {
     clear_kernel_hooks(env);
     shell_temp_inject_clear(env);
     ht_hold_clear(env);
+    let _ = crate::touch::restore(env);
+    let _ = crate::service::sync_shutdown_voltage(env, 0, 3100, 3100, 0);
+    crate::low_batt::stop(env, &crate::low_batt::policy_xml());
     let _ = fs::remove_file(env.thermal_file());
     let _ = fs::remove_file(env.state_file());
     let _ = fs::remove_file(env.wait_pid_file());
@@ -2233,6 +2338,7 @@ pub fn cmd_touch_rules(env: &SysEnv, args: &[String]) -> (i32, String) {
             rules.retain(|(k, _)| k != pkg);
             rules.push((pkg.to_string(), rate.to_string()));
             if write_kv_file(&rules_path, &rules) {
+                let _ = crate::touch::apply_once(env);
                 (0, "RESULT=ok\n".into())
             } else {
                 (1, "RESULT=err\nCODE=write_failed\n".into())
@@ -2246,6 +2352,7 @@ pub fn cmd_touch_rules(env: &SysEnv, args: &[String]) -> (i32, String) {
             let mut rules = read_kv_file(&rules_path);
             rules.retain(|(k, _)| k != pkg);
             if write_kv_file(&rules_path, &rules) {
+                let _ = crate::touch::apply_once(env);
                 (0, "RESULT=ok\n".into())
             } else {
                 (1, "RESULT=err\nCODE=write_failed\n".into())
@@ -2253,6 +2360,7 @@ pub fn cmd_touch_rules(env: &SysEnv, args: &[String]) -> (i32, String) {
         }
         "clear" => {
             let _ = fs::write(&rules_path, "");
+            let _ = crate::touch::apply_once(env);
             (0, "RESULT=ok\n".into())
         }
         "fg" => (0, format!("RESULT=ok\nFG_PKG={}\n", foreground_pkg())),

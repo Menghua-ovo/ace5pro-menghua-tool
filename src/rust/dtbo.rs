@@ -197,7 +197,7 @@ fn baseline_from(cur_build: &str, cur_kernel: &str, cur_kmi: &str, caps: &DtboCa
 /// - 同系统版本/内核：若 DTBO 能力变化则刷新基线，不告警；
 /// - 版本或内核变化：写 `.ota_alert` 并返回告警结构。
 ///
-/// 注：`OTA_SUPER_PS_WARN` 依赖防超级省电备份版本（阶段 D 收编），本阶段固定 `false`。
+/// `OTA_SUPER_PS_WARN`：启用 native 防超级省电且备份版本为空/与当前系统版本不同则告警。
 pub fn check_ota_boot(
     env: &SysEnv,
     ko_status: &str,
@@ -223,6 +223,13 @@ pub fn check_ota_boot(
         let _ = fs::remove_file(&alert_path);
         return None;
     }
+    let (cfg, _) = crate::config::load_config_and_policy(env);
+    let super_ps_warn = crate::low_batt::backup_old(
+        env,
+        cur_build,
+        cfg.low_batt_hold_enable,
+        &cfg.low_batt_hold_mode,
+    );
     let alert = OtaAlert {
         prev_build: base.build_id.clone(),
         cur_build: cur_build.to_string(),
@@ -230,7 +237,7 @@ pub fn check_ota_boot(
         cur_kernel: cur_kernel.to_string(),
         ko_status: ko_status.to_string(),
         dtbo_reverted: dtbo_reverted(&base, caps),
-        super_ps_warn: false,
+        super_ps_warn,
     };
     let _ = write_ota_alert(env, &alert);
     Some(alert)

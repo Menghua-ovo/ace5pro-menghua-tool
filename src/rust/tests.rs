@@ -8773,3 +8773,249 @@ fn test_c2_gauge_shutdown_lower_bound_2600() {
     );
     let _ = fs::remove_dir_all(&base);
 }
+
+// ============================================================================
+// V3.0 阶段 D1 测试：touch / zram / volume / low_batt / watchdog / 生命周期
+// ============================================================================
+
+#[test]
+fn test_d1_touch_conf_rules_state_and_overlay_skip() {
+    let (base, env) = make_temp_env("d1_touch");
+    fs::write(
+        &env.conf_path,
+        "TOUCH_ENABLE=1\nTOUCH_RATE=360\nTOUCH_AUTO_SWITCH=1\nTOUCH_RATE_GLOBAL=240\n",
+    )
+    .unwrap();
+    let cfg = crate::touch::read_touch_conf(&env);
+    assert_eq!(
+        (cfg.enable, cfg.rate, cfg.auto_switch, cfg.rate_global),
+        (1, 360, 1, 240)
+    );
+    fs::write(
+        env.mod_dir.join("touch_rules.conf"),
+        "com.example.game=480\ncom.foo.apk=600\n",
+    )
+    .unwrap();
+    assert_eq!(
+        crate::touch::rule_rate_for(&env, "com.example.game"),
+        Some(480)
+    );
+    assert_eq!(crate::touch::rule_rate_for(&env, "com.foo"), Some(600));
+    assert_eq!(crate::touch::rule_rate_for(&env, "com.unknown"), None);
+    assert!(crate::touch::write_state(&env, 1, 1, 480, 1, "applied"));
+    let st = crate::touch::read_state(&env);
+    assert_eq!(st.get("rate").map(|s| s.as_str()), Some("480"));
+    assert_eq!(st.get("applied").map(|s| s.as_str()), Some("1"));
+    assert_eq!(st.get("note").map(|s| s.as_str()), Some("applied"));
+    let (rate_off, _) = crate::touch::eff_touch_rate(&env, &cfg, false);
+    assert_eq!(rate_off, 240);
+    fs::write(&env.conf_path, "TOUCH_ENABLE=0\nTOUCH_RATE=360\n").unwrap();
+    let mut env2 = env.clone();
+    env2.dry_run = true;
+    let _ = crate::touch::apply_post_fs_data_mount(&env2);
+    let mount_log = fs::read_to_string(env.log_dir.join("touch-mount.log")).unwrap_or_default();
+    assert!(
+        mount_log.contains("TOUCH_ENABLE=0, skip XML overlay"),
+        "{}",
+        mount_log
+    );
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_d1_zram_algo_fallback_mb_and_marker() {
+    let (base, env) = make_temp_env("d1_zram");
+    let root = base.join("zram0");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("disksize"), "0\n").unwrap();
+    fs::write(root.join("comp_algorithm"), "lzo lz4 zstd [lz4]\n").unwrap();
+    fs::write(root.join("reset"), "0\n").unwrap();
+    let avail = crate::zram::available_algos(&root);
+    assert_eq!(
+        crate::zram::resolve_algo("bogus", &avail),
+        Some("zstd".to_string())
+    );
+    assert_eq!(
+        crate::zram::resolve_algo("lzo", &avail),
+        Some("lzo".to_string())
+    );
+    assert_eq!(crate::zram::disksize_value(16384), "16384M");
+    assert_eq!(crate::zram::active_algo(&root), "lz4");
+    let mut env2 = env.clone();
+    env2.dry_run = true;
+    let mut cfg = Config::default();
+    cfg.zram_enable = 1;
+    cfg.zram_algo = "zstd".to_string();
+    cfg.zram_size_mb = 16384;
+    let dev = std::path::Path::new("/dev/block/zram0");
+    assert_eq!(crate::zram::apply(&env2, &cfg, &root, dev), 0);
+    assert_eq!(
+        fs::read_to_string(root.join("comp_algorithm"))
+            .unwrap()
+            .trim(),
+        "zstd"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("disksize")).unwrap().trim(),
+        "16384M"
+    );
+    assert!(crate::zram::managed_marker(&env2).exists());
+    assert_eq!(crate::zram::reset(&env2, &root, dev), 0);
+    assert!(!crate::zram::managed_marker(&env2).exists());
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_d1_volume_system_prop_write_and_zero_cleanup() {
+    let (base, env) = make_temp_env("d1_volume");
+    assert!(crate::volume::sync_media_volume_prop(&env, 30));
+    let prop = crate::volume::system_prop_path(&env);
+    let txt = fs::read_to_string(&prop).unwrap();
+    assert!(txt.contains("ro.config.media_vol_steps=29"), "{}", txt);
+    assert!(crate::volume::sync_media_volume_prop(&env, 0));
+    assert!(!prop.exists());
+    assert!(!crate::volume::sync_media_volume_prop(&env, 3));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_d1_low_batt_state_machine_and_ota_super_ps_warn() {
+    let disabled = crate::low_batt::decide(0, "native", Some(50), false, true, true);
+    assert!(disabled.reset_fake && disabled.restore_native && !disabled.apply_native);
+    assert_eq!(disabled.sleep_secs, 30);
+    let native = crate::low_batt::decide(1, "native", Some(50), false, false, false);
+    assert!(native.apply_native && !native.restore_native);
+    assert_eq!(native.sleep_secs, 60);
+    let fake2 = crate::low_batt::decide(1, "dumpsys", Some(2), false, false, false);
+    assert!(fake2.fake2 && !fake2.reset_fake);
+    assert_eq!(fake2.sleep_secs, 3);
+    let charging = crate::low_batt::decide(1, "dumpsys", Some(2), true, false, false);
+    assert!(!charging.fake2);
+    let reset = crate::low_batt::decide(1, "dumpsys", Some(50), false, true, false);
+    assert!(reset.reset_fake && !reset.fake2);
+    assert_eq!(reset.sleep_secs, 120);
+    let no_soc = crate::low_batt::decide(1, "dumpsys", None, false, false, false);
+    assert_eq!(no_soc.sleep_secs, 30);
+
+    let (base, env) = make_temp_env("d1_superps");
+    fs::create_dir_all(&env.log_dir).unwrap();
+    fs::write(crate::low_batt::backup_file(&env), "orig").unwrap();
+    fs::write(crate::low_batt::version_file(&env), "OLD_BUILD\n").unwrap();
+    assert!(crate::low_batt::backup_old(&env, "NEW_BUILD", 1, "native"));
+    assert!(!crate::low_batt::backup_old(&env, "OLD_BUILD", 1, "native"));
+    assert!(!crate::low_batt::backup_old(&env, "NEW_BUILD", 0, "native"));
+    assert!(!crate::low_batt::backup_old(
+        &env, "NEW_BUILD", 1, "dumpsys"
+    ));
+
+    fs::write(
+        &env.conf_path,
+        "LOW_BATT_HOLD_ENABLE=1\nLOW_BATT_HOLD_MODE=native\n",
+    )
+    .unwrap();
+    fs::write(
+        env.log_dir.join(".ota_baseline"),
+        "BUILD_ID=OLD_BUILD\nKERNEL=k1\nKMI=6.6-android15-8-4k\nDTBO_PPS_5A=unknown\nDTBO_UFCS_7A=unknown\nDTBO_OC_HZ=unknown\n",
+    )
+    .unwrap();
+    let caps = crate::dtbo::DtboCaps::default();
+    let alert = crate::dtbo::check_ota_boot(
+        &env,
+        "ok",
+        "NEW_BUILD",
+        "k2",
+        "6.6-android15-8-4k",
+        &caps,
+    )
+    .expect("OTA alert expected");
+    assert!(alert.super_ps_warn);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_d1_watchdog_three_strikes_window_and_cooldown() {
+    assert_eq!(
+        crate::service::watchdog_next(0, 0, 100, 1),
+        (1, 100, false)
+    );
+    assert_eq!(
+        crate::service::watchdog_next(1, 100, 200, 1),
+        (2, 200, false)
+    );
+    assert_eq!(
+        crate::service::watchdog_next(2, 200, 300, 1),
+        (3, 300, true)
+    );
+    assert_eq!(
+        crate::service::watchdog_next(2, 100, 800, 1),
+        (1, 800, false)
+    );
+    assert_eq!(
+        crate::service::watchdog_next(2, 100, 300, 42),
+        (0, 100, false)
+    );
+    assert_eq!(
+        crate::service::watchdog_next(2, 100, 300, 0),
+        (0, 100, false)
+    );
+    assert_eq!(
+        crate::service::watchdog_next(2, 100, 0, 1),
+        (0, 100, false)
+    );
+}
+
+#[test]
+fn test_d1_post_fs_data_and_uninstall_orchestration() {
+    let (base, env) = make_temp_env("d1_lifecycle");
+    fs::create_dir_all(&env.log_dir).unwrap();
+    fs::write(&env.conf_path, "TOUCH_ENABLE=0\n").unwrap();
+    for f in [
+        ".state",
+        ".thermal",
+        ".touch_state",
+        ".touch_fg",
+        ".touch_fg.ts",
+        ".low_batt.pid",
+        ".watchdog",
+    ] {
+        fs::write(env.log_dir.join(f), "x\n").unwrap();
+    }
+    fs::write(env.log_dir.join(".ko_insmod_pending"), "guard\n").unwrap();
+    let mut env2 = env.clone();
+    env2.dry_run = true;
+    assert_eq!(crate::service::run_post_fs_data(env2.clone()), 0);
+    for f in [
+        ".state",
+        ".thermal",
+        ".touch_state",
+        ".touch_fg",
+        ".touch_fg.ts",
+        ".low_batt.pid",
+        ".watchdog",
+    ] {
+        assert!(
+            !env.log_dir.join(f).exists(),
+            "post-fs-data must remove {}",
+            f
+        );
+    }
+    assert!(
+        env.log_dir.join(".ko_insmod_pending").exists(),
+        "post-fs-data must keep ko guard"
+    );
+    let mount_log = fs::read_to_string(env.log_dir.join("touch-mount.log")).unwrap_or_default();
+    assert!(
+        mount_log.contains("TOUCH_ENABLE=0, skip XML overlay"),
+        "{}",
+        mount_log
+    );
+
+    fs::write(&env.proc_modules, "").unwrap();
+    fs::write(env.log_dir.join(".touch_state"), "x\n").unwrap();
+    fs::write(env.log_dir.join(".low_batt.pid"), "0\n").unwrap();
+    assert_eq!(crate::service::run_uninstall(env2), 0);
+    assert!(!env.log_dir.join(".touch_state").exists());
+    assert!(!env.log_dir.join(".low_batt.pid").exists());
+    assert!(!env.log_dir.join(".ko_insmod_pending").exists());
+    let _ = fs::remove_dir_all(&base);
+}
