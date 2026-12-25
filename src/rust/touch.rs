@@ -419,7 +419,7 @@ pub fn run_loop(env: &SysEnv, parent_pid: u32) -> i32 {
             return 0;
         }
         let cfg = read_touch_conf(env);
-        if touch_bin.as_deref().is_none_or(|p| !is_exec(p)) {
+        if !touch_bin.as_deref().is_some_and(is_exec) {
             touch_bin = find_touch_bin();
         }
         let Some(bin) = touch_bin.clone() else {

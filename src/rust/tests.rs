@@ -8843,10 +8843,12 @@ fn test_d1_zram_algo_fallback_mb_and_marker() {
     assert_eq!(crate::zram::active_algo(&root), "lz4");
     let mut env2 = env.clone();
     env2.dry_run = true;
-    let mut cfg = Config::default();
-    cfg.zram_enable = 1;
-    cfg.zram_algo = "zstd".to_string();
-    cfg.zram_size_mb = 16384;
+    let cfg = Config {
+        zram_enable: 1,
+        zram_algo: "zstd".to_string(),
+        zram_size_mb: 16384,
+        ..Config::default()
+    };
     let dev = std::path::Path::new("/dev/block/zram0");
     assert_eq!(crate::zram::apply(&env2, &cfg, &root, dev), 0);
     assert_eq!(
