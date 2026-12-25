@@ -86,6 +86,27 @@ jobs:
           grep -q 'MODULE_LICENSE("GPL")' src/cvchg.c
           echo "阶段 A 源码检查通过"
 
+      - name: Stage B Rust checks (zero deps + SPDX GPL-2.0-only)
+        run: |
+          python3 - <<'PY'
+          import io, os, sys
+          cargo = io.open('Cargo.toml', encoding='utf-8').read()
+          if '[dependencies]' in cargo:
+              sys.exit('Cargo.toml 不允许声明 [dependencies]（必须零外部 crate）')
+          missing = []
+          for root, _dirs, names in os.walk('src/rust'):
+              for n in names:
+                  if not n.endswith('.rs'):
+                      continue
+                  p = os.path.join(root, n)
+                  head = io.open(p, encoding='utf-8').read().splitlines()[:3]
+                  if not any('SPDX-License-Identifier: GPL-2.0-only' in l for l in head):
+                      missing.append(p)
+          if missing:
+              sys.exit('缺少 SPDX-License-Identifier: GPL-2.0-only: ' + ', '.join(missing))
+          print('阶段 B Rust 静态检查通过')
+          PY
+
       - name: WebUI asset and module layout check
         run: |
           python3 - <<'PY'
@@ -294,8 +315,8 @@ jobs:
                             if n not in allowed and not any(n.startswith(d) for d in ALLOW_DIRS)]
               assert not unexpected, 'ZIP 包含白名单外文件: %s' % unexpected[:5]
               # 额外防线：绝不打包源码目录、任务书/审查文档或任何私钥材料
-              banned_prefix = ('.git/', 'webroot-src/', 'docs/', 'tools/', 'src/', 'dtbo/', 'node_modules/')
-              banned_names = ('package.json', 'bun.lock', 'bun.lockb')
+              banned_prefix = ('.git/', 'webroot-src/', 'docs/', 'tools/', 'src/', 'dtbo/', 'node_modules/', '.cargo/', 'target/')
+              banned_names = ('package.json', 'bun.lock', 'bun.lockb', 'Cargo.toml', 'Cargo.lock')
               sensitive_ext = ('.jks', '.keystore', '.pem', '.key', '.p12', '.pfx')
               for n in names:
                   assert not any(n.startswith(p) for p in banned_prefix), 'ZIP 包含禁止目录: ' + n
@@ -528,5 +549,57 @@ jobs:
         with:
           name: ko-6.6-android15-8-4k
           path: /tmp/build_cvchg/6.6-android15-8-4k.ko
+          if-no-files-found: error
+          retention-days: 7
+
+  # ==================== V3.0 阶段 B：纯 std Rust 主控构建与单测门禁 ====================
+  # 零外部 crate；产物仅作为 artifact 供验货，不写入仓库、不打入模块 ZIP、不切换现网加载入口。
+  build-rust:
+    name: Rust Static Controller (menghua_core aarch64-musl)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable (>= 1.80) + clippy + rustfmt + musl target
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc --version
+          cargo --version
+          rustup component add clippy rustfmt
+          rustup target add aarch64-unknown-linux-musl
+
+      - name: Clippy (all targets, -D warnings)
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Unit tests (nocapture)
+        run: cargo test -- --nocapture
+
+      - name: Release cross-build (aarch64-unknown-linux-musl)
+        run: cargo build --release --target aarch64-unknown-linux-musl
+
+      - name: Static / size gates
+        run: |
+          set -euo pipefail
+          BIN=target/aarch64-unknown-linux-musl/release/menghua_core
+          file "$BIN"
+          file "$BIN" | grep -q 'ARM aarch64'
+          if readelf -l "$BIN" | grep -q 'INTERP'; then
+            echo "::error::menghua_core 含 PT_INTERP（非纯静态链接）"
+            exit 1
+          fi
+          SIZE=$(stat -c%s "$BIN")
+          echo "menghua_core size=$SIZE bytes"
+          [ "$SIZE" -lt 1572864 ] || {
+            echo "::error::menghua_core 体积 $SIZE >= 1.5MB (1572864)"
+            exit 1
+          }
+
+      - name: Upload menghua_core-aarch64-musl artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: menghua_core-aarch64-musl
+          path: target/aarch64-unknown-linux-musl/release/menghua_core
           if-no-files-found: error
           retention-days: 7
