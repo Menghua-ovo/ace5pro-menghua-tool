@@ -75,6 +75,17 @@ jobs:
       - name: JSON validation
         run: python3 -m json.tool update.json >/dev/null
 
+      - name: Stage A source checks (cvchg.c / gen_symvers / verify_ko_elf)
+        run: |
+          set -e
+          python3 -m py_compile tools/gen_symvers.py tools/verify_ko_elf.py
+          grep -q '^#define CVCHG_KO_ABI 7$' src/cvchg.c
+          grep -q 'SPDX-License-Identifier: GPL-2.0' src/cvchg.c
+          grep -q 'SPDX-License-Identifier: GPL-2.0-only' tools/gen_symvers.py
+          grep -q 'SPDX-License-Identifier: GPL-2.0-only' tools/verify_ko_elf.py
+          grep -q 'MODULE_LICENSE("GPL")' src/cvchg.c
+          echo "阶段 A 源码检查通过"
+
       - name: WebUI asset and module layout check
         run: |
           python3 - <<'PY'
@@ -92,6 +103,11 @@ jobs:
           for rel in required:
               if not os.path.isfile(rel):
                   errors.append('缺少必需文件 ' + rel)
+          required_stage_a = ['src/cvchg.c', 'src/cvchg.symvers',
+                              'tools/gen_symvers.py', 'tools/verify_ko_elf.py']
+          for rel in required_stage_a:
+              if not os.path.isfile(rel):
+                  errors.append('缺少阶段 A 源码 ' + rel)
           required_portal = ['update.json', 'CHANGELOG.md', 'module.yaml', 'SHA256SUMS.txt']
           for rel in required_portal:
               if not os.path.isfile(rel):
@@ -278,7 +294,7 @@ jobs:
                             if n not in allowed and not any(n.startswith(d) for d in ALLOW_DIRS)]
               assert not unexpected, 'ZIP 包含白名单外文件: %s' % unexpected[:5]
               # 额外防线：绝不打包源码目录、任务书/审查文档或任何私钥材料
-              banned_prefix = ('.git/', 'webroot-src/', 'docs/', 'tools/', 'dtbo/', 'node_modules/')
+              banned_prefix = ('.git/', 'webroot-src/', 'docs/', 'tools/', 'src/', 'dtbo/', 'node_modules/')
               banned_names = ('package.json', 'bun.lock', 'bun.lockb')
               sensitive_ext = ('.jks', '.keystore', '.pem', '.key', '.p12', '.pfx')
               for n in names:
@@ -404,3 +420,113 @@ jobs:
               exit 1
             fi
           fi
+
+  # ==================== V3.0 阶段 A：GKI 6.6 内核钩子构建与 ELF/ABI/CRC 门禁 ====================
+  # 仅保留 Ace 5 Pro 的 6.6-android15-8-4k 专精构建；push / pull_request / workflow_dispatch 均触发。
+  # 产物仅作为 artifact 供验货，不写入仓库、不打入模块 ZIP、不切换现网加载入口。
+  build-ko:
+    name: Build cvchg.ko (6.6-android15-8-4k)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install LLVM/Clang & kernel module build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libelf-dev libdw-dev libssl-dev zlib1g-dev pkg-config kmod cpio dwarves file
+          sudo apt-get install -y --no-install-recommends python3-pyelftools \
+            || python3 -m pip install --break-system-packages pyelftools
+          if sudo apt-get install -y --no-install-recommends clang-19 lld-19 llvm-19; then
+            echo "LLVM_BIN=/usr/lib/llvm-19/bin" >> "$GITHUB_ENV"
+          elif sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18; then
+            echo "LLVM_BIN=/usr/lib/llvm-18/bin" >> "$GITHUB_ENV"
+          else
+            sudo apt-get install -y --no-install-recommends clang lld llvm
+            echo "LLVM_BIN=/usr/bin" >> "$GITHUB_ENV"
+          fi
+
+      - name: Shallow-clone GKI 6.6 tree, verify ABI config & generate Module.symvers
+        run: |
+          set -euo pipefail
+          export PATH="${LLVM_BIN}:$PATH"
+          clang --version | head -n 2
+          KT=/tmp/kt_6.6-android15-8-4k
+          rm -rf "$KT"
+          mkdir -p "$KT"
+          git -C "$KT" init -q
+          git -C "$KT" remote add origin https://github.com/OnePlusOSS/android_kernel_common_oneplus_sm8750.git
+          git -C "$KT" fetch --depth=1 origin oneplus/sm8750_b_16.0.0_oneplus_13
+          git -C "$KT" checkout -q FETCH_HEAD
+
+          make -C "$KT" ARCH=arm64 LLVM=1 gki_defconfig
+          "$KT/scripts/config" --file "$KT/.config" \
+            --disable CONFIG_RUST \
+            --disable CONFIG_ANDROID_BINDER_IPC_RUST \
+            --disable CONFIG_ASHMEM_RUST \
+            --disable CONFIG_RUST_INLINE_HELPERS \
+            --disable CONFIG_MODULE_SIG_PROTECT \
+            --disable CONFIG_MODULE_SIG_ALL
+          make -C "$KT" ARCH=arm64 LLVM=1 olddefconfig
+
+          echo "== Verify exact GKI ABI flags for 6.6-android15-8-4k =="
+          REQ_CFGS=(
+            "^CONFIG_CFI_CLANG=y$"
+            "^# CONFIG_CFI_PERMISSIVE is not set$"
+            "^CONFIG_SHADOW_CALL_STACK=y$"
+            "^CONFIG_DEBUG_INFO_BTF=y$"
+            "^CONFIG_DEBUG_INFO_BTF_MODULES=y$"
+            "^CONFIG_MODVERSIONS=y$"
+            "^CONFIG_KUNIT=m$"
+            "^CONFIG_MODULE_SIG=y$"
+          )
+          for cfg in "${REQ_CFGS[@]}"; do
+            grep -qE "$cfg" "$KT/.config" || {
+              echo "::error::Missing required GKI ABI config for 6.6-android15-8-4k: $cfg"
+              grep -E 'CONFIG_(CFI|SHADOW_CALL|DEBUG_INFO_BTF|MODVERSIONS|KUNIT|MODULE_SIG)' "$KT/.config" || true
+              exit 1
+            }
+          done
+
+          # Strip .git so scripts/setlocalversion never appends '+' to vermagic
+          rm -rf "$KT/.git"
+
+          LOCALVERSION="" make -C "$KT" ARCH=arm64 LLVM=1 \
+            HOSTCFLAGS="-Wno-error=incompatible-pointer-types-discards-qualifiers" \
+            -j"$(nproc)" modules_prepare
+
+          # 11 符号 CRC 来自 GKI abi.stg；叠加 src/cvchg.symvers 中真机实证的 CRC
+          python3 tools/gen_symvers.py "$KT" "$KT/Module.symvers" --override src/cvchg.symvers
+
+      - name: Compile cvchg.ko (LLVM, kCFI + PAC/SCS)
+        run: |
+          set -euo pipefail
+          export PATH="${LLVM_BIN}:$PATH"
+          KT=/tmp/kt_6.6-android15-8-4k
+          B=/tmp/build_cvchg
+          rm -rf "$B"
+          mkdir -p "$B"
+          cp src/cvchg.c "$B/cvchg.c"
+          printf 'obj-m := cvchg.o\n' > "$B/Makefile"
+          LOCALVERSION="" make -C "$KT" ARCH=arm64 LLVM=1 M="$B" modules
+          ls -l "$B/cvchg.ko"
+          grep -q -- '-fsanitize=kcfi' "$B/.cvchg.o.cmd"
+          grep -qE -- '(-mbranch-protection=pac-ret|-fsanitize=shadow-call-stack)' "$B/.cvchg.o.cmd"
+          echo "KO_PATH=$B/cvchg.ko" >> "$GITHUB_ENV"
+
+      - name: ELF / ABI / CRC gates (verify_ko_elf.py)
+        run: |
+          set -euo pipefail
+          python3 tools/verify_ko_elf.py "$KO_PATH"
+          modinfo "$KO_PATH" | grep -E '^(vermagic|license):|^parm:[[:space:]]+(ko_abi|tfg_stat|svooc_stat):'
+          cp -f "$KO_PATH" /tmp/build_cvchg/6.6-android15-8-4k.ko
+          ls -l /tmp/build_cvchg/6.6-android15-8-4k.ko
+
+      - name: Upload 6.6-android15-8-4k.ko artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ko-6.6-android15-8-4k
+          path: /tmp/build_cvchg/6.6-android15-8-4k.ko
+          if-no-files-found: error
+          retention-days: 7
