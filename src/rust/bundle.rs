@@ -167,10 +167,11 @@ fn diag_out_dir(env: &SysEnv) -> PathBuf {
     if cfg!(test) {
         return env.export_dir.clone();
     }
-    if let Ok(v) = std::env::var("MHT_DIAG_OUT_DIR") {
-        if !v.trim().is_empty() {
-            return PathBuf::from(v);
-        }
+    if let Some(v) = std::env::var("MHT_DIAG_OUT_DIR")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+    {
+        return PathBuf::from(v);
     }
     let d = PathBuf::from("/sdcard/Download");
     if d.is_dir() {
@@ -195,11 +196,12 @@ fn is_mac(s: &str) -> bool {
     }
     let b = s.as_bytes();
     for (idx, &c) in b.iter().enumerate() {
-        if idx % 3 == 2 {
-            if c != b':' {
-                return false;
-            }
-        } else if !c.is_ascii_hexdigit() {
+        let ok = if idx % 3 == 2 {
+            c == b':'
+        } else {
+            c.is_ascii_hexdigit()
+        };
+        if !ok {
             return false;
         }
     }
@@ -244,21 +246,20 @@ fn redact_emails(s: &str) -> String {
 
 /// 统一脱敏单行：serialno/SSID/PSK/密码/token/cookie/secret/auth、15–17 位数字、MAC、邮箱。
 pub fn redact_line(line: &str) -> String {
-    if let Some(eq) = line.find('=') {
-        if is_secret_key(&line[..eq]) {
-            return format!("{}=[REDACTED]", &line[..eq]);
-        }
+    if let Some(eq) = line.find('=').filter(|&eq| is_secret_key(&line[..eq])) {
+        return format!("{}=[REDACTED]", &line[..eq]);
     }
     let mut s = String::with_capacity(line.len());
     let bytes = line.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if let Some(cand) = line.get(i..i.saturating_add(17)) {
-            if is_mac(cand) {
-                s.push_str("[REDACTED]");
-                i += 17;
-                continue;
-            }
+        if line
+            .get(i..i.saturating_add(17))
+            .is_some_and(|cand| is_mac(cand))
+        {
+            s.push_str("[REDACTED]");
+            i += 17;
+            continue;
         }
         s.push(bytes[i] as char);
         i += 1;
@@ -416,10 +417,8 @@ pub fn export_diag_bundle(
             "04_config/app_names.conf",
         ),
     ] {
-        if let Some(txt) = read_full(&src) {
-            if write_redacted(&tmp, name, &txt) {
-                files += 1;
-            }
+        if read_full(&src).is_some_and(|txt| write_redacted(&tmp, name, &txt)) {
+            files += 1;
         }
     }
 
@@ -435,23 +434,23 @@ pub fn export_diag_bundle(
         }
     }
     for name in ["touch.log", "touch-mount.log"] {
-        if let Some(txt) = read_tail_text(&env.log_dir.join(name), 200) {
-            if write_redacted(&tmp, &format!("05_logs/{}", name), &txt) {
-                files += 1;
-            }
+        if read_tail_text(&env.log_dir.join(name), 200)
+            .is_some_and(|txt| write_redacted(&tmp, &format!("05_logs/{}", name), &txt))
+        {
+            files += 1;
         }
     }
 
     let mut csv_count = 0usize;
-    for (bn, path, _, _) in pick_non_empty_csvs(env, selected_csv)
+    for (bn, path) in pick_non_empty_csvs(env, selected_csv)
         .into_iter()
         .take(2)
     {
-        if let Some(txt) = read_csv_text(&path) {
-            if write_redacted(&tmp, &format!("06_csv/{}", bn), &txt) {
-                files += 1;
-                csv_count += 1;
-            }
+        if read_csv_text(&path)
+            .is_some_and(|txt| write_redacted(&tmp, &format!("06_csv/{}", bn), &txt))
+        {
+            files += 1;
+            csv_count += 1;
         }
     }
 

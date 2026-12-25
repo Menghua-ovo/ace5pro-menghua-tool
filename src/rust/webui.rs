@@ -2105,10 +2105,11 @@ fn foreground_pkg() -> String {
             continue;
         }
         for tok in line.split_whitespace() {
-            if let Some((pkg, _act)) = tok.split_once('/') {
-                if validate_pkg(pkg) {
-                    return pkg.to_string();
-                }
+            if let Some((pkg, _)) = tok
+                .split_once('/')
+                .filter(|(pkg, _)| validate_pkg(pkg))
+            {
+                return pkg.to_string();
             }
         }
     }
@@ -2272,18 +2273,16 @@ pub fn cmd_touch_apps(args: &[String]) -> (i32, String) {
         cmd.arg("-3");
     }
     let mut pkgs: Vec<String> = Vec::new();
-    if let Ok(o) = cmd.output() {
-        if o.status.success() {
-            for line in String::from_utf8_lossy(&o.stdout).lines() {
-                let pkg = line.trim().trim_start_matches("package:");
-                if pkg.is_empty() {
-                    continue;
-                }
-                if !kw.is_empty() && !pkg.contains(kw) {
-                    continue;
-                }
-                pkgs.push(pkg.to_string());
+    if let Some(o) = cmd.output().ok().filter(|o| o.status.success()) {
+        for line in String::from_utf8_lossy(&o.stdout).lines() {
+            let pkg = line.trim().trim_start_matches("package:");
+            if pkg.is_empty() {
+                continue;
             }
+            if !kw.is_empty() && !pkg.contains(kw) {
+                continue;
+            }
+            pkgs.push(pkg.to_string());
         }
     }
     pkgs.sort();
@@ -2366,7 +2365,8 @@ pub fn cmd_super_ps_backup(env: &SysEnv) -> (i32, String) {
     let orig_state = env.log_dir.join(".devicepolicy.orig");
     let src = Path::new(SUPER_PS_POLICY_XML);
     if src.is_file() {
-        if fs::copy(src, &backup).is_err() {
+        let copy_res = fs::copy(src, &backup);
+        if copy_res.is_err() {
             return (1, "RESULT=err\nCODE=backup_failed\nERR=backup_failed\n".into());
         }
         let _ = fs::write(&orig_state, "existed\n");
@@ -2648,10 +2648,8 @@ pub fn cmd_csv_sessions(env: &SysEnv, args: &[String]) -> (i32, String) {
             if tp > tpmax {
                 tpmax = tp;
             }
-            if let Some(s) = f.get(8) {
-                if !s.trim().is_empty() {
-                    note = s.trim().to_string();
-                }
+            if let Some(s) = f.get(8).filter(|s| !s.trim().is_empty()) {
+                note = s.trim().to_string();
             }
             points.push(soc);
         }
