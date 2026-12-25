@@ -79,7 +79,7 @@
     ["DERATE_FLOOR_MA", "inThermalFloor", "温控最低电流", 1, 910, false],
     ["ENGAGE_MAX_TEMP", "inEngageMaxTemp", "退回阈值 MAX_TEMP", 10, 500, false],
     ["ENGAGE_RESUME_TEMP", "inEngageResumeTemp", "恢复阈值 RESUME_TEMP", 10, 480, false],
-    ["CAP_MAX", "inCapMax", "UFCS 上限", 1, 13700, false],
+    ["UFCS_CAP_MAX", "inCapMax", "UFCS 上限", 1, 13700, false],
     ["PPS_CAP_MAX", "inPpsCapMax", "PPS 电流封顶", 1, 5000, false],
     ["SVOOC_CAP_MAX", "inSvoocCapMax", "SVOOC 电流封顶", 1, 9100, false],
     ["SOC_CV_ONLY", "inSocCv", "SOC_CV_ONLY", 1, 85, false],
@@ -1188,8 +1188,9 @@
     DERATE_FLOOR_MA: { code: "DF", kind: "int", min: 300, max: 2000, label: "温控最低电流", unit: "mA" },
     ENGAGE_MAX_TEMP: { code: "TX", kind: "int", min: 350, max: 500, label: "高温退回阈值", unit: "°C", scale: 10 },
     ENGAGE_RESUME_TEMP: { code: "TR", kind: "int", min: 300, max: 499, label: "高温恢复阈值", unit: "°C", scale: 10 },
-    CAP_MAX: { code: "C", kind: "int", min: 500, max: 13700, label: "全局封顶", unit: "mA" },
-    PPS_CAP_MAX: { code: "P", kind: "int", min: 500, max: 5000, label: "PPS 电流封顶", unit: "mA" },
+    UFCS_CAP_MAX: { code: "C", kind: "int", min: 500, max: 13700, label: "UFCS 电流封顶", unit: "mA" },
+    PPS_CAP_MAX: { code: "P", kind: "int", min: 500, max: 6000, label: "PPS 电流封顶", unit: "mA" },
+    SVOOC_CAP_MAX: { code: "SV", kind: "int", min: 500, max: 12700, label: "SVOOC 电流封顶", unit: "mA" },
     SOC_CV_ONLY: { code: "SC", kind: "int", min: 0, max: 100, label: "CV_ONLY SOC 门限", unit: "%" },
     VBAT_CV_ONLY: { code: "VC", kind: "int", min: 4000, max: 4600, label: "CV_ONLY 电压门限", unit: "mV" },
     MAX_REENGAGE: { code: "MR", kind: "int", min: 0, max: 10, label: "重接管次数" },
@@ -1230,8 +1231,9 @@
     "DERATE_FLOOR_MA",
     "ENGAGE_MAX_TEMP",
     "ENGAGE_RESUME_TEMP",
-    "CAP_MAX",
+    "UFCS_CAP_MAX",
     "PPS_CAP_MAX",
+    "SVOOC_CAP_MAX",
     "RAMP_COARSE_MA",
     "RAMP_COARSE_BELOW_PCT",
     "BRIGHT_SCREEN_CAP_ENABLE",
@@ -1272,8 +1274,9 @@
     DERATE_FLOOR_MA: 910,
     ENGAGE_MAX_TEMP: 500,
     ENGAGE_RESUME_TEMP: 480,
-    CAP_MAX: 13700,
+    UFCS_CAP_MAX: 13700,
     PPS_CAP_MAX: 5000,
+    SVOOC_CAP_MAX: 9100,
     RAMP_COARSE_MA: 500,
     RAMP_COARSE_BELOW_PCT: 85,
     BRIGHT_SCREEN_CAP_ENABLE: 0,
@@ -1335,6 +1338,13 @@
     TIMER_RESET_PULSE_MS: 1,
     TIMER_RESET_VBAT_MARGIN: 1
   };
+  var SHARE_KEY_ALIASES = {
+    CAP_MAX: "UFCS_CAP_MAX"
+  };
+  function normalizeShareKey(key) {
+    var k = String(key == null ? "" : key);
+    return Object.prototype.hasOwnProperty.call(SHARE_KEY_ALIASES, k) ? SHARE_KEY_ALIASES[k] : k;
+  }
   var SHARE_CODE_TO_KEY = function() {
     var m = {};
     var ks = Object.keys(SHARE_FIELD_RULES);
@@ -1343,7 +1353,8 @@
     return m;
   }();
   function isShareKey(key) {
-    return typeof key === "string" && Object.prototype.hasOwnProperty.call(SHARE_FIELD_RULES, key);
+    var k = normalizeShareKey(key);
+    return typeof key === "string" && Object.prototype.hasOwnProperty.call(SHARE_FIELD_RULES, k);
   }
   function formatScaledBound(v) {
     var n = Number(v);
@@ -1355,6 +1366,7 @@
     return typeof code === "string" && Object.prototype.hasOwnProperty.call(SHARE_CODE_TO_KEY, code) ? SHARE_CODE_TO_KEY[code] : "";
   }
   function validateShareValue(key, value) {
+    key = normalizeShareKey(key);
     if (!isShareKey(key))
       return { ok: false, error: "字段不在白名单" };
     var rule = SHARE_FIELD_RULES[key];
@@ -1411,6 +1423,9 @@
       if (!cfg)
         continue;
       var raw = cfg["CFG_" + key];
+      if ((raw === undefined || raw === null || raw === "") && key === "UFCS_CAP_MAX") {
+        raw = cfg.CFG_CAP_MAX;
+      }
       if (raw === undefined || raw === null || raw === "")
         continue;
       var rule = SHARE_FIELD_RULES[key];
@@ -1459,7 +1474,7 @@
       entries.push({ key: k, value: r.value });
     }
     if (!entries.length) {
-      var fb = ["THERMAL_TARGET", "CAP_MAX", "PPS_CAP_MAX", "BRIGHT_SCREEN_CAP_ENABLE"];
+      var fb = ["THERMAL_TARGET", "UFCS_CAP_MAX", "PPS_CAP_MAX", "BRIGHT_SCREEN_CAP_ENABLE"];
       for (i = 0;i < fb.length; i++) {
         k = fb[i];
         var v = Object.prototype.hasOwnProperty.call(src, k) ? src[k] : SHARE_DEFAULTS[k];
@@ -1582,7 +1597,7 @@
     }
     m = /^([A-Z][A-Z0-9_]*)=([A-Za-z0-9_.-]+)$/.exec(seg);
     if (m) {
-      var fk = m[1];
+      var fk = normalizeShareKey(m[1]);
       if (isShareKey(fk)) {
         var fr = decodeCodeValue(fk, m[2]);
         if (!fr.ok)
@@ -1688,7 +1703,7 @@
   var PRESET_FIELDS = [
     "THERMAL_TARGET",
     "DERATE_FLOOR_MA",
-    "CAP_MAX",
+    "UFCS_CAP_MAX",
     "PPS_CAP_MAX",
     "RAMP_COARSE_MA",
     "RAMP_COARSE_BELOW_PCT",
@@ -1705,7 +1720,7 @@
       values: {
         THERMAL_TARGET: 450,
         DERATE_FLOOR_MA: 910,
-        CAP_MAX: 13700,
+        UFCS_CAP_MAX: 13700,
         PPS_CAP_MAX: 5000,
         RAMP_COARSE_MA: 500,
         RAMP_COARSE_BELOW_PCT: 85,
@@ -1722,7 +1737,7 @@
       values: {
         THERMAL_TARGET: 480,
         DERATE_FLOOR_MA: 910,
-        CAP_MAX: 13700,
+        UFCS_CAP_MAX: 13700,
         PPS_CAP_MAX: 5000,
         RAMP_COARSE_MA: 800,
         RAMP_COARSE_BELOW_PCT: 90,
@@ -1739,7 +1754,7 @@
       values: {
         THERMAL_TARGET: 400,
         DERATE_FLOOR_MA: 910,
-        CAP_MAX: 8000,
+        UFCS_CAP_MAX: 8000,
         PPS_CAP_MAX: 4000,
         RAMP_COARSE_MA: 300,
         RAMP_COARSE_BELOW_PCT: 80,
@@ -1756,7 +1771,7 @@
       values: {
         THERMAL_TARGET: 420,
         DERATE_FLOOR_MA: 910,
-        CAP_MAX: 12000,
+        UFCS_CAP_MAX: 12000,
         PPS_CAP_MAX: 4500,
         RAMP_COARSE_MA: 400,
         RAMP_COARSE_BELOW_PCT: 85,
@@ -1773,6 +1788,13 @@
     }
     return null;
   }
+  function presetCfgRaw(cfg, key) {
+    var raw = cfg ? cfg["CFG_" + key] : undefined;
+    if ((raw === undefined || raw === null || raw === "") && key === "UFCS_CAP_MAX" && cfg) {
+      raw = cfg.CFG_CAP_MAX;
+    }
+    return raw;
+  }
   function matchPreset(cfg) {
     if (!cfg)
       return null;
@@ -1781,7 +1803,7 @@
       var ok = true;
       for (var j = 0;j < PRESET_FIELDS.length; j++) {
         var key = PRESET_FIELDS[j];
-        var raw = cfg["CFG_" + key];
+        var raw = presetCfgRaw(cfg, key);
         if (raw === undefined || raw === null || raw === "") {
           ok = false;
           break;
@@ -1802,7 +1824,7 @@
       return { changes, pairs: [] };
     for (var i = 0;i < PRESET_FIELDS.length; i++) {
       var key = PRESET_FIELDS[i];
-      var raw = cfg["CFG_" + key];
+      var raw = presetCfgRaw(cfg, key);
       var cur = raw === undefined || raw === null || raw === "" ? undefined : Number(raw);
       if (cur !== preset.values[key]) {
         changes.push({ key, from: cur, to: preset.values[key] });
@@ -1830,7 +1852,13 @@
   }
 
   // webroot-src/js/tuning.js
-  function readNumInput(id, label, scale) {
+  var FORM_LIMITS = {
+    UFCS_CAP_MAX: { min: 500, max: 13700 },
+    PPS_CAP_MAX: { min: 500, max: 6000 },
+    SVOOC_CAP_MAX: { min: 500, max: 12700 },
+    SHELL_TEMP_INJECT_VAL: { min: 350, max: 450 }
+  };
+  function readNumInput(id, label, scale, confKey) {
     var el = $(id);
     if (!el)
       return null;
@@ -1843,6 +1871,22 @@
     if (!isFinite(n)) {
       toast("数值格式无效: " + label);
       return null;
+    }
+    var val = Math.round(n * (scale || 1));
+    if (!isFinite(val) || val < 0 || val > 1e9) {
+      toast("数值超出允许范围: " + label);
+      return null;
+    }
+    var lim = confKey && FORM_LIMITS[confKey];
+    if (lim) {
+      if (val < lim.min || val > lim.max) {
+        toast(label + " 超出允许范围 (" + lim.min + "–" + lim.max + ")");
+        try {
+          el.focus();
+        } catch (e) {}
+        return null;
+      }
+      return val;
     }
     var mn = el.min !== "" ? Number(el.min) : NaN;
     var mx = el.max !== "" ? Number(el.max) : NaN;
@@ -1858,11 +1902,6 @@
       try {
         el.focus();
       } catch (e) {}
-      return null;
-    }
-    var val = Math.round(n * (scale || 1));
-    if (!isFinite(val) || val < 0 || val > 1e9) {
-      toast("数值超出允许范围: " + label);
       return null;
     }
     return val;
@@ -2141,8 +2180,8 @@
       var f = FORM_FIELDS[i];
       var confKey = f[0], inputId = f[1], scale = f[3], defVal = f[4];
       var rawCfg = d["CFG_" + confKey];
-      if (confKey === "CAP_MAX" && d.CFG_UFCS_CAP_MAX !== undefined && d.CFG_UFCS_CAP_MAX !== "") {
-        rawCfg = d.CFG_UFCS_CAP_MAX;
+      if (confKey === "UFCS_CAP_MAX" && (rawCfg === undefined || rawCfg === null || rawCfg === "") && d.CFG_CAP_MAX !== undefined && d.CFG_CAP_MAX !== "") {
+        rawCfg = d.CFG_CAP_MAX;
       }
       var intVal = Math.round(num(rawCfg, defVal));
       baseline[confKey] = intVal;
@@ -2180,15 +2219,8 @@
       for (var k in kvMap) {
         if (kvMap.hasOwnProperty(k)) {
           state.status["CFG_" + k] = kvMap[k];
-          if (k === "CAP_MAX")
-            state.status.CFG_UFCS_CAP_MAX = kvMap[k];
-          else if (k === "UFCS_CAP_MAX")
-            state.status.CFG_CAP_MAX = kvMap[k];
         }
       }
-    }
-    if (kvMap.hasOwnProperty("UFCS_CAP_MAX") && !kvMap.hasOwnProperty("CAP_MAX")) {
-      kvMap.CAP_MAX = kvMap.UFCS_CAP_MAX;
     }
     if (!state.formBaseline)
       return;
@@ -2211,9 +2243,6 @@
       var eq = pairs[i].indexOf("=");
       if (eq > 0)
         kvMap[pairs[i].slice(0, eq)] = pairs[i].slice(eq + 1);
-    }
-    if (kvMap.hasOwnProperty("UFCS_CAP_MAX") && !kvMap.hasOwnProperty("CAP_MAX")) {
-      kvMap.CAP_MAX = kvMap.UFCS_CAP_MAX;
     }
     for (var j = 0;j < FORM_FIELDS.length; j++) {
       var f = FORM_FIELDS[j];
@@ -2303,10 +2332,6 @@
               var sk = pairs[si].slice(0, se);
               var sv = pairs[si].slice(se + 1);
               state.status["CFG_" + sk] = sv;
-              if (sk === "CAP_MAX")
-                state.status.CFG_UFCS_CAP_MAX = sv;
-              else if (sk === "UFCS_CAP_MAX")
-                state.status.CFG_CAP_MAX = sv;
             }
           }
           renderPresets(state.status);
@@ -2728,6 +2753,15 @@
   }
 
   // webroot-src/js/touch.js
+  function setEmptyTip(box, text) {
+    if (!box)
+      return;
+    box.textContent = "";
+    var tip = document.createElement("div");
+    tip.className = "sess-empty";
+    tip.textContent = text;
+    box.appendChild(tip);
+  }
   function renderTouchRate(rate, available, enabled) {
     var group = $("touchRateGroup");
     if (!group)
@@ -2818,7 +2852,7 @@
     if (state.status) {
       updateTouchAutoState(state.status.CFG_TOUCH_AUTO_SWITCH === "1", n, num(state.status.CFG_TOUCH_RATE_GLOBAL, num(state.status.CFG_TOUCH_RATE, 360)));
     }
-    list.innerHTML = "";
+    list.textContent = "";
     if (n === 0) {
       var p = document.createElement("p");
       p.className = "touch-tip";
@@ -3002,13 +3036,11 @@
   }
   function doAppSearch(kw) {
     var box = $("appPickerList");
-    if (box)
-      box.innerHTML = '<div class="sess-empty">搜索中…</div>';
+    setEmptyTip(box, "搜索中…");
     fetchApps(kw).then(function(list) {
       renderAppRows(list, kw);
     }).catch(function() {
-      if (box)
-        box.innerHTML = '<div class="sess-empty">搜索失败</div>';
+      setEmptyTip(box, "搜索失败");
     });
   }
   function openAppPicker() {
@@ -3019,8 +3051,7 @@
     if (!sheet)
       return;
     var box = $("appPickerList");
-    if (box)
-      box.innerHTML = '<div class="sess-empty">加载中…</div>';
+    setEmptyTip(box, "加载中…");
     var inp = $("appPickerSearch");
     if (inp)
       inp.value = "";
@@ -3151,6 +3182,66 @@
   var csvSheetTimer = null;
   var csvLoadGen = 0;
   var lastCsvListKey = null;
+  var SVG_NS = "http://www.w3.org/2000/svg";
+  function svgNode(name, attrs, text) {
+    var el = document.createElementNS(SVG_NS, name);
+    if (attrs) {
+      for (var k in attrs) {
+        if (attrs.hasOwnProperty(k))
+          el.setAttribute(k, String(attrs[k]));
+      }
+    }
+    if (text !== undefined && text !== null)
+      el.textContent = String(text);
+    return el;
+  }
+  function svgClear(el) {
+    while (el.firstChild)
+      el.removeChild(el.firstChild);
+  }
+  function svgEmptyText(el, x, y, msg) {
+    svgClear(el);
+    el.appendChild(svgNode("text", {
+      x,
+      y,
+      "text-anchor": "middle",
+      fill: "var(--mx-text-muted)",
+      "font-size": 12
+    }, msg));
+  }
+  function svgCheckIcon() {
+    var span = document.createElement("span");
+    span.className = "mx-opt__check";
+    var svg = svgNode("svg", { viewBox: "0 0 26 26", "aria-hidden": "true" });
+    svg.appendChild(svgNode("path", {
+      d: "M5.061 13.464 L10.725 18.943 L20.429 7.429",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": "3.25",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      pathLength: "1"
+    }));
+    span.appendChild(svg);
+    return span;
+  }
+  function svgTrashIcon() {
+    var svg = svgNode("svg", {
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": "2",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      "aria-hidden": "true"
+    });
+    svg.appendChild(svgNode("polyline", { points: "3 6 5 6 21 6" }));
+    svg.appendChild(svgNode("path", { d: "M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" }));
+    svg.appendChild(svgNode("path", { d: "M10 11v6" }));
+    svg.appendChild(svgNode("path", { d: "M14 11v6" }));
+    svg.appendChild(svgNode("path", { d: "M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" }));
+    return svg;
+  }
   function resetCsvUiEmpty(msg) {
     csvLoadGen++;
     state.csvDetail = null;
@@ -3236,9 +3327,18 @@
         btn.setAttribute("role", "option");
         btn.setAttribute("data-v", nm);
         btn.setAttribute("aria-selected", nm === current ? "true" : "false");
-        btn.innerHTML = '<span class="mx-opt__check"><svg viewBox="0 0 26 26" aria-hidden="true">' + '<path d="M5.061 13.464 L10.725 18.943 L20.429 7.429" fill="none" stroke="currentColor" ' + 'stroke-width="3.25" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/></svg></span>' + '<span class="mx-opt__text"><span class="mx-opt__title"></span><span class="mx-opt__summary"></span></span>';
-        btn.querySelector(".mx-opt__title").textContent = nm;
-        btn.querySelector(".mx-opt__summary").textContent = rows + " 行";
+        btn.appendChild(svgCheckIcon());
+        var optText = document.createElement("span");
+        optText.className = "mx-opt__text";
+        var optTitle = document.createElement("span");
+        optTitle.className = "mx-opt__title";
+        optTitle.textContent = nm;
+        var optSummary = document.createElement("span");
+        optSummary.className = "mx-opt__summary";
+        optSummary.textContent = rows + " 行";
+        optText.appendChild(optTitle);
+        optText.appendChild(optSummary);
+        btn.appendChild(optText);
         btn.addEventListener("click", function() {
           var v = this.getAttribute("data-v");
           var sel = $("csvSelect");
@@ -3254,7 +3354,7 @@
         delBtn.setAttribute("data-del", nm);
         delBtn.setAttribute("aria-label", "删除 " + nm);
         delBtn.setAttribute("title", "删除此记录");
-        delBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + '<polyline points="3 6 5 6 21 6"></polyline>' + '<path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>' + '<path d="M10 11v6"></path><path d="M14 11v6"></path>' + '<path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path></svg>';
+        delBtn.appendChild(svgTrashIcon());
         delBtn.addEventListener("click", function(ev) {
           ev.stopPropagation();
           var targetFile = this.getAttribute("data-del");
@@ -3577,7 +3677,7 @@
     if (!points.length) {
       runtime.csvDetailPlot = null;
       csvScrubEls = null;
-      svg.innerHTML = '<text x="180" y="102" text-anchor="middle" fill="var(--mx-text-muted)" font-size="12">该会话暂无有效采样点</text>';
+      svgEmptyText(svg, 180, 102, "该会话暂无有效采样点");
       updateCsvScrubVisual();
       return;
     }
@@ -3632,17 +3732,37 @@
       }
     }
     runtime.csvDetailPlot = { W, H, padL, padR, padT, padB, active, px, ys: ysArr, rect: null };
-    var html = [];
+    svgClear(svg);
     for (var g2 = 0;g2 <= 4; g2++) {
       var gy = padT + g2 / 4 * plotH;
-      html.push('<line x1="' + padL + '" y1="' + gy.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + gy.toFixed(1) + '" stroke="var(--mx-border)" stroke-width="1"/>');
+      svg.appendChild(svgNode("line", {
+        x1: padL,
+        y1: gy.toFixed(1),
+        x2: W - padR,
+        y2: gy.toFixed(1),
+        stroke: "var(--mx-border)",
+        "stroke-width": 1
+      }));
     }
     if (state.csvSeries.power) {
       for (var gl = 0;gl <= 4; gl++) {
         var lv = axP * (4 - gl) / 4;
-        html.push('<text x="' + (padL - 4) + '" y="' + (padT + gl / 4 * plotH + 3).toFixed(1) + '" text-anchor="end" fill="var(--mx-text-muted)" font-size="9">' + Math.round(lv) + "</text>");
+        svg.appendChild(svgNode("text", {
+          x: padL - 4,
+          y: (padT + gl / 4 * plotH + 3).toFixed(1),
+          "text-anchor": "end",
+          fill: "var(--mx-text-muted)",
+          "font-size": 9
+        }, Math.round(lv)));
       }
-      html.push('<text x="2" y="9" text-anchor="start" fill="var(--mx-text-muted)" font-size="9" font-weight="600">功率 W</text>');
+      svg.appendChild(svgNode("text", {
+        x: 2,
+        y: 9,
+        "text-anchor": "start",
+        fill: "var(--mx-text-muted)",
+        "font-size": 9,
+        "font-weight": 600
+      }, "功率 W"));
     }
     for (var ci = 0;ci < active.length; ci++) {
       var m2 = active[ci];
@@ -3651,7 +3771,12 @@
       if (n2 === 0)
         continue;
       if (n2 === 1) {
-        html.push('<circle cx="' + xs2[0].toFixed(1) + '" cy="' + ys2[0].toFixed(1) + '" r="2" fill="' + m2.color + '"/>');
+        svg.appendChild(svgNode("circle", {
+          cx: xs2[0].toFixed(1),
+          cy: ys2[0].toFixed(1),
+          r: 2,
+          fill: m2.color
+        }));
         continue;
       }
       var dpath = "M" + xs2[0].toFixed(1) + "," + ys2[0].toFixed(1);
@@ -3668,7 +3793,14 @@
         var c2y = p2y - (p3y - p1y) / 6;
         dpath += " C" + c1x.toFixed(1) + "," + c1y.toFixed(1) + " " + c2x.toFixed(1) + "," + c2y.toFixed(1) + " " + p2x.toFixed(1) + "," + p2y.toFixed(1);
       }
-      html.push('<path d="' + dpath + '" fill="none" stroke="' + m2.color + '" stroke-width="' + (m2.key === "power" ? 1.7 : 1.2) + '" stroke-linejoin="round" stroke-linecap="round"/>');
+      svg.appendChild(svgNode("path", {
+        d: dpath,
+        fill: "none",
+        stroke: m2.color,
+        "stroke-width": m2.key === "power" ? 1.7 : 1.2,
+        "stroke-linejoin": "round",
+        "stroke-linecap": "round"
+      }));
     }
     var placed = [];
     for (var ti = 0;ti < active.length; ti++) {
@@ -3691,7 +3823,12 @@
         var yy = ysArr[mm2.key][idx2];
         var v = getSeriesVal(points[idx2], mm2.key);
         var txt = mm2.key === "power" ? v.toFixed(1) + "W" : mm2.key === "current" ? Math.round(v) + "mA" : mm2.key === "temp" ? v.toFixed(1) + "℃" : mm2.key === "soc" ? Math.round(v) + "%" : v.toFixed(3) + "V";
-        html.push('<circle cx="' + px[idx2].toFixed(1) + '" cy="' + yy.toFixed(1) + '" r="2.4" fill="' + mm2.color + '"/>');
+        svg.appendChild(svgNode("circle", {
+          cx: px[idx2].toFixed(1),
+          cy: yy.toFixed(1),
+          r: 2.4,
+          fill: mm2.color
+        }));
         var tx = Math.max(padL + 20, Math.min(W - padR - 18, px[idx2]));
         var topL = padT + 4, botL = H - padB + 2;
         var ty = isMax ? yy - 5 : yy + 9;
@@ -3713,7 +3850,14 @@
           ty = yy + 9;
         ty = Math.max(topL, Math.min(botL, ty));
         placed.push({ x: tx, y: ty });
-        html.push('<text x="' + tx.toFixed(1) + '" y="' + ty.toFixed(1) + '" text-anchor="middle" fill="' + mm2.color + '" font-size="8" font-weight="700">' + txt + "</text>");
+        svg.appendChild(svgNode("text", {
+          x: tx.toFixed(1),
+          y: ty.toFixed(1),
+          "text-anchor": "middle",
+          fill: mm2.color,
+          "font-size": 8,
+          "font-weight": 700
+        }, txt));
       };
       tagAt(hiIdx, true);
       if (loIdx !== hiIdx)
@@ -3724,12 +3868,30 @@
       var s = fmtClock(ts, false);
       return xShort ? s : s.slice(0, 5);
     };
-    html.push('<text x="' + padL + '" y="' + (H - 5) + '" text-anchor="start" fill="var(--mx-text-muted)" font-size="9.5">' + fmtX(t0) + "</text>");
+    svg.appendChild(svgNode("text", {
+      x: padL,
+      y: H - 5,
+      "text-anchor": "start",
+      fill: "var(--mx-text-muted)",
+      "font-size": 9.5
+    }, fmtX(t0)));
     if (points.length > 2) {
       var midTs = useTs ? t0 + (t1 - t0) * 0.5 : points[Math.floor(points.length / 2)].ts;
-      html.push('<text x="' + (padL + plotW / 2).toFixed(1) + '" y="' + (H - 5) + '" text-anchor="middle" fill="var(--mx-text-muted)" font-size="9.5">' + fmtX(midTs) + "</text>");
+      svg.appendChild(svgNode("text", {
+        x: (padL + plotW / 2).toFixed(1),
+        y: H - 5,
+        "text-anchor": "middle",
+        fill: "var(--mx-text-muted)",
+        "font-size": 9.5
+      }, fmtX(midTs)));
     }
-    html.push('<text x="' + (W - padR) + '" y="' + (H - 5) + '" text-anchor="end" fill="var(--mx-text-muted)" font-size="9.5">' + fmtX(t1) + "</text>");
+    svg.appendChild(svgNode("text", {
+      x: W - padR,
+      y: H - 5,
+      "text-anchor": "end",
+      fill: "var(--mx-text-muted)",
+      "font-size": 9.5
+    }, fmtX(t1)));
     if ($("csvAxisNote")) {
       var parts = [];
       if (state.csvSeries.power)
@@ -3744,7 +3906,6 @@
         parts.push("电压 2.8–5.0V(单芯)");
       $("csvAxisNote").textContent = "显示口径：" + parts.join("　·　");
     }
-    svg.innerHTML = html.join("");
     buildScrubOverlay(svg);
   }
   function updateCsvScrubVisual() {
@@ -4011,7 +4172,7 @@
     if (!svg)
       return;
     if (!points.length) {
-      svg.innerHTML = '<text x="170" y="78" text-anchor="middle" fill="var(--mx-text-muted)" font-size="12">该会话暂无有效采样点</text>';
+      svgEmptyText(svg, 170, 78, "该会话暂无有效采样点");
       return;
     }
     var W = 340, H = 150, padL = 8, padR = 8, padT = 10, padB = 14;
@@ -4033,9 +4194,27 @@
         var y = H - padB - ratio * (H - padT - padB);
         pts.push(x.toFixed(1) + "," + y.toFixed(1));
       }
-      return '<polyline points="' + pts.join(" ") + '" fill="none" stroke="' + color + '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>';
+      return svgNode("polyline", {
+        points: pts.join(" "),
+        fill: "none",
+        stroke: color,
+        "stroke-width": 2,
+        "stroke-linejoin": "round",
+        "stroke-linecap": "round"
+      });
     }
-    svg.innerHTML = '<line x1="' + padL + '" y1="' + (H - padB) + '" x2="' + (W - padR) + '" y2="' + (H - padB) + '" stroke="var(--mx-divider)" stroke-width="1"/>' + mkLine(vbats, minV, maxV, "var(--mx-green)") + mkLine(temps, minT, maxT, "var(--mx-amber)") + mkLine(pwrs, 0, maxP, "var(--mx-primary)");
+    svgClear(svg);
+    svg.appendChild(svgNode("line", {
+      x1: padL,
+      y1: H - padB,
+      x2: W - padR,
+      y2: H - padB,
+      stroke: "var(--mx-divider)",
+      "stroke-width": 1
+    }));
+    svg.appendChild(mkLine(vbats, minV, maxV, "var(--mx-green)"));
+    svg.appendChild(mkLine(temps, minT, maxT, "var(--mx-amber)"));
+    svg.appendChild(mkLine(pwrs, 0, maxP, "var(--mx-primary)"));
   }
 
   // webroot-src/js/overview.js
@@ -7587,7 +7766,7 @@
           vals[key] = base[key] !== undefined ? base[key] : defVal;
           continue;
         }
-        var val = readNumInput(inputId, label, scale);
+        var val = readNumInput(inputId, label, scale, key);
         if (val === null)
           return;
         vals[key] = val;

@@ -4,6 +4,16 @@ import { $, execAsync, num, parseKV, sh } from "./bridge.js";
 import { state } from "./state.js";
 import { layerBackPush, layerBackRequestClose, setSwitch, syncScrollLock, toast } from "./ui-core.js";
 
+/* V3.0 阶段 E2：空态提示统一用 DOM API，禁止 HTML 字符串注入。 */
+function setEmptyTip(box, text) {
+  if (!box) return;
+  box.textContent = "";
+  var tip = document.createElement("div");
+  tip.className = "sess-empty";
+  tip.textContent = text;
+  box.appendChild(tip);
+}
+
 export function renderTouchRate(rate, available, enabled) {
   var group = $("touchRateGroup");
   if (!group) return;
@@ -88,7 +98,7 @@ function renderTouchRules(kv) {
       state.status.CFG_TOUCH_AUTO_SWITCH === "1", n,
       num(state.status.CFG_TOUCH_RATE_GLOBAL, num(state.status.CFG_TOUCH_RATE, 360)));
   }
-  list.innerHTML = "";
+  list.textContent = "";
   if (n === 0) {
     var p = document.createElement("p");
     p.className = "touch-tip";
@@ -275,11 +285,11 @@ function renderAppRows(list, keyword) {
 
 export function doAppSearch(kw) {
   var box = $("appPickerList");
-  if (box) box.innerHTML = '<div class="sess-empty">搜索中…</div>';
+  setEmptyTip(box, "搜索中…");
   fetchApps(kw).then(function (list) {
     renderAppRows(list, kw);
   }).catch(function () {
-    if (box) box.innerHTML = '<div class="sess-empty">搜索失败</div>';
+    setEmptyTip(box, "搜索失败");
   });
 }
 
@@ -289,7 +299,7 @@ export function openAppPicker() {
   var sheet = layer.querySelector(".mx-sheet");
   if (!sheet) return;
   var box = $("appPickerList");
-  if (box) box.innerHTML = '<div class="sess-empty">加载中…</div>';
+  setEmptyTip(box, "加载中…");
   var inp = $("appPickerSearch");
   if (inp) inp.value = "";
   var wasHidden = layer.hidden;

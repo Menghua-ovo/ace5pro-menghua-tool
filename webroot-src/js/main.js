@@ -967,7 +967,7 @@ function bindEvents() {
         vals[key] = base[key] !== undefined ? base[key] : defVal;
         continue;
       }
-      var val = readNumInput(inputId, label, scale);
+      var val = readNumInput(inputId, label, scale, key);
       if (val === null) return;
       vals[key] = val;
       if (base[key] === undefined || val !== base[key]) {

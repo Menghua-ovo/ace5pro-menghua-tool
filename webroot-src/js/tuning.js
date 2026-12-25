@@ -6,7 +6,15 @@ import { layerBackPush, layerBackRequestClose, openModal, setSwitch, syncScrollL
 import { buildPresetChanges, matchPreset, presetById, validatePreset } from "./presets.js";
 import { SHARE_FIELD_RULES, collectShareValues, encodeShareValues, formatShareValue, parseShareCode, summarizeShareValues } from "./sharecode.js";
 
-export function readNumInput(id, label, scale) {
+/* V3.0 阶段 E2：关键封顶/壳温字段的 JS 越界边界（不依赖 HTML min/max 属性）。 */
+export var FORM_LIMITS = {
+  UFCS_CAP_MAX: { min: 500, max: 13700 },
+  PPS_CAP_MAX: { min: 500, max: 6000 },
+  SVOOC_CAP_MAX: { min: 500, max: 12700 },
+  SHELL_TEMP_INJECT_VAL: { min: 350, max: 450 }
+};
+
+export function readNumInput(id, label, scale, confKey) {
   var el = $(id);
   if (!el) return null;
   var raw = String(el.value || "").trim();
@@ -19,16 +27,25 @@ export function readNumInput(id, label, scale) {
     toast("数值格式无效: " + label);
     return null;
   }
-  // 前端先按 min/max 预校验，避免无效值下发后端
-  var mn = el.min !== "" ? Number(el.min) : NaN;
-  var mx = el.max !== "" ? Number(el.max) : NaN;
-  if (isFinite(mn) && n < mn) { toast(label + " 不能小于 " + el.min); try { el.focus(); } catch (e) {} return null; }
-  if (isFinite(mx) && n > mx) { toast(label + " 不能大于 " + el.max); try { el.focus(); } catch (e) {} return null; }
   var val = Math.round(n * (scale || 1));
   if (!isFinite(val) || val < 0 || val > 1e9) {
     toast("数值超出允许范围: " + label);
     return null;
   }
+  var lim = confKey && FORM_LIMITS[confKey];
+  if (lim) {
+    if (val < lim.min || val > lim.max) {
+      toast(label + " 超出允许范围 (" + lim.min + "–" + lim.max + ")");
+      try { el.focus(); } catch (e) {}
+      return null;
+    }
+    return val;
+  }
+  // 其余字段继续按既有 HTML min/max 预校验，避免无效值下发后端
+  var mn = el.min !== "" ? Number(el.min) : NaN;
+  var mx = el.max !== "" ? Number(el.max) : NaN;
+  if (isFinite(mn) && n < mn) { toast(label + " 不能小于 " + el.min); try { el.focus(); } catch (e) {} return null; }
+  if (isFinite(mx) && n > mx) { toast(label + " 不能大于 " + el.max); try { el.focus(); } catch (e) {} return null; }
   return val;
 }
 
@@ -302,9 +319,10 @@ export function fillTuningForm(d) {
     var f = FORM_FIELDS[i];
     var confKey = f[0], inputId = f[1], scale = f[3], defVal = f[4];
     var rawCfg = d["CFG_" + confKey];
-    // E1 保持内部键 CAP_MAX 不变；优先读后端新键 CFG_UFCS_CAP_MAX，缺失时回退旧键 CFG_CAP_MAX。
-    if (confKey === "CAP_MAX" && d.CFG_UFCS_CAP_MAX !== undefined && d.CFG_UFCS_CAP_MAX !== "") {
-      rawCfg = d.CFG_UFCS_CAP_MAX;
+    // 读取状态兜底：新键 CFG_UFCS_CAP_MAX 缺失时回退旧键 CFG_CAP_MAX。
+    if (confKey === "UFCS_CAP_MAX" && (rawCfg === undefined || rawCfg === null || rawCfg === "") &&
+        d.CFG_CAP_MAX !== undefined && d.CFG_CAP_MAX !== "") {
+      rawCfg = d.CFG_CAP_MAX;
     }
     var intVal = Math.round(num(rawCfg, defVal));
     baseline[confKey] = intVal;
@@ -340,13 +358,8 @@ function syncBaselineFromPairs(pairs) {
     for (var k in kvMap) {
       if (kvMap.hasOwnProperty(k)) {
         state.status["CFG_" + k] = kvMap[k];
-        if (k === "CAP_MAX") state.status.CFG_UFCS_CAP_MAX = kvMap[k];
-        else if (k === "UFCS_CAP_MAX") state.status.CFG_CAP_MAX = kvMap[k];
       }
     }
-  }
-  if (kvMap.hasOwnProperty("UFCS_CAP_MAX") && !kvMap.hasOwnProperty("CAP_MAX")) {
-    kvMap.CAP_MAX = kvMap.UFCS_CAP_MAX;
   }
   if (!state.formBaseline) return;
   for (var j = 0; j < FORM_FIELDS.length; j++) {
@@ -368,9 +381,6 @@ function syncFormInputsFromPairs(pairs) {
   for (var i = 0; i < pairs.length; i++) {
     var eq = pairs[i].indexOf("=");
     if (eq > 0) kvMap[pairs[i].slice(0, eq)] = pairs[i].slice(eq + 1);
-  }
-  if (kvMap.hasOwnProperty("UFCS_CAP_MAX") && !kvMap.hasOwnProperty("CAP_MAX")) {
-    kvMap.CAP_MAX = kvMap.UFCS_CAP_MAX;
   }
   for (var j = 0; j < FORM_FIELDS.length; j++) {
     var f = FORM_FIELDS[j];
@@ -452,8 +462,6 @@ export async function applyConfPairs(pairs, opts) {
             var sk = pairs[si].slice(0, se);
             var sv = pairs[si].slice(se + 1);
             state.status["CFG_" + sk] = sv;
-            if (sk === "CAP_MAX") state.status.CFG_UFCS_CAP_MAX = sv;
-            else if (sk === "UFCS_CAP_MAX") state.status.CFG_CAP_MAX = sv;
           }
         }
         renderPresets(state.status);

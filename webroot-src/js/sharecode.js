@@ -12,8 +12,9 @@ export var SHARE_FIELD_RULES = {
   DERATE_FLOOR_MA:       { code: "DF", kind: "int",  min: 300,   max: 2000,  label: "温控最低电流", unit: "mA" },
   ENGAGE_MAX_TEMP:       { code: "TX", kind: "int",  min: 350,   max: 500,   label: "高温退回阈值", unit: "°C", scale: 10 },
   ENGAGE_RESUME_TEMP:    { code: "TR", kind: "int",  min: 300,   max: 499,   label: "高温恢复阈值", unit: "°C", scale: 10 },
-  CAP_MAX:               { code: "C",  kind: "int",  min: 500,   max: 13700, label: "全局封顶", unit: "mA" },
-  PPS_CAP_MAX:           { code: "P",  kind: "int",  min: 500,   max: 5000,  label: "PPS 电流封顶", unit: "mA" },
+  UFCS_CAP_MAX:          { code: "C",  kind: "int",  min: 500,   max: 13700, label: "UFCS 电流封顶", unit: "mA" },
+  PPS_CAP_MAX:           { code: "P",  kind: "int",  min: 500,   max: 6000,  label: "PPS 电流封顶", unit: "mA" },
+  SVOOC_CAP_MAX:         { code: "SV", kind: "int",  min: 500,   max: 12700, label: "SVOOC 电流封顶", unit: "mA" },
   SOC_CV_ONLY:           { code: "SC", kind: "int",  min: 0,     max: 100,   label: "CV_ONLY SOC 门限", unit: "%" },
   VBAT_CV_ONLY:          { code: "VC", kind: "int",  min: 4000,  max: 4600,  label: "CV_ONLY 电压门限", unit: "mV" },
   MAX_REENGAGE:          { code: "MR", kind: "int",  min: 0,     max: 10,    label: "重接管次数" },
@@ -53,7 +54,7 @@ export var SHARE_FIELD_RULES = {
 /* 固定导出顺序（高频充电项在前，专家项在后），保证确定性输出 */
 export var SHARE_ORDER = [
   "THERMAL_TARGET", "DERATE_FLOOR_MA", "ENGAGE_MAX_TEMP", "ENGAGE_RESUME_TEMP",
-  "CAP_MAX", "PPS_CAP_MAX", "RAMP_COARSE_MA", "RAMP_COARSE_BELOW_PCT",
+  "UFCS_CAP_MAX", "PPS_CAP_MAX", "SVOOC_CAP_MAX", "RAMP_COARSE_MA", "RAMP_COARSE_BELOW_PCT",
   "BRIGHT_SCREEN_CAP_ENABLE", "BRIGHT_SCREEN_CAP_MAX", "SCREEN_OFF_CAP_MAX",
   "UFCS_ENABLE", "VOOC_ENABLE", "PPS_ENABLE", "PPS_5A_ENABLE", "FULL_HOOK_ENABLE", "LADDER_HOOK_ENABLE",
   "TOUCH_ENABLE", "TOUCH_AUTO_SWITCH", "TOUCH_RATE", "TOUCH_RATE_GLOBAL", "MEDIA_VOLUME_STEPS",
@@ -69,8 +70,9 @@ export var SHARE_DEFAULTS = {
   DERATE_FLOOR_MA: 910,
   ENGAGE_MAX_TEMP: 500,
   ENGAGE_RESUME_TEMP: 480,
-  CAP_MAX: 13700,
+  UFCS_CAP_MAX: 13700,
   PPS_CAP_MAX: 5000,
+  SVOOC_CAP_MAX: 9100,
   RAMP_COARSE_MA: 500,
   RAMP_COARSE_BELOW_PCT: 85,
   BRIGHT_SCREEN_CAP_ENABLE: 0,
@@ -135,6 +137,16 @@ export var SHARE_RESTRICTED_FIELDS = {
   TIMER_RESET_VBAT_MARGIN: 1
 };
 
+/* V3.0 阶段 E2：V2.4.2 旧全名键兼容别名（旧全名键归一化到 UFCS_CAP_MAX）。 */
+export var SHARE_KEY_ALIASES = {
+  CAP_MAX: "UFCS_CAP_MAX"
+};
+
+function normalizeShareKey(key) {
+  var k = String(key == null ? "" : key);
+  return Object.prototype.hasOwnProperty.call(SHARE_KEY_ALIASES, k) ? SHARE_KEY_ALIASES[k] : k;
+}
+
 /* 代号 → 字段名 反查表（构建期一次性生成） */
 var SHARE_CODE_TO_KEY = (function () {
   var m = {};
@@ -144,7 +156,8 @@ var SHARE_CODE_TO_KEY = (function () {
 })();
 
 export function isShareKey(key) {
-  return typeof key === "string" && Object.prototype.hasOwnProperty.call(SHARE_FIELD_RULES, key);
+  var k = normalizeShareKey(key);
+  return typeof key === "string" && Object.prototype.hasOwnProperty.call(SHARE_FIELD_RULES, k);
 }
 
 /* 0.1 精度温度边界格式化：纯整数拆分，无浮点误差（如 300 -> 30.0） */
@@ -162,6 +175,7 @@ export function shareKeyByCode(code) {
 
 /* 校验单个字段值：严格类型 + 合法区间，返回 { ok, value, error } */
 export function validateShareValue(key, value) {
+  key = normalizeShareKey(key);
   if (!isShareKey(key)) return { ok: false, error: "字段不在白名单" };
   var rule = SHARE_FIELD_RULES[key];
   if (rule.kind === "bool") {
@@ -218,6 +232,9 @@ export function collectShareValues(cfg) {
     var key = keys[i];
     if (!cfg) continue;
     var raw = cfg["CFG_" + key];
+    if ((raw === undefined || raw === null || raw === "") && key === "UFCS_CAP_MAX") {
+      raw = cfg.CFG_CAP_MAX;
+    }
     if (raw === undefined || raw === null || raw === "") continue;
     var rule = SHARE_FIELD_RULES[key];
     var v;
@@ -259,7 +276,7 @@ function collectEncodedEntries(values) {
     entries.push({ key: k, value: r.value });
   }
   if (!entries.length) {
-    var fb = ["THERMAL_TARGET", "CAP_MAX", "PPS_CAP_MAX", "BRIGHT_SCREEN_CAP_ENABLE"];
+    var fb = ["THERMAL_TARGET", "UFCS_CAP_MAX", "PPS_CAP_MAX", "BRIGHT_SCREEN_CAP_ENABLE"];
     for (i = 0; i < fb.length; i++) {
       k = fb[i];
       var v = Object.prototype.hasOwnProperty.call(src, k) ? src[k] : SHARE_DEFAULTS[k];
@@ -382,7 +399,7 @@ function parseSegment(seg) {
   }
   m = /^([A-Z][A-Z0-9_]*)=([A-Za-z0-9_.-]+)$/.exec(seg);
   if (m) {
-    var fk = m[1];
+    var fk = normalizeShareKey(m[1]);
     if (isShareKey(fk)) {
       var fr = decodeCodeValue(fk, m[2]);
       if (!fr.ok) return { kind: "error", error: fr.error };

@@ -13,6 +13,66 @@ var csvLoadGen = 0;
 
 var lastCsvListKey = null;
 
+/* V3.0 阶段 E2：SVG 节点统一用 DOM API 构建，禁止 HTML 字符串注入。 */
+var SVG_NS = "http://www.w3.org/2000/svg";
+
+function svgNode(name, attrs, text) {
+  var el = document.createElementNS(SVG_NS, name);
+  if (attrs) {
+    for (var k in attrs) {
+      if (attrs.hasOwnProperty(k)) el.setAttribute(k, String(attrs[k]));
+    }
+  }
+  if (text !== undefined && text !== null) el.textContent = String(text);
+  return el;
+}
+
+function svgClear(el) {
+  while (el.firstChild) el.removeChild(el.firstChild);
+}
+
+function svgEmptyText(el, x, y, msg) {
+  svgClear(el);
+  el.appendChild(svgNode("text", {
+    x: x, y: y, "text-anchor": "middle", fill: "var(--mx-text-muted)", "font-size": 12
+  }, msg));
+}
+
+function svgCheckIcon() {
+  var span = document.createElement("span");
+  span.className = "mx-opt__check";
+  var svg = svgNode("svg", { viewBox: "0 0 26 26", "aria-hidden": "true" });
+  svg.appendChild(svgNode("path", {
+    d: "M5.061 13.464 L10.725 18.943 L20.429 7.429",
+    fill: "none",
+    stroke: "currentColor",
+    "stroke-width": "3.25",
+    "stroke-linecap": "round",
+    "stroke-linejoin": "round",
+    pathLength: "1"
+  }));
+  span.appendChild(svg);
+  return span;
+}
+
+function svgTrashIcon() {
+  var svg = svgNode("svg", {
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    "stroke-width": "2",
+    "stroke-linecap": "round",
+    "stroke-linejoin": "round",
+    "aria-hidden": "true"
+  });
+  svg.appendChild(svgNode("polyline", { points: "3 6 5 6 21 6" }));
+  svg.appendChild(svgNode("path", { d: "M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" }));
+  svg.appendChild(svgNode("path", { d: "M10 11v6" }));
+  svg.appendChild(svgNode("path", { d: "M14 11v6" }));
+  svg.appendChild(svgNode("path", { d: "M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" }));
+  return svg;
+}
+
 function resetCsvUiEmpty(msg) {
   csvLoadGen++;
   state.csvDetail = null;
@@ -96,12 +156,18 @@ function syncCsvSheet(csvLines, current) {
       btn.setAttribute("role", "option");
       btn.setAttribute("data-v", nm);
       btn.setAttribute("aria-selected", nm === current ? "true" : "false");
-      btn.innerHTML = '<span class="mx-opt__check"><svg viewBox="0 0 26 26" aria-hidden="true">' +
-        '<path d="M5.061 13.464 L10.725 18.943 L20.429 7.429" fill="none" stroke="currentColor" ' +
-        'stroke-width="3.25" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/></svg></span>' +
-        '<span class="mx-opt__text"><span class="mx-opt__title"></span><span class="mx-opt__summary"></span></span>';
-      btn.querySelector(".mx-opt__title").textContent = nm;
-      btn.querySelector(".mx-opt__summary").textContent = rows + " 行";
+      btn.appendChild(svgCheckIcon());
+      var optText = document.createElement("span");
+      optText.className = "mx-opt__text";
+      var optTitle = document.createElement("span");
+      optTitle.className = "mx-opt__title";
+      optTitle.textContent = nm;
+      var optSummary = document.createElement("span");
+      optSummary.className = "mx-opt__summary";
+      optSummary.textContent = rows + " 行";
+      optText.appendChild(optTitle);
+      optText.appendChild(optSummary);
+      btn.appendChild(optText);
       btn.addEventListener("click", function () {
         var v = this.getAttribute("data-v");
         var sel = $("csvSelect");
@@ -116,11 +182,7 @@ function syncCsvSheet(csvLines, current) {
       delBtn.setAttribute("data-del", nm);
       delBtn.setAttribute("aria-label", "删除 " + nm);
       delBtn.setAttribute("title", "删除此记录");
-      delBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-        '<polyline points="3 6 5 6 21 6"></polyline>' +
-        '<path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>' +
-        '<path d="M10 11v6"></path><path d="M14 11v6"></path>' +
-        '<path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path></svg>';
+      delBtn.appendChild(svgTrashIcon());
       delBtn.addEventListener("click", function (ev) {
         ev.stopPropagation();
         var targetFile = this.getAttribute("data-del");
@@ -416,7 +478,7 @@ export function renderCsvDetailChart() {
   if (!points.length) {
     runtime.csvDetailPlot = null;
     csvScrubEls = null;
-    svg.innerHTML = '<text x="180" y="102" text-anchor="middle" fill="var(--mx-text-muted)" font-size="12">该会话暂无有效采样点</text>';
+    svgEmptyText(svg, 180, 102, "该会话暂无有效采样点");
     updateCsvScrubVisual();
     return;
   }
@@ -466,17 +528,26 @@ export function renderCsvDetailChart() {
   }
   runtime.csvDetailPlot = { W: W, H: H, padL: padL, padR: padR, padT: padT, padB: padB, active: active, px: px, ys: ysArr, rect: null };
 
-  var html = [];
+  svgClear(svg);
   for (var g2 = 0; g2 <= 4; g2++) {
     var gy = padT + (g2 / 4) * plotH;
-    html.push('<line x1="' + padL + '" y1="' + gy.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + gy.toFixed(1) + '" stroke="var(--mx-border)" stroke-width="1"/>');
+    svg.appendChild(svgNode("line", {
+      x1: padL, y1: gy.toFixed(1), x2: W - padR, y2: gy.toFixed(1),
+      stroke: "var(--mx-border)", "stroke-width": 1
+    }));
   }
   if (state.csvSeries.power) {
     for (var gl = 0; gl <= 4; gl++) {
       var lv = axP * (4 - gl) / 4;
-      html.push('<text x="' + (padL - 4) + '" y="' + (padT + (gl / 4) * plotH + 3).toFixed(1) + '" text-anchor="end" fill="var(--mx-text-muted)" font-size="9">' + Math.round(lv) + '</text>');
+      svg.appendChild(svgNode("text", {
+        x: padL - 4, y: (padT + (gl / 4) * plotH + 3).toFixed(1),
+        "text-anchor": "end", fill: "var(--mx-text-muted)", "font-size": 9
+      }, Math.round(lv)));
     }
-    html.push('<text x="2" y="9" text-anchor="start" fill="var(--mx-text-muted)" font-size="9" font-weight="600">功率 W</text>');
+    svg.appendChild(svgNode("text", {
+      x: 2, y: 9, "text-anchor": "start", fill: "var(--mx-text-muted)",
+      "font-size": 9, "font-weight": 600
+    }, "功率 W"));
   }
 
   // 后端已按极值+事件保真降采样（<=160 点）。
@@ -487,7 +558,9 @@ export function renderCsvDetailChart() {
     var n2 = xs2.length;
     if (n2 === 0) continue;
     if (n2 === 1) {
-      html.push('<circle cx="' + xs2[0].toFixed(1) + '" cy="' + ys2[0].toFixed(1) + '" r="2" fill="' + m2.color + '"/>');
+      svg.appendChild(svgNode("circle", {
+        cx: xs2[0].toFixed(1), cy: ys2[0].toFixed(1), r: 2, fill: m2.color
+      }));
       continue;
     }
     var dpath = "M" + xs2[0].toFixed(1) + "," + ys2[0].toFixed(1);
@@ -506,9 +579,11 @@ export function renderCsvDetailChart() {
                " " + c2x.toFixed(1) + "," + c2y.toFixed(1) +
                " " + p2x.toFixed(1) + "," + p2y.toFixed(1);
     }
-    html.push('<path d="' + dpath + '" fill="none" stroke="' + m2.color +
-      '" stroke-width="' + (m2.key === "power" ? 1.7 : 1.2) +
-      '" stroke-linejoin="round" stroke-linecap="round"/>');
+    svg.appendChild(svgNode("path", {
+      d: dpath, fill: "none", stroke: m2.color,
+      "stroke-width": m2.key === "power" ? 1.7 : 1.2,
+      "stroke-linejoin": "round", "stroke-linecap": "round"
+    }));
   }
 
   // 各系列最高/最低点标注（带简易碰撞检测顺移，避免文字重叠）
@@ -530,7 +605,9 @@ export function renderCsvDetailChart() {
         : mm2.key === "temp" ? v.toFixed(1) + "℃"
         : mm2.key === "soc" ? Math.round(v) + "%"
         : v.toFixed(3) + "V";
-      html.push('<circle cx="' + px[idx2].toFixed(1) + '" cy="' + yy.toFixed(1) + '" r="2.4" fill="' + mm2.color + '"/>');
+      svg.appendChild(svgNode("circle", {
+        cx: px[idx2].toFixed(1), cy: yy.toFixed(1), r: 2.4, fill: mm2.color
+      }));
       var tx = Math.max(padL + 20, Math.min(W - padR - 18, px[idx2]));
       var topL = padT + 4, botL = H - padB + 2;
       var ty = isMax ? (yy - 5) : (yy + 9);
@@ -546,7 +623,10 @@ export function renderCsvDetailChart() {
       if (ty < topL) ty = yy + 9;
       ty = Math.max(topL, Math.min(botL, ty));
       placed.push({ x: tx, y: ty });
-      html.push('<text x="' + tx.toFixed(1) + '" y="' + ty.toFixed(1) + '" text-anchor="middle" fill="' + mm2.color + '" font-size="8" font-weight="700">' + txt + '</text>');
+      svg.appendChild(svgNode("text", {
+        x: tx.toFixed(1), y: ty.toFixed(1), "text-anchor": "middle",
+        fill: mm2.color, "font-size": 8, "font-weight": 700
+      }, txt));
     };
     tagAt(hiIdx, true);
     if (loIdx !== hiIdx) tagAt(loIdx, false);
@@ -554,12 +634,21 @@ export function renderCsvDetailChart() {
 
   var xShort = (t1 - t0) < 120;
   var fmtX = function (ts) { var s = fmtClock(ts, false); return xShort ? s : s.slice(0, 5); };
-  html.push('<text x="' + padL + '" y="' + (H - 5) + '" text-anchor="start" fill="var(--mx-text-muted)" font-size="9.5">' + fmtX(t0) + '</text>');
+  svg.appendChild(svgNode("text", {
+    x: padL, y: H - 5, "text-anchor": "start",
+    fill: "var(--mx-text-muted)", "font-size": 9.5
+  }, fmtX(t0)));
   if (points.length > 2) {
     var midTs = useTs ? (t0 + (t1 - t0) * 0.5) : points[Math.floor(points.length / 2)].ts;
-    html.push('<text x="' + (padL + plotW / 2).toFixed(1) + '" y="' + (H - 5) + '" text-anchor="middle" fill="var(--mx-text-muted)" font-size="9.5">' + fmtX(midTs) + '</text>');
+    svg.appendChild(svgNode("text", {
+      x: (padL + plotW / 2).toFixed(1), y: H - 5, "text-anchor": "middle",
+      fill: "var(--mx-text-muted)", "font-size": 9.5
+    }, fmtX(midTs)));
   }
-  html.push('<text x="' + (W - padR) + '" y="' + (H - 5) + '" text-anchor="end" fill="var(--mx-text-muted)" font-size="9.5">' + fmtX(t1) + '</text>');
+  svg.appendChild(svgNode("text", {
+    x: W - padR, y: H - 5, "text-anchor": "end",
+    fill: "var(--mx-text-muted)", "font-size": 9.5
+  }, fmtX(t1)));
 
   if ($("csvAxisNote")) {
     var parts = [];
@@ -571,7 +660,6 @@ export function renderCsvDetailChart() {
     $("csvAxisNote").textContent = "显示口径：" + parts.join("　·　");
   }
 
-  svg.innerHTML = html.join("");
   buildScrubOverlay(svg);
 }
 
@@ -815,7 +903,7 @@ export function renderCsvChart(points) {
   // 诊断页已改为按钮入口，内嵌预览图不再存在；保留函数供详细弹窗复用
   if (!svg) return;
   if (!points.length) {
-    svg.innerHTML = '<text x="170" y="78" text-anchor="middle" fill="var(--mx-text-muted)" font-size="12">该会话暂无有效采样点</text>';
+    svgEmptyText(svg, 170, 78, "该会话暂无有效采样点");
     return;
   }
   var W = 340, H = 150, padL = 8, padR = 8, padT = 10, padB = 14;
@@ -838,12 +926,18 @@ export function renderCsvChart(points) {
       var y = H - padB - ratio * (H - padT - padB);
       pts.push(x.toFixed(1) + "," + y.toFixed(1));
     }
-    return '<polyline points="' + pts.join(" ") + '" fill="none" stroke="' + color + '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>';
+    return svgNode("polyline", {
+      points: pts.join(" "), fill: "none", stroke: color,
+      "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round"
+    });
   }
 
-  svg.innerHTML =
-    '<line x1="' + padL + '" y1="' + (H - padB) + '" x2="' + (W - padR) + '" y2="' + (H - padB) + '" stroke="var(--mx-divider)" stroke-width="1"/>' +
-    mkLine(vbats, minV, maxV, "var(--mx-green)") +
-    mkLine(temps, minT, maxT, "var(--mx-amber)") +
-    mkLine(pwrs, 0, maxP, "var(--mx-primary)");
+  svgClear(svg);
+  svg.appendChild(svgNode("line", {
+    x1: padL, y1: H - padB, x2: W - padR, y2: H - padB,
+    stroke: "var(--mx-divider)", "stroke-width": 1
+  }));
+  svg.appendChild(mkLine(vbats, minV, maxV, "var(--mx-green)"));
+  svg.appendChild(mkLine(temps, minT, maxT, "var(--mx-amber)"));
+  svg.appendChild(mkLine(pwrs, 0, maxP, "var(--mx-primary)"));
 }

@@ -83,7 +83,7 @@ export var FORM_FIELDS = [
   ["DERATE_FLOOR_MA",         "inThermalFloor",     "温控最低电流",             1,  910,   false],
   ["ENGAGE_MAX_TEMP",         "inEngageMaxTemp",    "退回阈值 MAX_TEMP",        10, 500,   false],
   ["ENGAGE_RESUME_TEMP",      "inEngageResumeTemp", "恢复阈值 RESUME_TEMP",     10, 480,   false],
-  ["CAP_MAX",                 "inCapMax",           "UFCS 上限",               1,  13700, false],
+  ["UFCS_CAP_MAX",            "inCapMax",           "UFCS 上限",               1,  13700, false],
   ["PPS_CAP_MAX",             "inPpsCapMax",        "PPS 电流封顶",            1,  5000,  false],
   ["SVOOC_CAP_MAX",           "inSvoocCapMax",      "SVOOC 电流封顶",          1,  9100,  false],
   ["SOC_CV_ONLY",             "inSocCv",            "SOC_CV_ONLY",             1,  85,    false],

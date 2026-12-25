@@ -8,7 +8,7 @@ import { validateShareValue } from "./sharecode.js";
 export var PRESET_FIELDS = [
   "THERMAL_TARGET",
   "DERATE_FLOOR_MA",
-  "CAP_MAX",
+  "UFCS_CAP_MAX",
   "PPS_CAP_MAX",
   "RAMP_COARSE_MA",
   "RAMP_COARSE_BELOW_PCT",
@@ -26,7 +26,7 @@ export var PRESETS = [
     values: {
       THERMAL_TARGET: 450,
       DERATE_FLOOR_MA: 910,
-      CAP_MAX: 13700,
+      UFCS_CAP_MAX: 13700,
       PPS_CAP_MAX: 5000,
       RAMP_COARSE_MA: 500,
       RAMP_COARSE_BELOW_PCT: 85,
@@ -43,7 +43,7 @@ export var PRESETS = [
     values: {
       THERMAL_TARGET: 480,
       DERATE_FLOOR_MA: 910,
-      CAP_MAX: 13700,
+      UFCS_CAP_MAX: 13700,
       PPS_CAP_MAX: 5000,
       RAMP_COARSE_MA: 800,
       RAMP_COARSE_BELOW_PCT: 90,
@@ -60,7 +60,7 @@ export var PRESETS = [
     values: {
       THERMAL_TARGET: 400,
       DERATE_FLOOR_MA: 910,
-      CAP_MAX: 8000,
+      UFCS_CAP_MAX: 8000,
       PPS_CAP_MAX: 4000,
       RAMP_COARSE_MA: 300,
       RAMP_COARSE_BELOW_PCT: 80,
@@ -77,7 +77,7 @@ export var PRESETS = [
     values: {
       THERMAL_TARGET: 420,
       DERATE_FLOOR_MA: 910,
-      CAP_MAX: 12000,
+      UFCS_CAP_MAX: 12000,
       PPS_CAP_MAX: 4500,
       RAMP_COARSE_MA: 400,
       RAMP_COARSE_BELOW_PCT: 85,
@@ -95,6 +95,15 @@ export function presetById(id) {
   return null;
 }
 
+/* V3.0 阶段 E2：新键 CFG_UFCS_CAP_MAX 优先，旧后端缺失时回退 CFG_CAP_MAX。 */
+function presetCfgRaw(cfg, key) {
+  var raw = cfg ? cfg["CFG_" + key] : undefined;
+  if ((raw === undefined || raw === null || raw === "") && key === "UFCS_CAP_MAX" && cfg) {
+    raw = cfg.CFG_CAP_MAX;
+  }
+  return raw;
+}
+
 /* 当前配置与某预设全部关键字段完全一致时返回该预设，否则返回 null（自定义） */
 export function matchPreset(cfg) {
   if (!cfg) return null;
@@ -103,7 +112,7 @@ export function matchPreset(cfg) {
     var ok = true;
     for (var j = 0; j < PRESET_FIELDS.length; j++) {
       var key = PRESET_FIELDS[j];
-      var raw = cfg["CFG_" + key];
+      var raw = presetCfgRaw(cfg, key);
       if (raw === undefined || raw === null || raw === "") { ok = false; break; }
       if (Number(raw) !== p.values[key]) { ok = false; break; }
     }
@@ -118,7 +127,7 @@ export function buildPresetChanges(preset, cfg) {
   if (!preset || !cfg) return { changes: changes, pairs: [] };
   for (var i = 0; i < PRESET_FIELDS.length; i++) {
     var key = PRESET_FIELDS[i];
-    var raw = cfg["CFG_" + key];
+    var raw = presetCfgRaw(cfg, key);
     var cur = (raw === undefined || raw === null || raw === "") ? undefined : Number(raw);
     if (cur !== preset.values[key]) {
       changes.push({ key: key, from: cur, to: preset.values[key] });
