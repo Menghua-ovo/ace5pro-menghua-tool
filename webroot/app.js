@@ -4875,11 +4875,10 @@
     var pps = String(d.DTBO_PPS_5A || "unknown");
     var ufcs = String(d.DTBO_UFCS_7A || "unknown");
     var ocRaw = String(d.DTBO_OC_HZ || "");
-    var ppsMa = num(d.DTBO_PPS_MA, 0);
     var ppsEl = $("dtboPpsVal");
     if (ppsEl) {
       if (pps === "1")
-        ppsEl.textContent = "已解锁" + (ppsMa > 0 ? " · " + ppsMa + "mA" : "");
+        ppsEl.textContent = "已解锁 · 5A";
       else if (pps === "0")
         ppsEl.textContent = "未解锁";
       else
@@ -4888,7 +4887,7 @@
     var ufcsEl = $("dtboUfcsVal");
     if (ufcsEl) {
       if (ufcs === "1")
-        ufcsEl.textContent = "已解锁 7A";
+        ufcsEl.textContent = "已解锁 · 7A";
       else if (ufcs === "0")
         ufcsEl.textContent = "未解锁";
       else

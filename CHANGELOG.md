@@ -6,6 +6,36 @@
 
 ---
 
+## V3.0.0
+
+`versionCode=30000`
+
+### 新增
+
+- **Rust 静态主控 `menghua_core`**：纯 `std`、零外部 crate，编译为 `aarch64-unknown-linux-musl` 静态二进制（无 `PT_INTERP`），替代 V2.x Shell 主控；`service.sh` / `post-fs-data.sh` / `uninstall.sh` 改为薄包装，旧 Shell 归档进 `src/legacy-shell-v242/`，不再随包发布。
+- **内核钩子 `ko_abi=7`**：`src/cvchg.c` 由 CI 在 GKI 6.6 树上以 LLVM/kCFI + PAC/SCS 编译为 `bin/ko/6.6-android15-8-4k.ko`，并过 ELF/ABI/CRC 门禁；新增 `svooc_full_hook` / `svooc_warm_hook` 与 `puc_stat` / `warm_stat` / `pdo_stat` / `svooc_stat` / `full_stat` / `tfg_stat` 遥测；KMI 交叉核验（`/proc/version` 与 `uname -r`）与 SuSFS 伪装 fail-closed 降级。
+- **开机 DTBO 能力自动检测**：读取设备树判定 5A PPS 与公版 UFCS 7A 能力、激活面板刷新率，写入 `logs/.dtbo_caps`；同系统版本/内核下静默刷新 `logs/.ota_baseline`，不误报；`POLICY_PPS_CAP_MAX` 随能力在 5000 / 3000 mA 之间自动取值；节点缺失记 `unknown`，不误写 0。
+- **诊断包双出口**：`menghua_ace5pro_webui.sh diag_bundle`（WebUI 后端）与 `menghua_core bundle`（CLI）共用同一导出实现；统一脱敏序列号 / 15–17 位数字 / MAC / 密钥键 / 邮箱；新增 `02_state/probe.txt`，`manifest.txt` 的 `files=` 与归档实际文件数一致，`06_csv/` 纳入最近非空会话。
+- **WebUI 前端工程化**：`webroot-src/` 模块化 + bun 确定性构建 + `selftest.mjs` 离线自测；状态页补齐 V3.0 运行态键（`TOUCH_OVERLAY_STATE`、`DTBO_*`、`PROBE_*` 等）与诊断页 / 配置页接线；4 档场景预设与分享码 `MHT1:` 兼容升级；前端零 `innerHTML`。
+
+### 修复
+
+- **诊断包中文乱码**：修复脱敏函数逐字节 `as char` 造成的 UTF-8 双重编码，配置与日志中文不再乱码、体积不再膨胀。
+- **触控 XML overlay fail-closed**：改为显式 `chmod 0644` / `chown 0:0` / `chcon u:object_r:vendor_configs_file:s0` + `ls -Z` 回读校验，任一失败即不 `mount --bind` 并保留原厂 XML，移除 overlayfs 回退；新增 `.touch_overlay` 状态文件与 `TOUCH_OVERLAY_STATE` 状态键。
+- **配置回归**：`THERMAL_TARGET` 越界改为边界钳制，不再把 500 重置为 450；`RAMP_COARSE_BELOW_PCT` 默认值改为 85。
+- **进程与阶段状态键**：`SVC_PID` / `TOUCH_LOOP_PID` / `LOW_BATT_PID` 与 `ps` 对齐，`.touch_state` 写入 `pid=`。
+- **CSV 双前缀兼容**：`cvchg-run-*` 与历史 `menghua_ace5pro-run-*` 均可列出 / 读取 / 删除 / 打包；空会话过滤，损坏的 `.csv.gz` 静默跳过。
+- **主页卡片文案**：媒体音量副文本精简，避免双列窄卡片被省略号截断；充电降级后缀缩短；DTBO 卡片统一为 `已解锁 · 5A` / `已解锁 · 7A`。
+
+### 兼容与升级
+
+- 覆盖升级保留 `menghua_ace5pro.conf` 与 `logs/`；旧键 `CAP_MAX` 自动平滑映射至 `UFCS_CAP_MAX` 并保留原键，支持无损回退 V2.4.2；已废弃旧键如 `PPS_55W_ENABLE` 会被安全忽略，不影响启动。
+- **APK 壳版本不变**：仍为 `V2.4.2`（`20402`），已安装壳无需更新；模块包内仍内置同一壳与 `apk/version=20402`。
+- **DTBO 无需重刷**：V3.0.0 未改动 DTBO 阈值与阶梯；已刷 5A PPS / 7.5A UFCS DTBO 的机器首次开机会自动识别并显示已解锁。
+- **回退**：管理器内刷回 V2.4.2 ZIP（保留 conf 与 logs）→ 重启；或卸载恢复原厂。
+
+---
+
 ## V2.4.2
 
 `versionCode=20402`

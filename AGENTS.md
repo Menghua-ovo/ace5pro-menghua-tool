@@ -12,7 +12,7 @@
 1. **不修改系统分区**。模块全部运行时生效（sysfs / procfs / votable / setprop / overlay mount / insmod）。
    唯一例外是解锁 5A PPS / 7A UFCS / 刷新率 OC 需要的修改版 dtbo，那是**独立项目**（`ace5pro-dtbo-tweaker`），不在本仓库。
 2. **安全优先（Fail-Closed）**：`宁可降级成纯用户态控流，也不能在不确定的情况下写内核内存`。
-   - 内核钩子定位失败一律 fail-closed，并自动降级（`apply_no_hook_fallback()`）。
+   - 内核钩子定位失败一律 fail-closed，并自动降级（Rust 侧等价于纯用户态包络控流；状态见 `RUN_MODE=user_fallback` / `KO_FALLBACK=1`）。
    - 任何功能（含亮屏快充 `WIRED_FCC`）不得绕过高温退回（≥50°C）、旁路供电（PLC）或过压锁存（FAILSAFE `CHG_DISABLE=1`）保护。
 3. **已发布的 Release 不可变**：资产、tag 都锁死。tag 名用过后永久占用，**不要删 release 再重建**。
    要修只能升 `versionCode` 发新 release。
@@ -27,20 +27,27 @@
 ```text
 module.prop            模块元信息（id / version / versionCode）
 module.yaml            KSU 门户索引（schemaVersion 1）
-update.json            在线更新清单（含模块与 APK 壳独立版本及 SHA-256）
+update.json            在线更新清单（含模块与 APK 壳独立版本及 SHA-256；打 Tag 后由 CI 回写 main）
 customize.sh           安装脚本：兼容性检测、配置迁移、合并旧模块、权限
-service.sh             开机守护：KMI 闸门加载 KO、启动控制器、ZRAM、防省电、看门狗
-post-fs-data.sh        启动早期：触控 XML overlay、清残留
-uninstall.sh           卸载清理与原厂状态还原
+service.sh             开机服务薄包装：exec bin/menghua_core service
+post-fs-data.sh        启动早期薄包装：exec bin/menghua_core post-fs-data
+uninstall.sh           卸载清理薄包装：exec bin/menghua_core uninstall
 menghua_ace5pro.conf   默认配置（所有可调项）
-lib/                   公共库（配置读写与校验、降级逻辑、votable / ZRAM / 防省电辅助）
-bin/                   主控脚本、触控循环、WebUI 后端 CLI、charger_wait + power_policy.ko
+bin/menghua_core       Rust 静态主控（纯 std、aarch64-musl、零外部 crate；含 webui 后端 CLI）
+bin/menghua_ace5pro_webui.sh  WebUI 后端薄包装：exec bin/menghua_core webui "$@"
+bin/ko/6.6-android15-8-4k.ko  CI 由 src/cvchg.c 编译的 KO（ko_abi=7，不入仓库，由 build 作业注入 ZIP）
 webroot/               WebUI（index.html / app.js / style.css / material.css）
+webroot-src/           前端 ES 模块源码（bun 构建为 webroot/app.js，不进发布 ZIP）
+src/rust/              Rust 主控源码（Cargo.toml 零依赖；tests.rs 单测）
+src/cvchg.c            KO 源码（GPL-2.0-only，CVCHG_KO_ABI=7）
+src/cvchg.symvers      真机实证 CRC 覆盖表（CI 生成 Module.symvers 时叠加）
+src/legacy-shell-v242/ 旧 V2.4.2 Shell 归档（不进发布 ZIP）
 apk/                   Android WebView 外壳（shell.prop 独立壳版本 + build.py，无 Gradle）
-tools/                 构建/分析脚本（不进发布 ZIP）
+tools/                 构建/分析脚本（gen_symvers / verify_ko_elf 等，不进发布 ZIP）
 touch/                 触控 XML
 dtbo/                  仅文档与说明，不含镜像（不进发布 ZIP）
-.github/workflows/     release.yml：预检 + 构建 APK + 打包模块 ZIP + 发布 Release
+lib/                   已清空（旧 Shell 公共库已归档到 src/legacy-shell-v242/）
+.github/workflows/     release.yml：预检 + 构建 KO / Rust / APK + 打包模块 ZIP + 发布 Release
 ```
 
 ## 常用命令
@@ -63,19 +70,29 @@ python3 apk/build.py
 
 ### KO（内核钩子）
 
-KO 由上游 `aapplle/op13-cvchg` 维护，本仓库同步其 `bin/ko/6.6-android15-8-4k.ko`（重命名为 `bin/menghua_ace5pro_power_policy.ko`）。
-不要自行编译或跨 KMI 搬运 KO；KO 内部模块名必须是 `cvchg`。加载闸门为 `KO_KMI_ALLOW="6.6-android15-8-4k"`（`menghua_kmi_key` 解析 `uname -r`），加载后需 `puc_stat` 满足 `kprobe_ok=1` 且 `poisoned=0`。
+KO 由本仓库 `src/cvchg.c` 在 CI 的 `build-ko` 作业用 GKI 6.6 源码树 + LLVM/kCFI + PAC/SCS 编译，产物 `bin/ko/6.6-android15-8-4k.ko`（`ko_abi=7`，不进仓库，由 `build` 作业注入模块 ZIP），并过 `tools/verify_ko_elf.py` 的 ELF/ABI/CRC 门禁。
+不要跨 KMI 搬运 KO；KO 内部模块名必须是 `cvchg`。加载闸门为 `KO_KMI_ALLOW="6.6-android15-8-4k"`（`menghua_kmi_key` 解析 `uname -r`，并与 `/proc/version` 交叉核验），加载后需 `puc_stat` 满足 `kprobe_ok=1` 且 `poisoned=0`。
 
 ### 语法与预检
 
 ```bash
-# 优先用 mksh -n（与 Android /system/bin/sh 一致），宿主机无 mksh 再回退 sh -n
+# Shell：优先用 mksh -n（与 Android /system/bin/sh 一致），宿主机无 mksh 再回退 sh -n
 SH_BIN=$(command -v mksh || command -v sh)
-for f in customize.sh service.sh post-fs-data.sh uninstall.sh lib/*.sh bin/*.sh; do
+for f in customize.sh service.sh post-fs-data.sh uninstall.sh lib/*.sh bin/*.sh META-INF/com/google/android/update-binary; do
+  [ -f "$f" ] || continue
   "$SH_BIN" -n "$f" || exit 1
 done
 
+# WebUI：重建 + 离线自测 + 语法（CI 会校验 webroot/app.js 与 webroot-src 一致）
+bun webroot-src/build.mjs
+bun webroot-src/js/selftest.mjs
 node --check webroot/app.js
+
+# Rust：零依赖 + Clippy(-D warnings) + 单测
+cargo clippy --all-targets -- -D warnings
+cargo test -- --nocapture
+
+# 元数据
 python3 -m json.tool update.json >/dev/null
 ```
 
@@ -100,6 +117,7 @@ python3 -m json.tool update.json >/dev/null
 | `README.md` | 功能总览、适配矩阵、配置说明、KO 说明、FAQ |
 | `apk/README.md` | APK 外壳架构、构建、已知限制 |
 | `CHANGELOG.md` | 版本历史 |
+| `changelog/<版本>.md` | 管理器可读的短更新日志（打 Tag 前必须存在，CI 校验） |
 
 ## 修改约定
 

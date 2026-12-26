@@ -61,6 +61,7 @@
 
 | 分类 | 功能 | 说明 | 状态 / 前提 |
 | :--- | :--- | :--- | :--- |
+| 🦀 核心 | Rust 静态主控 | `menghua_core` 纯 `std` 静态二进制（aarch64-musl，零外部 crate）替代 V2.x Shell 主控；`service.sh` / `post-fs-data.sh` / `uninstall.sh` 为薄包装 | 内置 |
 | ⚡ 充电 | 闭环恒压充电 | `SETPOINT` 4300–4585 mV，PID 三参可调 | 默认开启 |
 | | 解锁 5A PPS | 原机 3A / 约 33W → 5A / 约 55W | 需修改版 DTBO，`PPS_5A_ENABLE=1` |
 | | 公版 UFCS 7A | third 路径 7000 mA 起，阈值 7500 mA | 需修改版 DTBO |
@@ -76,7 +77,8 @@
 | 🧠 内存 | ZRAM | 算法自动检测，容量 256–32768 MB | 默认关闭，开机一次性应用 |
 | 🎨 界面 | WebUI | 状态 / 配置 / 诊断 / 设置四页，MIUIX / Material 3 双风格 | 内置 |
 | 📱 外壳 | APK | 可选桌面入口，启动时复制 `webroot/` 并注入 `window.ksu` 等价实现 | 需在管理器授权 root |
-| 🩺 诊断 | 运行模式 / 限流归因 / OTA 自检 / 快照导出 | 区分内核钩子、用户态降级、FAILSAFE、看门狗熔断 | 内置 |
+| 🧩 DTBO | 开机能力自动检测 | 读取设备树判定 5A PPS / 公版 UFCS 7A / 激活面板刷新率，写 `logs/.dtbo_caps` 并静默刷新 `logs/.ota_baseline` | 需修改版 DTBO 才解锁 |
+| 🩺 诊断 | 运行模式 / 限流归因 / OTA 自检 / 快照导出 / 脱敏诊断包 | 区分内核钩子、用户态降级、FAILSAFE、看门狗熔断；诊断包含 `status` / `probe` / 配置 / 日志 / 最近 CSV | 内置 |
 
 ## 界面预览
 
@@ -199,9 +201,9 @@ WebUI 修改后 1–2 秒热重载；协议开关需重新拔插。
 <details>
 <summary><b>点击展开：内核钩子（KO）与降级机制</b></summary>
 
-- KO 来自上游 [`aapplle/op13-cvchg`](https://github.com/aapplle/op13-cvchg) v2.2.0 的 `6.6-android15-8-4k.ko`（KMI `6.6-android15-8-4k`），本仓库同步并重命名为 `bin/menghua_ace5pro_power_policy.ko`。
+- KO 由本仓库 `src/cvchg.c` 在 CI 中以 LLVM/kCFI + PAC/SCS 编译为 `bin/ko/6.6-android15-8-4k.ko`（KMI `6.6-android15-8-4k`、`ko_abi=7`），并过 ELF/ABI/CRC 门禁校验；内核模块内部名仍为 `cvchg`。
 - 加载闸门：`menghua_kmi_key` 解析 `uname -r` 得到 KMI，匹配才加载；加载后 `puc_stat` 需 `kprobe_ok=1` 且 `poisoned=0`。
-- 四个钩子：`full_hook`（满充票）、`ladder_hook`（阶梯末档）、`warm_hook`（WARM 44→50°C）、`pdo_hook`（UFCS PDO 就绪位自愈）。
+- 六个钩子：`full_hook`（满充票）、`ladder_hook`（阶梯末档）、`warm_hook`（WARM 44→50°C）、`pdo_hook`（UFCS PDO 就绪位自愈）、`svooc_full_hook`（SVOOC 满充）、`svooc_warm_hook`（SVOOC 温控）。
 - 任一校验失败即 fail-closed 降级；停服、高温、拔线、卸载时原子还原。
 - 降级行为：关闭全部钩子，PPS 4480 mV / 3A、UFCS ≤4500 mV、温控 43°C，不改配置文件。
 
@@ -220,7 +222,7 @@ WebUI 修改后 1–2 秒热重载；协议开关需重新拔插。
 <details>
 <summary><b>点击展开：其他实现要点</b></summary>
 
-- **触控**：4 个 XML 开机 bind mount（失败回退 overlayfs）；每 2 秒写采样率；按应用规则切换。
+- **触控**：4 个 XML 开机 bind mount，严格 fail-closed——显式 `chmod 0644` / `chown 0:0` / `chcon u:object_r:vendor_configs_file:s0` 并 `ls -Z` 回读校验，任一失败即不挂载、保留原厂 XML（已移除 overlayfs 回退），结果写入 `.touch_overlay`；每 2 秒写采样率；按应用规则切换。
 - **媒体音量**：写 `system.prop` 的 `ro.config.media_vol_steps = 档数 − 1`，需重启生效；`0` 不生成。
 - **ZRAM**：开机一次性应用；算法从本机 `comp_algorithm` 实时读取；卸载恢复默认。
 - **防超级省电**：默认关闭；WebUI 有「备份 / 恢复原厂」；卸载时恢复原厂策略。
@@ -235,6 +237,7 @@ WebUI 修改后 1–2 秒热重载；协议开关需重新拔插。
 
 > 完整记录见 [CHANGELOG.md](CHANGELOG.md) 与 [Releases](https://github.com/Menghua-ovo/ace5pro-menghua-tool/releases)。
 
+- **V3.0.0**（2026-12-26）：主控迁移为纯 `std` Rust 静态二进制 `menghua_core`（aarch64-musl）；KO 升 `ko_abi=7` 并由 CI 编译 `bin/ko/6.6-android15-8-4k.ko`；开机自动检测 DTBO 能力并静默刷新 OTA 基线；诊断包双出口 + 统一脱敏 + 修复中文乱码 + 新增 `probe.txt`；触控 XML overlay 改 fail-closed；CSV 新旧双前缀兼容；APK 壳保持 V2.4.2（20402）不变。
 - **V2.4.2**（2026-12-25）：一键脱敏诊断包（`diag_bundle` + 诊断页导出）；APK 壳下拉快捷磁贴（亮屏快充 / 4 档预设）与充电实时常驻通知；`WebChromeClient` logcat 转发与原生剪贴板桥接；温度越界提示美化；APK 壳更新至 V2.4.2（20402），V2.x 最终功能封版。
 - **V2.4.1**（2026-12-24）：前端拆分为 12 个 ES 模块并接入 bun 1.4.5 确定性构建与 CI 校验；4 档一键场景预设 + 高级调参折叠；配置分享码升级为语义代号直读真值差量格式（40 白名单 / 24 受限字段隔离）；补齐 status 缺失的 11 个配置键；APK 壳无变更（20306）。
 - **V2.4.0**（2026-12-22）：限流归因（状态页显示限流原因与投票来源）+ OTA 自检联动（DTBO 能力缓存、自检卡片、一键补刷）；APK 壳无变更（20306）。
