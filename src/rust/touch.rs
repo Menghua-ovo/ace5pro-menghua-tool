@@ -146,12 +146,13 @@ pub fn write_state(
     note: &str,
 ) -> bool {
     let body = format!(
-        "available={}\nenabled={}\nrate={}\napplied={}\nnote={}\nupdated={}\n",
+        "available={}\nenabled={}\nrate={}\napplied={}\nnote={}\npid={}\nupdated={}\n",
         available,
         enabled,
         rate,
         applied,
         note,
+        std::process::id(),
         epoch_secs()
     );
     write_atomic(&env.log_dir.join(".touch_state"), &body, 0o644, false).is_ok()
@@ -485,6 +486,54 @@ pub fn run_loop(env: &SysEnv, parent_pid: u32) -> i32 {
     }
 }
 
+/// 触控 XML 需要的 SELinux 上下文（与 `/odm/firmware/tp/24811` 原厂文件一致）。
+pub const TOUCH_XML_CONTEXT: &str = "u:object_r:vendor_configs_file:s0";
+const TOUCH_XML_CONTEXT_TAG: &str = "vendor_configs_file";
+
+/// 回读 `ls -Z` 输出判定上下文是否已生效（fail-closed 的第二道门）。
+pub fn context_verified(ls_z_output: &str) -> bool {
+    ls_z_output.contains(TOUCH_XML_CONTEXT_TAG)
+}
+
+fn overlay_state_path(env: &SysEnv) -> PathBuf {
+    env.log_dir.join(".touch_overlay")
+}
+
+/// 写入最近一次 overlay 结果：`state=ok|partial|skipped|chcon_failed` + `detail=`。
+pub fn write_overlay_state(env: &SysEnv, state: &str, detail: &str) {
+    let body = format!(
+        "state={}\ndetail={}\nupdated={}\n",
+        state,
+        detail.replace('\n', " "),
+        epoch_secs()
+    );
+    let _ = write_atomic(&overlay_state_path(env), &body, 0o644, false);
+}
+
+/// 读取 overlay 状态（未执行过时返回 `unknown`）。
+pub fn read_overlay_state(env: &SysEnv) -> String {
+    read_full(&overlay_state_path(env))
+        .and_then(|t| {
+            t.lines()
+                .find_map(|l| l.strip_prefix("state=").map(|s| s.trim().to_string()))
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+/// 命令执行器抽象（单测可注入 mock，不真正执行 chmod/chown/chcon/ls/mount）。
+type CmdRunner<'a> = dyn Fn(&str, &[&str]) -> (bool, String) + 'a;
+
+fn run_real(bin: &str, args: &[&str]) -> (bool, String) {
+    match Command::new(find_cmd(bin)).args(args).output() {
+        Ok(o) => (
+            o.status.success(),
+            String::from_utf8_lossy(&o.stdout).to_string(),
+        ),
+        Err(_) => (false, String::new()),
+    }
+}
+
 /// 早期启动触控 XML overlay（对齐 `post-fs-data.sh` 的 `setup_touch_overlay`）。
 /// 路径可用 `MHT_TOUCH_SRC_DIR` / `MHT_TOUCH_DST_DIR` 注入；`dry_run` 时只记日志。
 pub fn apply_post_fs_data_mount(env: &SysEnv) -> i32 {
@@ -494,16 +543,34 @@ pub fn apply_post_fs_data_mount(env: &SysEnv) -> i32 {
     let dst = std::env::var("MHT_TOUCH_DST_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("/odm/firmware/tp/24811"));
+    apply_post_fs_data_mount_with(env, &src, &dst, &run_real)
+}
+
+/// 核心实现（`run` 可注入）。
+///
+/// fail-closed：对每个 XML 依次执行
+/// `chmod 0644` → `chown 0:0` → `chcon u:object_r:vendor_configs_file:s0` → `ls -Z` 回读校验；
+/// **任意一步失败都直接跳过该文件、不执行 `mount --bind`**（保留原厂 XML），并记录原因。
+/// 不再使用 toybox 0.8.13 不支持的 `--reference` 写法，也不再有 overlayfs 回退。
+pub(crate) fn apply_post_fs_data_mount_with(
+    env: &SysEnv,
+    src: &Path,
+    dst: &Path,
+    run: &CmdRunner<'_>,
+) -> i32 {
     let cfg = read_touch_conf(env);
     if cfg.enable == 0 {
         log_mount(env, "TOUCH_ENABLE=0, skip XML overlay");
+        write_overlay_state(env, "skipped", "TOUCH_ENABLE=0");
         return 0;
     }
     if !src.is_dir() {
+        write_overlay_state(env, "skipped", "src_dir_missing");
         return 0;
     }
     if env.dry_run {
         log_mount(env, "dry_run: skip XML overlay");
+        write_overlay_state(env, "skipped", "dry_run");
         return 0;
     }
     let mut tries = 0;
@@ -516,23 +583,31 @@ pub fn apply_post_fs_data_mount(env: &SysEnv) -> i32 {
             env,
             &format!("target {} not found, skip XML overlay", dst.display()),
         );
+        write_overlay_state(env, "skipped", "dst_dir_missing");
         return 0;
     }
     let mounts = read_full(Path::new("/proc/mounts")).unwrap_or_default();
     let mut ok = 0u32;
     let mut fail = 0u32;
-    if let Ok(entries) = fs::read_dir(&src) {
-        for ent in entries.flatten() {
-            let f = ent.path();
-            if f.extension().and_then(|s| s.to_str()) != Some("xml") {
-                continue;
-            }
+    let mut chcon_failed = 0u32;
+    let mut total = 0u32;
+    if let Ok(entries) = fs::read_dir(src) {
+        let mut files: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("xml"))
+            .collect();
+        files.sort();
+        for f in files {
+            total += 1;
             let Some(bn) = f.file_name() else {
                 continue;
             };
             let target = dst.join(bn);
+            let bn_s = bn.to_string_lossy().to_string();
             if !target.is_file() {
                 fail += 1;
+                log_mount(env, &format!("XML overlay: target missing for {}", bn_s));
                 continue;
             }
             let needle = format!(" {} ", target.display());
@@ -540,63 +615,77 @@ pub fn apply_post_fs_data_mount(env: &SysEnv) -> i32 {
                 ok += 1;
                 continue;
             }
-            for cmd in ["chmod", "chown", "chcon"] {
-                let _ = Command::new(find_cmd(cmd))
-                    .arg("--reference")
-                    .arg(&target)
-                    .arg(&f)
-                    .output();
+            let src_s = f.to_string_lossy().to_string();
+            let dst_s = target.to_string_lossy().to_string();
+            // 1) 显式权限/属主（不再使用 toybox 0.8.13 不支持的 --reference）
+            if !run("chmod", &["0644", &src_s]).0 {
+                chcon_failed += 1;
+                log_mount(env, &format!("XML overlay: chmod failed for {}", bn_s));
+                continue;
             }
-            let st = Command::new(find_cmd("mount"))
-                .arg("--bind")
-                .arg(&f)
-                .arg(&target)
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false);
-            if st {
+            if !run("chown", &["0:0", &src_s]).0 {
+                chcon_failed += 1;
+                log_mount(env, &format!("XML overlay: chown failed for {}", bn_s));
+                continue;
+            }
+            // 2) 显式 SELinux 上下文（第一道门：退出码必须为 0）
+            if !run("chcon", &[TOUCH_XML_CONTEXT, &src_s]).0 {
+                chcon_failed += 1;
+                log_mount(
+                    env,
+                    &format!(
+                        "XML overlay: chcon failed for {} (context={})",
+                        bn_s, TOUCH_XML_CONTEXT
+                    ),
+                );
+                continue;
+            }
+            // 3) 回读校验（第二道门：ls -Z 必须包含 vendor_configs_file）
+            let (ls_ok, ls_out) = run("ls", &["-Z", &src_s]);
+            if !ls_ok || !context_verified(&ls_out) {
+                chcon_failed += 1;
+                log_mount(
+                    env,
+                    &format!(
+                        "XML overlay: context verify failed for {} (ls -Z: {})",
+                        bn_s,
+                        ls_out.trim().replace('\n', " ")
+                    ),
+                );
+                continue;
+            }
+            // 4) 两道门都通过才允许 bind
+            if run("mount", &["--bind", &src_s, &dst_s]).0 {
                 ok += 1;
             } else {
                 fail += 1;
+                log_mount(env, &format!("XML overlay: bind failed for {}", bn_s));
             }
         }
     }
-    if ok == 0 && fail > 0 {
-        let upper = PathBuf::from("/data/local/tmp/menghua_ace5pro_touch_upper");
-        let work = PathBuf::from("/data/local/tmp/menghua_ace5pro_touch_work");
-        let _ = fs::remove_dir_all(&upper);
-        let _ = fs::remove_dir_all(&work);
-        let _ = fs::create_dir_all(&upper);
-        let _ = fs::create_dir_all(&work);
-        let _ = Command::new(find_cmd("cp"))
-            .arg("-af")
-            .arg(format!("{}/.", src.display()))
-            .arg(&upper)
-            .output();
-        let st = Command::new(find_cmd("mount"))
-            .arg("-t")
-            .arg("overlay")
-            .arg("overlay")
-            .arg("-o")
-            .arg(format!(
-                "lowerdir={},upperdir={},workdir={}",
-                dst.display(),
-                upper.display(),
-                work.display()
-            ))
-            .arg(&dst)
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
-        if st {
-            log_mount(env, "XML overlay fallback ok (overlayfs)");
-            return 0;
-        }
-        log_mount(env, "XML overlay fallback failed");
-    }
+    let state = if total == 0 {
+        "skipped"
+    } else if chcon_failed > 0 {
+        "chcon_failed"
+    } else if ok == total {
+        "ok"
+    } else {
+        "partial"
+    };
     log_mount(
         env,
-        &format!("XML overlay done: bind ok={} fail={}", ok, fail),
+        &format!(
+            "XML overlay done: bind ok={} fail={} chcon_failed={}",
+            ok, fail, chcon_failed
+        ),
+    );
+    write_overlay_state(
+        env,
+        state,
+        &format!(
+            "ok={} fail={} chcon_failed={} total={}",
+            ok, fail, chcon_failed, total
+        ),
     );
     0
 }

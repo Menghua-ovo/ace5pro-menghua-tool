@@ -1193,7 +1193,7 @@ fn test_device_topology_fv_calibration_and_platform_gate() {
 #[test]
 fn test_ufcs_ramp_suppresses_low_v_kd_and_mid_coarse() {
     let cfg = Config::default();
-    assert_eq!(cfg.ramp_coarse_below_pct, 100);
+    assert_eq!(cfg.ramp_coarse_below_pct, 85);
     let eff = compute_eff_thresholds(&cfg, 15);
     assert_eq!(eff.setpoint, 4560);
     assert_eq!(eff.warn, 4500);
@@ -1932,7 +1932,7 @@ fn test_op13_pjz110_snapshot_zero_regression() {
             "CFG_FULL_HOOK_MAX_TEMP=495\n",
             "CFG_LADDER_MV_MARGIN=15\n",
             "CFG_RAMP_COARSE_MA=500\n",
-            "CFG_RAMP_COARSE_BELOW_PCT=100\n",
+            "CFG_RAMP_COARSE_BELOW_PCT=85\n",
             "CFG_GAUGE_RATE=1000\n",
             "CFG_VOTABLE_DIV=1\n",
             "CFG_CELL_SERIES=0\n",
@@ -2119,6 +2119,7 @@ fn test_op13_pjz110_snapshot_zero_regression() {
         "TOUCH_APPLIED",
         "TOUCH_LOOP_PID",
         "TOUCH_NOTE",
+        "TOUCH_OVERLAY_STATE",
         "MEDIA_VOLUME_ACTIVE",
         "MEDIA_VOLUME_RAW",
         "MEDIA_VOLUME_PROP_MANAGED",
@@ -5941,17 +5942,26 @@ fn test_tfg_guard_adsp_assist_and_unified_495_temp_bounds() {
         assert_eq!(cfg.engage_resume_temp, 475);
         assert_eq!(cfg.full_hook_max_temp, 495);
         cfg.thermal_target = 500;
+        assert!(cfg.validate_for(&pol).is_ok());
+        cfg.thermal_target = 501;
         assert_eq!(cfg.validate_for(&pol).unwrap_err().detail, "THERMAL_TARGET");
         cfg.thermal_target = 495;
         assert!(cfg.validate_for(&pol).is_ok());
-        // Legacy v2.3.0 config migration: 500 auto-clamps cleanly to 495 on sanitize_for
+        // Legacy v2.3.0 config migration: 500 stays 500 (V2.4.2 口径 300..=500，边界钳制不再重置为 450)
         cfg.thermal_target = 500;
         cfg.engage_max_temp = 500;
         cfg.full_hook_max_temp = 500;
         cfg.sanitize_for(&pol);
-        assert_eq!(cfg.thermal_target, 450);
+        assert_eq!(cfg.thermal_target, 500);
         assert_eq!(cfg.engage_max_temp, 495);
         assert_eq!(cfg.full_hook_max_temp, 495);
+        // 越界值改为边界钳制：600 -> 500，200 -> 300
+        cfg.thermal_target = 600;
+        cfg.sanitize_for(&pol);
+        assert_eq!(cfg.thermal_target, 500);
+        cfg.thermal_target = 200;
+        cfg.sanitize_for(&pol);
+        assert_eq!(cfg.thermal_target, 300);
     }
 
     // 3. Unified SVOOC_CV_ENABLE=1 on ADSP PJZ110:
@@ -8524,7 +8534,7 @@ fn test_c2_status_contract_160_keys_and_no_duplicates() {
         "CFG_TOUCH_RATE", "CFG_TOUCH_AUTO_SWITCH", "CFG_TOUCH_RATE_GLOBAL",
         "CFG_BRIGHT_SCREEN_CAP_ENABLE", "CFG_BRIGHT_SCREEN_CAP_MAX", "CFG_SCREEN_OFF_CAP_MAX",
         "TOUCH_AVAILABLE", "TOUCH_ENABLED", "TOUCH_RATE", "TOUCH_APPLIED", "TOUCH_LOOP_PID",
-        "TOUCH_NOTE", "CFG_MEDIA_VOLUME_STEPS", "MEDIA_VOLUME_ACTIVE", "MEDIA_VOLUME_RAW",
+        "TOUCH_NOTE", "TOUCH_OVERLAY_STATE", "CFG_MEDIA_VOLUME_STEPS", "MEDIA_VOLUME_ACTIVE", "MEDIA_VOLUME_RAW",
         "MEDIA_VOLUME_PROP_MANAGED", "CFG_ZRAM_ENABLE", "CFG_ZRAM_ALGO", "CFG_ZRAM_SIZE_MB",
         "ZRAM_SUPPORTED", "ZRAM_ACTIVE", "ZRAM_SIZE_ACTIVE_MB", "ZRAM_ALGO_ACTIVE",
         "ZRAM_AVAILABLE_ALGOS", "ZRAM_MANAGED", "CSV_SESSIONS",
@@ -9020,4 +9030,178 @@ fn test_d1_post_fs_data_and_uninstall_orchestration() {
     assert!(!env.log_dir.join(".low_batt.pid").exists());
     assert!(!env.log_dir.join(".ko_insmod_pending").exists());
     let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_f1_touch_overlay_fail_closed_on_chcon_and_verify() {
+    use std::cell::RefCell;
+    let (base, env) = make_temp_env("f1_touch_overlay");
+    let src = env.mod_dir.join("touch/odm/firmware/tp/24811");
+    let dst = base.join("odm_tp_24811");
+    fs::create_dir_all(&src).unwrap();
+    fs::create_dir_all(&dst).unwrap();
+    for n in ["sys_edge_touch_config.xml", "sys_touch_scene_config.xml"] {
+        fs::write(src.join(n), "<x/>").unwrap();
+        fs::write(dst.join(n), "<stock/>").unwrap();
+    }
+    fs::write(&env.conf_path, "TOUCH_ENABLE=1\n").unwrap();
+
+    // 1) chcon 退出码失败 -> 绝不 mount（fail-closed），并记录原因
+    let calls: RefCell<Vec<String>> = RefCell::new(Vec::new());
+    let run = |bin: &str, args: &[&str]| -> (bool, String) {
+        calls.borrow_mut().push(format!("{} {}", bin, args.join(" ")));
+        match bin {
+            "chcon" => (false, String::new()),
+            "ls" => (true, "u:object_r:vendor_configs_file:s0".to_string()),
+            _ => (true, String::new()),
+        }
+    };
+    crate::touch::apply_post_fs_data_mount_with(&env, &src, &dst, &run);
+    assert!(
+        !calls.borrow().iter().any(|c| c.starts_with("mount ")),
+        "chcon failure must never mount: {:?}",
+        calls.borrow()
+    );
+    assert!(
+        !calls.borrow().iter().any(|c| c.contains("--reference")),
+        "must not use toybox-unsupported --reference: {:?}",
+        calls.borrow()
+    );
+    assert!(calls.borrow().iter().any(|c| c.starts_with("chmod 0644 ")));
+    assert!(calls.borrow().iter().any(|c| c.starts_with("chown 0:0 ")));
+    assert_eq!(crate::touch::read_overlay_state(&env), "chcon_failed");
+    let log = fs::read_to_string(env.log_dir.join("touch-mount.log")).unwrap_or_default();
+    assert!(log.contains("chcon failed"), "{}", log);
+
+    // 2) chcon 成功但 ls -Z 回读不含 vendor_configs_file -> 绝不 mount（第二道门）
+    let calls2: RefCell<Vec<String>> = RefCell::new(Vec::new());
+    let run2 = |bin: &str, args: &[&str]| -> (bool, String) {
+        calls2.borrow_mut().push(format!("{} {}", bin, args.join(" ")));
+        match bin {
+            "ls" => (true, "u:object_r:system_file:s0".to_string()),
+            _ => (true, String::new()),
+        }
+    };
+    crate::touch::apply_post_fs_data_mount_with(&env, &src, &dst, &run2);
+    assert!(
+        !calls2.borrow().iter().any(|c| c.starts_with("mount ")),
+        "context verify failure must never mount: {:?}",
+        calls2.borrow()
+    );
+    assert_eq!(crate::touch::read_overlay_state(&env), "chcon_failed");
+    let log2 = fs::read_to_string(env.log_dir.join("touch-mount.log")).unwrap_or_default();
+    assert!(log2.contains("context verify failed"), "{}", log2);
+
+    // 3) 全绿 -> 才 mount，且状态 ok
+    let calls3: RefCell<Vec<String>> = RefCell::new(Vec::new());
+    let run3 = |bin: &str, args: &[&str]| -> (bool, String) {
+        calls3.borrow_mut().push(format!("{} {}", bin, args.join(" ")));
+        match bin {
+            "ls" => (true, "u:object_r:vendor_configs_file:s0".to_string()),
+            _ => (true, String::new()),
+        }
+    };
+    crate::touch::apply_post_fs_data_mount_with(&env, &src, &dst, &run3);
+    let mount_calls = calls3.borrow().iter().filter(|c| c.starts_with("mount --bind ")).count();
+    assert_eq!(mount_calls, 2, "{:?}", calls3.borrow());
+    assert!(calls3
+        .borrow()
+        .iter()
+        .any(|c| c.starts_with("chcon u:object_r:vendor_configs_file:s0 ")));
+    assert_eq!(crate::touch::read_overlay_state(&env), "ok");
+    assert!(crate::touch::context_verified("u:object_r:vendor_configs_file:s0"));
+    assert!(!crate::touch::context_verified("u:object_r:system_file:s0"));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_f1_touch_state_writes_pid_and_overlay_state_roundtrip() {
+    let (base, env) = make_temp_env("f1_touch_state");
+    assert!(crate::touch::write_state(&env, 1, 1, 240, 1, "applied"));
+    let raw = fs::read_to_string(env.log_dir.join(".touch_state")).unwrap_or_default();
+    let pid_s = std::process::id().to_string();
+    assert!(raw.contains(&format!("pid={}\n", pid_s)), "{}", raw);
+    let st = crate::touch::read_state(&env);
+    assert_eq!(st.get("pid").map(|s| s.as_str()), Some(pid_s.as_str()));
+
+    assert_eq!(crate::touch::read_overlay_state(&env), "unknown");
+    crate::touch::write_overlay_state(&env, "skipped", "dry_run");
+    assert_eq!(crate::touch::read_overlay_state(&env), "skipped");
+    let raw2 = fs::read_to_string(env.log_dir.join(".touch_overlay")).unwrap_or_default();
+    assert!(raw2.contains("detail=dry_run"), "{}", raw2);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_f1_classify_menghua_core_subcommands_and_legacy() {
+    let md = "/data/adb/modules/menghua_ace5pro/";
+    let bin = "/data/adb/modules/menghua_ace5pro/bin/menghua_core";
+    for (sub, role) in [
+        ("service", "service"),
+        ("run", "run"),
+        ("wait", "wait"),
+        ("touch", "touch"),
+        ("low-batt", "low-batt"),
+    ] {
+        assert_eq!(
+            classify_module_argv(md, &[bin.to_string(), sub.to_string()]),
+            Some(role),
+            "subcommand {}",
+            sub
+        );
+    }
+    assert_eq!(
+        classify_module_argv(md, &[bin.to_string(), "webui".to_string(), "status".to_string()]),
+        None
+    );
+    assert_eq!(
+        classify_module_argv(md, &[bin.to_string(), "service-daemon".to_string()]),
+        None
+    );
+    // legacy cvchg 二进制兼容保持不变
+    assert_eq!(
+        classify_module_argv(
+            "/data/adb/modules/cvchg/",
+            &["/data/adb/modules/cvchg/bin/cvchg".to_string(), "run".to_string()]
+        ),
+        Some("run")
+    );
+}
+
+#[test]
+fn test_f1_csv_name_dual_prefix_compat() {
+    for n in [
+        "cvchg-run-1700000000.csv",
+        "cvchg-run-1700000000.csv.gz",
+        "menghua_ace5pro-run-1700000000.csv",
+        "menghua_ace5pro-run-1700000000.csv.gz",
+    ] {
+        assert!(validate_csv_name(n), "should accept {}", n);
+    }
+    for n in [
+        "other-run-1700000000.csv",
+        "../cvchg-run-1700000000.csv",
+        "cvchg-run-abc.csv",
+        "cvchg-run-.csv",
+        "cvchg-run-1700000000.txt",
+        "menghua_ace5pro-run-.csv.gz",
+    ] {
+        assert!(!validate_csv_name(n), "should reject {}", n);
+    }
+}
+
+#[test]
+fn test_f1_thermal_target_500_and_ramp_default_85() {
+    let pol = DevicePolicy::op13_baseline();
+    let cfg500 = Config::parse_str_for("THERMAL_TARGET=500\n", &pol);
+    assert_eq!(cfg500.thermal_target, 500);
+    assert!(cfg500.validate_for(&pol).is_ok());
+    let cfg_hi = Config::parse_str_for("THERMAL_TARGET=600\n", &pol);
+    assert_eq!(cfg_hi.thermal_target, 500);
+    let cfg_lo = Config::parse_str_for("THERMAL_TARGET=200\n", &pol);
+    assert_eq!(cfg_lo.thermal_target, 300);
+    let cfg_def = Config::parse_str_for("", &pol);
+    assert_eq!(cfg_def.ramp_coarse_below_pct, 85);
+    let cfg_bad = Config::parse_str_for("RAMP_COARSE_BELOW_PCT=150\n", &pol);
+    assert_eq!(cfg_bad.ramp_coarse_below_pct, 85);
 }

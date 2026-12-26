@@ -3,7 +3,7 @@
 export var DEFAULT_MODULE_DIR = "/data/adb/modules/menghua_ace5pro";
 export var POLL_MS = 2500;
 export var OP_TIMEOUT_MS = 25000;
-export var CSV_NAME_RE = /^menghua_ace5pro-run-[0-9]{1,20}\.csv(\.gz)?$/;
+export var CSV_NAME_RE = /^(?:menghua_ace5pro-run|cvchg-run)-[0-9]{1,20}\.csv(\.gz)?$/;
 export var UI_STYLE_KEY = "mht_ui_style";
 export var UI_THEME_KEY = "mht_theme";
 export var UI_STYLE_LABELS = { miuix: "MIUIX", material: "Material 3" };

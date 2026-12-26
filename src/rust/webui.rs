@@ -29,14 +29,19 @@ use crate::sys::{
 use crate::units::{CellMa, CellMv};
 
 pub fn validate_csv_name(bn: &str) -> bool {
-    let stem = if let Some(rest) = bn.strip_prefix("cvchg-run-") {
-        if let Some(s) = rest.strip_suffix(".csv.gz") {
-            s
-        } else if let Some(s) = rest.strip_suffix(".csv") {
-            s
-        } else {
-            return false;
-        }
+    // 新旧前缀双兼容：V2.x 为 `menghua_ace5pro-run-*`，V3.0 起为 `cvchg-run-*`；
+    // 刷前留存的历史曲线（195 份）必须继续可列出/读取/删除/打包。
+    let rest = if let Some(rest) = bn.strip_prefix("cvchg-run-") {
+        rest
+    } else if let Some(rest) = bn.strip_prefix("menghua_ace5pro-run-") {
+        rest
+    } else {
+        return false;
+    };
+    let stem = if let Some(s) = rest.strip_suffix(".csv.gz") {
+        s
+    } else if let Some(s) = rest.strip_suffix(".csv") {
+        s
     } else {
         return false;
     };
@@ -816,6 +821,12 @@ pub fn cmd_status(env: &SysEnv) -> String {
             }
         }
     }
+    // TOUCH_LOOP_PID 活性校验/兜底：`.touch_state` 的 pid 可能缺失或来自短命的 `touch --once` 进程，
+    // 以 `/proc` 扫描到的 `touch` 角色进程为准（V3 的 argv 为 `bin/menghua_core touch --loop <pid>`）。
+    let scanned = find_module_pids(env);
+    if scanned.touch_pid != 0 && (touch_pid <= 0 || touch_pid as u32 != scanned.touch_pid) {
+        touch_pid = scanned.touch_pid as i64;
+    }
 
     let media_raw = Command::new(find_cmd("getprop"))
         .arg("ro.config.media_vol_steps")
@@ -1033,6 +1044,10 @@ pub fn cmd_status(env: &SysEnv) -> String {
     out.push_str(&format!("TOUCH_APPLIED={}\n", touch_applied));
     out.push_str(&format!("TOUCH_LOOP_PID={}\n", touch_pid));
     out.push_str(&format!("TOUCH_NOTE={}\n", touch_note));
+    out.push_str(&format!(
+        "TOUCH_OVERLAY_STATE={}\n",
+        crate::touch::read_overlay_state(env)
+    ));
     out.push_str(&format!("MEDIA_VOLUME_ACTIVE={}\n", media_active));
     out.push_str(&format!("MEDIA_VOLUME_RAW={}\n", media_raw));
     out.push_str(&format!("MEDIA_VOLUME_PROP_MANAGED={}\n", media_managed));

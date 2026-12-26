@@ -5,7 +5,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { FORM_FIELDS, NOTE_EVENT_MAP } from "./constants.js";
+import { CSV_NAME_RE, FORM_FIELDS, NOTE_EVENT_MAP } from "./constants.js";
 import {
   SHARE_DEFAULTS,
   SHARE_FIELD_RULES,
@@ -163,6 +163,16 @@ for (var gk2 in gentle.values) {
 }
 var diff3 = buildPresetChanges(daily, gentleCfg);
 check("buildPresetChanges uses UFCS_CAP_MAX", diff3.pairs.some(function (x) { return x.indexOf("UFCS_CAP_MAX=") === 0; }));
+
+/* ---- CSV 文件名：新旧双前缀（V2.x menghua_ace5pro-run-* / V3.0 cvchg-run-*） ---- */
+check("CSV_NAME_RE accepts V2 prefix", CSV_NAME_RE.test("menghua_ace5pro-run-1700000000.csv"));
+check("CSV_NAME_RE accepts V2 .gz", CSV_NAME_RE.test("menghua_ace5pro-run-1700000000.csv.gz"));
+check("CSV_NAME_RE accepts V3 prefix", CSV_NAME_RE.test("cvchg-run-1700000000.csv"));
+check("CSV_NAME_RE accepts V3 .gz", CSV_NAME_RE.test("cvchg-run-1700000000.csv.gz"));
+check("CSV_NAME_RE rejects other prefix", !CSV_NAME_RE.test("other-run-1700000000.csv"));
+check("CSV_NAME_RE rejects path traversal", !CSV_NAME_RE.test("../cvchg-run-1700000000.csv"));
+check("CSV_NAME_RE rejects non-digits", !CSV_NAME_RE.test("cvchg-run-abc.csv"));
+check("CSV_NAME_RE rejects empty stem", !CSV_NAME_RE.test("cvchg-run-.csv"));
 
 /* ---- 事件标签 ---- */
 var eventKeys = ["TFG_PROTECT", "TFG_DERATE", "PPS_FLOOR_RELIEF", "TR_GRACE_EXIT", "SVOOC_TR_LATCH", "SVOOC_TR_VERIFY", "SVOOC_INIT_CAP", "SHELL_INJECT"];

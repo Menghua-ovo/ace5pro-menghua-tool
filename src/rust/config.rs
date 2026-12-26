@@ -14,6 +14,11 @@ use crate::sys::{
     UFCS_CAP_MAX_LIMIT,
 };
 
+/// `THERMAL_TARGET`（0.1°C）允许上限：与 V2.4.2 口径一致（`300..=500`）。
+/// 注意：这是 PID 目标温度，不等同于高温交还门限 `ENGAGE_MAX_TEMP`
+/// （后者仍由 `MAX_SAFE_TEMP_01C = 495` 钳制，见 `device.rs` / `control/thresholds.rs`）。
+pub const THERMAL_TARGET_MAX_01C: i64 = 500;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfError {
     pub code: &'static str,
@@ -159,7 +164,7 @@ impl Config {
             kd: 6,
             term_curr: 1100,
             ramp_coarse_ma: 500,
-            ramp_coarse_below_pct: 100,
+            ramp_coarse_below_pct: 85,
             term_soc: 100,
             term_count: 3,
             gauge_rate: 1000,
@@ -409,8 +414,8 @@ impl Config {
         let max_cap = policy.ufcs_cap_max.0;
         let max_pps_cap = policy.pps_cap_max.0;
 
-        if !(300..=max_engage_t).contains(&self.thermal_target) {
-            self.thermal_target = 450;
+        if !(300..=THERMAL_TARGET_MAX_01C).contains(&self.thermal_target) {
+            self.thermal_target = self.thermal_target.clamp(300, THERMAL_TARGET_MAX_01C);
         }
         if !(300..=2000).contains(&self.derate_floor_ma) {
             self.derate_floor_ma = 910;
@@ -488,7 +493,7 @@ impl Config {
             self.ramp_coarse_ma = 500;
         }
         if !(0..=100).contains(&self.ramp_coarse_below_pct) {
-            self.ramp_coarse_below_pct = 100;
+            self.ramp_coarse_below_pct = 85;
         }
         if self.fv_target < self.setpoint {
             self.fv_target = self.setpoint;
@@ -679,7 +684,7 @@ impl Config {
         if self.bypass_force_buck > 1 {
             return err("invalid_value", "BYPASS_FORCE_BUCK");
         }
-        if !(300..=max_engage_t).contains(&self.thermal_target) {
+        if !(300..=THERMAL_TARGET_MAX_01C).contains(&self.thermal_target) {
             return err("invalid_value", "THERMAL_TARGET");
         }
         if !(300..=2000).contains(&self.derate_floor_ma) {

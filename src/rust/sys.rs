@@ -577,6 +577,8 @@ pub struct ModulePids {
     pub svc_pid: u32,
     pub ctl_pid: u32,
     pub wait_pid: u32,
+    /// `menghua_core touch --loop` 进程（V3.0 触控守护），由 `/proc` 扫描得到。
+    pub touch_pid: u32,
 }
 
 pub fn read_trimmed(path: &Path) -> Option<String> {
@@ -931,12 +933,29 @@ pub fn classify_module_argv(mod_dir: &str, argv: &[String]) -> Option<&'static s
         return None;
     }
     let md = mod_dir.trim_end_matches('/');
+    // V3.0 主控二进制：`$MODDIR/bin/menghua_core <subcommand>`。
+    // 上游/旧版二进制名 `cvchg` 继续兼容（见下方 `bin_exact`）。
+    let core_exact = if md.is_empty() {
+        "/bin/menghua_core".to_string()
+    } else {
+        format!("{}/bin/menghua_core", md)
+    };
+    let arg0 = argv[0].trim();
+    if arg0 == core_exact || arg0.ends_with("/bin/menghua_core") {
+        return match argv.get(1).map(|s| s.trim()) {
+            Some("service") => Some("service"),
+            Some("run") => Some("run"),
+            Some("wait") => Some("wait"),
+            Some("touch") => Some("touch"),
+            Some("low-batt") => Some("low-batt"),
+            _ => None,
+        };
+    }
     let bin_exact = if md.is_empty() {
         "/bin/cvchg".to_string()
     } else {
         format!("{}/bin/cvchg", md)
     };
-    let arg0 = argv[0].trim();
     if arg0 == bin_exact || arg0.ends_with("/cvchg/bin/cvchg") {
         return match argv.get(1).map(|s| s.trim()) {
             Some("service") => Some("service"),
@@ -1725,6 +1744,7 @@ pub fn find_module_pids_fast(env: &SysEnv) -> ModulePids {
             svc_pid,
             ctl_pid,
             wait_pid,
+            touch_pid: 0,
         };
     }
     find_module_pids(env)
@@ -1757,6 +1777,7 @@ pub fn find_module_pids(env: &SysEnv) -> ModulePids {
             Some("service") if res.svc_pid == 0 => res.svc_pid = pid,
             Some("run") if res.ctl_pid == 0 => res.ctl_pid = pid,
             Some("wait") if res.wait_pid == 0 => res.wait_pid = pid,
+            Some("touch") if res.touch_pid == 0 => res.touch_pid = pid,
             _ => {}
         }
     }
