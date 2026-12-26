@@ -1215,13 +1215,19 @@ fn test_ufcs_ramp_suppresses_low_v_kd_and_mid_coarse() {
     assert_eq!(out.target_current, 3608);
     assert!(out.should_write);
 
+    // 以下断言验证“粗调区覆盖到 cap”的旧口径（RAMP_COARSE_BELOW_PCT=100）；
+    // 全局默认已改为 V2.4.2 的 85（见上方断言），这里显式设定 100，保留原 8358/2976/3000 断言。
+    let mut cfg100 = Config::default();
+    cfg100.ramp_coarse_below_pct = 100;
+    let eff100 = compute_eff_thresholds(&cfg100, 15);
+
     // UFCS mid-coarse zone (eff.setpoint - 120 <= vbat < eff.warn): steps by half coarse_ma (+250mA)
     // even when target >= 85% cap (e.g. 8108 -> 8358mA) under normal steady voltage rise (4448 -> 4454mV).
     g.update(4448, 7900, 2500);
     g.update(4454, 8124, 3006);
-    pid.last_error = eff.setpoint - 4448;
+    pid.last_error = eff100.setpoint - 4448;
     let out_mid = pid.t_step(
-        &cfg, &eff, &g, 15, 2, 4454, 8124, 49, false, true, false, 9100, 9100, 1000, 0, 8108,
+        &cfg100, &eff100, &g, 15, 2, 4454, 8124, 49, false, true, false, 9100, 9100, 1000, 0, 8108,
         8108,
     );
     assert_eq!(out_mid.adjust, 1);
@@ -1232,26 +1238,26 @@ fn test_ufcs_ramp_suppresses_low_v_kd_and_mid_coarse() {
     // MUST re-enable full KD braking so overshoot is still prevented.
     g.update(4460, 8400, 4006);
     g.dv_mv = 45;
-    pid.last_error = eff.setpoint - 4415;
+    pid.last_error = eff100.setpoint - 4415;
     let out_brake = pid.t_step(
-        &cfg, &eff, &g, 15, 2, 4460, 8400, 50, false, true, false, 9100, 9100, 1000, 0, 8600,
+        &cfg100, &eff100, &g, 15, 2, 4460, 8400, 50, false, true, false, 9100, 9100, 1000, 0, 8600,
         8600,
     );
     assert_eq!(out_brake.adjust, 0);
     assert_eq!(out_brake.target_current, 8600);
 
-    // 33W UFCS (cap=3000): default 100% coarse threshold lets 2476 -> 2976 -> 3000 in 2 ticks.
+    // 33W UFCS (cap=3000): RAMP_COARSE_BELOW_PCT=100 lets 2476 -> 2976 -> 3000 in 2 ticks.
     let mut g33 = GaugeTracker::default();
     g33.update(3901, 0, 1000);
     g33.update(4079, 2476, 3000);
     let mut pid33 = PidState::default();
     let o1 = pid33.t_step(
-        &cfg, &eff, &g33, 15, 2, 4079, 2476, 47, false, true, false, 3000, 3000, 1000, 0, 2476,
+        &cfg100, &eff100, &g33, 15, 2, 4079, 2476, 47, false, true, false, 3000, 3000, 1000, 0, 2476,
         2476,
     );
     assert_eq!(o1.target_current, 2976);
     let o2 = pid33.t_step(
-        &cfg, &eff, &g33, 15, 2, 4082, 2600, 47, false, true, false, 3000, 3000, 1000, 0,
+        &cfg100, &eff100, &g33, 15, 2, 4082, 2600, 47, false, true, false, 3000, 3000, 1000, 0,
         o1.target_current, o1.target_current,
     );
     assert_eq!(o2.target_current, 3000);
@@ -3203,6 +3209,10 @@ PPS_CURR: BTB_TEMP_OVER_VOTER:\t\t\ten=1 v=0\n";
     // Promoted Stage B integration: active KernelSafety vote caps PID output & enforces hard_stop=0
     let cfg = Config::default();
     let eff15 = compute_eff_thresholds(&cfg, 15);
+    // out_cable 验证“粗调区覆盖到 cap（9100）”的旧口径：全局默认已改为 85，这里显式用 100。
+    let mut cfg100 = Config::default();
+    cfg100.ramp_coarse_below_pct = 100;
+    let eff15_100 = compute_eff_thresholds(&cfg100, 15);
     let mut g_ks = GaugeTracker::default();
     g_ks.update_sample(CellMv(4000), CellMa(3000), CellSeries::S2, true, 1000);
     g_ks.update_sample(CellMv(4050), CellMa(5000), CellSeries::S2, true, 2000);
@@ -3265,8 +3275,8 @@ PPS_CURR: BTB_TEMP_OVER_VOTER:\t\t\ten=1 v=0\n";
 
     // Normal high CABLE_MAX_VOTER=12000mA never interferes with 9100mA CAP
     let out_cable = pid_ks.t_step_ctx(
-        &cfg,
-        &eff15,
+        &cfg100,
+        &eff15_100,
         &g_ks,
         15,
         2,
