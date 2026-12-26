@@ -33,6 +33,11 @@
   <img src="https://img.shields.io/badge/ColorOS-15%E2%80%9317-0969da?style=flat-square" alt="ColorOS 15-17" />
 </p>
 
+<!-- 第三排：社区交流 -->
+<p>
+  <img src="https://img.shields.io/badge/Project%20MHT%20QQ%E7%BE%A4-1139289736-12B7F5?style=flat-square&logo=qq&logoColor=white" alt="QQ 群：Project MHT（1139289736）" />
+</p>
+
 <!-- 页内快速导航 -->
 <p>
   <a href="#核心功能">核心功能</a> ·
@@ -282,3 +287,5 @@ WebUI 修改后 1–2 秒热重载；协议开关需重新拔插。
 ## 反馈
 
 提 Issue 请附带：机型与 ColorOS 版本、`uname -r`、`cat /sys/module/cvchg/parameters/puc_stat`、`/data/adb/modules/menghua_ace5pro/logs/menghua_ace5pro.log` 与同目录 CSV、诊断页「导出快照」压缩包，以及问题复现步骤。
+
+开源交流群：QQ 群 **Project MHT**（群号 `1139289736`），欢迎反馈问题、交流使用经验；提 Issue 仍是首选的反馈方式。
