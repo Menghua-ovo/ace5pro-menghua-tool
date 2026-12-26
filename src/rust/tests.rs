@@ -1217,8 +1217,7 @@ fn test_ufcs_ramp_suppresses_low_v_kd_and_mid_coarse() {
 
     // 以下断言验证“粗调区覆盖到 cap”的旧口径（RAMP_COARSE_BELOW_PCT=100）；
     // 全局默认已改为 V2.4.2 的 85（见上方断言），这里显式设定 100，保留原 8358/2976/3000 断言。
-    let mut cfg100 = Config::default();
-    cfg100.ramp_coarse_below_pct = 100;
+    let cfg100 = Config { ramp_coarse_below_pct: 100, ..Default::default() };
     let eff100 = compute_eff_thresholds(&cfg100, 15);
 
     // UFCS mid-coarse zone (eff.setpoint - 120 <= vbat < eff.warn): steps by half coarse_ma (+250mA)
@@ -3210,8 +3209,7 @@ PPS_CURR: BTB_TEMP_OVER_VOTER:\t\t\ten=1 v=0\n";
     let cfg = Config::default();
     let eff15 = compute_eff_thresholds(&cfg, 15);
     // out_cable 验证“粗调区覆盖到 cap（9100）”的旧口径：全局默认已改为 85，这里显式用 100。
-    let mut cfg100 = Config::default();
-    cfg100.ramp_coarse_below_pct = 100;
+    let cfg100 = Config { ramp_coarse_below_pct: 100, ..Default::default() };
     let eff15_100 = compute_eff_thresholds(&cfg100, 15);
     let mut g_ks = GaugeTracker::default();
     g_ks.update_sample(CellMv(4000), CellMa(3000), CellSeries::S2, true, 1000);
