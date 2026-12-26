@@ -243,7 +243,7 @@ function renderModuleStatus(d) {
     : "未接入电源 · 等待插电";
   if (d.KO_FALLBACK === "1") {
     chargeCls = "warn";
-    chargeSub += " · 用户态降级";
+    chargeSub += " · 降级";
   }
   if (chargeCls === "ok") okCount++; else if (chargeCls === "warn" || chargeCls === "danger") warnCount++;
   setStatusTile("stCharge", chargeCls, ph.text, chargeSub);
@@ -283,14 +283,14 @@ function renderModuleStatus(d) {
   var volActive = Math.round(num(d.MEDIA_VOLUME_ACTIVE, 0));
   var volManaged = d.MEDIA_VOLUME_PROP_MANAGED === "1";
   var volName = volCfg === 0 ? "原厂" : volCfg === 30 ? "适中" : volCfg === 50 ? "均衡" : volCfg + " 阶";
-  var volDetail = volCfg === 30 ? "30 阶 · 属性值 29" : volCfg === 50 ? "50 阶 · 属性值 49" : "属性值 " + (volCfg - 1);
   var vCls, vMain, vSub;
   if (volCfg === 0) {
-    vCls = "offline"; vMain = "原厂"; vSub = "不做修改 · 沿用系统默认 15 阶";
+    vCls = "offline"; vMain = "原厂"; vSub = "沿用系统默认 15 阶";
   } else if (volActive === volCfg && volManaged) {
-    vCls = "ok"; vMain = volName; vSub = volDetail + " · 已生效";
+    vCls = "ok"; vMain = volName;
+    vSub = (volCfg === 30 || volCfg === 50) ? (volCfg + " 阶 · 已生效") : ("已生效 · 属性值 " + (volCfg - 1));
   } else if (volActive > 0) {
-    vCls = "warn"; vMain = volName; vSub = "当前系统 " + volActive + " 阶 · 待重启";
+    vCls = "warn"; vMain = volName; vSub = "当前 " + volActive + " 阶 · 待重启";
   } else {
     vCls = "warn"; vMain = volName; vSub = "重启后生效";
   }

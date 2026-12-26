@@ -5079,6 +5079,24 @@ fn test_diag_bundle_pure_rust_zip_crc32_and_dmesg_whitelist() {
     assert!(names.contains("04_config/"));
     assert!(names.contains("05_logs/"));
     assert!(names.contains("06_csv/"));
+    assert!(names.contains("02_state/probe.txt"), "probe.txt missing: {}", names);
+    let mf = std::process::Command::new("tar")
+        .args(["-xzOf", path, "./manifest.txt"])
+        .output()
+        .expect("tar must be available");
+    assert!(mf.status.success(), "tar -xzOf manifest.txt failed");
+    let mf_txt = String::from_utf8_lossy(&mf.stdout);
+    let declared: usize = mf_txt
+        .lines()
+        .find_map(|l| l.strip_prefix("files="))
+        .and_then(|v| v.trim().parse().ok())
+        .expect("manifest files= missing");
+    let actual = names.lines().map(str::trim_end).filter(|l| !l.is_empty() && !l.ends_with('/')).count();
+    assert_eq!(
+        declared, actual,
+        "manifest files= must equal archive file count: {}",
+        mf_txt
+    );
 
     // Unified redaction: serialno / 15-17 digit / MAC / secret key / email
     let red = crate::bundle::redact_text(
@@ -9212,4 +9230,93 @@ fn test_f1_thermal_target_500_and_ramp_default_85() {
     assert_eq!(cfg_def.ramp_coarse_below_pct, 85);
     let cfg_bad = Config::parse_str_for("RAMP_COARSE_BELOW_PCT=150\n", &pol);
     assert_eq!(cfg_bad.ramp_coarse_below_pct, 85);
+}
+
+#[test]
+fn test_f2_redact_keeps_utf8_chinese() {
+    let input = "# 梦华 Ace 5 Pro 工具箱\nMODEL=一加 Ace 5 Pro\n# 内核钩子已加载（KMI 匹配）\n";
+    let out = crate::bundle::redact_text(input);
+    assert!(out.contains("# 梦华 Ace 5 Pro 工具箱"), "{}", out);
+    assert!(out.contains("MODEL=一加 Ace 5 Pro"), "{}", out);
+    assert!(out.contains("# 内核钩子已加载（KMI 匹配）"), "{}", out);
+    assert_eq!(out.len(), input.len(), "redaction must not expand UTF-8 bytes");
+    assert!(!out.contains('\u{FFFD}'), "replacement char leaked: {}", out);
+    assert!(!out.contains('Ã'), "latin-1 mojibake leaked: {}", out);
+}
+
+#[test]
+fn test_f2_redact_digits_utf8_boundaries() {
+    let out = crate::bundle::redact_text(
+        "序列号=1234567890123456\n中文15位数字123456789012345结束\n手机号13800138000\n温度50℃\n",
+    );
+    assert!(!out.contains("1234567890123456"), "{}", out);
+    assert!(!out.contains("123456789012345"), "{}", out);
+    assert!(out.contains("序列号=[REDACTED]"), "{}", out);
+    assert!(out.contains("中文15位数字"), "{}", out);
+    assert!(out.contains("结束"), "{}", out);
+    assert!(out.contains("手机号13800138000"), "11-digit phone must be kept: {}", out);
+    assert!(out.contains("温度50℃"), "degree sign must be kept: {}", out);
+}
+
+#[test]
+fn test_f2_redact_mac_after_chinese() {
+    let out = crate::bundle::redact_text("地址：AA:BB:CC:DD:EE:FF 结束\n中文后接AA:BB:CC:DD:EE:FF\n");
+    assert!(!out.contains("AA:BB:CC:DD:EE:FF"), "{}", out);
+    assert!(out.contains("地址："), "{}", out);
+    assert!(out.contains("结束"), "{}", out);
+    assert!(out.contains("中文后接"), "{}", out);
+    assert!(out.contains("[REDACTED]"), "{}", out);
+}
+
+#[test]
+fn test_f2_redact_email_keeps_chinese() {
+    let out = crate::bundle::redact_text("联系 user@example.com 或 微信测试\n");
+    assert!(!out.contains("user@example.com"), "{}", out);
+    assert!(out.contains("联系"), "{}", out);
+    assert!(out.contains("微信测试"), "{}", out);
+    assert!(out.contains("[REDACTED]"), "{}", out);
+}
+
+#[test]
+fn test_f2_bundle_utf8_roundtrip_probe_and_manifest() {
+    let (base, env) = make_temp_env("f2_bundle");
+    fs::write(&env.conf_path, "# 梦华 Ace 5 Pro 配置\nTHERMAL_TARGET=500\n").unwrap();
+    fs::write(env.log_file(), "[12:00:00] 内核钩子已加载（KMI 匹配）\n").unwrap();
+    let (rc, out) = dispatch_webui(&env, &["diag_bundle".into(), "dmesg=0".into()]);
+    assert_eq!(rc, 0, "diag_bundle failed: {}", out);
+    let path = out
+        .lines()
+        .find_map(|l| l.strip_prefix("PATH="))
+        .expect("PATH missing");
+    let extract = |member: &str| -> String {
+        let o = std::process::Command::new("tar")
+            .args(["-xzOf", path, member])
+            .output()
+            .expect("tar must be available");
+        assert!(o.status.success(), "tar -xzOf {} failed", member);
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    let conf = extract("./04_config/cvchg.conf");
+    assert!(conf.contains("# 梦华 Ace 5 Pro 配置"), "config mojibake: {}", conf);
+    assert!(conf.contains("THERMAL_TARGET=500"), "{}", conf);
+    let log = extract("./05_logs/menghua_ace5pro.log");
+    assert!(log.contains("内核钩子已加载（KMI 匹配）"), "log mojibake: {}", log);
+    let probe = extract("./02_state/probe.txt");
+    assert!(probe.contains("RESULT=ok"), "{}", probe);
+    assert!(probe.contains("PROBE_MODEL="), "{}", probe);
+    let listing = std::process::Command::new("tar")
+        .args(["-tzf", path])
+        .output()
+        .expect("tar must be available");
+    assert!(listing.status.success(), "tar -tzf failed");
+    let names = String::from_utf8_lossy(&listing.stdout).into_owned();
+    let actual = names.lines().map(str::trim_end).filter(|l| !l.is_empty() && !l.ends_with('/')).count();
+    let manifest = extract("./manifest.txt");
+    let declared: usize = manifest
+        .lines()
+        .find_map(|l| l.strip_prefix("files="))
+        .and_then(|v| v.trim().parse().ok())
+        .expect("manifest files= missing");
+    assert_eq!(declared, actual, "manifest files= must equal archive file count: {}", manifest);
+    let _ = fs::remove_dir_all(&base);
 }

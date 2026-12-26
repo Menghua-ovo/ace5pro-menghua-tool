@@ -12,8 +12,9 @@ use crate::sys::{
     find_cmd, format_compact_ts, format_ymd_hms, read_full, read_trimmed, SysEnv,
 };
 use crate::webui::{
-    cmd_diag, cmd_nodes, cmd_status, count_csv_rows, getprop_value, list_csv_files_sorted,
-    load_csv_row_cache, read_csv_text, read_tail_text, uname_r, validate_csv_name,
+    cmd_diag, cmd_nodes, cmd_probe, cmd_status, count_csv_rows, getprop_value,
+    list_csv_files_sorted, load_csv_row_cache, read_csv_text, read_tail_text, uname_r,
+    validate_csv_name,
 };
 
 const MAX_RECENT_CSVS: usize = 3;
@@ -197,8 +198,12 @@ fn redact_digits(s: &str) -> String {
                 out.push_str(&s[start..i]);
             }
         } else {
-            out.push(b[i] as char);
-            i += 1;
+            // 原样复制到下一个 ASCII 数字或字符串结尾；起点与终点都在 char 边界
+            let start = i;
+            while i < b.len() && !b[i].is_ascii_digit() {
+                i += 1;
+            }
+            out.push_str(&s[start..i]);
         }
     }
     out
@@ -223,9 +228,8 @@ pub fn redact_line(line: &str) -> String {
         return format!("{}=[REDACTED]", &line[..eq]);
     }
     let mut s = String::with_capacity(line.len());
-    let bytes = line.as_bytes();
     let mut i = 0;
-    while i < bytes.len() {
+    while i < line.len() {
         if line
             .get(i..i.saturating_add(17))
             .is_some_and(is_mac)
@@ -234,8 +238,13 @@ pub fn redact_line(line: &str) -> String {
             i += 17;
             continue;
         }
-        s.push(bytes[i] as char);
-        i += 1;
+        // 按 UTF-8 字符边界前进，原样复制
+        if let Some(ch) = line[i..].chars().next() {
+            s.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
     }
     let s = redact_digits(&s);
     redact_emails(&s)
@@ -341,6 +350,10 @@ pub fn export_diag_bundle(
     if write_redacted(&tmp, "02_state/snapshot.txt", &snap) {
         files += 1;
     }
+    let (_, probe_txt) = cmd_probe(env);
+    if write_redacted(&tmp, "02_state/probe.txt", &probe_txt) {
+        files += 1;
+    }
 
     for name in [
         ".state",
@@ -441,7 +454,7 @@ pub fn export_diag_bundle(
 
     let manifest = format!(
         "# menghua_ace5pro diagnostic bundle (sanitized)\n[FILES]\nfiles={}\ncsv_count={}\ndmesg_lines={}\n",
-        files, csv_count, dmesg_lines
+        files + 1, csv_count, dmesg_lines
     );
     if write_redacted(&tmp, "manifest.txt", &manifest) {
         files += 1;
