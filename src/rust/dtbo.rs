@@ -4,8 +4,17 @@
 // `detect_dtbo_caps` / `dtbo_caps_load` / `ota_check_boot`。
 
 use std::fs;
+use std::path::{Path, PathBuf};
 
-use crate::sys::{write_atomic, SysEnv};
+use crate::device::{find_dt_prop_matching, parse_fdt_u32_be};
+use crate::sys::{read_full, write_atomic, SysEnv};
+
+/// 5A PPS 判定阈值（对齐 legacy Shell `detect_dtbo_caps`）。
+const DTBO_PPS_5A_MIN_MA: u32 = 5000;
+/// UFCS 7A 判定阈值（对齐 legacy Shell `detect_dtbo_caps`）。
+const DTBO_UFCS_7A_MIN_MA: u32 = 7000;
+/// 未 OC 时的基准刷新率。
+const DTBO_OC_BASE_HZ: u32 = 120;
 
 /// DTBO 能力缓存（`logs/.dtbo_caps`）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -28,7 +37,7 @@ fn parse_bool_tri(v: &str) -> Option<bool> {
     }
 }
 
-fn bool_tri_str(v: Option<bool>) -> &'static str {
+pub(crate) fn bool_tri_str(v: Option<bool>) -> &'static str {
     match v {
         Some(true) => "1",
         Some(false) => "0",
@@ -61,7 +70,6 @@ pub fn read_dtbo_caps(env: &SysEnv) -> DtboCaps {
 }
 
 /// 原子写回 `logs/.dtbo_caps`（与 Shell 输出字段顺序一致）。
-#[allow(dead_code)] // 阶段 C2 `webui` 写回缓存时使用
 pub fn write_dtbo_caps(env: &SysEnv, caps: &DtboCaps) -> bool {
     let body = format!(
         "DTBO_PPS_5A={}\nDTBO_PPS_MA={}\nDTBO_UFCS_7A={}\nDTBO_OC_HZ={}\n",
@@ -71,6 +79,179 @@ pub fn write_dtbo_caps(env: &SysEnv, caps: &DtboCaps) -> bool {
         caps.oc_hz.map_or("unknown".to_string(), |v| v.to_string()),
     );
     write_atomic(&env.log_dir.join(".dtbo_caps"), &body, 0o644, true).is_ok()
+}
+
+/// 判断路径是否落在 devicetree 的 fixup / symbol 镜像子树里（legacy Shell 同样跳过）。
+fn is_dt_fixup_path(path: &Path) -> bool {
+    path.to_string_lossy()
+        .split('/')
+        .any(|seg| seg.contains("__local_fixups__") || seg.contains("__symbols__"))
+}
+
+/// 在 `dt_root` 下按「父目录名 + 属性名」查找 4 字节大端 u32 节点。
+/// 顺序：`<parent>/<prop>` → `soc/<parent>/<prop>` → 有界递归（跳过 fixup/symbol 镜像）。
+fn find_dt_u32_under_parent(dt_root: &Path, parent: &str, prop: &str) -> Option<u32> {
+    for rel in [format!("{parent}/{prop}"), format!("soc/{parent}/{prop}")] {
+        if let Some(v) = parse_fdt_u32_be(&dt_root.join(rel)) {
+            return Some(v);
+        }
+    }
+    if !dt_root.is_dir() {
+        return None;
+    }
+    find_dt_prop_matching(dt_root, prop, 6, &|p: &Path| {
+        if is_dt_fixup_path(p) {
+            return None;
+        }
+        let parent_ok = p
+            .parent()
+            .and_then(|d| d.file_name())
+            .and_then(|n| n.to_str())
+            == Some(parent);
+        if !parent_ok {
+            return None;
+        }
+        parse_fdt_u32_be(p)
+    })
+}
+
+fn panel_name_after<'a>(tok: &'a str, marker: &str) -> Option<&'a str> {
+    let pos = tok.find(marker)?;
+    let val = &tok[pos + marker.len()..];
+    let name = val.split(':').next().unwrap_or("").trim();
+    if name.starts_with("qcom,mdss_dsi_") || name.starts_with("mdss_dsi_") {
+        Some(name)
+    } else {
+        None
+    }
+}
+
+/// 从内核 cmdline 提取激活面板节点名（`msm_drm.dsi_display0=` 优先，`dsi_display0=` 兜底）。
+fn parse_active_panel(cmdline: &str) -> Option<String> {
+    let mut fallback: Option<&str> = None;
+    for tok in cmdline.split_whitespace() {
+        if let Some(name) = panel_name_after(tok, "msm_drm.dsi_display0=") {
+            return Some(name.to_string());
+        }
+        if fallback.is_none() {
+            fallback = panel_name_after(tok, "dsi_display0=");
+        }
+    }
+    fallback.map(|s| s.to_string())
+}
+
+fn find_dt_dir_named(dir: &Path, name: &str, depth: usize) -> Option<PathBuf> {
+    let entries = fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else { continue };
+        if !ft.is_dir() {
+            continue;
+        }
+        let fname = entry.file_name();
+        let s = fname.to_string_lossy();
+        if s.contains("__local_fixups__") || s.contains("__symbols__") {
+            continue;
+        }
+        if s.as_ref() == name {
+            return Some(entry.path());
+        }
+        if depth == 0 {
+            continue;
+        }
+        if let Some(v) = find_dt_dir_named(&entry.path(), name, depth - 1) {
+            return Some(v);
+        }
+    }
+    None
+}
+
+/// 在 `dt_root` 下定位面板目录：优先 `soc/qcom,mdss_mdp@*/<panel>`，回退有界递归。
+fn find_panel_dir(dt_root: &Path, panel: &str) -> Option<PathBuf> {
+    let names: Vec<String> = if panel.starts_with("qcom,") {
+        vec![panel.to_string()]
+    } else {
+        vec![panel.to_string(), format!("qcom,{panel}")]
+    };
+    if let Ok(entries) = fs::read_dir(dt_root.join("soc")) {
+        for entry in entries.flatten() {
+            let is_mdp = entry
+                .file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with("qcom,mdss_mdp@"));
+            if !is_mdp {
+                continue;
+            }
+            for name in &names {
+                let cand = entry.path().join(name);
+                if cand.is_dir() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    for name in &names {
+        if let Some(dir) = find_dt_dir_named(dt_root, name, 6) {
+            return Some(dir);
+        }
+    }
+    None
+}
+
+/// 读取面板目录下所有 timing 的 `qcom,mdss-dsi-panel-framerate`（BE u32），按 legacy 口径返回 OC 刷新率。
+fn panel_oc_hz(panel_dir: &Path) -> Option<i64> {
+    let timings = panel_dir.join("qcom,mdss-dsi-display-timings");
+    let entries = fs::read_dir(&timings).ok()?;
+    let mut found = false;
+    let mut max_hz = 0u32;
+    for entry in entries.flatten() {
+        let is_timing = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.starts_with("timing@"));
+        if !is_timing {
+            continue;
+        }
+        let prop = entry.path().join("qcom,mdss-dsi-panel-framerate");
+        if let Some(v) = parse_fdt_u32_be(&prop) {
+            found = true;
+            if v > max_hz {
+                max_hz = v;
+            }
+        }
+    }
+    if !found {
+        return None;
+    }
+    Some(i64::from(if max_hz > DTBO_OC_BASE_HZ {
+        max_hz
+    } else {
+        DTBO_OC_BASE_HZ
+    }))
+}
+
+/// 开机检测修改版 DTBO 能力（对齐 legacy Shell `detect_dtbo_caps`）。
+/// 线上读 `/proc/cmdline` 解析激活面板；节点缺失一律记 `None`（unknown），不误写 0。
+pub fn detect_dtbo_caps(env: &SysEnv) -> DtboCaps {
+    let cmdline = read_full(Path::new("/proc/cmdline")).unwrap_or_default();
+    let mut caps = detect_dtbo_caps_with_cmdline(&env.dt_root, &cmdline);
+    caps.tool_installed = env.log_dir.join(".dtbo_tool").exists();
+    caps
+}
+
+/// 可测试入口：显式传入 devicetree 根目录与 cmdline 文本。
+pub fn detect_dtbo_caps_with_cmdline(dt_root: &Path, cmdline: &str) -> DtboCaps {
+    let pps = find_dt_u32_under_parent(dt_root, "oplus,pps_charge", "oplus,curr_max_ma");
+    let ufcs = find_dt_u32_under_parent(dt_root, "oplus,ufcs_charge", "oplus,ufcs_ibat_over_third");
+    let oc_hz = parse_active_panel(cmdline)
+        .and_then(|p| find_panel_dir(dt_root, &p))
+        .and_then(|d| panel_oc_hz(&d));
+    DtboCaps {
+        pps_5a: pps.map(|ma| ma >= DTBO_PPS_5A_MIN_MA),
+        pps_ma: pps.map_or(0, i64::from),
+        ufcs_7a: ufcs.map(|ma| ma >= DTBO_UFCS_7A_MIN_MA),
+        oc_hz,
+        tool_installed: false,
+    }
 }
 
 /// OTA 基线（`logs/.ota_baseline`）。

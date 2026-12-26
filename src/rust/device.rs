@@ -608,7 +608,7 @@ pub fn normalize_mv(raw: i64) -> Option<i64> {
     }
 }
 
-fn parse_fdt_u32_be(path: &Path) -> Option<u32> {
+pub(crate) fn parse_fdt_u32_be(path: &Path) -> Option<u32> {
     let bytes = fs::read(path).ok()?;
     if bytes.len() >= 4 {
         Some(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
@@ -617,7 +617,7 @@ fn parse_fdt_u32_be(path: &Path) -> Option<u32> {
     }
 }
 
-fn find_dt_prop_matching<T, F: Fn(&Path) -> Option<T>>(
+pub(crate) fn find_dt_prop_matching<T, F: Fn(&Path) -> Option<T>>(
     dir: &Path,
     target_name: &str,
     max_depth: usize,

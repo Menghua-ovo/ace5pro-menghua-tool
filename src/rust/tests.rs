@@ -9320,3 +9320,171 @@ fn test_f2_bundle_utf8_roundtrip_probe_and_manifest() {
     assert_eq!(declared, actual, "manifest files= must equal archive file count: {}", manifest);
     let _ = fs::remove_dir_all(&base);
 }
+
+const F3_CMDLINE: &str = "console=ttyMSM0 msm_drm.dsi_display0=qcom,mdss_dsi_panel_TEST_dsc_cmd:PanelID-0x1: oplus_bsp_tp_custom.dsi_display0=mdss_dsi_panel_TEST_dsc_cmd:synaptics";
+
+fn f3_write_be32(path: &std::path::Path, v: u32) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, v.to_be_bytes()).unwrap();
+}
+
+#[test]
+fn test_f3_dtbo_detect_pps_5a_thresholds() {
+    let (base, env) = make_temp_env("f3_pps");
+    let pps = env.dt_root.join("soc/oplus,pps_charge/oplus,curr_max_ma");
+    f3_write_be32(&pps, 5000);
+    let caps = crate::dtbo::detect_dtbo_caps_with_cmdline(&env.dt_root, F3_CMDLINE);
+    assert_eq!(caps.pps_5a, Some(true));
+    assert_eq!(caps.pps_ma, 5000);
+
+    f3_write_be32(&pps, 3000);
+    let caps = crate::dtbo::detect_dtbo_caps_with_cmdline(&env.dt_root, F3_CMDLINE);
+    assert_eq!(caps.pps_5a, Some(false));
+    assert_eq!(caps.pps_ma, 3000);
+
+    // root 级候选（legacy 第一候选）同样可命中
+    fs::remove_dir_all(env.dt_root.join("soc/oplus,pps_charge")).unwrap();
+    f3_write_be32(&env.dt_root.join("oplus,pps_charge/oplus,curr_max_ma"), 5000);
+    let caps = crate::dtbo::detect_dtbo_caps_with_cmdline(&env.dt_root, F3_CMDLINE);
+    assert_eq!(caps.pps_5a, Some(true));
+    assert_eq!(caps.pps_ma, 5000);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_f3_dtbo_detect_ufcs_7a_thresholds() {
+    let (base, env) = make_temp_env("f3_ufcs");
+    let ufcs = env
+        .dt_root
+        .join("soc/oplus,ufcs_charge/oplus,ufcs_ibat_over_third");
+    f3_write_be32(&ufcs, 7500);
+    let caps = crate::dtbo::detect_dtbo_caps_with_cmdline(&env.dt_root, F3_CMDLINE);
+    assert_eq!(caps.ufcs_7a, Some(true));
+
+    f3_write_be32(&ufcs, 6500);
+    let caps = crate::dtbo::detect_dtbo_caps_with_cmdline(&env.dt_root, F3_CMDLINE);
+    assert_eq!(caps.ufcs_7a, Some(false));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_f3_dtbo_detect_oc_framerate() {
+    let (base, env) = make_temp_env("f3_oc");
+    let timings = env
+        .dt_root
+        .join("soc/qcom,mdss_mdp@ae00000/qcom,mdss_dsi_panel_TEST_dsc_cmd")
+        .join("qcom,mdss-dsi-display-timings");
+    for (timing, hz) in [
+        ("timing@oplus_fhd_120", 120u32),
+        ("timing@sdc_fhd_120", 120),
+        ("timing@sdc_fhd_60", 60),
+        ("timing@sdc_fhd_90", 90),
+    ] {
+        f3_write_be32(
+            &timings
+                .join(timing)
+                .join("qcom,mdss-dsi-panel-framerate"),
+            hz,
+        );
+    }
+    let caps = crate::dtbo::detect_dtbo_caps_with_cmdline(&env.dt_root, F3_CMDLINE);
+    assert_eq!(caps.oc_hz, Some(120));
+
+    f3_write_be32(
+        &timings
+            .join("timing@oplus_fhd_144")
+            .join("qcom,mdss-dsi-panel-framerate"),
+        144,
+    );
+    let caps = crate::dtbo::detect_dtbo_caps_with_cmdline(&env.dt_root, F3_CMDLINE);
+    assert_eq!(caps.oc_hz, Some(144));
+
+    // cmdline 无激活面板 → unknown
+    let caps = crate::dtbo::detect_dtbo_caps_with_cmdline(&env.dt_root, "console=ttyMSM0");
+    assert_eq!(caps.oc_hz, None);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_f3_dtbo_detect_missing_nodes_unknown() {
+    let (base, env) = make_temp_env("f3_unknown");
+    let caps = crate::dtbo::detect_dtbo_caps_with_cmdline(&env.dt_root, F3_CMDLINE);
+    assert_eq!(caps.pps_5a, None);
+    assert_eq!(caps.pps_ma, 0);
+    assert_eq!(caps.ufcs_7a, None);
+    assert_eq!(caps.oc_hz, None);
+
+    // fixup / symbol 镜像子树里的同名节点不得当作真实能力
+    f3_write_be32(
+        &env.dt_root
+            .join("__local_fixups__/soc/oplus,pps_charge/oplus,curr_max_ma"),
+        5000,
+    );
+    f3_write_be32(
+        &env.dt_root
+            .join("__symbols__/oplus,pps_charge/oplus,curr_max_ma"),
+        5000,
+    );
+    let caps = crate::dtbo::detect_dtbo_caps_with_cmdline(&env.dt_root, F3_CMDLINE);
+    assert_eq!(caps.pps_5a, None);
+    assert_eq!(caps.pps_ma, 0);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_f3_dtbo_detect_write_read_roundtrip_and_ota_baseline_refresh() {
+    let (base, env) = make_temp_env("f3_roundtrip");
+    f3_write_be32(
+        &env.dt_root
+            .join("soc/oplus,pps_charge/oplus,curr_max_ma"),
+        5000,
+    );
+    f3_write_be32(
+        &env.dt_root
+            .join("soc/oplus,ufcs_charge/oplus,ufcs_ibat_over_third"),
+        7500,
+    );
+    f3_write_be32(
+        &env.dt_root
+            .join("soc/qcom,mdss_mdp@ae00000/qcom,mdss_dsi_panel_TEST_dsc_cmd")
+            .join("qcom,mdss-dsi-display-timings/timing@oplus_fhd_120/qcom,mdss-dsi-panel-framerate"),
+        120,
+    );
+
+    let caps = crate::dtbo::detect_dtbo_caps_with_cmdline(&env.dt_root, F3_CMDLINE);
+    assert_eq!(caps.pps_5a, Some(true));
+    assert_eq!(caps.pps_ma, 5000);
+    assert_eq!(caps.ufcs_7a, Some(true));
+    assert_eq!(caps.oc_hz, Some(120));
+    assert!(crate::dtbo::write_dtbo_caps(&env, &caps));
+    let loaded = crate::dtbo::read_dtbo_caps(&env);
+    assert_eq!(loaded, caps);
+
+    // 旧基线 0/0/120 → 同 build/kernel 下随 caps 1/1/120 静默刷新，不产生告警
+    let old_base = crate::dtbo::OtaBaseline {
+        build_id: "TEST_BUILD".to_string(),
+        kernel: "TEST_KERNEL".to_string(),
+        kmi: "6.6-android15-8-4k".to_string(),
+        dtbo_pps_5a: "0".to_string(),
+        dtbo_ufcs_7a: "0".to_string(),
+        dtbo_oc_hz: "120".to_string(),
+    };
+    assert!(crate::dtbo::write_ota_baseline(&env, &old_base));
+    let alert = crate::dtbo::check_ota_boot(
+        &env,
+        "ok",
+        "TEST_BUILD",
+        "TEST_KERNEL",
+        "6.6-android15-8-4k",
+        &loaded,
+    );
+    assert!(alert.is_none(), "same build/kernel must refresh silently");
+    assert!(!env.log_dir.join(".ota_alert").exists());
+    let refreshed = crate::dtbo::read_ota_baseline(&env).expect("baseline must exist");
+    assert_eq!(refreshed.dtbo_pps_5a, "1");
+    assert_eq!(refreshed.dtbo_ufcs_7a, "1");
+    assert_eq!(refreshed.dtbo_oc_hz, "120");
+    let _ = fs::remove_dir_all(&base);
+}

@@ -847,6 +847,22 @@ pub fn run_service(mut env: SysEnv) -> i32 {
     // Final candidate re-probe & post-boot timezone refresh before device resolution and platform gate.
     env.reprobe_candidates();
     refresh_local_tz_offset();
+    // 梦华 F3：DTBO 能力缓存必须在最早消费点（DevicePolicy::resolve → probe_dtbo_pps_5a 读它）之前刷新，
+    // 否则刷入新 DTBO 后的首次开机会继续沿用旧缓存（3A），策略与控制器都会拿到过期能力。
+    let dtbo_caps = dtbo::detect_dtbo_caps(&env);
+    let _ = dtbo::write_dtbo_caps(&env, &dtbo_caps);
+    append_log(
+        &log_path,
+        &format!(
+            "dtbo detect: pps_5a={} pps_ma={} ufcs_7a={} oc_hz={}",
+            dtbo::bool_tri_str(dtbo_caps.pps_5a),
+            dtbo_caps.pps_ma,
+            dtbo::bool_tri_str(dtbo_caps.ufcs_7a),
+            dtbo_caps
+                .oc_hz
+                .map_or_else(|| "unknown".to_string(), |v| v.to_string()),
+        ),
+    );
     let caps = PlatformCaps::probe(&env);
     let dev = DevicePolicy::resolve(&env, 0);
     append_log(
@@ -973,8 +989,7 @@ pub fn run_service(mut env: SysEnv) -> i32 {
         cfg0.gauge_term_voltage,
         cfg0.shutdown_term_enable,
     );
-    // 梦华独占：DTBO 能力缓存 + OTA 自检（产出 OTA_* 状态供 C2 消费）。
-    let dtbo_caps = dtbo::read_dtbo_caps(&env);
+    // 梦华独占：OTA 自检（产出 OTA_* 状态供 C2 消费）；dtbo_caps 已在开机最早消费点之前检测并写盘。
     let _ota_alert = dtbo::check_ota_boot(
         &env,
         if hook_fail_reason == "none" {
