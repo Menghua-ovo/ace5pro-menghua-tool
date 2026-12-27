@@ -416,6 +416,7 @@ fn make_temp_env(name: &str) -> (PathBuf, SysEnv) {
         proc_modules: base.join("modules"),
         export_dir,
         ps_batt_dir,
+        oplus_mms_gauge_dir: base.join("mms_gauge"),
         dt_root,
         osrelease_file,
         dry_run: false,
@@ -2020,7 +2021,11 @@ fn test_op13_pjz110_snapshot_zero_regression() {
         "VBUS_MV=10800\n",
         "BATT_RM=3800\n",
         "BATT_FCC=5900\n",
+        "BATT_REAL_FCC=5900\n",
+        "BATT_REAL_FCC_SRC=display\n",
         "BATT_SOH=98\n",
+        "BATT_CYCLE=\n",
+        "DEEP_DISCHG_COUNTS=\n",
         "ADAPTER_POWER=100000\n",
         "DYN_CAP=9100\n",
         "DYN_CEILING=\n",
@@ -5402,6 +5407,7 @@ fn test_svooc_ap_unit_gates_quantization_cap_and_cleanup() {
         pps_cap_max: 5000,
         svooc_cap_max: 7300,
         adapter_imax: 0,
+        ufcs_base_max: 0,
     })
     .unwrap();
     assert_eq!(pc.cap_ma, 7300);
@@ -5413,6 +5419,7 @@ fn test_svooc_ap_unit_gates_quantization_cap_and_cleanup() {
         pps_cap_max: 5000,
         svooc_cap_max: 12700,
         adapter_imax: 0,
+        ufcs_base_max: 0,
     })
     .unwrap();
     assert_eq!(pc_hi.cap_ma, 12700);
@@ -6365,6 +6372,7 @@ fn test_ufcs_adapter_imax_and_oem_ocp_voters_respected() {
         pps_cap_max: 5000,
         svooc_cap_max: 9100,
         adapter_imax: 9100,
+        ufcs_base_max: 0,
     })
     .unwrap();
     assert_eq!(op13_100w.cap_ma, 9100);
@@ -6378,6 +6386,7 @@ fn test_ufcs_adapter_imax_and_oem_ocp_voters_respected() {
         pps_cap_max: 5000,
         svooc_cap_max: 10_900,
         adapter_imax: 10_900,
+        ufcs_base_max: 0,
     })
     .unwrap();
     assert_eq!(op15_120w.cap_ma, 10_900);
@@ -7367,7 +7376,7 @@ fn test_timer_reset_strategy_isolation_fault_guards_and_renego_deadlock_fix() {
         true,
     );
     assert!(!ctl_sv.engine.is_engaged(), "SVOOC renego=0 must exit Active to Idle immediately");
-    assert!(ctl_sv.engine.session.svooc_tr_latched, "SVOOC renego=0 must latch session TR off");
+    assert!(ctl_sv.engine.session.is_tr_latched(FastProto::Svooc), "SVOOC renego=0 must latch session TR off");
 
     // 4. UFCS TR: non-cable OEM safety voter blocks TR; CABLE_MAX_VOTER allows;
     //    renego=0 at 5V exits Active cleanly after 8s grace window (no deadlock).
@@ -7577,7 +7586,7 @@ fn test_svooc_tr_audit_fixes_restore_retry_pre_ap_seen_and_self_limits() {
     ctl_r.run_svooc_disable_timer_reset_io(FastProto::Svooc, "adapter_throttle");
     assert!(ctl_r.engine.is_engaged(), "transient VOOC_DISABLE=1 failure must keep Active");
     assert_eq!(ctl_r.engine.session.timer_reset_count, 0);
-    assert!(!ctl_r.engine.session.svooc_tr_latched);
+    assert!(!ctl_r.engine.session.is_tr_latched(FastProto::Svooc));
     fs::remove_dir(&vooc_fa).unwrap();
     fs::write(&vooc_fa, vooc_orig).unwrap();
     assert!(ctl_r.restore_temp_proto_disable());
@@ -7637,7 +7646,7 @@ fn test_svooc_tr_audit_fixes_restore_retry_pre_ap_seen_and_self_limits() {
     assert!(ctl_r.engine.is_engaged(), "HV ct=14 exit timeout must stay Active");
     assert_eq!(ctl_r.engine.session.thermal.ith_cur, 6500, "thermal.ith_cur must be preserved");
     assert!(ctl_r.engine.active().unwrap().saw_high_v);
-    assert!(ctl_r.engine.session.svooc_tr_latched);
+    assert!(ctl_r.engine.session.is_tr_latched(FastProto::Svooc));
 
     // 5. SvoocTrVerify self-limit cancellations (ratchet.cap, eff.stop, same-tick CP_HEADROOM cut)
     env.dry_run = true;
@@ -7652,7 +7661,7 @@ fn test_svooc_tr_audit_fixes_restore_retry_pre_ap_seen_and_self_limits() {
     ctl_v.engine.active_mut().unwrap().pid.ratchet.cap = Some(BusMa(7000));
     let out_r = ctl_v.engine.step_tick(&mk_sv(31_000, 9200, 6800, 4400));
     assert!(ctl_v.engine.session.svooc_tr_verify.is_none());
-    assert!(!ctl_v.engine.session.svooc_tr_latched);
+    assert!(!ctl_v.engine.session.is_tr_latched(FastProto::Svooc));
     assert!(out_r.events.iter().any(|e| matches!(e, TickEvent::Log(m) if m.contains("SVOOC_TR_VERIFY cancelled"))));
 
     // 5b: vbat >= eff.stop cancels without latching
@@ -7661,7 +7670,7 @@ fn test_svooc_tr_audit_fixes_restore_retry_pre_ap_seen_and_self_limits() {
     let stop_mv = ctl_v.engine.eff.stop;
     let _ = ctl_v.engine.step_tick(&mk_sv(33_000, 9200, 7200, stop_mv));
     assert!(ctl_v.engine.session.svooc_tr_verify.is_none());
-    assert!(!ctl_v.engine.session.svooc_tr_latched);
+    assert!(!ctl_v.engine.session.is_tr_latched(FastProto::Svooc));
 
     // 5c: same-tick ordering inversion — CP_HEADROOM on the 3rd relapse tick (ibat=7200 < req=8100)
     //     must cancel SvoocTrVerify before SvoocTrVerify::step() can latch `relapse_under_60s`.
@@ -7677,7 +7686,7 @@ fn test_svooc_tr_audit_fixes_restore_retry_pre_ap_seen_and_self_limits() {
         "CP_HEADROOM cut must cancel SvoocTrVerify on the same tick even on 3rd relapse hit"
     );
     assert!(ctl_v.engine.session.svooc_tr_verify.is_none());
-    assert!(!ctl_v.engine.session.svooc_tr_latched);
+    assert!(!ctl_v.engine.session.is_tr_latched(FastProto::Svooc));
 
     // 5d: PID raise limiters (vbat >= eff.warn, ir_drop_hold, vbus_hold_raise) cancel when target < req
     //     even past the 40s recovery deadline.
@@ -7687,21 +7696,21 @@ fn test_svooc_tr_audit_fixes_restore_retry_pre_ap_seen_and_self_limits() {
     ctl_v.engine.active_mut().unwrap().target = BusMa(7000);
     let _ = ctl_v.engine.step_tick(&mk_sv(60_000, 9200, 7000, warn_mv));
     assert!(ctl_v.engine.session.svooc_tr_verify.is_none());
-    assert!(!ctl_v.engine.session.svooc_tr_latched, "vbat>=eff.warn must cancel instead of latching");
+    assert!(!ctl_v.engine.session.is_tr_latched(FastProto::Svooc), "vbat>=eff.warn must cancel instead of latching");
 
     ctl_v.engine.session.svooc_tr_verify = Some(SvoocTrVerify::new(BusMa(9000), 10_000));
     ctl_v.engine.active_mut().unwrap().target = BusMa(7000);
     ctl_v.engine.active_mut().unwrap().pid.ir_drop_hold = true;
     let _ = ctl_v.engine.step_tick(&mk_sv(61_000, 9200, 7000, 4400));
     assert!(ctl_v.engine.session.svooc_tr_verify.is_none());
-    assert!(!ctl_v.engine.session.svooc_tr_latched, "ir_drop_hold must cancel instead of latching");
+    assert!(!ctl_v.engine.session.is_tr_latched(FastProto::Svooc), "ir_drop_hold must cancel instead of latching");
 
     ctl_v.engine.active_mut().unwrap().pid.ir_drop_hold = false;
     ctl_v.engine.session.svooc_tr_verify = Some(SvoocTrVerify::new(BusMa(9000), 10_000));
     ctl_v.engine.active_mut().unwrap().target = BusMa(7000);
     let _ = ctl_v.engine.step_tick(&mk_sv(62_000, vbus_warn, 7000, 4400));
     assert!(ctl_v.engine.session.svooc_tr_verify.is_none());
-    assert!(!ctl_v.engine.session.svooc_tr_latched, "vbus_hold_raise must cancel instead of latching");
+    assert!(!ctl_v.engine.session.is_tr_latched(FastProto::Svooc), "vbus_hold_raise must cancel instead of latching");
 
     // 6. PROTO_SWITCH (14 -> 15 -> 14 after >40s) clears stale svooc_tr_verify so no false latch fires
     ctl_v.engine.session.svooc_tr_verify = Some(SvoocTrVerify::new(BusMa(9000), 62_000));
@@ -7714,7 +7723,7 @@ fn test_svooc_tr_audit_fixes_restore_retry_pre_ap_seen_and_self_limits() {
     );
     let _ = ctl_v.engine.step_tick(&mk_sv(120_000, 9200, 7000, 4400));
     assert!(
-        !ctl_v.engine.session.svooc_tr_latched,
+        !ctl_v.engine.session.is_tr_latched(FastProto::Svooc),
         "returning to SVOOC >40s after PROTO_SWITCH must not falsely latch no_recovery_40s"
     );
 
@@ -9487,4 +9496,510 @@ fn test_f3_dtbo_detect_write_read_roundtrip_and_ota_baseline_refresh() {
     assert_eq!(refreshed.dtbo_ufcs_7a, "1");
     assert_eq!(refreshed.dtbo_oc_hz, "120");
     let _ = fs::remove_dir_all(&base);
+}
+
+// ============================================================================
+// V3.0.1 阶段 1A 单测（T1–T17）
+// ============================================================================
+
+#[test]
+fn test_v301_1a_t1_ufcs_cap_voters_single_read() {
+    use crate::sys::{parse_ufcs_cap_voters, read_ufcs_cap_voters};
+    let content = "UFCS_CURR: ADAPTER_IMAX_VOTER:\t\t\ten=1 v=9100\n\
+                   UFCS_CURR: BASE_MAX_VOTER:\t\t\ten=1 v=4100\n\
+                   UFCS_CURR: ADAPTER_IMAX_VOTER:\t\t\ten=0 v=5000\n\
+                   UFCS_CURR: BASE_MAX_VOTER:\t\t\ten=1 v=0\n";
+    assert_eq!(parse_ufcs_cap_voters(content), (9100, 4100));
+    assert_eq!(parse_ufcs_cap_voters(""), (0, 0));
+    let (base, env) = make_temp_env("v301_t1");
+    fs::write(
+        env.vot_dir.join("UFCS_CURR/status"),
+        "UFCS_CURR: ADAPTER_IMAX_VOTER:\t\t\ten=1 v=9100\n\
+         UFCS_CURR: BASE_MAX_VOTER:\t\t\ten=1 v=4100\n",
+    )
+    .unwrap();
+    assert_eq!(read_ufcs_cap_voters(&env), (9100, 4100));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v301_1a_t2_power_ufcs_base_max_clamp() {
+    use crate::power::{cap_for_proto_req, ProtoCapReq};
+    let mk = |chgtype: i64, ufcs_base_max: i64| ProtoCapReq {
+        chgtype,
+        adp_mw: 100_000,
+        cpa_mw: 100_000,
+        ufcs_cap_max: 13_700,
+        pps_cap_max: 5000,
+        svooc_cap_max: 9100,
+        adapter_imax: 10_950,
+        ufcs_base_max,
+    };
+    let u = cap_for_proto_req(mk(15, 4100)).unwrap();
+    assert_eq!(u.cap_ma, 4100);
+    let p = cap_for_proto_req(mk(8, 4100)).unwrap();
+    assert_eq!(p.cap_ma, 5000);
+    let s = cap_for_proto_req(mk(14, 4100)).unwrap();
+    assert_eq!(s.cap_ma, 9100);
+    let u2 = cap_for_proto_req(mk(15, 0)).unwrap();
+    assert_eq!(u2.cap_ma, 9100);
+}
+
+#[test]
+fn test_v301_1a_t3_recon_ufcs_base_max_line() {
+    let (base, env) = make_temp_env("v301_t3");
+    fs::write(
+        env.vot_dir.join("UFCS_CURR/status"),
+        "UFCS_CURR: ADAPTER_IMAX_VOTER:\t\t\ten=1 v=10950\n\
+         UFCS_CURR: BASE_MAX_VOTER:\t\t\ten=1 v=4100\n",
+    )
+    .unwrap();
+    let recon = run_recon(&env);
+    assert!(recon.contains("ufcs_adapter_imax_line=UFCS_CURR: ADAPTER_IMAX_VOTER:"));
+    assert!(recon.contains("ufcs_base_max_line=UFCS_CURR: BASE_MAX_VOTER:"));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v301_1a_t4_tr_latch_bit_isolation() {
+    assert_eq!(FastProto::Pps.tr_latch_bit(), 1);
+    assert_eq!(FastProto::Ufcs.tr_latch_bit(), 2);
+    assert_eq!(FastProto::Svooc.tr_latch_bit(), 4);
+    assert_ne!(FastProto::Pps.tr_latch_bit(), FastProto::Ufcs.tr_latch_bit());
+    assert_ne!(FastProto::Ufcs.tr_latch_bit(), FastProto::Svooc.tr_latch_bit());
+}
+
+#[test]
+fn test_v301_1a_t5_session_tr_latched_mask() {
+    use crate::control::engine::SessionMemory;
+    let mut s = SessionMemory::default();
+    s.latch_tr(FastProto::Svooc);
+    assert!(s.is_tr_latched(FastProto::Svooc));
+    assert!(!s.is_tr_latched(FastProto::Ufcs));
+    assert!(!s.is_tr_latched(FastProto::Pps));
+    assert_eq!(s.tr_latched_mask, FastProto::Svooc.tr_latch_bit());
+    s.latch_tr(FastProto::Ufcs);
+    assert!(s.is_tr_latched(FastProto::Svooc));
+    assert!(s.is_tr_latched(FastProto::Ufcs));
+    assert!(!s.is_tr_latched(FastProto::Pps));
+}
+
+#[test]
+fn test_v301_1a_t6_tr_throttle_tracker() {
+    use crate::control::thresholds::{TrThrottleObs, TrThrottleTracker};
+    let mk = |now_ms: u64, cur: i64| TrThrottleObs {
+        now_ms,
+        eligible: true,
+        v_high: true,
+        discharging: false,
+        cap: BusMa(9100),
+        target: BusMa(9100),
+        ceiling: BusMa(9100),
+        peak_ibus: BusMa(9100),
+        cur_ibus: BusMa(cur),
+    };
+    let mut t = TrThrottleTracker::default();
+    assert!(!t.step(mk(1000, 5000)));
+    assert!(!t.step(mk(2000, 5000)));
+    assert!(t.step(mk(3000, 5000)));
+    assert_eq!(t.hits, 3);
+
+    let mut dip = TrThrottleTracker::default();
+    assert!(!dip.step(mk(1000, 1500)));
+    assert!(!dip.step(mk(2000, 5000)));
+    assert!(!dip.step(mk(5000, 5000)));
+    assert!(!dip.step(mk(8000, 5000)));
+    assert!(!dip.step(mk(17000, 5000)));
+    assert!(!dip.step(mk(18000, 5000)));
+    assert!(dip.step(mk(19000, 5000)));
+
+    let mut rise = TrThrottleTracker::default();
+    assert!(!rise.step(mk(1000, 4000)));
+    assert_eq!(rise.hits, 1);
+    assert!(!rise.step(mk(2000, 4200)));
+    assert_eq!(rise.hits, 0);
+
+    let mut inelig = TrThrottleTracker::default();
+    let mut o = mk(1000, 5000);
+    o.eligible = false;
+    assert!(!inelig.step(o));
+    assert_eq!(inelig.hits, 0);
+}
+
+#[test]
+fn test_v301_1a_t7_classify_insmod_error() {
+    use crate::service::classify_insmod_error;
+    let osrel = "6.6.118-android15-8-4k";
+    let (c, _) = classify_insmod_error(
+        "",
+        "cvchg: disagrees about version of symbol module_layout\n",
+        osrel,
+    );
+    assert_eq!(c, "kmi_layout_mismatch");
+    let (c, _) = classify_insmod_error("", "cvchg: Unknown symbol foo\n", osrel);
+    assert_eq!(c, "missing_or_protected_symbol");
+    let (c, _) = classify_insmod_error("insmod: Permission denied\n", "", osrel);
+    assert_eq!(c, "permission_or_sig");
+    let (c, _) = classify_insmod_error("insmod: File exists\n", "", osrel);
+    assert_eq!(c, "already_loaded");
+    let (c, _) = classify_insmod_error("invalid module format\n", "", osrel);
+    assert_eq!(c, "invalid_format");
+    let (c, _) = classify_insmod_error("", "", osrel);
+    assert_eq!(c, "unknown");
+    let (c, _) = classify_insmod_error("", "cvchg: version magic mismatch\n", osrel);
+    assert_eq!(c, "vermagic_mismatch");
+}
+
+#[test]
+fn test_v301_1a_t8_harden_ko_sysfs_dir() {
+    use crate::service::harden_ko_sysfs_dir;
+    use std::os::unix::fs::PermissionsExt;
+    let (base, mut env) = make_temp_env("v301_t8");
+    let mod_sys = base.join("sysmod").join("cvchg");
+    let params_sys = mod_sys.join("parameters");
+    fs::create_dir_all(&params_sys).unwrap();
+    env.cvchg_param_dir = params_sys.clone();
+    harden_ko_sysfs_dir(&env);
+    assert_eq!(
+        fs::metadata(&params_sys).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(
+        fs::metadata(&mod_sys).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v301_1a_t9_ko_last_err_persist_clear_status() {
+    use crate::service::{clear_ko_last_err, record_ko_last_err};
+    let (base, env) = make_temp_env("v301_t9");
+    record_ko_last_err(&env, "kmi_layout_mismatch", "module_layout CRC mismatch second");
+    let st1 = crate::webui::cmd_status(&env);
+    assert!(st1.contains("KO_LAST_ERR=kmi_layout_mismatch: module_layout CRC mismatch second\n"));
+    clear_ko_last_err(&env);
+    let st2 = crate::webui::cmd_status(&env);
+    assert!(st2.contains("KO_LAST_ERR=\n"));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v301_1a_t10_ddrc_probe() {
+    use crate::ddrc::{
+        effective_restore_target_mv, factory_restore_target_mv, probe_ddrc_summary,
+    };
+    let (base, env) = make_temp_env("v301_t10");
+    let mk_tbl = |rows: &[(u32, u32, u32)]| -> Vec<u8> {
+        let mut t = Vec::new();
+        for (thr, v0, v1) in rows {
+            t.extend_from_slice(&thr.to_be_bytes());
+            t.extend_from_slice(&v0.to_be_bytes());
+            t.extend_from_slice(&v1.to_be_bytes());
+            t.extend_from_slice(&0u32.to_be_bytes());
+        }
+        t
+    };
+    let ddrc = env.dt_root.join("soc/oplus,mms_gauge/ddrc_strategy");
+    fs::create_dir_all(ddrc.join("strategy_ratio_range_min")).unwrap();
+    let rows = [(0u32, 3000u32, 3000u32), (500, 3200, 3200)];
+    fs::write(
+        ddrc.join("strategy_ratio_range_min/strategy_temp_4"),
+        mk_tbl(&rows),
+    )
+    .unwrap();
+
+    // 1) <battery_type> subdir (silicon_1) takes priority over the top-level table
+    fs::create_dir_all(ddrc.join("silicon_1/strategy_ratio_range_min")).unwrap();
+    fs::write(
+        ddrc.join("silicon_1/strategy_ratio_range_min/strategy_temp_4"),
+        mk_tbl(&[(0, 3400, 3450)]),
+    )
+    .unwrap();
+    fs::write(env.batt_dir.join("battery_type"), "silicon_1\n").unwrap();
+    let s = probe_ddrc_summary(&env);
+    assert!(s.has_ddrc);
+    assert_eq!(s.orig_v0_mv, Some(3400));
+    assert_eq!(s.orig_v1_mv, Some(3450));
+    fs::remove_file(env.batt_dir.join("battery_type")).unwrap();
+
+    // 2) high cycle (1020) hits cycle_thr=500 -> 3200, not cycle_thr=0 -> 3000
+    fs::write(env.batt_dir.join("battery_cc"), "1020\n").unwrap();
+    let s = probe_ddrc_summary(&env);
+    assert_eq!(s.orig_v0_mv, Some(3200));
+    assert_eq!(s.orig_v1_mv, Some(3200));
+
+    // 3) no battery_cc -> conservative max over all rows
+    fs::remove_file(env.batt_dir.join("battery_cc")).unwrap();
+    let s = probe_ddrc_summary(&env);
+    assert_eq!(s.orig_v0_mv, Some(3200));
+    assert_eq!(s.orig_v1_mv, Some(3200));
+    assert_eq!(factory_restore_target_mv(&s), 3200);
+
+    // 4) effective_restore_target_mv picks up enabled vendor voter (ignores DEBUG_FORCE_CLIENT)
+    let tgt = env.vot_dir.join("TARGET_SHUTDOWN_VOLTAGE");
+    fs::create_dir_all(&tgt).unwrap();
+    fs::write(
+        tgt.join("status"),
+        "TARGET_SHUTDOWN_VOLTAGE: DEEP_COUNT_VOTER:\t\ten=1 v=3200\n\
+         TARGET_SHUTDOWN_VOLTAGE: DEBUG_FORCE_CLIENT:\ten=1 v=3500\n\
+         TARGET_SHUTDOWN_VOLTAGE: SPEC_VOTER:\t\ten=1 v=3000\n",
+    )
+    .unwrap();
+    assert_eq!(effective_restore_target_mv(&env, &s), 3200);
+    fs::write(
+        tgt.join("status"),
+        "TARGET_SHUTDOWN_VOLTAGE: DEEP_COUNT_VOTER:\t\ten=1 v=3300\n",
+    )
+    .unwrap();
+    assert_eq!(effective_restore_target_mv(&env, &s), 3300);
+
+    // decoy outside mms_gauge must be ignored
+    let (base2, env2) = make_temp_env("v301_t10_decoy");
+    let decoy = env2.dt_root.join("soc/not_gauge/ddrc_strategy");
+    fs::create_dir_all(decoy.join("strategy_ratio_range_min")).unwrap();
+    fs::write(
+        decoy.join("strategy_ratio_range_min/strategy_temp_4"),
+        mk_tbl(&rows),
+    )
+    .unwrap();
+    assert!(!probe_ddrc_summary(&env2).has_ddrc);
+    let _ = fs::remove_dir_all(&base);
+    let _ = fs::remove_dir_all(&base2);
+}
+
+#[test]
+fn test_v301_1a_t11_uv_conflict() {
+    use crate::ddrc::uv_conflict;
+    let (base, env) = make_temp_env("v301_t11");
+    assert_eq!(uv_conflict(&env), "none");
+    let uvctl = base.join("uvctl");
+    fs::create_dir_all(&uvctl).unwrap();
+    assert_eq!(uv_conflict(&env), "uvctl");
+    fs::write(uvctl.join("disable"), "").unwrap();
+    assert_eq!(uv_conflict(&env), "none");
+    fs::remove_file(uvctl.join("disable")).unwrap();
+    fs::write(uvctl.join("remove"), "").unwrap();
+    assert_eq!(uv_conflict(&env), "none");
+    let uv2800 = base.join("uv2800");
+    fs::create_dir_all(&uv2800).unwrap();
+    assert_eq!(uv_conflict(&env), "uv2800");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v301_1a_t12_low_vbat_guard_and_uv_guard_persistence() {
+    use crate::ddrc::low_vbat_guard_allow;
+    assert!(low_vbat_guard_allow(3050, 3000));
+    assert!(!low_vbat_guard_allow(3049, 3000));
+    assert!(!low_vbat_guard_allow(0, 2800));
+
+    let (base, env) = make_temp_env("v301_t12");
+    for node in [
+        "GAUGE_SHUTDOWN_VOLTAGE",
+        "TARGET_SHUTDOWN_VOLTAGE",
+        "GAUGE_TERM_VOLTAGE",
+        "TARGET_TERM_VOLTAGE",
+    ] {
+        let d = env.vot_dir.join(node);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("force_active"), "0\n").unwrap();
+        fs::write(d.join("force_val"), "0\n").unwrap();
+    }
+    let mk_row = |vbat: i64| {
+        format!(
+            ",385,372,{},4418,-6800,62,64,1,15,0,3400,10800,64,1,4560,6000,3000,1,98,3800,5900\n",
+            vbat
+        )
+    };
+    fs::write(&env.content_file, mk_row(2980)).unwrap();
+    // enable unlock at 2800 (lower than default 3000): allowed, no guard
+    assert!(sync_shutdown_voltage(&env, 1, 2800, 2800, 0));
+    assert!(!env.log_dir.join(".uv_guard").exists());
+    // lower 2800 -> 2600: allowed, never guarded
+    assert!(sync_shutdown_voltage(&env, 1, 2600, 2600, 0));
+    assert!(!env.log_dir.join(".uv_guard").exists());
+    // raise 2600 -> 2950 needs 3000mV headroom; vbat 2980 -> blocked
+    assert!(!sync_shutdown_voltage(&env, 1, 2950, 2950, 0));
+    assert!(env.log_dir.join(".uv_guard").exists());
+    let reason = fs::read_to_string(env.log_dir.join(".uv_guard")).unwrap();
+    assert!(reason.contains("vbat=2980<need=3000"));
+    let st = crate::webui::cmd_status(&env);
+    assert!(st.contains("UV_LOW_VBAT_GUARD=1\n"));
+    assert!(st.contains("UV_GUARD_REASON=vbat=2980<need=3000\n"));
+    // closing unlock restores factory target (3000) -> needs 3050; vbat 2980 -> blocked
+    assert!(!sync_shutdown_voltage(&env, 0, 0, 0, 0));
+    assert!(env.log_dir.join(".uv_guard").exists());
+    // vbat recovers -> restore allowed and guard file cleared
+    fs::write(&env.content_file, mk_row(3100)).unwrap();
+    assert!(sync_shutdown_voltage(&env, 0, 0, 0, 0));
+    assert!(!env.log_dir.join(".uv_guard").exists());
+    let st2 = crate::webui::cmd_status(&env);
+    assert!(st2.contains("UV_LOW_VBAT_GUARD=0\n"));
+    assert!(st2.contains("UV_GUARD_REASON=\n"));
+    let _ = fs::remove_dir_all(&base);
+
+    // 02C 追加 1/2：cur_active=false, cur=0, vbat=0 下，保持关闭与开启解容降压都必须放行
+    let (base3, env3) = make_temp_env("v301_t12_unlock_off");
+    for node in ["GAUGE_SHUTDOWN_VOLTAGE", "TARGET_SHUTDOWN_VOLTAGE"] {
+        let d = env3.vot_dir.join(node);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("force_active"), "0\n").unwrap();
+        fs::write(d.join("force_val"), "0\n").unwrap();
+    }
+    fs::write(
+        &env3.content_file,
+        ",385,372,0,4418,-6800,62,64,1,15,0,3400,10800,64,1,4560,6000,3000,1,98,3800,5900\n",
+    )
+    .unwrap();
+    // 本就关闭 (enable=0) -> 放行且不写 .uv_guard
+    assert!(sync_shutdown_voltage(&env3, 0, 0, 0, 0));
+    assert!(!env3.log_dir.join(".uv_guard").exists());
+    // 开启解容降压 (enable=1, sval=2800 <= restore_target 3000) -> 放行且不写 .uv_guard
+    assert!(sync_shutdown_voltage(&env3, 1, 2800, 2800, 0));
+    assert!(!env3.log_dir.join(".uv_guard").exists());
+    let _ = fs::remove_dir_all(&base3);
+
+    // 02C 追加 3：cur_active=true, cur=2800 + DEEP_COUNT_VOTER=3200 + vbat=3100 关闭解容必须拦截
+    let (base4, env4) = make_temp_env("v301_t12_deep_voter");
+    for node in ["GAUGE_SHUTDOWN_VOLTAGE", "TARGET_SHUTDOWN_VOLTAGE"] {
+        let d = env4.vot_dir.join(node);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("force_active"), "0\n").unwrap();
+        fs::write(d.join("force_val"), "0\n").unwrap();
+    }
+    fs::write(
+        env4.vot_dir.join("GAUGE_SHUTDOWN_VOLTAGE/force_active"),
+        "1\n",
+    )
+    .unwrap();
+    fs::write(
+        env4.vot_dir.join("GAUGE_SHUTDOWN_VOLTAGE/force_val"),
+        "2800\n",
+    )
+    .unwrap();
+    fs::write(
+        env4.vot_dir.join("TARGET_SHUTDOWN_VOLTAGE/status"),
+        "TARGET_SHUTDOWN_VOLTAGE: DEEP_COUNT_VOTER:\t\ten=1 v=3200\n",
+    )
+    .unwrap();
+    fs::write(&env4.content_file, mk_row(3100)).unwrap();
+    assert!(!sync_shutdown_voltage(&env4, 0, 0, 0, 0));
+    assert!(env4.log_dir.join(".uv_guard").exists());
+    let reason4 = fs::read_to_string(env4.log_dir.join(".uv_guard")).unwrap();
+    assert!(reason4.contains("vbat=3100<need=3250"));
+    let _ = fs::remove_dir_all(&base4);
+}
+
+#[test]
+fn test_v301_1a_t13_stock_csv_tracker() {
+    use crate::control::engine::{StockCsvSample, StockCsvTracker};
+    let mk = |now_ms: u64, ui_soc: i64, ibat_ma: i64, phase: &'static str| StockCsvSample {
+        now_ms,
+        ui_soc,
+        ibat_ma,
+        discharging: false,
+        phase,
+    };
+    let mut t = StockCsvTracker::default();
+    assert!(!t.step_tail(mk(0, 50, 2000, "idle")));
+    t.arm();
+    assert!(t.step_tail(mk(1000, 50, 2000, "idle")));
+    assert!(!t.step_tail(mk(2000, 50, 2000, "idle")));
+    assert!(t.step_tail(mk(11000, 50, 2000, "idle")));
+    assert!(t.step_tail(mk(12000, 51, 2000, "idle")));
+
+    let mut q = StockCsvTracker::default();
+    q.arm();
+    for now in [0u64, 10_000, 20_000, 30_000, 40_000, 50_000, 60_000] {
+        assert!(q.step_tail(mk(now, 100, 0, "idle")));
+    }
+    assert!(!q.step_tail(mk(70_000, 100, 0, "idle")));
+    assert!(q.quiesced);
+    assert!(q.step_tail(mk(80_000, 100, 200, "idle")));
+}
+
+#[test]
+fn test_v301_1a_t14_classify_idle_phase() {
+    use crate::webui::classify_idle_phase;
+    assert_eq!(classify_idle_phase(1, 15, 5189), "waiting_hv");
+    assert_eq!(classify_idle_phase(1, 8, 5050), "waiting_hv");
+    assert_eq!(classify_idle_phase(1, 14, 5200), "waiting_hv");
+    assert_eq!(classify_idle_phase(1, 15, 9200), "idle");
+    assert_eq!(classify_idle_phase(1, 8, 8600), "idle");
+    assert_eq!(classify_idle_phase(0, 15, 5189), "idle");
+    assert_eq!(classify_idle_phase(1, 4, 5189), "idle");
+}
+
+#[test]
+fn test_v301_1a_t15_read_real_fcc() {
+    use crate::sys::{parse_bs_update_fcc_from_dmesg, read_real_fcc};
+    assert_eq!(
+        parse_bs_update_fcc_from_dmesg("x bs_update_data fcc=5900 other\n"),
+        Some(5900)
+    );
+    assert_eq!(
+        parse_bs_update_fcc_from_dmesg("x bs_update_data fcc=400\n"),
+        None
+    );
+    let (base, mut env) = make_temp_env("v301_t15");
+    env.dry_run = true;
+    fs::write(env.batt_dir.join("battery_fcc"), "6000\n").unwrap();
+    let (v, src) = read_real_fcc(&env, Some(5900));
+    assert_eq!(v, Some(5900));
+    assert_eq!(src, "display");
+    let (v2, src2) = read_real_fcc(&env, Some(1234));
+    assert_eq!(v2, Some(5900));
+    assert_eq!(src2, "display");
+    fs::remove_file(env.fcc_cache_file()).unwrap();
+    let (v3, src3) = read_real_fcc(&env, None);
+    assert_eq!(v3, Some(6000));
+    assert_eq!(src3, "display");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v301_1a_t16_batt_cycle_priority_and_deep_dischg() {
+    let (base, env) = make_temp_env("v301_t16");
+    let head_with_cycle = ",batt_temp,shell_temp,vbat_mv,vbat_min_mv,ibat_ma,batt_soc,ui_soc,wired_online,charge_type,notify_code,wired_ibus_ma,wired_vbus_mv,smooth_soc,led_on,fv_mv,fcc_ma,wired_icl_ma,mmi_chg,batt_soh,batt_rm,batt_fcc,chg_cycle\n";
+    let row_with_cycle = ",385,372,4420,4418,-6800,62,64,1,15,0,3400,10800,64,1,4560,6000,3000,1,98,3800,5900,111\n";
+    fs::write(&env.head_file, head_with_cycle).unwrap();
+    fs::write(&env.content_file, row_with_cycle).unwrap();
+    fs::write(env.ps_batt_dir.join("cycle_count"), "222\n").unwrap();
+    let st = crate::webui::cmd_status(&env);
+    assert!(st.contains("BATT_CYCLE=111\n"));
+    fs::write(env.batt_dir.join("battery_cc"), "344\n").unwrap();
+    let st = crate::webui::cmd_status(&env);
+    assert!(st.contains("BATT_CYCLE=344\n"));
+    fs::remove_file(env.batt_dir.join("battery_cc")).unwrap();
+    let head_no_cycle = ",batt_temp,shell_temp,vbat_mv,vbat_min_mv,ibat_ma,batt_soc,ui_soc,wired_online,charge_type,notify_code,wired_ibus_ma,wired_vbus_mv,smooth_soc,led_on,fv_mv,fcc_ma,wired_icl_ma,mmi_chg,batt_soh,batt_rm,batt_fcc\n";
+    let row_no_cycle = ",385,372,4420,4418,-6800,62,64,1,15,0,3400,10800,64,1,4560,6000,3000,1,98,3800,5900\n";
+    fs::write(&env.head_file, head_no_cycle).unwrap();
+    fs::write(&env.content_file, row_no_cycle).unwrap();
+    let st = crate::webui::cmd_status(&env);
+    assert!(st.contains("BATT_CYCLE=222\n"));
+    fs::write(env.common_dir().join("deep_dischg_counts"), "1758\n").unwrap();
+    let st = crate::webui::cmd_status(&env);
+    assert!(st.contains("DEEP_DISCHG_COUNTS=1758\n"));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v301_1a_t17_update_binary_contract() {
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("META-INF/com/google/android/update-binary");
+    let s = fs::read_to_string(&p).unwrap();
+    assert!(s.contains("UTIL_FUNCTIONS"));
+    assert!(s.contains("MAGISKBIN"));
+    assert!(s.contains("/data/adb/apatch/bin/util_functions.sh"));
+    assert!(s.contains("case \"$OUTFD\" in"));
+    assert!(s.contains(">> \"/proc/self/fd/$OUTFD\""));
+    assert!(s.contains("export MODPATH BOOTMODE=true NVBASE=/data/adb"));
+    assert!(s.contains("if [ -z \"$MODPATH\" ] || [ \"$MODPATH\" = \"/\" ]"));
+    let layer2 = s.find("# ---- Layer 2").unwrap();
+    let abort_def = s.find("abort() {").unwrap();
+    assert!(
+        abort_def > layer2,
+        "abort must be lazily defined after the Layer 2 standard path"
+    );
 }

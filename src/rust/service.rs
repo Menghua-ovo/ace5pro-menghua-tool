@@ -2,6 +2,7 @@
 // Boot-time daemon service, post-fs-data cleanup, insmod crash-loop guard & uninstall lifecycle.
 // Architecture inspired by mingzun09/op13-cvchg (GPL-2.0-only).
 
+use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -17,8 +18,8 @@ use crate::dtbo;
 use crate::low_batt;
 use crate::netlink::wait_for_charger;
 use crate::sys::{
-    classify_module_argv, clear_all_forces, clear_control_forces, clear_kernel_hooks, cvchg_loaded,
-    detect_kmi_status, find_cmd, find_module_pids, format_ymd_hms, ht_hold_clear, ht_hold_exists,
+    chmod_mode, classify_module_argv, clear_all_forces, clear_control_forces, clear_kernel_hooks,
+    cvchg_loaded, detect_kmi_status, find_cmd, find_module_pids, format_ymd_hms, ht_hold_clear, ht_hold_exists,
     ht_hold_is_active, ht_hold_set, kill_module_procs, loaded_ko_abi, other_service_running, pid_alive,
     read_battery_log, read_proc_argv, read_trimmed, refresh_local_tz_offset, send_signal,
     shell_temp_inject_clear, sync_plc_force_buck, sync_protocol_disables, vset, write_atomic, SysEnv,
@@ -200,6 +201,275 @@ pub fn classify_insmod_failure(stderr: &str) -> &'static str {
     }
 }
 
+fn sanitize_single_line(raw: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut prev_space = true;
+    for ch in raw.chars() {
+        let c = if ch == '\r' || ch == '\n' || ch == '\t' || ch.is_control() {
+            ' '
+        } else {
+            ch
+        };
+        if c == ' ' {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(c);
+            prev_space = false;
+        }
+        if out.chars().count() >= max_chars {
+            break;
+        }
+    }
+    out.trim().to_string()
+}
+
+fn is_sensitive_dmesg_line(line: &str) -> bool {
+    let low = line.to_ascii_lowercase();
+    low.contains("command line:") || low.contains("serialno=") || low.contains("androidboot.")
+}
+
+fn extract_after_token<'a>(line: &'a str, marker: &str) -> Option<&'a str> {
+    let idx = line.find(marker)?;
+    let rest = line[idx + marker.len()..].trim_start();
+    let tok = rest.split_whitespace().next()?;
+    let cleaned = tok.trim_matches(|c: char| matches!(c, ':' | ',' | ';' | '(' | ')' | '\'' | '"'));
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
+/// Pure classifier mapping `insmod` stderr + kernel `dmesg` tail into `(code, human_reason)`.
+/// Inspects sanitized `cvchg`-related `dmesg` tail lines first, then falls back to `stderr`.
+pub(crate) fn classify_insmod_error(
+    stderr: &str,
+    dmesg_tail: &str,
+    osrel: &str,
+) -> (&'static str, String) {
+    let all_clean: Vec<&str> = dmesg_tail
+        .lines()
+        .filter(|l| !is_sensitive_dmesg_line(l))
+        .collect();
+    let has_cvchg = all_clean
+        .iter()
+        .any(|l| l.to_ascii_lowercase().contains("cvchg"));
+    let mut dm_lines: Vec<&str> = Vec::new();
+    if has_cvchg {
+        for (idx, line) in all_clean.iter().enumerate() {
+            let is_cvchg = line.to_ascii_lowercase().contains("cvchg");
+            let is_adj_prot = line.contains("Protected symbol:")
+                && ((idx > 0 && all_clean[idx - 1].to_ascii_lowercase().contains("cvchg"))
+                    || (idx + 1 < all_clean.len()
+                        && all_clean[idx + 1].to_ascii_lowercase().contains("cvchg")));
+            if is_cvchg || is_adj_prot {
+                dm_lines.push(line);
+            }
+        }
+        if dm_lines.len() > 16 {
+            dm_lines.drain(0..dm_lines.len() - 16);
+        }
+    }
+
+    let osrel_clean = sanitize_single_line(osrel, 64);
+    let kern_tag = if osrel_clean.is_empty() {
+        "unknown"
+    } else {
+        osrel_clean.as_str()
+    };
+
+    if dm_lines
+        .iter()
+        .any(|l| l.contains("disagrees about version of symbol module_layout"))
+    {
+        return (
+            "kmi_layout_mismatch",
+            format!(
+                "module_layout CRC mismatch (KMI/kernel tree mismatch, kernel={})",
+                kern_tag
+            ),
+        );
+    }
+
+    if dm_lines
+        .iter()
+        .any(|l| l.contains("Protected symbol:") || l.contains("Unknown symbol"))
+    {
+        let mut unknown_syms: BTreeSet<&str> = BTreeSet::new();
+        let mut protected_syms: BTreeSet<&str> = BTreeSet::new();
+        for line in &dm_lines {
+            if let Some(sym) = extract_after_token(line, "Unknown symbol ") {
+                if unknown_syms.len() < 8 {
+                    unknown_syms.insert(sym);
+                }
+            }
+            if let Some(sym) = extract_after_token(line, "Protected symbol:") {
+                if protected_syms.len() < 8 {
+                    protected_syms.insert(sym);
+                }
+            }
+        }
+        let mut parts = Vec::new();
+        if !protected_syms.is_empty() {
+            let joined: Vec<&str> = protected_syms.into_iter().collect();
+            parts.push(format!("protected=[{}]", joined.join(",")));
+        }
+        if !unknown_syms.is_empty() {
+            let joined: Vec<&str> = unknown_syms.into_iter().collect();
+            parts.push(format!("unknown=[{}]", joined.join(",")));
+        }
+        let detail = if parts.is_empty() {
+            "missing or protected kernel symbol (see dmesg)".to_string()
+        } else {
+            format!("non-KMI symbol unavailable ({})", parts.join(" "))
+        };
+        return (
+            "missing_or_protected_symbol",
+            sanitize_single_line(&detail, 200),
+        );
+    }
+
+    if let Some(vm_line) = dm_lines.iter().rev().find(|l| l.contains("version magic")) {
+        let snippet = sanitize_single_line(vm_line, 120);
+        return (
+            "vermagic_mismatch",
+            sanitize_single_line(
+                &format!("vermagic mismatch (kernel={}; {})", kern_tag, snippet),
+                200,
+            ),
+        );
+    }
+
+    if dm_lines
+        .iter()
+        .any(|l| l.contains("disagrees about version of symbol"))
+    {
+        let mut syms: BTreeSet<&str> = BTreeSet::new();
+        for line in &dm_lines {
+            if let Some(sym) = extract_after_token(line, "disagrees about version of symbol ") {
+                if syms.len() < 6 {
+                    syms.insert(sym);
+                }
+            }
+        }
+        let detail = if syms.is_empty() {
+            format!(
+                "symbol CRC mismatch (page size or kernel tree mismatch, kernel={})",
+                kern_tag
+            )
+        } else {
+            let joined: Vec<&str> = syms.into_iter().collect();
+            format!(
+                "symbol CRC mismatch ([{}], page size or kernel tree mismatch, kernel={})",
+                joined.join(","),
+                kern_tag
+            )
+        };
+        return ("symbol_crc_mismatch", sanitize_single_line(&detail, 200));
+    }
+
+    let stderr_low = stderr.to_ascii_lowercase();
+    if stderr_low.contains("exec format error") || stderr_low.contains("invalid module format") {
+        return (
+            "invalid_format",
+            format!(
+                "invalid module format / Exec format error (likely 4K/16K page size mismatch, kernel={})",
+                kern_tag
+            ),
+        );
+    }
+    if stderr_low.contains("permission denied") || stderr_low.contains("required key not available")
+    {
+        return (
+            "permission_or_sig",
+            "kernel rejected module load (permission, signature, or protected symbol)".to_string(),
+        );
+    }
+    if stderr_low.contains("file exists") {
+        return (
+            "already_loaded",
+            "cvchg kernel module is already loaded".to_string(),
+        );
+    }
+
+    let clean_err = sanitize_single_line(stderr, 160);
+    if clean_err.is_empty() {
+        (
+            "unknown",
+            "insmod failed with no stderr output (check dmesg)".to_string(),
+        )
+    } else {
+        ("unknown", clean_err)
+    }
+}
+
+fn read_dmesg_cvchg_tail() -> String {
+    let dmesg_cmd = find_cmd("dmesg");
+    let Ok(out) = Command::new(&dmesg_cmd).output() else {
+        return String::new();
+    };
+    if !out.status.success() {
+        return String::new();
+    }
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = raw.lines().collect();
+    let mut matched: Vec<&str> = Vec::new();
+    for (idx, line) in lines.iter().enumerate() {
+        if is_sensitive_dmesg_line(line) {
+            continue;
+        }
+        let is_cvchg = line.to_ascii_lowercase().contains("cvchg");
+        let is_adj_prot = line.contains("Protected symbol:")
+            && ((idx > 0 && lines[idx - 1].to_ascii_lowercase().contains("cvchg"))
+                || (idx + 1 < lines.len()
+                    && lines[idx + 1].to_ascii_lowercase().contains("cvchg")));
+        if is_cvchg || is_adj_prot {
+            matched.push(line);
+        }
+    }
+    let start = matched.len().saturating_sub(16);
+    let mut buf = String::new();
+    for l in &matched[start..] {
+        if buf.len() + l.len() + 1 > 4096 {
+            break;
+        }
+        buf.push_str(l);
+        buf.push('\n');
+    }
+    buf
+}
+
+pub(crate) fn record_ko_last_err(env: &SysEnv, code: &str, reason: &str) {
+    let line = sanitize_single_line(&format!("{}: {}", code, reason), 240);
+    let _ = write_atomic(
+        &env.ko_last_err_file(),
+        &format!("{}\n", line),
+        0o644,
+        false,
+    );
+}
+
+pub(crate) fn clear_ko_last_err(env: &SysEnv) {
+    let _ = fs::remove_file(env.ko_last_err_file());
+}
+
+/// Tighten `/sys/module/cvchg` and `/sys/module/cvchg/parameters` permissions to `0700`
+/// so non-root apps cannot enumerate or stat kernel hook parameters.
+pub(crate) fn harden_ko_sysfs_dir(env: &SysEnv) {
+    if env.dry_run {
+        return;
+    }
+    if env.cvchg_param_dir.is_dir() {
+        chmod_mode(&env.cvchg_param_dir, 0o700);
+        if env.cvchg_param_dir.file_name().and_then(|n| n.to_str()) == Some("parameters") {
+            if let Some(mod_dir) = env.cvchg_param_dir.parent() {
+                if mod_dir.is_dir() {
+                    chmod_mode(mod_dir, 0o700);
+                }
+            }
+        }
+    }
+}
+
 /// IDEA-05：KMI 门禁决策。`Some(reason)` = 拒绝盲插 `.ko` 并降级纯用户态。
 pub fn kmi_gate_decision(kmi_status: &str, insmod_pending: bool) -> Option<&'static str> {
     if insmod_pending {
@@ -244,13 +514,61 @@ pub fn sync_shutdown_voltage(
     } else {
         sval
     };
+    let conflict = crate::ddrc::uv_conflict(env);
+    let restore_target =
+        crate::ddrc::effective_restore_target_mv(env, &crate::ddrc::probe_ddrc_summary(env));
+    let vbat_mv = read_battery_log(env).map(|b| b.vbat_mv).unwrap_or(0);
+    let guard_file = env.log_dir.join(".uv_guard");
     let mut ok = true;
+    let mut guard_blocked = false;
     for node in SHUTDOWN_VOLT_NODES {
         let is_term = node == "GAUGE_TERM_VOLTAGE" || node == "TARGET_TERM_VOLTAGE";
         let force = enable == 1 && (!is_term || term_enable == 1);
         let fa = env.vot_dir.join(node).join("force_active");
         let fv = env.vot_dir.join(node).join("force_val");
         if !fa.exists() || !fv.exists() {
+            continue;
+        }
+        if !is_term && conflict != "none" {
+            // 让渡给独立 uvctl/uv2800 模块：不覆写关机电压节点。
+            continue;
+        }
+        let cur = read_trimmed(&fv)
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0);
+        let cur_active = read_trimmed(&fa).as_deref() == Some("1");
+        let target_eff = if force { sval } else { restore_target };
+        let need_guard = if cur_active {
+            // 解容当前生效中：抬高目标或关闭解容还原原厂档都需要 50mV 裕量。
+            if force {
+                sval > cur
+            } else {
+                restore_target > cur
+            }
+        } else {
+            // 当前已在原厂档：仅显式强制设高于原厂档的电压才需要 50mV 裕量；
+            // 开启解容降压 (sval <= restore_target) 或保持关闭 (!force) 绝不拦截。
+            force && sval > restore_target
+        };
+        if !is_term
+            && need_guard
+            && !crate::ddrc::low_vbat_guard_allow(vbat_mv, target_eff)
+        {
+            guard_blocked = true;
+            let reason = if vbat_mv <= 0 {
+                format!(
+                    "vbat_unavailable(need>{}mV)",
+                    target_eff + crate::ddrc::UV_LOW_VBAT_GUARD_MARGIN_MV
+                )
+            } else {
+                format!(
+                    "vbat={}<need={}",
+                    vbat_mv,
+                    target_eff + crate::ddrc::UV_LOW_VBAT_GUARD_MARGIN_MV
+                )
+            };
+            let _ = write_atomic(&guard_file, &format!("{}\n", reason), 0o644, false);
+            ok = false;
             continue;
         }
         if force {
@@ -261,6 +579,9 @@ pub fn sync_shutdown_voltage(
             ok &= vset(env, &fa, "0");
             ok &= vset(env, &fv, "0");
         }
+    }
+    if !guard_blocked {
+        let _ = fs::remove_file(&guard_file);
     }
     ok
 }
@@ -401,8 +722,17 @@ fn insmod_selected_ko(env: &SysEnv, log_path: &Path, osrel: &str, sel: KoSelecti
                 &format!("insmod {} (kmi={}) rc={}", path.display(), kmi, rc),
             );
             if rc == 0 {
+                clear_ko_last_err(env);
+                harden_ko_sysfs_dir(env);
                 "none"
             } else {
+                let dmesg_tail = read_dmesg_cvchg_tail();
+                let (code, reason) = classify_insmod_error(&err, &dmesg_tail, osrel);
+                append_log(
+                    log_path,
+                    &format!("insmod failed code={} reason={}", code, reason),
+                );
+                record_ko_last_err(env, code, &reason);
                 classify_insmod_failure(&err)
             }
         }
@@ -435,8 +765,17 @@ fn insmod_selected_ko(env: &SysEnv, log_path: &Path, osrel: &str, sel: KoSelecti
             let _ = fs::remove_file(&ko_guard);
             append_log(log_path, &format!("insmod cvchg.ko rc={}", rc));
             if rc == 0 {
+                clear_ko_last_err(env);
+                harden_ko_sysfs_dir(env);
                 "none"
             } else {
+                let dmesg_tail = read_dmesg_cvchg_tail();
+                let (code, reason) = classify_insmod_error(&err, &dmesg_tail, osrel);
+                append_log(
+                    log_path,
+                    &format!("insmod failed code={} reason={}", code, reason),
+                );
+                record_ko_last_err(env, code, &reason);
                 classify_insmod_failure(&err)
             }
         }
@@ -1355,6 +1694,7 @@ fn cleanup_transient_files(env: &SysEnv, include_ko_guard: bool) {
     let _ = fs::remove_file(logs.join(".soc_vendor"));
     let _ = fs::remove_file(logs.join(".batt_num"));
     let _ = fs::remove_file(logs.join(".voocphy_support"));
+    let _ = fs::remove_file(logs.join(".uv_guard"));
     if include_ko_guard {
         let _ = fs::remove_file(env.ko_guard_file());
     }

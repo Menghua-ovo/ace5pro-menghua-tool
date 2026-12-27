@@ -15,11 +15,11 @@ use crate::control::pid::{
 use crate::control::proto::{compute_pps_envelope, FastProto, PpsEnvContext, PpsEnvInput, TimerResetStrategy};
 use crate::control::thermal::{TfgGuardState, ThermalInput, ThermalState};
 use crate::control::thresholds::{
-    compute_eff_thresholds_full, effective_temp_bounds_with_svooc, eval_timer_reset_throttle,
+    compute_eff_thresholds_full, effective_temp_bounds_with_svooc,
     need_ladder_hook, should_conservative_engage, timer_reset_floor, EffThresholds,
     FullTermOutcome, FullTermSample, FullTermTracker, KernelSafetyParseResult,
     KernelSafetyShadowTracker, SustainedPeakTracker, SvoocStat, SvoocTrVerify,
-    SvoocTrVerifyOutcome, TempBounds, TfgStat, WarmStat,
+    SvoocTrVerifyOutcome, TempBounds, TfgStat, TrThrottleObs, TrThrottleTracker, WarmStat,
 };
 use crate::device::{DevicePolicy, PlatformCaps};
 use crate::power::{cap_for_proto_req, ProtoCapReq};
@@ -139,6 +139,7 @@ pub struct TickObs {
     pub adapter_power: i64,
     pub cpa_power: i64,
     pub adapter_imax: i64,
+    pub ufcs_base_max: i64,
     pub warm_stat: Option<WarmStat>,
     pub svooc_stat: Option<SvoocStat>,
     pub tfg_stat: Option<TfgStat>,
@@ -161,6 +162,7 @@ impl Default for TickObs {
             adapter_power: 0,
             cpa_power: 0,
             adapter_imax: 0,
+            ufcs_base_max: 0,
             warm_stat: None,
             svooc_stat: None,
             tfg_stat: None,
@@ -381,6 +383,7 @@ pub struct ActiveSession {
     pub gauge: GaugeTracker,
     pub full_term: FullTermTracker,
     pub peak_tracker: SustainedPeakTracker,
+    pub tr_throttle: TrThrottleTracker,
     pub safety_shadow: KernelSafetyShadowTracker,
     pub saw_high_v: bool,
     pub throttle_hits: i64,
@@ -414,6 +417,7 @@ impl ActiveSession {
             gauge,
             full_term: FullTermTracker::default(),
             peak_tracker: SustainedPeakTracker::default(),
+            tr_throttle: TrThrottleTracker::default(),
             safety_shadow: KernelSafetyShadowTracker::default(),
             saw_high_v: false,
             throttle_hits: 0,
@@ -456,11 +460,123 @@ pub const SHELL_GATE_OFF_01C: i64 = 350;
 pub const SHELL_GATE_SVOOC_ON_01C: i64 = 330;
 pub const SHELL_GATE_SVOOC_OFF_01C: i64 = 315;
 
+/// Low-frequency CSV tail sampling cadence (ms) after leaving `Active` / `AdspVoocAssist`
+/// while an already-engaged charging session remains online (`Idle` or `Hold(*)`).
+pub const STOCK_CSV_INTERVAL_MS: u64 = 10_000;
+/// Sustained near-zero charging current threshold (mA) for full-charge / bypass tail quiesce.
+pub const STOCK_CSV_QUIET_MAX_IBAT_MA: i64 = 50;
+/// Hysteresis charging current threshold (mA) to un-quiesce tail CSV logging if charging resumes.
+pub const STOCK_CSV_RESUME_IBAT_MA: i64 = 150;
+/// Duration (ms) of sustained full-charge (`ui_soc >= 100`) or `bypass` quiescence before
+/// stopping periodic `stock_tail` rows (prevents overnight idle bloat & chart compression).
+pub const STOCK_CSV_QUIET_STOP_MS: u64 = 60_000;
+
+/// Typed sample passed to `StockCsvTracker` on non-active ticks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StockCsvSample {
+    pub now_ms: u64,
+    pub ui_soc: i64,
+    pub ibat_ma: i64,
+    pub discharging: bool,
+    pub phase: &'static str,
+}
+
+/// Pure session-scoped tracker that keeps CSV curves continuous at low frequency after
+/// leaving `Active` / `AdspVoocAssist`, avoiding duplicate rows, preventing overnight
+/// zero-current idle bloat, and never polluting unengaged 5V/PD/DCP sessions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StockCsvTracker {
+    pub armed: bool,
+    pub has_emitted: bool,
+    pub last_csv_ms: u64,
+    pub last_soc: Option<i64>,
+    pub last_phase: Option<&'static str>,
+    pub quiet_since_ms: Option<u64>,
+    pub quiesced: bool,
+}
+
+impl StockCsvTracker {
+    pub fn arm(&mut self) {
+        self.armed = true;
+        self.quiet_since_ms = None;
+        self.quiesced = false;
+    }
+
+    pub fn observe_emitted(&mut self, now_ms: u64, ui_soc: i64, phase: &'static str) {
+        if self.last_phase != Some(phase) {
+            self.quiet_since_ms = None;
+            self.quiesced = false;
+        }
+        self.has_emitted = true;
+        self.last_csv_ms = now_ms;
+        self.last_soc = Some(ui_soc);
+        self.last_phase = Some(phase);
+    }
+
+    /// Evaluate whether a non-active `stock_tail` row should be emitted for `s`, updating
+    /// full-charge / bypass quiescence state deterministically on virtual `s.now_ms`.
+    pub fn step_tail(&mut self, s: StockCsvSample) -> bool {
+        if !self.armed {
+            return false;
+        }
+        let phase_changed = self.last_phase != Some(s.phase);
+        let soc_changed = self.last_soc != Some(s.ui_soc);
+        let is_bypass = s.phase == "bypass";
+        let quiet_zone = s.ui_soc >= 100 || is_bypass;
+        let quiet_curr = s.discharging || s.ibat_ma <= STOCK_CSV_QUIET_MAX_IBAT_MA;
+        let active_resume = !s.discharging && s.ibat_ma >= STOCK_CSV_RESUME_IBAT_MA;
+
+        if self.quiesced {
+            let wake = phase_changed
+                || active_resume
+                || (!is_bypass && s.ui_soc < 100)
+                || (is_bypass && soc_changed);
+            if !wake {
+                return false;
+            }
+            self.quiesced = false;
+            self.quiet_since_ms = None;
+        }
+
+        if phase_changed {
+            self.quiet_since_ms = None;
+        }
+
+        if quiet_zone && quiet_curr {
+            match self.quiet_since_ms {
+                None => self.quiet_since_ms = Some(s.now_ms),
+                Some(since) => {
+                    if s.now_ms.saturating_sub(since) >= STOCK_CSV_QUIET_STOP_MS {
+                        self.quiesced = true;
+                        if phase_changed || soc_changed {
+                            self.observe_emitted(s.now_ms, s.ui_soc, s.phase);
+                            return true;
+                        }
+                        return false;
+                    }
+                }
+            }
+        } else {
+            self.quiet_since_ms = None;
+        }
+
+        let due = !self.has_emitted
+            || s.now_ms.saturating_sub(self.last_csv_ms) >= STOCK_CSV_INTERVAL_MS
+            || soc_changed
+            || phase_changed;
+        if due {
+            self.observe_emitted(s.now_ms, s.ui_soc, s.phase);
+        }
+        due
+    }
+}
+
 /// Plug-in session memory surviving across `Active -> Hold/Idle -> Active`.
 #[derive(Clone, Debug, Default)]
 pub struct SessionMemory {
     pub thermal: ThermalState,
     pub tfg_guard: TfgGuardState,
+    pub csv_tail: StockCsvTracker,
     pub shell_gate_active: bool,
     pub dropped_to_5v: bool,
     pub drop_count: i64,
@@ -468,8 +584,9 @@ pub struct SessionMemory {
     pub drop_soc_ref: i64,
     pub drop_temp_ref: i64,
     pub timer_reset_count: i64,
-    /// Session latch disabling SVOOC `VOOC_DISABLE` Timer Reset after a failed reset or relapse.
-    pub svooc_tr_latched: bool,
+    /// Per-protocol bitmask (`FastProto::tr_latch_bit()`) disabling on-demand Timer Reset
+    /// after a failed reset or relapse without cross-contaminating other protocols.
+    pub tr_latched_mask: u8,
     /// Active post-`VOOC_DISABLE` recovery/hold verifier (Stage 4).
     pub svooc_tr_verify: Option<SvoocTrVerify>,
     pub proto_lost_hits: i64,
@@ -477,6 +594,16 @@ pub struct SessionMemory {
     pub ovp_cap_ma: Option<BusMa>,
     pub ovp_backoff_mv: i64,
     pub conservative_cell: bool,
+}
+
+impl SessionMemory {
+    pub const fn is_tr_latched(&self, proto: FastProto) -> bool {
+        (self.tr_latched_mask & proto.tr_latch_bit()) != 0
+    }
+
+    pub fn latch_tr(&mut self, proto: FastProto) {
+        self.tr_latched_mask |= proto.tr_latch_bit();
+    }
 }
 
 pub struct ControlEngine {
@@ -866,7 +993,7 @@ impl ControlEngine {
     }
 
     pub fn latch_svooc_tr_unavailable(&mut self) {
-        self.session.svooc_tr_latched = true;
+        self.session.latch_tr(FastProto::Svooc);
         self.session.svooc_tr_verify = None;
     }
 
@@ -1232,13 +1359,52 @@ impl ControlEngine {
         }));
     }
 
+    fn maybe_emit_stock_tail_csv(&mut self, obs: &TickObs, ev: &mut Vec<TickEvent>) {
+        if self.fetch_fail > 0 || obs.batt.is_none() {
+            return;
+        }
+        let phase = self.phase_name();
+        let ui_soc = self.batt.ui_soc;
+        let is_controlling = matches!(
+            self.phase,
+            ChargePhase::Active(_) | ChargePhase::AdspVoocAssist(_)
+        );
+        if is_controlling {
+            self.session.csv_tail.quiet_since_ms = None;
+            self.session.csv_tail.quiesced = false;
+        }
+        if ev.iter().any(|e| matches!(e, TickEvent::Csv(_))) {
+            self.session
+                .csv_tail
+                .observe_emitted(obs.now_ms, ui_soc, phase);
+            return;
+        }
+        if is_controlling {
+            return;
+        }
+        let online = self.batt.wired_online == 1 || obs.usb_online == Some(true);
+        if !online {
+            return;
+        }
+        if self.session.csv_tail.step_tail(StockCsvSample {
+            now_ms: obs.now_ms,
+            ui_soc,
+            ibat_ma: self.batt.ibat_ma,
+            discharging: self.batt.discharging,
+            phase,
+        }) {
+            self.csv(ev, "stock_tail");
+        }
+    }
+
     fn finish_tick(
         &mut self,
         obs: &TickObs,
-        events: Vec<TickEvent>,
+        mut events: Vec<TickEvent>,
         sleep_ms: u64,
         force_write: bool,
     ) -> TickOutput {
+        self.maybe_emit_stock_tail_csv(obs, &mut events);
         self.update_shell_gate(obs);
         let hw = self.desired_hw(
             obs.warm_stat.as_ref(),
@@ -1362,10 +1528,10 @@ impl ControlEngine {
     }
 
     fn update_cap(&mut self, ev: &mut Vec<TickEvent>, obs: &TickObs) {
-        let adapter_imax = if self.batt.charge_type == 15 {
-            obs.adapter_imax
+        let (adapter_imax, ufcs_base_max) = if self.batt.charge_type == 15 {
+            (obs.adapter_imax, obs.ufcs_base_max)
         } else {
-            0
+            (0, 0)
         };
         match cap_for_proto_req(ProtoCapReq {
             chgtype: self.batt.charge_type,
@@ -1375,6 +1541,7 @@ impl ControlEngine {
             pps_cap_max: self.cfg.pps_cap_max,
             svooc_cap_max: self.cfg.svooc_cap_max,
             adapter_imax,
+            ufcs_base_max,
         }) {
             Some(pc) => {
                 // 梦华 U4：PPS_5A_ENABLE=0 时在协议上限层硬封顶 3000mA。
@@ -1740,6 +1907,7 @@ impl ControlEngine {
             a.last_timer_reset_ms = post_now_ms;
             a.last_written = BusMa(-1);
             a.peak_tracker.reset();
+            a.tr_throttle.reset();
             a.throttle_hits = 0;
             a.gauge.resync_baseline_sample(vbat, ibat, series, v_high, post_now_ms);
             a.pid.reset_after_timer_reset(&eff, vbat, post_now_ms);
@@ -1779,20 +1947,23 @@ impl ControlEngine {
         }
         if svooc_failed_stay_active {
             // Stage 2 timed out while still in high-voltage SVOOC: latch TR off without clearing `thermal.ith_cur`.
-            self.session.svooc_tr_latched = true;
+            self.session.latch_tr(FastProto::Svooc);
             self.session.svooc_tr_verify = None;
             Self::log(
                 &mut ev,
                 "SVOOC_TR_LATCH reason=exit_timeout_stay_active -> keep Active & thermal".to_string(),
             );
         } else if svooc_failed_release {
-            self.session.svooc_tr_latched = true;
+            self.session.latch_tr(FastProto::Svooc);
             Self::log(
                 &mut ev,
                 "SVOOC_TR_LATCH reason=renego_failed -> release to stock".to_string(),
             );
             self.enter_phase(ChargePhase::Idle, false);
         }
+        self.session
+            .csv_tail
+            .observe_emitted(post_now_ms, self.batt.ui_soc, self.phase_name());
         ev
     }
 
@@ -2473,6 +2644,7 @@ impl ControlEngine {
             &self.eff, self.batt.vbat_mv, self.batt.ibat_ma, self.batt.ui_soc, self.batt.discharging,
         );
         self.phase = ChargePhase::Active(Box::new(active));
+        self.session.csv_tail.arm();
 
         self.update_cv_stage(ev, true);
         let cv_stage = self.active().map_or(CvStage::Ramp, |a| a.cv_stage);
@@ -2557,8 +2729,7 @@ impl ControlEngine {
             let vphy_gate_ok = a.proto != FastProto::Svooc
                 || obs.svooc_stat.is_some_and(|s| s.vphy_warm_act)
                 || self.batt.batt_temp < 430;
-            let tr_latched = a.proto.timer_reset_strategy() == TimerResetStrategy::VoocDisableCycle
-                && self.session.svooc_tr_latched;
+            let tr_latched = self.session.is_tr_latched(a.proto);
             let mut tr = None;
             let tr_ok = self.cfg.timer_reset_enable == 1
                 && supports_tr
@@ -2573,23 +2744,22 @@ impl ControlEngine {
                 && self.session.timer_reset_count < self.cfg.timer_reset_max
                 && self.batt.batt_temp < tb.engage_max.0 - 20
                 && (self.session.thermal.drop_ms == 0 || now.saturating_sub(self.session.thermal.drop_ms) >= 30_000);
-            if tr_ok {
-                let elapsed = now.saturating_sub(a.last_timer_reset_ms);
-                let min_ms = ((self.cfg.timer_reset_interval as u64) * 850).max(30_000);
-                if elapsed >= 10_800_000 {
-                    tr = Some("timeout180m");
-                } else if elapsed >= min_ms
-                    && eval_timer_reset_throttle(BusMa(eff_cap), a.target, a.ceiling, a.peak_tracker.peak_ibus, ibat_ibus)
-                {
-                    a.throttle_hits += 1;
-                    if a.throttle_hits >= 3 {
-                        tr = Some("adapter_throttle");
-                    }
-                } else {
-                    a.throttle_hits = 0;
-                }
-            } else {
-                a.throttle_hits = 0;
+            let elapsed = now.saturating_sub(a.last_timer_reset_ms);
+            let min_ms = ((self.cfg.timer_reset_interval as u64) * 850).max(30_000);
+            if tr_ok && elapsed >= 10_800_000 {
+                tr = Some("timeout180m");
+            } else if a.tr_throttle.step(TrThrottleObs {
+                now_ms: now,
+                eligible: tr_ok && elapsed >= min_ms,
+                v_high,
+                discharging: self.batt.discharging,
+                cap: BusMa(eff_cap),
+                target: a.target,
+                ceiling: a.ceiling,
+                peak_ibus: a.peak_tracker.peak_ibus,
+                cur_ibus: ibat_ibus,
+            }) {
+                tr = Some("adapter_throttle");
             }
             if v_high {
                 a.saw_high_v = true;
@@ -2904,7 +3074,7 @@ impl ControlEngine {
                 );
             }
             SvoocTrVerifyOutcome::LatchFailed(why) => {
-                self.session.svooc_tr_latched = true;
+                self.session.latch_tr(FastProto::Svooc);
                 Self::log(
                     ev,
                     format!(
@@ -3289,6 +3459,7 @@ impl ControlEngine {
                 })),
                 false,
             );
+            self.session.csv_tail.arm();
         }
 
         let cap = self.effective_cap_ma();

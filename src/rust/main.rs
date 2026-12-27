@@ -5,6 +5,7 @@
 mod bundle;
 mod config;
 mod control;
+mod ddrc;
 mod device;
 mod dtbo;
 mod low_batt;

@@ -22,7 +22,7 @@ use crate::sys::{
     find_module_pids, find_module_pids_fast, format_compact_ts, format_ymd_hms, ht_hold_clear,
     ht_hold_is_active, kill_module_procs, parse_i64_strict, parse_kernel_bool, parse_u64_strict,
     plc_bypass_status, plc_force_buck_active, read_battery_log, read_full, read_num_val,
-    read_trimmed, shell_temp_inject_active, shell_temp_inject_clear, sync_plc_force_buck,
+    read_real_fcc, read_trimmed, shell_temp_inject_active, shell_temp_inject_clear, sync_plc_force_buck,
     sync_plc_force_buck_unlocked, sync_protocol_disables_unlocked, write_atomic, write_raw_line,
     DirLock, SysEnv, MODULE_VERSION, VOT_NODES,
 };
@@ -215,6 +215,20 @@ fn err_out(code: &str, detail: Option<&str>) -> String {
     s
 }
 
+/// Distinguish active 5V OEM trickle (e.g. high-SOC/cold UFCS where OEM declined HV CP)
+/// from generic `idle` so WebUI never misleads users with "待机" while charging on 5V.
+pub(crate) fn classify_idle_phase(online: i64, chgtype: i64, vbus_mv: i64) -> &'static str {
+    let waiting_hv = online == 1
+        && vbus_mv > 0
+        && crate::control::proto::FastProto::from_chgtype(chgtype)
+            .is_some_and(|p| vbus_mv <= p.high_v_mv());
+    if waiting_hv {
+        "waiting_hv"
+    } else {
+        "idle"
+    }
+}
+
 pub fn cmd_status(env: &SysEnv) -> String {
     let mod_ver = read_module_version(env);
     let (cfg, policy) = load_config_and_policy(env);
@@ -287,6 +301,24 @@ pub fn cmd_status(env: &SysEnv) -> String {
         ),
         None => (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
     };
+
+    let (batt_real_fcc, batt_real_fcc_src) =
+        read_real_fcc(env, (batt_fcc > 0).then_some(batt_fcc));
+    let batt_real_fcc_str = batt_real_fcc.map_or_else(String::new, |v| v.to_string());
+    let batt_cycle_opt = read_trimmed(&env.batt_dir.join("battery_cc"))
+        .and_then(|s| parse_i64_strict(&s))
+        .filter(|&v| v >= 0)
+        .or_else(|| batt_opt.as_ref().and_then(|b| b.chg_cycle))
+        .or_else(|| {
+            read_trimmed(&env.ps_batt_dir.join("cycle_count"))
+                .and_then(|s| parse_i64_strict(&s))
+                .filter(|&v| v >= 0)
+        });
+    let batt_cycle_str = batt_cycle_opt.map_or_else(String::new, |v| v.to_string());
+    let deep_dischg_counts = read_trimmed(&env.common_dir().join("deep_dischg_counts"))
+        .and_then(|s| parse_i64_strict(&s))
+        .filter(|&v| v >= 0);
+    let deep_dischg_str = deep_dischg_counts.map_or_else(String::new, |v| v.to_string());
 
     let adp_pw = read_num_val(&env.adp_file);
     let cpa_pw = read_num_val(&env.cpa_file);
@@ -493,7 +525,7 @@ pub fn cmd_status(env: &SysEnv) -> String {
                         "bypass".into()
                     } else if proto_managed {
                         if dyn_cap > 0 {
-                            "idle".into()
+                            classify_idle_phase(online, chgtype, vbus_mv).into()
                         } else {
                             "no_cap".into()
                         }
@@ -653,7 +685,11 @@ pub fn cmd_status(env: &SysEnv) -> String {
     out.push_str(&format!("VBUS_MV={}\n", vbus_mv));
     out.push_str(&format!("BATT_RM={}\n", batt_rm));
     out.push_str(&format!("BATT_FCC={}\n", batt_fcc));
+    out.push_str(&format!("BATT_REAL_FCC={}\n", batt_real_fcc_str));
+    out.push_str(&format!("BATT_REAL_FCC_SRC={}\n", batt_real_fcc_src));
     out.push_str(&format!("BATT_SOH={}\n", batt_soh));
+    out.push_str(&format!("BATT_CYCLE={}\n", batt_cycle_str));
+    out.push_str(&format!("DEEP_DISCHG_COUNTS={}\n", deep_dischg_str));
     out.push_str(&format!("ADAPTER_POWER={}\n", adp_pw));
     out.push_str(&format!("DYN_CAP={}\n", dyn_cap));
     out.push_str(&format!("DYN_CEILING={}\n", dyn_ceil));
@@ -791,7 +827,7 @@ pub fn cmd_status(env: &SysEnv) -> String {
         };
     }
 
-    let h_cycle = read_trimmed(&env.batt_dir.join("battery_cc")).unwrap_or_default();
+    let h_cycle = batt_cycle_str.clone();
     let h_soh = read_trimmed(&env.batt_dir.join("battery_soh")).unwrap_or_default();
     let h_rm = read_trimmed(&env.batt_dir.join("battery_rm")).unwrap_or_default();
     let h_fcc = read_trimmed(&env.batt_dir.join("battery_fcc")).unwrap_or_default();
@@ -1065,6 +1101,18 @@ pub fn cmd_status(env: &SysEnv) -> String {
     out.push_str(&format!("BYPASS_FORCE_BUCK={}\n", plc_buck_act));
     out.push_str(&format!("KMI_STATUS={}\n", kmi_status));
     out.push_str(&format!("HOOK_FAIL_REASON={}\n", hook_fail_reason));
+    let ko_last_err = read_trimmed(&env.log_dir.join(".ko_last_err")).unwrap_or_default();
+    out.push_str(&format!("KO_LAST_ERR={}\n", ko_last_err));
+    let ddrc = crate::ddrc::probe_ddrc_summary(env);
+    out.push_str(&format!("UV_CONFLICT={}\n", crate::ddrc::uv_conflict(env)));
+    out.push_str(&format!("UV_ORIG_VBAT0_MV={}\n", ddrc.orig_v0_mv.unwrap_or(0)));
+    out.push_str(&format!("UV_ORIG_VBAT1_MV={}\n", ddrc.orig_v1_mv.unwrap_or(0)));
+    let uv_guard = read_trimmed(&env.log_dir.join(".uv_guard")).unwrap_or_default();
+    out.push_str(&format!(
+        "UV_LOW_VBAT_GUARD={}\n",
+        u8::from(!uv_guard.is_empty())
+    ));
+    out.push_str(&format!("UV_GUARD_REASON={}\n", uv_guard));
     out
 }
 

@@ -302,9 +302,6 @@ jobs:
                           continue
                       full = os.path.join(r, n)
                       rel = os.path.relpath(full, BASE).replace('\\', '/')
-                      # 旧版 V2.4.2 .ko 不再入包；V3.0 .ko 由 build-ko artifact 注入
-                      if rel == 'bin/menghua_ace5pro_power_policy.ko':
-                          continue
                       files.append((full, rel))
 
           files.sort(key=lambda x: x[1])

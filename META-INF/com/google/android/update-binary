@@ -25,19 +25,134 @@ ZIPFILE=$3
 
 mount /data 2>/dev/null
 
+# ---- Layer 1: locate util_functions.sh ----
 UTIL=""
-for f in /data/adb/magisk/util_functions.sh /data/adb/ksu/bin/util_functions.sh /data/adb/ap/bin/util_functions.sh; do
-  if [ -f "$f" ]; then
-    UTIL=$f
-    break
-  fi
-done
-[ -n "$UTIL" ] || require_installer
-. "$UTIL"
-command -v install_module >/dev/null 2>&1 || require_installer
-if [ -n "${MAGISK_VER_CODE:-}" ] && [ "$MAGISK_VER_CODE" -lt 20400 ]; then
-  require_installer
+if ! command -v install_module >/dev/null 2>&1; then
+  for f in \
+    "${UTIL_FUNCTIONS:-}" \
+    "${MAGISKBIN:-}/util_functions.sh" \
+    "${TMPDIR:-/dev/tmp}/util_functions.sh" \
+    /data/adb/magisk/util_functions.sh \
+    /data/adb/ksu/bin/util_functions.sh \
+    /data/adb/ap/bin/util_functions.sh \
+    /data/adb/apatch/bin/util_functions.sh; do
+    [ -n "$f" ] || continue
+    if [ -f "$f" ]; then
+      UTIL=$f
+      break
+    fi
+  done
 fi
 
-install_module
-exit 0
+# ---- Layer 2: standard manager path (zero regression) ----
+if [ -n "$UTIL" ]; then
+  . "$UTIL" 2>/dev/null
+fi
+if command -v install_module >/dev/null 2>&1; then
+  if [ -n "${MAGISK_VER_CODE:-}" ] && [ "$MAGISK_VER_CODE" -lt 20400 ]; then
+    require_installer
+  fi
+  install_module
+  exit 0
+fi
+
+# ---- Layer 3: no manager util_functions -> self-contained fallback ----
+fallback_ui_print() {
+  case "$OUTFD" in
+    ''|*[!0-9]*) echo "$1" ;;
+    *)
+      if [ -e "/proc/self/fd/$OUTFD" ]; then
+        printf 'ui_print %s\nui_print\n' "$1" >> "/proc/self/fd/$OUTFD" 2>/dev/null || echo "$1"
+      else
+        echo "$1"
+      fi
+      ;;
+  esac
+}
+
+# Redefine ui_print to the OUTFD pipe version before customize.sh runs.
+ui_print() { fallback_ui_print "$1"; }
+
+if ! command -v abort >/dev/null 2>&1; then
+  abort() {
+    fallback_ui_print "! $1"
+    exit 1
+  }
+fi
+if ! command -v set_perm >/dev/null 2>&1; then
+  set_perm() {
+    chown "$2:$3" "$1" 2>/dev/null
+    chmod "$4" "$1" 2>/dev/null
+    [ -z "$5" ] || chcon "$5" "$1" 2>/dev/null
+    return 0
+  }
+fi
+if ! command -v set_perm_recursive >/dev/null 2>&1; then
+  set_perm_recursive() {
+    chown -R "$2:$3" "$1" 2>/dev/null
+    find "$1" -type d -exec chmod "$4" {} + 2>/dev/null
+    find "$1" -type f -exec chmod "$5" {} + 2>/dev/null
+    [ -z "$6" ] || chcon -R "$6" "$1" 2>/dev/null
+    return 0
+  }
+fi
+
+fallback_install() {
+  [ -n "$ZIPFILE" ] && [ -f "$ZIPFILE" ] || { fallback_ui_print "! 无效的安装包路径"; return 1; }
+
+  if [ -z "$MODPATH" ] || [ "$MODPATH" = "/" ]; then
+    _modid=$(unzip -p "$ZIPFILE" module.prop 2>/dev/null | sed -n 's/^id=//p' | head -n 1 | tr -d '\r ')
+    [ -n "$_modid" ] || _modid=menghua_ace5pro
+    case "$_modid" in
+      ''|*/*|*..*) fallback_ui_print "! 非法的模块 id: $_modid"; return 1 ;;
+    esac
+    if [ -d /data/adb/modules ]; then
+      if [ -d /data/adb/modules_update ]; then
+        MODPATH="/data/adb/modules_update/$_modid"
+      else
+        MODPATH="/data/adb/modules/$_modid"
+      fi
+    else
+      fallback_ui_print "! /data/adb/modules 不存在，无法确定安装目录"
+      return 1
+    fi
+  fi
+
+  # strong validation: only allow under /data/adb/modules[_update]/<id>
+  case "$MODPATH" in
+    /data/adb/modules_update/*|/data/adb/modules/*) ;;
+    *) fallback_ui_print "! 拒绝非法 MODPATH: $MODPATH"; return 1 ;;
+  esac
+  case "$MODPATH" in
+    */../*|*/..|*/./*|*/.|*/) fallback_ui_print "! 拒绝非法 MODPATH: $MODPATH"; return 1 ;;
+  esac
+  [ -n "$MODPATH" ] && [ "$MODPATH" != "/" ] || return 1
+
+  # For modules_update target: clean old dir, create update marker + sync module.prop
+  case "$MODPATH" in
+    /data/adb/modules_update/*)
+      _mid=${MODPATH#/data/adb/modules_update/}
+      case "$_mid" in ''|*/*|*..*) fallback_ui_print "! 非法的模块 id: $_mid"; return 1 ;; esac
+      rm -rf "$MODPATH" 2>/dev/null
+      mkdir -p "$MODPATH" 2>/dev/null || return 1
+      mkdir -p "/data/adb/modules/$_mid" 2>/dev/null
+      touch "/data/adb/modules/$_mid/update" 2>/dev/null
+      unzip -p "$ZIPFILE" module.prop > "/data/adb/modules/$_mid/module.prop" 2>/dev/null
+      ;;
+    *)
+      mkdir -p "$MODPATH" 2>/dev/null || return 1
+      ;;
+  esac
+
+  export MODPATH BOOTMODE=true NVBASE=/data/adb
+  unzip -o "$ZIPFILE" -x 'META-INF/*' -d "$MODPATH" >/dev/null 2>&1 || return 1
+  [ -f "$MODPATH/customize.sh" ] || return 1
+  . "$MODPATH/customize.sh"
+  return 0
+}
+
+fallback_ui_print "- 未检测到 Magisk/KernelSU/APatch util_functions，使用内置降级安装"
+if fallback_install; then
+  exit 0
+fi
+require_installer

@@ -499,7 +499,7 @@ fn is_kernel_safety_voter(client: &str) -> bool {
 }
 
 /// Parse OEM hardware/connector thermal safety voters from `<UFCS|PPS>_CURR/status`.
-/// - Skips `effective=` summary lines, `DEBUG_FORCE_CLIENT`, and `ADAPTER_IMAX_VOTER` (handled by `power.rs`).
+/// - Skips `effective=` summary lines, `DEBUG_FORCE_CLIENT`, `ADAPTER_IMAX_VOTER`, and `BASE_MAX_VOTER` (handled by `power.rs`).
 /// - Ignores non-safety voters (`COOL_DOWN`, `SKIN`, `STEP`, `STRATEGY`, etc.) and `en=0` votes.
 /// - Treats `en=1 && v == 0` as a hard stop (`limit = BusMa(0)`, `hard_stop = true`).
 /// - Fails open on malformed lines (counts `malformed_lines` without freezing charging).
@@ -518,7 +518,10 @@ pub fn parse_kernel_safety_votes(content: &str) -> KernelSafetyParseResult {
                 enabled,
                 val,
             } => {
-                if client == "DEBUG_FORCE_CLIENT" || client == "ADAPTER_IMAX_VOTER" {
+                if client == "DEBUG_FORCE_CLIENT"
+                    || client == "ADAPTER_IMAX_VOTER"
+                    || client == "BASE_MAX_VOTER"
+                {
                     continue;
                 }
                 if !is_kernel_safety_voter(client) {
@@ -680,6 +683,82 @@ pub const fn eval_timer_reset_throttle(
         && cur_ibus.0 >= 2000
         && target.0 - cur_ibus.0 >= 1000
         && adapter_peak_ibus.0 - cur_ibus.0 >= peak_drop
+}
+
+/// Grace window (ms) after a transient current dip (`cur_ibus < 2000 mA` or `!v_high`, e.g. OEM
+/// temp-range switch re-handshake at 22°C/25°C) during which `TrThrottleTracker` suppresses
+/// `adapter_throttle` hits so mid-recovery ramps never falsely fire `TIMER_RESET`.
+pub const TR_DIP_RECOVERY_GRACE_MS: u64 = 15_000;
+/// Single-tick upward bus-current rise (mA) indicating active post-dip recovery ramp rather than
+/// a settled throttled plateau.
+pub const TR_RECOVERY_RISE_MA: i64 = 150;
+
+/// Strongly typed single-tick observation for `TrThrottleTracker::step`.
+#[derive(Clone, Copy, Debug)]
+pub struct TrThrottleObs {
+    pub now_ms: u64,
+    pub eligible: bool,
+    pub v_high: bool,
+    pub discharging: bool,
+    pub cap: BusMa,
+    pub target: BusMa,
+    pub ceiling: BusMa,
+    pub peak_ibus: BusMa,
+    pub cur_ibus: BusMa,
+}
+
+/// Pure stateful debouncer for `adapter_throttle` `TIMER_RESET` detection (owned by `ActiveSession`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TrThrottleTracker {
+    pub hits: i64,
+    pub dip_until_ms: u64,
+    pub last_ibus: Option<BusMa>,
+}
+
+impl TrThrottleTracker {
+    pub fn reset(&mut self) {
+        self.hits = 0;
+        self.dip_until_ms = 0;
+        self.last_ibus = None;
+    }
+
+    /// Observe one active tick; returns `true` once `>= 3` settled throttle ticks occur outside
+    /// post-dip recovery grace and active upward ramping.
+    pub fn step(&mut self, obs: TrThrottleObs) -> bool {
+        let prev = self.last_ibus;
+        self.last_ibus = Some(obs.cur_ibus);
+
+        if !obs.v_high || obs.discharging || obs.cur_ibus.0 < 2000 {
+            self.dip_until_ms = obs.now_ms.saturating_add(TR_DIP_RECOVERY_GRACE_MS);
+            self.hits = 0;
+            return false;
+        }
+        if !obs.eligible {
+            self.hits = 0;
+            return false;
+        }
+        if self.dip_until_ms != 0 && obs.now_ms < self.dip_until_ms {
+            self.hits = 0;
+            return false;
+        }
+        if prev.is_some_and(|p| obs.cur_ibus.0 - p.0 >= TR_RECOVERY_RISE_MA) {
+            self.hits = 0;
+            return false;
+        }
+        if eval_timer_reset_throttle(
+            obs.cap,
+            obs.target,
+            obs.ceiling,
+            obs.peak_ibus,
+            obs.cur_ibus,
+        ) {
+            self.hits += 1;
+            self.hits >= 3
+        } else {
+            self.hits = 0;
+            false
+        }
+    }
 }
 
 /// Minimum continuous duration a bus current level must be sustained before updating
