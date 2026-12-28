@@ -1130,6 +1130,40 @@ pub fn cmd_status(env: &SysEnv) -> String {
     out.push_str(&format!("ZRAM_ALGO_ACTIVE={}\n", zram_algo_active));
     out.push_str(&format!("ZRAM_AVAILABLE_ALGOS={}\n", zram_algos.join(" ")));
     out.push_str(&format!("ZRAM_MANAGED={}\n", zram_managed));
+    let lz4kds = crate::zram::detect_lz4kds();
+    out.push_str(&format!(
+        "ZRAM_LZ4KDS_DETECTED={}\n",
+        u8::from(lz4kds.detected)
+    ));
+    out.push_str(&format!(
+        "ZRAM_LZ4KDS_CONFLICT={}\n",
+        u8::from(crate::zram::lz4kds_conflict(lz4kds, cfg.zram_enable))
+    ));
+    // 1C：仅只读 .display_oc_state，绝不在此处调用 dumpsys。
+    let doc_state = crate::display_oc::read_state(env);
+    out.push_str(&format!("DISPLAY_MAX_HZ={}\n", doc_state.max_hz));
+    out.push_str(&format!("DISPLAY_ACTIVE_HZ={}\n", doc_state.active_hz));
+    out.push_str(&format!(
+        "DISPLAY_SUPPORTED_HZ={}\n",
+        crate::display_oc::join_hz(&doc_state.supported_hz)
+    ));
+    out.push_str(&format!(
+        "DISPLAY_OC_RUNNING={}\n",
+        u8::from(crate::display_oc::running(env))
+    ));
+    out.push_str(&format!(
+        "DISPLAY_OC_PID={}\n",
+        crate::display_oc::running_pid(env)
+    ));
+    out.push_str(&format!(
+        "DISPLAY_OC_LAST_RESULT={}\n",
+        doc_state.last_result
+    ));
+    out.push_str(&format!("DISPLAY_OC_LAST_TS={}\n", doc_state.last_ts));
+    out.push_str(&format!(
+        "DISPLAY_OC_KICK_COUNT={}\n",
+        doc_state.kick_count
+    ));
     out.push_str(&format!("SUPER_PS_NATIVE_APPLIED={}\n", super_ps_applied));
     out.push_str(&format!("SUPER_PS_BACKUP_EXISTS={}\n", super_ps_backup));
     out.push_str(&format!("LOW_BATT_PID={}\n", low_batt_pid));
@@ -1322,6 +1356,12 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
     let old_zram_size = cfg.zram_size_mb;
     let old_low_batt = cfg.low_batt_hold_enable;
     let old_low_batt_mode = cfg.low_batt_hold_mode.clone();
+    let old_doc_enable = cfg.display_oc_restore_enable;
+    let old_doc_target = cfg.display_oc_target_hz;
+    let old_doc_step = cfg.display_oc_step_hz;
+    let old_doc_trigger = cfg.display_oc_trigger.clone();
+    let old_doc_delay = cfg.display_oc_delay_ms;
+    let old_doc_gap = cfg.display_oc_step_gap_ms;
 
     for arg in args {
         let Some((k, v)) = arg.split_once('=') else {
@@ -1416,7 +1456,7 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
             || cfg.zram_size_mb != old_zram_size)
     {
         zram_changed = 1;
-        zram_rc = crate::zram::apply(
+        zram_rc = crate::zram::apply_guarded(
             env,
             &cfg,
             Path::new(crate::zram::ZRAM_ROOT),
@@ -1450,6 +1490,19 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
             &cfg.low_batt_hold_mode,
             &crate::low_batt::policy_xml(),
         );
+    }
+    let doc_touched = args
+        .iter()
+        .any(|a| a.split_once('=').is_some_and(|(k, _)| k.starts_with("DISPLAY_OC_")));
+    if doc_touched
+        || cfg.display_oc_restore_enable != old_doc_enable
+        || cfg.display_oc_target_hz != old_doc_target
+        || cfg.display_oc_step_hz != old_doc_step
+        || cfg.display_oc_trigger != old_doc_trigger
+        || cfg.display_oc_delay_ms != old_doc_delay
+        || cfg.display_oc_step_gap_ms != old_doc_gap
+    {
+        let _ = crate::display_oc::ensure(env);
     }
 
     (
@@ -1524,6 +1577,7 @@ pub fn cmd_reset_conf(env: &SysEnv) -> (i32, String) {
         &cfg.low_batt_hold_mode,
         &crate::low_batt::policy_xml(),
     );
+    let _ = crate::display_oc::ensure(env);
     let _ = Command::new(find_cmd("dumpsys"))
         .args(["battery", "reset"])
         .output();
@@ -1546,6 +1600,7 @@ pub fn cmd_stop_and_clear(env: &SysEnv) -> String {
     let _ = crate::touch::restore(env);
     let _ = crate::service::sync_shutdown_voltage(env, 0, 3100, 3100, 0);
     crate::low_batt::stop(env, &crate::low_batt::policy_xml());
+    crate::display_oc::stop(env);
     let _ = fs::remove_file(env.thermal_file());
     let _ = fs::remove_file(env.state_file());
     let _ = fs::remove_file(env.wait_pid_file());
@@ -2933,6 +2988,28 @@ pub fn cmd_diag_bundle(env: &SysEnv, args: &[String]) -> (i32, String) {
     }
 }
 
+pub fn cmd_display_oc_kick(env: &SysEnv) -> (i32, String) {
+    let (cfg, _) = load_config_and_policy(env);
+    let out = crate::display_oc::kick_once(env, &cfg);
+    (out.exit_code(), out.to_kv())
+}
+
+pub fn cmd_display_oc_probe(env: &SysEnv) -> (i32, String) {
+    let ok = crate::display_oc::probe_and_cache(env).is_some();
+    let st = crate::display_oc::read_state(env);
+    (
+        0,
+        format!(
+            "RESULT={}\nCODE={}\nDISPLAY_MAX_HZ={}\nDISPLAY_ACTIVE_HZ={}\nDISPLAY_SUPPORTED_HZ={}\n",
+            if ok { "ok" } else { "skip" },
+            if ok { "ok" } else { "skip:probe_unavailable" },
+            st.max_hz,
+            st.active_hz,
+            crate::display_oc::join_hz(&st.supported_hz)
+        ),
+    )
+}
+
 pub fn dispatch_webui(env: &SysEnv, args: &[String]) -> (i32, String) {
     let sub = args.first().map(|s| s.as_str()).unwrap_or("");
     let rest = if args.len() > 1 { &args[1..] } else { &[] };
@@ -2971,6 +3048,8 @@ pub fn dispatch_webui(env: &SysEnv, args: &[String]) -> (i32, String) {
         "install_apk" => cmd_install_apk(env),
         "ota_ack" => cmd_ota_ack(env),
         "diag_bundle" => cmd_diag_bundle(env, rest),
+        "display_oc_kick" => cmd_display_oc_kick(env),
+        "display_oc_probe" => cmd_display_oc_probe(env),
         _ => (1, err_out("unknown_cmd", Some(sub))),
     }
 }

@@ -476,6 +476,25 @@ if [ -f "$_new_conf" ]; then
        ! grep -q '^PPS_55W_UNLOCK=' "$_new_conf" 2>/dev/null; then
         printf '\n# ---- 内核免 DTBO 55W PPS（默认关闭；仅原厂 3A DTBO 且内核 Hook G 就绪时生效）----\nPPS_55W_KO_ENABLE=0\n' >> "$_new_conf"
     fi
+    # V3.0.1 1C 新增：亮屏/解锁自动跳板恢复超频刷新率（默认关闭；逐个补齐缺失键，保留用户已有值）
+    grep -q '^DISPLAY_OC_RESTORE_ENABLE=' "$_new_conf" 2>/dev/null || {
+        printf '\n# ---- 亮屏/解锁自动跳板恢复超频刷新率（默认关闭）----\n# 1 = 启用轻量守护；0 = 关闭（默认，零常驻进程）\nDISPLAY_OC_RESTORE_ENABLE=0\n' >> "$_new_conf"
+    }
+    grep -q '^DISPLAY_OC_TARGET_HZ=' "$_new_conf" 2>/dev/null || {
+        printf '# 0 = 自动取运行期 DISPLAY_MAX_HZ；或 60..240 显式目标刷新率\nDISPLAY_OC_TARGET_HZ=0\n' >> "$_new_conf"
+    }
+    grep -q '^DISPLAY_OC_STEP_HZ=' "$_new_conf" 2>/dev/null || {
+        printf '# 0 = 单发目标档；或 60..240 跳板中间档（缺失回退 120，再缺失退化单发）\nDISPLAY_OC_STEP_HZ=130\n' >> "$_new_conf"
+    }
+    grep -q '^DISPLAY_OC_TRIGGER=' "$_new_conf" 2>/dev/null || {
+        printf '# unlock = 解锁边沿；wake = 息屏→亮屏边沿\nDISPLAY_OC_TRIGGER=unlock\n' >> "$_new_conf"
+    }
+    grep -q '^DISPLAY_OC_DELAY_MS=' "$_new_conf" 2>/dev/null || {
+        printf '# 触发后延迟毫秒（200..3000，默认 800）\nDISPLAY_OC_DELAY_MS=800\n' >> "$_new_conf"
+    }
+    grep -q '^DISPLAY_OC_STEP_GAP_MS=' "$_new_conf" 2>/dev/null || {
+        printf '# 跳板档 → 目标档间隔毫秒（50..1000）\nDISPLAY_OC_STEP_GAP_MS=200\n' >> "$_new_conf"
+    }
 fi
 
 # ---- 合并解容辅助 DTBO（dtbo_desc_module）的 2% 防省电开关并移除，避免双份 dumpsys 伪装 ----

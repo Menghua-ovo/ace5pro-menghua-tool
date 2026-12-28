@@ -7,6 +7,7 @@ mod config;
 mod control;
 mod ddrc;
 mod device;
+mod display_oc;
 mod dtbo;
 mod low_batt;
 mod netlink;
@@ -48,6 +49,7 @@ fn usage_text() -> String {
            menghua_core webui <cmd> ...  WebUI backend CLI (status/nodes/diag/set_conf/...)\n  \
            menghua_core touch [--loop <pid>|--once|--restore]  Touch sampling rate policy\n  \
            menghua_core zram [apply|reset]  ZRAM management\n  \
+           menghua_core display-oc [--parent <pid>|once|stop|ensure|probe]  Display refresh-rate OC auto-restore\n  \
            menghua_core volume           Sync media volume steps to system.prop\n  \
            menghua_core low-batt [--parent <pid>|stop|ensure]  2% low-battery hold daemon\n  \
            menghua_core --version        Print version\n  \
@@ -148,7 +150,42 @@ fn main() -> ExitCode {
             if act == "reset" {
                 zram::reset(&env, root, dev)
             } else {
+                if cfg.zram_enable == 1 && zram::detect_lz4kds().module_active {
+                    println!(
+                        "WARN lz4kds_module_active (manual zram apply overrides the third-party lz4kds module)"
+                    );
+                }
                 zram::apply(&env, &cfg, root, dev)
+            }
+        }
+        "display-oc" => {
+            let act = args.get(2).map(|s| s.as_str()).unwrap_or("loop");
+            let parent = args
+                .iter()
+                .position(|a| a == "--parent")
+                .and_then(|i| args.get(i + 1))
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(0);
+            match act {
+                "once" => {
+                    let (cfg, _) = load_config_and_policy(&env);
+                    let out = display_oc::kick_once(&env, &cfg);
+                    print!("{}", out.to_kv());
+                    out.exit_code()
+                }
+                "stop" => {
+                    display_oc::stop(&env);
+                    0
+                }
+                "ensure" => display_oc::ensure(&env),
+                "probe" => {
+                    if display_oc::probe_and_cache(&env).is_some() {
+                        0
+                    } else {
+                        1
+                    }
+                }
+                _ => display_oc::run_loop(&env, parent),
             }
         }
         "volume" => {

@@ -1960,8 +1960,14 @@ fn test_op13_pjz110_snapshot_zero_regression() {
             "CFG_MEDIA_VOLUME_STEPS=30\n",
             "CFG_ZRAM_ENABLE=0\n",
             "CFG_ZRAM_SIZE_MB=16384\n",
+            "CFG_DISPLAY_OC_RESTORE_ENABLE=0\n",
+            "CFG_DISPLAY_OC_TARGET_HZ=0\n",
+            "CFG_DISPLAY_OC_STEP_HZ=130\n",
+            "CFG_DISPLAY_OC_DELAY_MS=800\n",
+            "CFG_DISPLAY_OC_STEP_GAP_MS=200\n",
             "CFG_LOW_BATT_HOLD_MODE=native\n",
             "CFG_ZRAM_ALGO=zstd\n",
+            "CFG_DISPLAY_OC_TRIGGER=unlock\n",
         )
     );
 
@@ -8589,6 +8595,11 @@ fn test_c2_status_contract_160_keys_and_no_duplicates() {
         "MEDIA_VOLUME_PROP_MANAGED", "CFG_ZRAM_ENABLE", "CFG_ZRAM_ALGO", "CFG_ZRAM_SIZE_MB",
         "ZRAM_SUPPORTED", "ZRAM_ACTIVE", "ZRAM_SIZE_ACTIVE_MB", "ZRAM_ALGO_ACTIVE",
         "ZRAM_AVAILABLE_ALGOS", "ZRAM_MANAGED", "CSV_SESSIONS",
+        "CFG_DISPLAY_OC_RESTORE_ENABLE", "CFG_DISPLAY_OC_TARGET_HZ", "CFG_DISPLAY_OC_STEP_HZ",
+        "CFG_DISPLAY_OC_TRIGGER", "CFG_DISPLAY_OC_DELAY_MS", "CFG_DISPLAY_OC_STEP_GAP_MS",
+        "DISPLAY_MAX_HZ", "DISPLAY_ACTIVE_HZ", "DISPLAY_SUPPORTED_HZ", "DISPLAY_OC_RUNNING",
+        "DISPLAY_OC_PID", "DISPLAY_OC_LAST_RESULT", "DISPLAY_OC_LAST_TS", "DISPLAY_OC_KICK_COUNT",
+        "ZRAM_LZ4KDS_DETECTED", "ZRAM_LZ4KDS_CONFLICT",
     ];
     let missing: Vec<&&str> = required.iter().filter(|k| !kv.contains_key(*k)).collect();
     assert!(missing.is_empty(), "missing status keys: {:?}", missing);
@@ -10416,6 +10427,858 @@ fn test_v301_1b_svooc_canary_skips_kernel_writes_and_recon_status() {
         "SVOOC_CANARY=0\n",
     ] {
         assert!(st.contains(line), "missing {} in status:\n{}", line, st);
+    }
+    let _ = fs::remove_dir_all(&base);
+}
+
+// ============================================================================
+// V3.0.1 阶段 1C 测试：display_oc 双数据源解析 / 跳板计划 / 边缘状态机 / lz4kds 检测
+// 说明：SF 1264 原始切片取自 _handoff/REPORT_01_T0-3 §2.4；
+//       1080×2376 fixture 由 §2.2 对照表逐字段重建（原报告未给完整原始切片）。
+// ============================================================================
+
+const SF_FIXTURE_MIXED: &str = r#"Pacesetter Display 4630946685746860179
+    renderRate=144.00 Hz
+    activeMode={id=4, hwcId=4, resolution=1264x2780, vsyncRate=144.00 Hz, dpi=452.19x449.76, group=0, vrrConfig=N/A, hdrOutputType=INVALID}
+    displayModes=
+        {id=0, hwcId=0, resolution=1264x2780, vsyncRate=120.00 Hz, group=0}
+        {id=1, hwcId=1, resolution=1264x2780, vsyncRate=124.00 Hz, group=0}
+        {id=2, hwcId=2, resolution=1264x2780, vsyncRate=130.00 Hz, group=0}
+        {id=3, hwcId=3, resolution=1264x2780, vsyncRate=141.00 Hz, group=0}
+        {id=4, hwcId=4, resolution=1264x2780, vsyncRate=144.00 Hz, group=0}
+        {id=5, hwcId=5, resolution=1264x2780, vsyncRate=60.00 Hz, group=0}
+        {id=6, hwcId=6, resolution=1264x2780, vsyncRate=90.00 Hz, group=0}
+        {id=7, hwcId=7, resolution=1080x2376, vsyncRate=120.00 Hz, group=0}
+    refresh info: HwcConfigIndex:0 name:120.00 Hz fps:120.000008 period:8333333 id:0 group:0 WxH=1264x2780 type:SA
+    refresh info: HwcConfigIndex:1 name:124.00 Hz fps:124.000000 period:8064516 id:1 group:0 WxH=1264x2780 type:SA
+    refresh info: HwcConfigIndex:2 name:130.00 Hz fps:130.000015 period:7692307 id:2 group:0 WxH=1264x2780 type:SA
+    refresh info: HwcConfigIndex:3 name:141.00 Hz fps:141.000015 period:7092198 id:3 group:0 WxH=1264x2780 type:SA
+    refresh info: HwcConfigIndex:4 name:144.00 Hz fps:144.000015 period:6944444 id:4 group:0 WxH=1264x2780 type:SA
+    refresh info: HwcConfigIndex:5 name:60.00 Hz fps:60.000004 period:16666666 id:5 group:0 WxH=1264x2780 type:SM
+    refresh info: HwcConfigIndex:6 name:90.00 Hz fps:90.000000 period:11111111 id:6 group:0 WxH=1264x2780 type:SA
+    refresh info: HwcConfigIndex:7 name:120.00 Hz fps:120.000008 period:8333333 id:7 group:0 WxH=1080x2376 type:SA
+    refresh info: HwcConfigIndex:8 name:124.00 Hz fps:124.000000 period:8064516 id:8 group:0 WxH=1080x2376 type:SA
+    refresh info: HwcConfigIndex:9 name:130.00 Hz fps:130.000015 period:7692307 id:9 group:0 WxH=1080x2376 type:SA
+    refresh info: HwcConfigIndex:10 name:141.00 Hz fps:141.000015 period:7092198 id:10 group:0 WxH=1080x2376 type:SA
+    refresh info: HwcConfigIndex:11 name:144.00 Hz fps:144.000015 period:6944444 id:11 group:0 WxH=1080x2376 type:SA
+    refresh info: HwcConfigIndex:12 name:60.00 Hz fps:60.000004 period:16666666 id:12 group:0 WxH=1080x2376 type:SM
+    refresh info: HwcConfigIndex:13 name:90.00 Hz fps:90.000000 period:11111111 id:13 group:0 WxH=1080x2376 type:SA
+"#;
+
+const SF_FIXTURE_1080: &str = r#"Pacesetter Display 4630946685746860179
+    renderRate=144.00 Hz
+    activeMode={id=11, hwcId=11, resolution=1080x2376, vsyncRate=144.00 Hz, dpi=452.19x449.76, group=0, vrrConfig=N/A, hdrOutputType=INVALID}
+    refresh info: HwcConfigIndex:7 name:120.00 Hz fps:120.000008 period:8333333 id:7 group:0 WxH=1080x2376 type:SA
+    refresh info: HwcConfigIndex:8 name:124.00 Hz fps:124.000000 period:8064516 id:8 group:0 WxH=1080x2376 type:SA
+    refresh info: HwcConfigIndex:9 name:130.00 Hz fps:130.000015 period:7692307 id:9 group:0 WxH=1080x2376 type:SA
+    refresh info: HwcConfigIndex:10 name:141.00 Hz fps:141.000015 period:7092198 id:10 group:0 WxH=1080x2376 type:SA
+    refresh info: HwcConfigIndex:11 name:144.00 Hz fps:144.000015 period:6944444 id:11 group:0 WxH=1080x2376 type:SA
+    refresh info: HwcConfigIndex:12 name:60.00 Hz fps:60.000004 period:16666666 id:12 group:0 WxH=1080x2376 type:SM
+    refresh info: HwcConfigIndex:13 name:90.00 Hz fps:90.000000 period:11111111 id:13 group:0 WxH=1080x2376 type:SA
+"#;
+
+const DISPLAY_FIXTURE_1264: &str = r#"DisplayDeviceInfo{"内置屏幕": uniqueId="local:4630946685746860179", 1264 x 2780, modeId 5, renderFrameRate 144.00002, hasArrSupport false, frameRateCategoryRate FrameRateCategoryRate {normal=60.0, high=90.0}, supportedRefreshRates [144.00002, 141.00002, 130.00002], defaultModeId 5, userPreferredModeId -1, supportedModes [{id=1, parentModeId=-1, sfModeId=0, flags=, width=1264, height=2780, fps=120.00001, vsync=120.00001}, {id=2, parentModeId=-1, sfModeId=1, flags=, width=1264, height=2780, fps=124.0, vsync=124.0}, {id=3, parentModeId=-1, sfModeId=2, flags=, width=1264, height=2780, fps=130.00002, vsync=130.00002}, {id=4, parentModeId=-1, sfModeId=3, flags=, width=1264, height=2780, fps=141.00002, vsync=141.00002}, {id=5, parentModeId=-1, sfModeId=4, flags=, width=1264, height=2780, fps=144.00002, vsync=144.00002}, {id=6, parentModeId=-1, sfModeId=5, flags=, width=1264, height=2780, fps=60.000004, vsync=60.000004}, {id=7, parentModeId=-1, sfModeId=6, flags=, width=1264, height=2780, fps=90.0, vsync=90.0}, {id=8, parentModeId=-1, sfModeId=7, flags=, width=1080, height=2376, fps=120.00001, vsync=120.00001}, {id=9, parentModeId=-1, sfModeId=8, flags=, width=1080, height=2376, fps=124.0, vsync=124.0}, {id=10, parentModeId=-1, sfModeId=9, flags=, width=1080, height=2376, fps=130.00002, vsync=130.00002}, {id=11, parentModeId=-1, sfModeId=10, flags=, width=1080, height=2376, fps=141.00002, vsync=141.00002}, {id=12, parentModeId=-1, sfModeId=11, flags=, width=1080, height=2376, fps=144.00002, vsync=144.00002}, {id=13, parentModeId=-1, sfModeId=12, flags=, width=1080, height=2376, fps=60.000004, vsync=60.000004}, {id=14, parentModeId=-1, sfModeId=13, flags=, width=1080, height=2376, fps=90.0, vsync=90.0}]}
+mActiveModeId=5
+mDefaultModeId=5
+"#;
+
+const DISPLAY_FIXTURE_1080: &str = r#"DisplayDeviceInfo{"内置屏幕": uniqueId="local:4630946685746860179", 1080 x 2376, modeId 12, renderFrameRate 144.00002, hasArrSupport false, defaultModeId 12, userPreferredModeId -1, supportedModes [{id=1, parentModeId=-1, sfModeId=0, flags=, width=1264, height=2780, fps=120.00001, vsync=120.00001}, {id=2, parentModeId=-1, sfModeId=1, flags=, width=1264, height=2780, fps=124.0, vsync=124.0}, {id=3, parentModeId=-1, sfModeId=2, flags=, width=1264, height=2780, fps=130.00002, vsync=130.00002}, {id=4, parentModeId=-1, sfModeId=3, flags=, width=1264, height=2780, fps=141.00002, vsync=141.00002}, {id=5, parentModeId=-1, sfModeId=4, flags=, width=1264, height=2780, fps=144.00002, vsync=144.00002}, {id=6, parentModeId=-1, sfModeId=5, flags=, width=1264, height=2780, fps=60.000004, vsync=60.000004}, {id=7, parentModeId=-1, sfModeId=6, flags=, width=1264, height=2780, fps=90.0, vsync=90.0}, {id=8, parentModeId=-1, sfModeId=7, flags=, width=1080, height=2376, fps=120.00001, vsync=120.00001}, {id=9, parentModeId=-1, sfModeId=8, flags=, width=1080, height=2376, fps=124.0, vsync=124.0}, {id=10, parentModeId=-1, sfModeId=9, flags=, width=1080, height=2376, fps=130.00002, vsync=130.00002}, {id=11, parentModeId=-1, sfModeId=10, flags=, width=1080, height=2376, fps=141.00002, vsync=141.00002}, {id=12, parentModeId=-1, sfModeId=11, flags=, width=1080, height=2376, fps=144.00002, vsync=144.00002}, {id=13, parentModeId=-1, sfModeId=12, flags=, width=1080, height=2376, fps=60.000004, vsync=60.000004}, {id=14, parentModeId=-1, sfModeId=13, flags=, width=1080, height=2376, fps=90.0, vsync=90.0}]}
+mActiveModeId=12
+mDefaultModeId=12
+"#;
+
+fn table_1264() -> crate::display_oc::DisplayModeTable {
+    crate::display_oc::parse_mode_table(SF_FIXTURE_MIXED, DISPLAY_FIXTURE_1264).unwrap()
+}
+
+fn mht_1c_tmp(name: &str) -> PathBuf {
+    let p = std::env::temp_dir().join(format!("mht_1c_{}_{}", name, std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    fs::create_dir_all(&p).unwrap();
+    p
+}
+
+#[test]
+fn test_1c_parse_sf_1264x2780_fixture() {
+    let t = table_1264();
+    assert_eq!((t.width, t.height), (1264, 2780));
+    assert_eq!(t.max_hz, 144);
+    assert_eq!(t.active_index, Some(4));
+    assert_eq!(t.active_hz, 144);
+    let hz: Vec<u32> = t.modes.iter().map(|m| m.hz).collect();
+    assert_eq!(hz, vec![60, 90, 120, 124, 130, 141, 144]);
+    let pairs: Vec<(u32, u32)> = t.modes.iter().map(|m| (m.sf_index, m.hz)).collect();
+    assert_eq!(
+        pairs,
+        vec![(5, 60), (6, 90), (0, 120), (1, 124), (2, 130), (3, 141), (4, 144)]
+    );
+    assert!(t.modes.iter().all(|m| m.sf_index <= 6));
+}
+
+#[test]
+fn test_1c_parse_display_1264x2780_fixture() {
+    let t = crate::display_oc::parse_display_table(DISPLAY_FIXTURE_1264).unwrap();
+    assert_eq!(t.active_index, Some(4));
+    assert_eq!(t.active_hz, 144);
+    assert_eq!(t.max_hz, 144);
+    assert_eq!(t.modes.len(), 7);
+    // 证明直读 sfModeId：构造 sfModeId != id-1 的合成 fixture，绝不做 id-1 推导
+    let synthetic = r#"DisplayDeviceInfo{"x": 1, 1264 x 2780, modeId 10}
+supportedModes [{id=10, parentModeId=-1, sfModeId=3, flags=, width=1264, height=2780, fps=144.0, vsync=144.0}]
+mActiveModeId=10
+"#;
+    let t2 = crate::display_oc::parse_display_table(synthetic).unwrap();
+    assert_eq!(t2.active_index, Some(3));
+    assert_eq!(t2.max_hz, 144);
+}
+
+#[test]
+fn test_1c_parse_1080x2376_no_cross_resolution() {
+    let t = crate::display_oc::parse_mode_table(SF_FIXTURE_1080, DISPLAY_FIXTURE_1080).unwrap();
+    assert_eq!((t.width, t.height), (1080, 2376));
+    assert_eq!(t.active_index, Some(11));
+    assert_eq!(t.max_hz, 144);
+    assert!(t.modes.iter().all(|m| (7..=13).contains(&m.sf_index)));
+    assert!(t.modes.iter().all(|m| m.hz > 0));
+    let plan = crate::display_oc::resolve_kick_plan(&t, 0, 130);
+    assert_eq!(
+        plan,
+        crate::display_oc::KickPlan::Jump {
+            step_idx: 9,
+            step_hz: 130,
+            target_idx: 11,
+            target_hz: 144
+        }
+    );
+}
+
+#[test]
+fn test_1c_parse_mixed_both_resolutions() {
+    let t = crate::display_oc::parse_mode_table(SF_FIXTURE_MIXED, DISPLAY_FIXTURE_1080).unwrap();
+    assert_eq!(t.modes.len(), 7);
+    assert!(t.modes.iter().all(|m| (7..=13).contains(&m.sf_index)));
+    assert_eq!(t.active_index, Some(11));
+    let plan = crate::display_oc::resolve_kick_plan(&t, 0, 130);
+    assert_eq!(
+        plan,
+        crate::display_oc::KickPlan::Jump {
+            step_idx: 9,
+            step_hz: 130,
+            target_idx: 11,
+            target_hz: 144
+        }
+    );
+    // 1264 侧同一份混合表不串台
+    let t1264 = table_1264();
+    let plan = crate::display_oc::resolve_kick_plan(&t1264, 0, 130);
+    assert_eq!(
+        plan,
+        crate::display_oc::KickPlan::Jump {
+            step_idx: 2,
+            step_hz: 130,
+            target_idx: 4,
+            target_hz: 144
+        }
+    );
+}
+
+#[test]
+fn test_1c_parse_mode_table_fallback_paths() {
+    // SF 缺失 → display 兜底
+    let t = crate::display_oc::parse_mode_table("", DISPLAY_FIXTURE_1264).unwrap();
+    assert_eq!(t.max_hz, 144);
+    assert_eq!(t.active_index, Some(4));
+    // display 缺失 → SF 兜底（分辨率取 activeMode.resolution）
+    let t = crate::display_oc::parse_mode_table(SF_FIXTURE_MIXED, "").unwrap();
+    assert_eq!(t.active_index, Some(4));
+    assert_eq!(t.max_hz, 144);
+    // 两者皆空 → None
+    assert!(crate::display_oc::parse_mode_table("", "").is_none());
+    // 仅 displayModes 块（无 refresh info）→ 回退解析
+    let sf_modes_only = "activeMode={id=4, hwcId=4, resolution=1264x2780, vsyncRate=144.00 Hz}\n        {id=0, hwcId=0, resolution=1264x2780, vsyncRate=120.00 Hz}\n        {id=4, hwcId=4, resolution=1264x2780, vsyncRate=144.00 Hz}\n";
+    let t = crate::display_oc::parse_mode_table(sf_modes_only, DISPLAY_FIXTURE_1264).unwrap();
+    assert_eq!(t.max_hz, 144);
+    assert_eq!(t.active_index, Some(4));
+}
+
+#[test]
+fn test_1c_resolve_kick_plan_target0_auto_144() {
+    let t = table_1264();
+    assert_eq!(
+        crate::display_oc::resolve_kick_plan(&t, 0, 130),
+        crate::display_oc::KickPlan::Jump {
+            step_idx: 2,
+            step_hz: 130,
+            target_idx: 4,
+            target_hz: 144
+        }
+    );
+}
+
+#[test]
+fn test_1c_resolve_kick_plan_step_missing_fallback_120() {
+    let mut t = table_1264();
+    t.modes.retain(|m| m.hz != 130);
+    assert_eq!(
+        crate::display_oc::resolve_kick_plan(&t, 0, 130),
+        crate::display_oc::KickPlan::Jump {
+            step_idx: 0,
+            step_hz: 120,
+            target_idx: 4,
+            target_hz: 144
+        }
+    );
+}
+
+#[test]
+fn test_1c_resolve_kick_plan_step_zero_single() {
+    let t = table_1264();
+    assert_eq!(
+        crate::display_oc::resolve_kick_plan(&t, 0, 0),
+        crate::display_oc::KickPlan::Single {
+            target_idx: 4,
+            target_hz: 144
+        }
+    );
+}
+
+#[test]
+fn test_1c_resolve_kick_plan_max120_skip() {
+    let mut t = table_1264();
+    t.modes.retain(|m| m.hz <= 120);
+    t.max_hz = 120;
+    assert_eq!(
+        crate::display_oc::resolve_kick_plan(&t, 0, 130),
+        crate::display_oc::KickPlan::Skip("no_oc_mode")
+    );
+    assert_eq!(
+        crate::display_oc::resolve_kick_plan(&t, 144, 130),
+        crate::display_oc::KickPlan::Skip("target_not_found")
+    );
+}
+
+#[test]
+fn test_1c_resolve_kick_plan_tolerance_and_degrade() {
+    let t = table_1264();
+    // ±1.5 容差内命中 141
+    assert_eq!(
+        crate::display_oc::resolve_kick_plan(&t, 141, 130),
+        crate::display_oc::KickPlan::Jump {
+            step_idx: 2,
+            step_hz: 130,
+            target_idx: 3,
+            target_hz: 141
+        }
+    );
+    // 超出容差
+    assert_eq!(
+        crate::display_oc::resolve_kick_plan(&t, 150, 130),
+        crate::display_oc::KickPlan::Skip("target_not_found")
+    );
+    // step 与 target 同档 → 退化 Single
+    assert_eq!(
+        crate::display_oc::resolve_kick_plan(&t, 141, 141),
+        crate::display_oc::KickPlan::Single {
+            target_idx: 3,
+            target_hz: 141
+        }
+    );
+    // step 130 缺失、120 也缺失 → 退化 Single
+    let mut t2 = table_1264();
+    t2.modes.retain(|m| m.hz == 141 || m.hz == 144);
+    assert_eq!(
+        crate::display_oc::resolve_kick_plan(&t2, 144, 130),
+        crate::display_oc::KickPlan::Single {
+            target_idx: 4,
+            target_hz: 144
+        }
+    );
+}
+
+#[test]
+fn test_1c_parse_sf_latency_hz() {
+    use crate::display_oc::parse_sf_latency_hz;
+    assert_eq!(parse_sf_latency_hz("8333333\n"), Some(120));
+    assert_eq!(parse_sf_latency_hz("7692307\n"), Some(130));
+    assert_eq!(parse_sf_latency_hz("6944444\n"), Some(144));
+    assert_eq!(parse_sf_latency_hz("  6944444  \n123\n"), Some(144));
+    assert_eq!(parse_sf_latency_hz("0\n"), None);
+    assert_eq!(parse_sf_latency_hz(""), None);
+    assert_eq!(parse_sf_latency_hz("abc\n"), None);
+    assert_eq!(parse_sf_latency_hz("-6944444\n"), None);
+    assert_eq!(parse_sf_latency_hz("1\n"), None);
+    assert_eq!(parse_sf_latency_hz("999999999\n"), None);
+}
+
+#[test]
+fn test_1c_edge_unlock_trigger() {
+    use crate::display_oc::{DisplayOcEdgeState, EdgeAction, Trigger};
+    let mut s = DisplayOcEdgeState::new();
+    assert_eq!(
+        s.on_sample(true, true, 1000, Trigger::Unlock, 800),
+        EdgeAction::None
+    );
+    assert_eq!(
+        s.on_sample(true, false, 1000, Trigger::Unlock, 800),
+        EdgeAction::Schedule(1800)
+    );
+    assert_eq!(
+        s.on_sample(true, false, 1799, Trigger::Unlock, 800),
+        EdgeAction::None
+    );
+    assert_eq!(
+        s.on_sample(true, false, 1800, Trigger::Unlock, 800),
+        EdgeAction::Fire
+    );
+}
+
+#[test]
+fn test_1c_edge_aod_direct_fingerprint_unlock() {
+    use crate::display_oc::{DisplayOcEdgeState, EdgeAction, Trigger};
+    let mut s = DisplayOcEdgeState::new();
+    // 首帧息屏（即便调用方为省 getprop 传入 keyguard=false，状态机也应归位 prev_keyguard=true）
+    assert_eq!(
+        s.on_sample(false, false, 1000, Trigger::Unlock, 800),
+        EdgeAction::None
+    );
+    // 息屏直按屏下指纹秒解锁（跨过亮屏锁屏帧直达桌面）-> 必须触发 Schedule
+    assert_eq!(
+        s.on_sample(true, false, 1600, Trigger::Unlock, 800),
+        EdgeAction::Schedule(2400)
+    );
+    assert_eq!(
+        s.on_sample(true, false, 2400, Trigger::Unlock, 800),
+        EdgeAction::Fire
+    );
+    // 再次息屏 -> 亮屏仅看锁屏不解锁 -> 再次息屏：绝不误触发
+    assert_eq!(
+        s.on_sample(false, false, 6000, Trigger::Unlock, 800),
+        EdgeAction::None
+    );
+    assert_eq!(
+        s.on_sample(true, true, 6600, Trigger::Unlock, 800),
+        EdgeAction::None
+    );
+    assert_eq!(
+        s.on_sample(false, false, 7200, Trigger::Unlock, 800),
+        EdgeAction::None
+    );
+}
+
+#[test]
+fn test_1c_edge_wake_trigger() {
+    use crate::display_oc::{DisplayOcEdgeState, EdgeAction, Trigger};
+    let mut s = DisplayOcEdgeState::new();
+    assert_eq!(
+        s.on_sample(true, true, 100, Trigger::Wake, 800),
+        EdgeAction::None
+    );
+    assert_eq!(
+        s.on_sample(false, true, 200, Trigger::Wake, 800),
+        EdgeAction::None
+    );
+    assert_eq!(
+        s.on_sample(true, true, 300, Trigger::Wake, 800),
+        EdgeAction::Schedule(1100)
+    );
+    assert_eq!(
+        s.on_sample(true, true, 1100, Trigger::Wake, 800),
+        EdgeAction::Fire
+    );
+}
+
+#[test]
+fn test_1c_edge_screen_off_cancel() {
+    use crate::display_oc::{DisplayOcEdgeState, EdgeAction, Trigger};
+    let mut s = DisplayOcEdgeState::new();
+    assert_eq!(
+        s.on_sample(true, true, 0, Trigger::Unlock, 800),
+        EdgeAction::None
+    );
+    assert_eq!(
+        s.on_sample(true, false, 1000, Trigger::Unlock, 800),
+        EdgeAction::Schedule(1800)
+    );
+    // 延迟 800ms 内息屏 → 立即取消
+    assert_eq!(
+        s.on_sample(false, true, 1200, Trigger::Unlock, 800),
+        EdgeAction::Cancel
+    );
+    assert_eq!(
+        s.on_sample(true, true, 1500, Trigger::Unlock, 800),
+        EdgeAction::None
+    );
+    assert_eq!(
+        s.on_sample(true, false, 1900, Trigger::Unlock, 800),
+        EdgeAction::Schedule(2700)
+    );
+    assert_eq!(
+        s.on_sample(true, false, 2700, Trigger::Unlock, 800),
+        EdgeAction::Fire
+    );
+}
+
+#[test]
+fn test_1c_edge_screen_state_3_4_jitter() {
+    use crate::display_oc::{
+        parse_keyguard, parse_screen_state, DisplayOcEdgeState, EdgeAction, Trigger,
+    };
+    // screen_state 3/4 统一判 false
+    assert!(!parse_screen_state("3"));
+    assert!(!parse_screen_state("4"));
+    assert!(!parse_screen_state(""));
+    assert!(parse_screen_state("2"));
+    assert!(!parse_keyguard("false"));
+    assert!(!parse_keyguard("0"));
+    assert!(parse_keyguard("true"));
+    assert!(parse_keyguard(""));
+    // wake 模式：3↔4 抖动不产生 false→true 边沿
+    let mut s = DisplayOcEdgeState::new();
+    assert_eq!(
+        s.on_sample(false, true, 0, Trigger::Wake, 800),
+        EdgeAction::None
+    );
+    assert_eq!(
+        s.on_sample(false, true, 600, Trigger::Wake, 800),
+        EdgeAction::None
+    );
+    assert_eq!(
+        s.on_sample(true, true, 1200, Trigger::Wake, 800),
+        EdgeAction::Schedule(2000)
+    );
+    assert_eq!(
+        s.on_sample(true, true, 2000, Trigger::Wake, 800),
+        EdgeAction::Fire
+    );
+    // unlock 模式：息屏期间 keyguard 翻转不触发
+    let mut s2 = DisplayOcEdgeState::new();
+    assert_eq!(
+        s2.on_sample(true, true, 0, Trigger::Unlock, 800),
+        EdgeAction::None
+    );
+    assert_eq!(
+        s2.on_sample(false, true, 100, Trigger::Unlock, 800),
+        EdgeAction::None
+    );
+    assert_eq!(
+        s2.on_sample(false, false, 700, Trigger::Unlock, 800),
+        EdgeAction::None
+    );
+}
+
+#[test]
+fn test_1c_edge_debounce_2500ms() {
+    use crate::display_oc::{DisplayOcEdgeState, EdgeAction, Trigger};
+    let mut s = DisplayOcEdgeState::new();
+    assert_eq!(
+        s.on_sample(true, true, 0, Trigger::Unlock, 800),
+        EdgeAction::None
+    );
+    assert_eq!(
+        s.on_sample(true, false, 1000, Trigger::Unlock, 800),
+        EdgeAction::Schedule(1800)
+    );
+    assert_eq!(
+        s.on_sample(true, false, 1800, Trigger::Unlock, 800),
+        EdgeAction::Fire
+    );
+    // 距上次 Fire 不足 2500ms → 丢弃
+    assert_eq!(
+        s.on_sample(true, true, 2000, Trigger::Unlock, 800),
+        EdgeAction::None
+    );
+    assert_eq!(
+        s.on_sample(true, false, 2500, Trigger::Unlock, 800),
+        EdgeAction::Schedule(3300)
+    );
+    assert_eq!(
+        s.on_sample(true, false, 3300, Trigger::Unlock, 800),
+        EdgeAction::Cancel
+    );
+    // 超过防抖窗口后可再次触发
+    assert_eq!(
+        s.on_sample(true, true, 5000, Trigger::Unlock, 800),
+        EdgeAction::None
+    );
+    assert_eq!(
+        s.on_sample(true, false, 5100, Trigger::Unlock, 800),
+        EdgeAction::Schedule(5900)
+    );
+    assert_eq!(
+        s.on_sample(true, false, 5900, Trigger::Unlock, 800),
+        EdgeAction::Fire
+    );
+}
+
+#[test]
+fn test_1c_edge_first_sample_no_trigger() {
+    use crate::display_oc::{DisplayOcEdgeState, EdgeAction, Trigger};
+    let mut s = DisplayOcEdgeState::new();
+    assert_eq!(
+        s.on_sample(true, false, 0, Trigger::Unlock, 800),
+        EdgeAction::None
+    );
+    let mut s2 = DisplayOcEdgeState::new();
+    assert_eq!(
+        s2.on_sample(true, false, 0, Trigger::Wake, 800),
+        EdgeAction::None
+    );
+}
+
+#[test]
+fn test_1c_source_safety_assertions() {
+    let src = include_str!("display_oc.rs");
+    assert!(src
+        .lines()
+        .next()
+        .unwrap()
+        .contains("SPDX-License-Identifier: GPL-2.0-only"));
+    assert!(!src.contains("dump_info"), "display_oc.rs must never read dump_info");
+    let code: String = src
+        .lines()
+        .map(|l| l.split("//").next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !code.contains("-1"),
+        "display_oc.rs must never pass a negative mode index"
+    );
+    assert!(code.contains("\"1035\""));
+    assert!(code.contains("\"i32\""));
+    assert!(code.contains("&idx.to_string()"));
+}
+
+#[test]
+fn test_1c_kick_once_dry_run_writes_state_without_exec() {
+    let (base, mut env) = make_temp_env("c1_kick_dry");
+    env.dry_run = true;
+    let cfg = Config::default();
+    let out = crate::display_oc::kick_once(&env, &cfg);
+    assert_eq!(out.result, "skip");
+    assert_eq!(out.code, "skip:dry_run");
+    assert_eq!(out.exit_code(), 0);
+    let st = crate::display_oc::read_state(&env);
+    assert_eq!(st.last_result, "skip:dry_run");
+    assert_eq!(st.kick_count, 0);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_1c_classify_kick_verify_and_outcome() {
+    use crate::display_oc::{classify_kick_verify, KickOutcome};
+    assert_eq!(classify_kick_verify(144, 144), "ok");
+    assert_eq!(classify_kick_verify(144, 143), "ok");
+    assert_eq!(classify_kick_verify(144, 120), "warn:verify_mismatch");
+    assert_eq!(classify_kick_verify(144, 0), "warn:verify_mismatch");
+    let warn = KickOutcome {
+        result: "ok",
+        code: "warn:verify_mismatch".into(),
+        mode: "jump",
+        target_hz: 144,
+        step_hz: 130,
+        active_hz: 120,
+        detail: "active=120 target=144".into(),
+    };
+    assert_eq!(warn.exit_code(), 0);
+    let kv = warn.to_kv();
+    assert!(kv.contains("RESULT=ok\n"));
+    assert!(kv.contains("CODE=warn:verify_mismatch\n"));
+    assert!(kv.contains("DETAIL=active=120 target=144\n"));
+    let err = KickOutcome {
+        result: "error",
+        code: "err:sf_call_failed".into(),
+        mode: "single",
+        target_hz: 144,
+        step_hz: 0,
+        active_hz: 0,
+        detail: "x".into(),
+    };
+    assert_eq!(err.exit_code(), 1);
+}
+
+#[test]
+fn test_1c_config_defaults_emit_and_template() {
+    let cfg = Config::default_for(&DevicePolicy::op13_baseline());
+    assert_eq!(cfg.display_oc_restore_enable, 0);
+    assert_eq!(cfg.display_oc_target_hz, 0);
+    assert_eq!(cfg.display_oc_step_hz, 130);
+    assert_eq!(cfg.display_oc_trigger, "unlock");
+    assert_eq!(cfg.display_oc_delay_ms, 800);
+    assert_eq!(cfg.display_oc_step_gap_ms, 200);
+    let kv = cfg.emit_cfg_kv();
+    for line in [
+        "CFG_DISPLAY_OC_RESTORE_ENABLE=0\n",
+        "CFG_DISPLAY_OC_TARGET_HZ=0\n",
+        "CFG_DISPLAY_OC_STEP_HZ=130\n",
+        "CFG_DISPLAY_OC_DELAY_MS=800\n",
+        "CFG_DISPLAY_OC_STEP_GAP_MS=200\n",
+        "CFG_DISPLAY_OC_TRIGGER=unlock\n",
+    ] {
+        assert!(kv.contains(line), "missing {} in {}", line, kv);
+    }
+    let tmpl = crate::config::render_default_conf_for_policy(&DevicePolicy::op13_baseline());
+    for k in [
+        "DISPLAY_OC_RESTORE_ENABLE=0",
+        "DISPLAY_OC_TARGET_HZ=0",
+        "DISPLAY_OC_STEP_HZ=130",
+        "DISPLAY_OC_TRIGGER=unlock",
+        "DISPLAY_OC_DELAY_MS=800",
+        "DISPLAY_OC_STEP_GAP_MS=200",
+    ] {
+        assert!(tmpl.contains(k), "missing {} in template", k);
+    }
+}
+
+#[test]
+fn test_1c_config_validate_bounds() {
+    let base = Config::default();
+    assert!(base.validate().is_ok());
+    let check = |mutate: &dyn Fn(&mut Config), key: &str| {
+        let mut c = Config::default();
+        mutate(&mut c);
+        let e = c.validate().unwrap_err();
+        assert_eq!(e.code, "invalid_value");
+        assert_eq!(e.detail, key);
+    };
+    check(&|c| c.display_oc_restore_enable = 2, "DISPLAY_OC_RESTORE_ENABLE");
+    check(&|c| c.display_oc_target_hz = 59, "DISPLAY_OC_TARGET_HZ");
+    check(&|c| c.display_oc_target_hz = 241, "DISPLAY_OC_TARGET_HZ");
+    check(&|c| c.display_oc_step_hz = 59, "DISPLAY_OC_STEP_HZ");
+    check(&|c| c.display_oc_step_hz = 241, "DISPLAY_OC_STEP_HZ");
+    check(&|c| c.display_oc_trigger = "foo".into(), "DISPLAY_OC_TRIGGER");
+    check(&|c| c.display_oc_delay_ms = 199, "DISPLAY_OC_DELAY_MS");
+    check(&|c| c.display_oc_delay_ms = 3001, "DISPLAY_OC_DELAY_MS");
+    check(&|c| c.display_oc_step_gap_ms = 49, "DISPLAY_OC_STEP_GAP_MS");
+    check(&|c| c.display_oc_step_gap_ms = 1001, "DISPLAY_OC_STEP_GAP_MS");
+    let ok = Config {
+        display_oc_restore_enable: 1,
+        display_oc_target_hz: 240,
+        display_oc_step_hz: 60,
+        display_oc_trigger: "wake".into(),
+        display_oc_delay_ms: 200,
+        display_oc_step_gap_ms: 1000,
+        ..Config::default()
+    };
+    assert!(ok.validate().is_ok());
+    let ok2 = Config {
+        display_oc_target_hz: 60,
+        display_oc_step_hz: 240,
+        display_oc_delay_ms: 3000,
+        display_oc_step_gap_ms: 50,
+        ..Config::default()
+    };
+    assert!(ok2.validate().is_ok());
+}
+
+#[test]
+fn test_1c_config_sanitize_and_parse() {
+    let content = "DISPLAY_OC_RESTORE_ENABLE=9\nDISPLAY_OC_TARGET_HZ=999\nDISPLAY_OC_STEP_HZ=1\nDISPLAY_OC_TRIGGER=bogus\nDISPLAY_OC_DELAY_MS=10\nDISPLAY_OC_STEP_GAP_MS=9999\n";
+    let cfg = Config::parse_str_for(content, &DevicePolicy::op13_baseline());
+    assert_eq!(cfg.display_oc_restore_enable, 0);
+    assert_eq!(cfg.display_oc_target_hz, 0);
+    assert_eq!(cfg.display_oc_step_hz, 130);
+    assert_eq!(cfg.display_oc_trigger, "unlock");
+    assert_eq!(cfg.display_oc_delay_ms, 800);
+    assert_eq!(cfg.display_oc_step_gap_ms, 200);
+    let cfg2 = Config::parse_str_for(
+        "DISPLAY_OC_RESTORE_ENABLE=1\nDISPLAY_OC_TARGET_HZ=141\nDISPLAY_OC_STEP_HZ=0\nDISPLAY_OC_TRIGGER=wake\nDISPLAY_OC_DELAY_MS=500\nDISPLAY_OC_STEP_GAP_MS=100\n",
+        &DevicePolicy::op13_baseline(),
+    );
+    assert_eq!(cfg2.display_oc_restore_enable, 1);
+    assert_eq!(cfg2.display_oc_target_hz, 141);
+    assert_eq!(cfg2.display_oc_step_hz, 0);
+    assert_eq!(cfg2.display_oc_trigger, "wake");
+    assert_eq!(cfg2.display_oc_delay_ms, 500);
+    assert_eq!(cfg2.display_oc_step_gap_ms, 100);
+}
+
+#[test]
+fn test_1c_zram_lz4kds_detect_variants() {
+    use crate::zram::{detect_lz4kds_at, lz4kds_conflict};
+    let base = mht_1c_tmp("zram_detect");
+    let modules = base.join("modules");
+    let zroot = base.join("zram0");
+    fs::create_dir_all(&modules).unwrap();
+    fs::create_dir_all(&zroot).unwrap();
+
+    // 原厂 lz4kd（无 s）绝不误报
+    fs::write(zroot.join("comp_algorithm"), "lzo-rle lz4 lz4kd [zstd]\n").unwrap();
+    let st = detect_lz4kds_at(&modules, &zroot);
+    assert!(!st.algo_present);
+    assert!(!st.detected);
+    assert!(!lz4kds_conflict(st, 1));
+
+    // lz4kds（带 s）→ 算法识别，但仅算法不算冲突
+    fs::write(zroot.join("comp_algorithm"), "lz4 lz4kds [zstd]\n").unwrap();
+    let st = detect_lz4kds_at(&modules, &zroot);
+    assert!(st.algo_present);
+    assert!(st.detected);
+    assert!(!lz4kds_conflict(st, 1));
+
+    // 模块目录活跃
+    fs::write(zroot.join("comp_algorithm"), "[zstd]\n").unwrap();
+    let mdir = modules.join("lz4kds");
+    fs::create_dir_all(&mdir).unwrap();
+    let st = detect_lz4kds_at(&modules, &zroot);
+    assert!(st.module_active);
+    assert!(st.detected);
+    assert!(lz4kds_conflict(st, 1));
+    assert!(!lz4kds_conflict(st, 0));
+
+    // disable / remove → 非活跃
+    fs::write(mdir.join("disable"), "").unwrap();
+    assert!(!detect_lz4kds_at(&modules, &zroot).module_active);
+    fs::remove_file(mdir.join("disable")).unwrap();
+    fs::write(mdir.join("remove"), "").unwrap();
+    assert!(!detect_lz4kds_at(&modules, &zroot).module_active);
+    fs::remove_file(mdir.join("remove")).unwrap();
+
+    // sddc_stat → 接管痕迹，算冲突
+    fs::write(zroot.join("sddc_stat"), "x\n").unwrap();
+    let st = detect_lz4kds_at(&modules, &zroot);
+    assert!(st.sddc_present);
+    assert!(st.detected);
+    assert!(lz4kds_conflict(st, 1));
+    assert!(!lz4kds_conflict(st, 0));
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_1c_zram_apply_guarded_defers() {
+    use crate::zram::{apply_guarded_at, APPLY_RC_DEFERRED_LZ4KDS};
+    let base = mht_1c_tmp("zram_guarded");
+    let modules = base.join("modules");
+    let zroot = base.join("zram0");
+    fs::create_dir_all(modules.join("lz4kds")).unwrap();
+    fs::create_dir_all(&zroot).unwrap();
+    fs::write(zroot.join("disksize"), "1234\n").unwrap();
+    fs::write(zroot.join("comp_algorithm"), "[zstd] lz4\n").unwrap();
+    let (env_base, mut env) = make_temp_env("c1_guarded");
+    env.dry_run = true;
+    let cfg = Config {
+        zram_enable: 1,
+        zram_algo: "zstd".to_string(),
+        zram_size_mb: 4096,
+        ..Config::default()
+    };
+    let dev = std::path::Path::new("/dev/block/zram0");
+    let rc = apply_guarded_at(&env, &cfg, &zroot, dev, &modules);
+    assert_eq!(rc, APPLY_RC_DEFERRED_LZ4KDS);
+    assert_eq!(fs::read_to_string(zroot.join("disksize")).unwrap().trim(), "1234");
+    // 关闭开关 → 0，不触碰
+    let mut off = cfg.clone();
+    off.zram_enable = 0;
+    assert_eq!(apply_guarded_at(&env, &off, &zroot, dev, &modules), 0);
+    // 无独立模块 → 透传 apply
+    let modules2 = base.join("modules2");
+    fs::create_dir_all(&modules2).unwrap();
+    let rc = apply_guarded_at(&env, &cfg, &zroot, dev, &modules2);
+    assert_eq!(rc, 0);
+    assert_eq!(fs::read_to_string(zroot.join("disksize")).unwrap().trim(), "4096M");
+    let _ = fs::remove_dir_all(&base);
+    let _ = fs::remove_dir_all(&env_base);
+}
+
+#[test]
+fn test_1c_state_roundtrip_and_merge_preserves_history() {
+    let (base, env) = make_temp_env("c1_state");
+    let mut st = crate::display_oc::DisplayOcState {
+        max_hz: 120,
+        active_hz: 120,
+        supported_hz: vec![60, 120],
+        target_hz: 144,
+        last_result: "ok".to_string(),
+        last_ts: "2026-12-28 14:00:00".to_string(),
+        kick_count: 5,
+        pid: 4242,
+    };
+    assert!(crate::display_oc::write_state(&env, &st));
+    assert_eq!(crate::display_oc::read_state(&env), st);
+    let t = table_1264();
+    crate::display_oc::merge_table_into_state(&mut st, &t);
+    assert_eq!(st.max_hz, 144);
+    assert_eq!(st.active_hz, 144);
+    assert_eq!(st.supported_hz, vec![60, 90, 120, 124, 130, 141, 144]);
+    assert_eq!(st.kick_count, 5);
+    assert_eq!(st.last_result, "ok");
+    assert_eq!(st.last_ts, "2026-12-28 14:00:00");
+    assert_eq!(st.pid, 4242);
+    assert_eq!(st.target_hz, 144);
+    assert!(crate::display_oc::write_state(&env, &st));
+    assert_eq!(crate::display_oc::read_state(&env), st);
+    // cfg!(test) 下 probe_and_cache 不执行外部命令、不覆盖状态
+    assert!(crate::display_oc::probe_and_cache(&env).is_none());
+    assert_eq!(crate::display_oc::read_state(&env), st);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_1c_webui_display_oc_kick_and_probe_registered() {
+    let (base, env) = make_temp_env("c1_cmds");
+    let (rc, out) = dispatch_webui(&env, &["display_oc_kick".into()]);
+    assert_eq!(rc, 0);
+    for k in [
+        "RESULT=",
+        "CODE=",
+        "MODE=",
+        "TARGET_HZ=",
+        "STEP_HZ=",
+        "ACTIVE_HZ=",
+        "DETAIL=",
+    ] {
+        assert!(out.contains(k), "missing {} in {}", k, out);
+    }
+    assert!(out.contains("RESULT=skip"));
+    assert!(out.contains("CODE=skip:dry_run"));
+    let (rc, out) = dispatch_webui(&env, &["display_oc_probe".into()]);
+    assert_eq!(rc, 0);
+    assert!(out.contains("RESULT=skip"));
+    assert!(out.contains("CODE=skip:probe_unavailable"));
+    assert!(out.contains("DISPLAY_MAX_HZ=0"));
+    assert!(out.contains("DISPLAY_ACTIVE_HZ=0"));
+    assert!(out.contains("DISPLAY_SUPPORTED_HZ="));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_1c_status_contract_new_keys_no_duplicates() {
+    let (base, env) = make_temp_env("c1_status");
+    let (rc, out) = dispatch_webui(&env, &["status".into()]);
+    assert_eq!(rc, 0);
+    let mut seen = std::collections::HashSet::new();
+    let mut dup = Vec::new();
+    let mut kv = std::collections::HashMap::new();
+    for line in out.lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            if !seen.insert(k.to_string()) {
+                dup.push(k.to_string());
+            }
+            kv.insert(k, v);
+        }
+    }
+    assert!(dup.is_empty(), "duplicate keys: {:?}", dup);
+    for (k, v) in [
+        ("CFG_DISPLAY_OC_RESTORE_ENABLE", "0"),
+        ("CFG_DISPLAY_OC_TARGET_HZ", "0"),
+        ("CFG_DISPLAY_OC_STEP_HZ", "130"),
+        ("CFG_DISPLAY_OC_TRIGGER", "unlock"),
+        ("CFG_DISPLAY_OC_DELAY_MS", "800"),
+        ("CFG_DISPLAY_OC_STEP_GAP_MS", "200"),
+        ("DISPLAY_MAX_HZ", "0"),
+        ("DISPLAY_ACTIVE_HZ", "0"),
+        ("DISPLAY_SUPPORTED_HZ", ""),
+        ("DISPLAY_OC_RUNNING", "0"),
+        ("DISPLAY_OC_PID", "0"),
+        ("DISPLAY_OC_LAST_RESULT", ""),
+        ("DISPLAY_OC_LAST_TS", ""),
+        ("DISPLAY_OC_KICK_COUNT", "0"),
+    ] {
+        assert_eq!(kv.get(k).copied(), Some(v), "key {} mismatch", k);
+    }
+    for k in ["ZRAM_LZ4KDS_DETECTED", "ZRAM_LZ4KDS_CONFLICT"] {
+        let v = kv.get(k).copied().unwrap_or("");
+        assert!(v == "0" || v == "1", "key {} invalid value {:?}", k, v);
     }
     let _ = fs::remove_dir_all(&base);
 }

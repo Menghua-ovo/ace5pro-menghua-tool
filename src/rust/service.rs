@@ -15,6 +15,7 @@ use crate::config::{conf_write_default_for_policy, load_config_and_policy, Confi
 use crate::control::read_effective_temp_bounds;
 use crate::device::{select_ko_for_kernel, DevicePolicy, KoSelection, PlatformCaps};
 use crate::dtbo;
+use crate::display_oc;
 use crate::low_batt;
 use crate::netlink::wait_for_charger;
 use crate::sys::{
@@ -1345,22 +1346,39 @@ pub fn run_service(mut env: SysEnv) -> i32 {
         &dtbo_caps,
     );
     // 阶段 D1：系统增强子系统（失败只记日志，不影响充电服务）。
-    let zram_rc = zram::apply(
+    let zram_rc = zram::apply_guarded(
         &env,
         &cfg0,
         Path::new(zram::ZRAM_ROOT),
         Path::new(zram::ZRAM_DEV),
     );
-    append_log(
-        &log_path,
-        &format!(
-            "ZRAM_APPLY rc={} size={}MB algo={}",
-            zram_rc, cfg0.zram_size_mb, cfg0.zram_algo
-        ),
-    );
+    if zram_rc == zram::APPLY_RC_DEFERRED_LZ4KDS {
+        append_log(
+            &log_path,
+            "ZRAM_DEFER rc=7 reason=lz4kds_module_active (third-party lz4kds module owns zram0; skip toolbox auto rebuild)",
+        );
+    } else {
+        let lz4kds = zram::detect_lz4kds();
+        if cfg0.zram_enable == 1 && lz4kds.sddc_present && !lz4kds.module_active {
+            append_log(
+                &log_path,
+                "ZRAM_WARN lz4kds sddc_stat present without active lz4kds module (continuing)",
+            );
+        }
+        append_log(
+            &log_path,
+            &format!(
+                "ZRAM_APPLY rc={} size={}MB algo={}",
+                zram_rc, cfg0.zram_size_mb, cfg0.zram_algo
+            ),
+        );
+    }
     let _ = volume::sync_media_volume_prop(&env, cfg0.media_volume_steps);
     let _ = touch::ensure(&env);
     let _ = low_batt::ensure(&env, &low_batt::policy_xml());
+    // 1C：开机一次性只读探测模式表（无论开关 0/1 都执行，供 WebUI 冷启动展示 DISPLAY_MAX_HZ）。
+    let _ = display_oc::probe_and_cache(&env);
+    let _ = display_oc::ensure_from_service(&env, std::process::id());
     if let Some(warn) = cfg0.above_device_fv_warning(&policy0) {
         append_log(&log_path, &warn);
     }
@@ -1434,6 +1452,7 @@ pub fn run_service(mut env: SysEnv) -> i32 {
         }
         let _ = touch::ensure(&env);
         let _ = low_batt::ensure(&env, &low_batt::policy_xml());
+        let _ = display_oc::ensure_from_service(&env, std::process::id());
         if controller_running(&env) {
             append_log(
                 &log_path,
@@ -1630,6 +1649,7 @@ pub fn run_service(mut env: SysEnv) -> i32 {
         }
     }
     let _ = fs::remove_file(env.wait_pid_file());
+    display_oc::stop(&env);
     append_log(&log_path, "service stopped");
     0
 }
@@ -1682,6 +1702,7 @@ pub fn run_uninstall(env: SysEnv) -> i32 {
     let _ = touch::restore(&env);
     let _ = zram::reset(&env, Path::new(zram::ZRAM_ROOT), Path::new(zram::ZRAM_DEV));
     low_batt::stop(&env, &low_batt::policy_xml());
+    display_oc::stop(&env);
     cleanup_transient_files(&env, true);
     0
 }
@@ -1700,6 +1721,7 @@ fn cleanup_transient_files(env: &SysEnv, include_ko_guard: bool) {
     let _ = fs::remove_file(logs.join(".touch_fg"));
     let _ = fs::remove_file(logs.join(".touch_fg.ts"));
     let _ = fs::remove_file(logs.join(".low_batt.pid"));
+    let _ = fs::remove_file(logs.join(".display_oc.pid"));
     let _ = fs::remove_file(logs.join(".watchdog"));
     let _ = fs::remove_file(logs.join(".device_model"));
     let _ = fs::remove_file(logs.join(".soc_vendor"));

@@ -10,6 +10,7 @@ use crate::sys::{find_cmd, read_trimmed, SysEnv};
 
 pub const ZRAM_ROOT: &str = "/sys/block/zram0";
 pub const ZRAM_DEV: &str = "/dev/block/zram0";
+pub const MODULES_DIR: &str = "/data/adb/modules";
 const MIB: i64 = 1_048_576;
 
 pub fn managed_marker(env: &SysEnv) -> PathBuf {
@@ -158,4 +159,73 @@ pub fn reset(env: &SysEnv, root: &Path, dev: &Path) -> i32 {
     }
     let _ = fs::remove_file(managed_marker(env));
     0
+}
+
+// ---------------------------------------------------------------------------
+// 第三方 lz4kds 检测与防双重建让渡（纯用户态只读，绝不触碰用户模块文件）
+// ---------------------------------------------------------------------------
+
+/// 让渡返回码：独立 `lz4kds` 模块活跃时跳过工具箱自动重建。
+pub const APPLY_RC_DEFERRED_LZ4KDS: i32 = 7;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Lz4kdsStatus {
+    /// `/data/adb/modules/lz4kds` 是目录且不含 `disable` 与 `remove`。
+    pub module_active: bool,
+    /// `/sys/block/zram0/sddc_stat` 存在（SDDC 接管痕迹）。
+    pub sddc_present: bool,
+    /// `comp_algorithm` 严格包含 `"lz4kds"`（绝不匹配原厂自带的 `"lz4kd"`）。
+    pub algo_present: bool,
+    pub detected: bool,
+}
+
+/// 可注入路径的纯检测函数（离线可单测）。
+pub fn detect_lz4kds_at(modules_dir: &Path, zram_root: &Path) -> Lz4kdsStatus {
+    let module_dir = modules_dir.join("lz4kds");
+    let module_active = module_dir.is_dir()
+        && !module_dir.join("disable").exists()
+        && !module_dir.join("remove").exists();
+    let sddc_present = zram_root.join("sddc_stat").exists();
+    let algo_present = available_algos(zram_root)
+        .iter()
+        .any(|a| a == "lz4kds");
+    Lz4kdsStatus {
+        module_active,
+        sddc_present,
+        algo_present,
+        detected: module_active || sddc_present || algo_present,
+    }
+}
+
+/// 默认路径包装：`/data/adb/modules` 与 `/sys/block/zram0`。
+pub fn detect_lz4kds() -> Lz4kdsStatus {
+    detect_lz4kds_at(Path::new(MODULES_DIR), Path::new(ZRAM_ROOT))
+}
+
+/// 冲突判定：开启工具箱 ZRAM 且独立模块活跃或存在 SDDC 接管痕迹。
+pub fn lz4kds_conflict(status: Lz4kdsStatus, cfg_zram_enable: u8) -> bool {
+    cfg_zram_enable == 1 && (status.module_active || status.sddc_present)
+}
+
+/// 可注入模块目录的让渡应用（开机与 `webui set_conf` 使用）。
+pub fn apply_guarded_at(
+    env: &SysEnv,
+    cfg: &Config,
+    root: &Path,
+    dev: &Path,
+    modules_dir: &Path,
+) -> i32 {
+    if cfg.zram_enable != 1 {
+        return 0;
+    }
+    let status = detect_lz4kds_at(modules_dir, root);
+    if status.module_active {
+        return APPLY_RC_DEFERRED_LZ4KDS;
+    }
+    apply(env, cfg, root, dev)
+}
+
+/// 默认路径让渡应用。
+pub fn apply_guarded(env: &SysEnv, cfg: &Config, root: &Path, dev: &Path) -> i32 {
+    apply_guarded_at(env, cfg, root, dev, Path::new(MODULES_DIR))
 }

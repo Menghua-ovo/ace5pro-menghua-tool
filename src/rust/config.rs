@@ -104,6 +104,13 @@ pub struct Config {
     pub zram_enable: u8,
     pub zram_algo: String,
     pub zram_size_mb: i64,
+    // ---- 亮屏/解锁自动跳板恢复超频刷新率（V3.0.1 1C，默认全部保守关闭）----
+    pub display_oc_restore_enable: u8,
+    pub display_oc_target_hz: i64,
+    pub display_oc_step_hz: i64,
+    pub display_oc_trigger: String,
+    pub display_oc_delay_ms: i64,
+    pub display_oc_step_gap_ms: i64,
 }
 
 #[derive(Default)]
@@ -199,6 +206,12 @@ impl Config {
             zram_enable: 0,
             zram_algo: "zstd".to_string(),
             zram_size_mb: 16384,
+            display_oc_restore_enable: 0,
+            display_oc_target_hz: 0,
+            display_oc_step_hz: 130,
+            display_oc_trigger: "unlock".to_string(),
+            display_oc_delay_ms: 800,
+            display_oc_step_gap_ms: 200,
         }
     }
 
@@ -347,6 +360,22 @@ impl Config {
                 }
                 self.zram_algo = val.to_string();
             }
+            "DISPLAY_OC_RESTORE_ENABLE" => {
+                self.display_oc_restore_enable = parse_bool(val)?;
+            }
+            "DISPLAY_OC_TARGET_HZ" => self.display_oc_target_hz = parse_num(val)?,
+            "DISPLAY_OC_STEP_HZ" => self.display_oc_step_hz = parse_num(val)?,
+            "DISPLAY_OC_TRIGGER" => {
+                if val != "unlock" && val != "wake" {
+                    return Err(ConfError {
+                        code: "invalid_value",
+                        detail: key.to_string(),
+                    });
+                }
+                self.display_oc_trigger = val.to_string();
+            }
+            "DISPLAY_OC_DELAY_MS" => self.display_oc_delay_ms = parse_num(val)?,
+            "DISPLAY_OC_STEP_GAP_MS" => self.display_oc_step_gap_ms = parse_num(val)?,
             _ => {
                 return Err(ConfError {
                     code: "unknown_key",
@@ -675,6 +704,24 @@ impl Config {
         if !(256..=65536).contains(&self.zram_size_mb) {
             self.zram_size_mb = 16384;
         }
+        if self.display_oc_restore_enable > 1 {
+            self.display_oc_restore_enable = 0;
+        }
+        if self.display_oc_target_hz != 0 && !(60..=240).contains(&self.display_oc_target_hz) {
+            self.display_oc_target_hz = 0;
+        }
+        if self.display_oc_step_hz != 0 && !(60..=240).contains(&self.display_oc_step_hz) {
+            self.display_oc_step_hz = 130;
+        }
+        if self.display_oc_trigger != "unlock" && self.display_oc_trigger != "wake" {
+            self.display_oc_trigger = "unlock".to_string();
+        }
+        if !(200..=3000).contains(&self.display_oc_delay_ms) {
+            self.display_oc_delay_ms = 800;
+        }
+        if !(50..=1000).contains(&self.display_oc_step_gap_ms) {
+            self.display_oc_step_gap_ms = 200;
+        }
     }
 
     #[cfg(test)]
@@ -918,6 +965,24 @@ impl Config {
         if !(256..=65536).contains(&self.zram_size_mb) {
             return err("invalid_value", "ZRAM_SIZE_MB");
         }
+        if self.display_oc_restore_enable > 1 {
+            return err("invalid_value", "DISPLAY_OC_RESTORE_ENABLE");
+        }
+        if self.display_oc_target_hz != 0 && !(60..=240).contains(&self.display_oc_target_hz) {
+            return err("invalid_value", "DISPLAY_OC_TARGET_HZ");
+        }
+        if self.display_oc_step_hz != 0 && !(60..=240).contains(&self.display_oc_step_hz) {
+            return err("invalid_value", "DISPLAY_OC_STEP_HZ");
+        }
+        if self.display_oc_trigger != "unlock" && self.display_oc_trigger != "wake" {
+            return err("invalid_value", "DISPLAY_OC_TRIGGER");
+        }
+        if !(200..=3000).contains(&self.display_oc_delay_ms) {
+            return err("invalid_value", "DISPLAY_OC_DELAY_MS");
+        }
+        if !(50..=1000).contains(&self.display_oc_step_gap_ms) {
+            return err("invalid_value", "DISPLAY_OC_STEP_GAP_MS");
+        }
         Ok(())
     }
 
@@ -928,7 +993,7 @@ impl Config {
 
     pub fn emit_cfg_kv(&self) -> String {
         let mut s = String::with_capacity(1152);
-        let pairs: [(&str, i64); 66] = [
+        let pairs: [(&str, i64); 71] = [
             ("CFG_THERMAL_TARGET", self.thermal_target),
             ("CFG_DERATE_FLOOR_MA", self.derate_floor_ma),
             ("CFG_SHELL_TEMP_INJECT", self.shell_temp_inject as i64),
@@ -995,6 +1060,11 @@ impl Config {
             ("CFG_MEDIA_VOLUME_STEPS", self.media_volume_steps),
             ("CFG_ZRAM_ENABLE", self.zram_enable as i64),
             ("CFG_ZRAM_SIZE_MB", self.zram_size_mb),
+            ("CFG_DISPLAY_OC_RESTORE_ENABLE", self.display_oc_restore_enable as i64),
+            ("CFG_DISPLAY_OC_TARGET_HZ", self.display_oc_target_hz),
+            ("CFG_DISPLAY_OC_STEP_HZ", self.display_oc_step_hz),
+            ("CFG_DISPLAY_OC_DELAY_MS", self.display_oc_delay_ms),
+            ("CFG_DISPLAY_OC_STEP_GAP_MS", self.display_oc_step_gap_ms),
         ];
         for (k, v) in pairs {
             s.push_str(k);
@@ -1007,6 +1077,9 @@ impl Config {
         s.push('\n');
         s.push_str("CFG_ZRAM_ALGO=");
         s.push_str(&self.zram_algo);
+        s.push('\n');
+        s.push_str("CFG_DISPLAY_OC_TRIGGER=");
+        s.push_str(&self.display_oc_trigger);
         s.push('\n');
         s
     }
@@ -1458,7 +1531,21 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
          MEDIA_VOLUME_STEPS={media_volume_steps}\n\
          ZRAM_ENABLE={zram_enable}\n\
          ZRAM_ALGO={zram_algo}\n\
-         ZRAM_SIZE_MB={zram_size_mb}\n",
+         ZRAM_SIZE_MB={zram_size_mb}\n\
+         \n\
+         # ---- 亮屏/解锁自动跳板恢复超频刷新率（默认关闭；运行期从 dumpsys 动态解析当前分辨率模式表，不依赖 DTBO）----\n\
+         # 1 = 启用轻量守护；0 = 关闭（默认，零常驻进程）\n\
+         DISPLAY_OC_RESTORE_ENABLE={display_oc_restore_enable}\n\
+         # 0 = 自动取运行期 DISPLAY_MAX_HZ；或 60..240 显式目标刷新率\n\
+         DISPLAY_OC_TARGET_HZ={display_oc_target_hz}\n\
+         # 0 = 单发目标档；或 60..240 跳板中间档（优先匹配该值，缺失回退 120，再缺失退化单发）\n\
+         DISPLAY_OC_STEP_HZ={display_oc_step_hz}\n\
+         # unlock = 亮屏且锁屏 true→false 解锁边沿；wake = 息屏→亮屏边沿\n\
+         DISPLAY_OC_TRIGGER={display_oc_trigger}\n\
+         # 触发后延迟毫秒（200..3000，默认 800 避开屏下指纹识别窗）\n\
+         DISPLAY_OC_DELAY_MS={display_oc_delay_ms}\n\
+         # 跳板档 → 目标档间隔毫秒（50..1000）\n\
+         DISPLAY_OC_STEP_GAP_MS={display_oc_step_gap_ms}\n",
         pps_5a_enable = cfg.pps_5a_enable,
         pps_55w_ko_enable = cfg.pps_55w_ko_enable,
         bright_screen_cap_enable = cfg.bright_screen_cap_enable,
@@ -1478,6 +1565,12 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
         zram_enable = cfg.zram_enable,
         zram_algo = cfg.zram_algo,
         zram_size_mb = cfg.zram_size_mb,
+        display_oc_restore_enable = cfg.display_oc_restore_enable,
+        display_oc_target_hz = cfg.display_oc_target_hz,
+        display_oc_step_hz = cfg.display_oc_step_hz,
+        display_oc_trigger = cfg.display_oc_trigger,
+        display_oc_delay_ms = cfg.display_oc_delay_ms,
+        display_oc_step_gap_ms = cfg.display_oc_step_gap_ms,
     ));
     out
 }
