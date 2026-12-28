@@ -5,12 +5,12 @@
 ## 项目一句话
 
 **梦华 Ace 5 Pro 工具箱**（`menghua_ace5pro`）：一加 Ace 5 Pro（`PKR110`）的 KernelSU / Magisk 模块。
-提供充电恒压控制、5A PPS、公版 UFCS 7A（需修改版 dtbo）、亮屏快充、解容、触控采样率、媒体音量、ZRAM、2% 防超级省电，以及可选的 APK 外壳。
+提供充电恒压控制（UFCS / PPS / SuperVOOC）、5A PPS（修改版 dtbo 或免 dtbo 内核 Hook G 可选）、公版 UFCS 7A（需修改版 dtbo）、亮屏快充、解容、亮屏/解锁自动恢复超频刷新率、触控采样率、媒体音量、ZRAM（含第三方 `lz4kds` 友好共存）、2% 防超级省电，以及可选的 APK 外壳。
 
 ## 硬约束（红线，不要破）
 
 1. **不修改系统分区**。模块全部运行时生效（sysfs / procfs / votable / setprop / overlay mount / insmod）。
-   唯一例外是解锁 5A PPS / 7A UFCS / 刷新率 OC 需要的修改版 dtbo，那是**独立项目**（`ace5pro-dtbo-tweaker`），不在本仓库。
+   唯一例外是解锁 5A PPS（修改版路线）/ 7A UFCS / 刷新率 OC 档位注入需要的修改版 dtbo，那是**独立项目**（`ace5pro-dtbo-tweaker`），不在本仓库（5A PPS 另提供免 dtbo 内核 Hook G 可选）。
 2. **安全优先（Fail-Closed）**：`宁可降级成纯用户态控流，也不能在不确定的情况下写内核内存`。
    - 内核钩子定位失败一律 fail-closed，并自动降级（Rust 侧等价于纯用户态包络控流；状态见 `RUN_MODE=user_fallback` / `KO_FALLBACK=1`）。
    - 任何功能（含亮屏快充 `WIRED_FCC`）不得绕过高温退回（≥50°C）、旁路供电（PLC）或过压锁存（FAILSAFE `CHG_DISABLE=1`）保护。
@@ -35,11 +35,11 @@ uninstall.sh           卸载清理薄包装：exec bin/menghua_core uninstall
 menghua_ace5pro.conf   默认配置（所有可调项）
 bin/menghua_core       Rust 静态主控（纯 std、aarch64-musl、零外部 crate；含 webui 后端 CLI）
 bin/menghua_ace5pro_webui.sh  WebUI 后端薄包装：exec bin/menghua_core webui "$@"
-bin/ko/6.6-android15-8-4k.ko  CI 由 src/cvchg.c 编译的 KO（ko_abi=7，不入仓库，由 build 作业注入 ZIP）
+bin/ko/6.6-android15-8-4k.ko  CI 由 src/cvchg.c 编译的 KO（ko_abi=10，不入仓库，由 build 作业注入 ZIP）
 webroot/               WebUI（index.html / app.js / style.css / material.css）
 webroot-src/           前端 ES 模块源码（bun 构建为 webroot/app.js，不进发布 ZIP）
-src/rust/              Rust 主控源码（Cargo.toml 零依赖；tests.rs 单测）
-src/cvchg.c            KO 源码（GPL-2.0-only，CVCHG_KO_ABI=7）
+src/rust/              Rust 主控源码（Cargo.toml 零依赖；含 display_oc.rs 亮屏恢复超频高刷；tests.rs 单测）
+src/cvchg.c            KO 源码（GPL-2.0-only，CVCHG_KO_ABI=10）
 src/cvchg.symvers      真机实证 CRC 覆盖表（CI 生成 Module.symvers 时叠加）
 src/legacy-shell-v242/ 旧 V2.4.2 Shell 归档（不进发布 ZIP）
 apk/                   Android WebView 外壳（shell.prop 独立壳版本 + build.py，无 Gradle）
@@ -70,8 +70,8 @@ python3 apk/build.py
 
 ### KO（内核钩子）
 
-KO 由本仓库 `src/cvchg.c` 在 CI 的 `build-ko` 作业用 GKI 6.6 源码树 + LLVM/kCFI + PAC/SCS 编译，产物 `bin/ko/6.6-android15-8-4k.ko`（`ko_abi=7`，不进仓库，由 `build` 作业注入模块 ZIP），并过 `tools/verify_ko_elf.py` 的 ELF/ABI/CRC 门禁。
-不要跨 KMI 搬运 KO；KO 内部模块名必须是 `cvchg`。加载闸门为 `KO_KMI_ALLOW="6.6-android15-8-4k"`（`menghua_kmi_key` 解析 `uname -r`，并与 `/proc/version` 交叉核验），加载后需 `puc_stat` 满足 `kprobe_ok=1` 且 `poisoned=0`。
+KO 由本仓库 `src/cvchg.c` 在 CI 的 `build-ko` 作业用 GKI 6.6 源码树 + LLVM/kCFI + PAC/SCS 编译，产物 `bin/ko/6.6-android15-8-4k.ko`（`ko_abi=10`，不进仓库，由 `build` 作业注入模块 ZIP），并过 `tools/verify_ko_elf.py` 的 ELF/ABI/CRC 门禁。
+不要跨 KMI 搬运 KO；KO 内部模块名必须是 `cvchg`。加载闸门为 `KO_KMI_ALLOW="6.6-android15-8-4k"`（`menghua_kmi_key` 解析 `uname -r`，并与 `/proc/version` 交叉核验），编译期需过 `tools/verify_ko_elf.py` 7 参数 ELF/ABI/CRC 门禁，加载后需 `puc_stat` 满足 `kprobe_ok=1` 且 `poisoned=0`（同时巡检 `svooc_canary=0`）。
 
 ### 语法与预检
 
