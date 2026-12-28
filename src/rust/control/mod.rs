@@ -27,7 +27,7 @@ use crate::device::{probe_dtbo_pps_5a, PlatformCaps, ProtoDisableMode};
 use crate::sys::{
     classify_module_argv, clear_all_forces, clear_control_forces, clear_kernel_hooks_opts, cv_set,
     cvchg_loaded, epoch_secs, epoch_secs_f64, find_cmd, format_hms, ht_hold_clear, ht_hold_exists,
-    ht_hold_set, is_valid_cell_vbat_mv, mmi_restore, mmi_set_enable, now_ms, parse_kernel_bool, pid_alive,
+    ht_hold_set, is_valid_cell_vbat_mv, local_hhmm_if_locked, mmi_restore, mmi_set_enable, now_ms, parse_kernel_bool, pid_alive,
     plc_bypass_status, read_battery_log, read_num_val, read_proc_argv, read_trimmed,
     read_ufcs_cap_voters, screen_is_on, set_disable_node, shell_temp_inject_active,
     shell_temp_inject_clear, shell_temp_inject_set, sync_plc_force_buck, sync_protocol_disables,
@@ -891,8 +891,8 @@ impl Controller {
             ""
         };
         let body = format!(
-            "PHASE={}\nCHARGE_LIMIT_MODE={}\nENGAGED={}\nCV_ONLY={}\nTARGET_MA={}\nCEILING_MA={}\nTHERMAL_PRED={}\nTIMER_COUNT={}\nDROP_COUNT={}\nPROTO_REPLUG_MASK={}\nCSV_FILE={}\nLIMIT_CODE={}\nLIMIT_LEVEL={}\nLIMIT_TEXT={}\nLIMIT_VOTER={}\nLIMIT_VAL_MA={}\n",
-            st.phase, st.charge_limit_mode, u8::from(st.engaged), u8::from(st.cv_only), st.target_ma,
+            "PHASE={}\nCHARGE_LIMIT_MODE={}\nNIGHT_ACTIVE={}\nENGAGED={}\nCV_ONLY={}\nTARGET_MA={}\nCEILING_MA={}\nTHERMAL_PRED={}\nTIMER_COUNT={}\nDROP_COUNT={}\nPROTO_REPLUG_MASK={}\nCSV_FILE={}\nLIMIT_CODE={}\nLIMIT_LEVEL={}\nLIMIT_TEXT={}\nLIMIT_VOTER={}\nLIMIT_VAL_MA={}\n",
+            st.phase, st.charge_limit_mode, u8::from(st.night_active), u8::from(st.engaged), u8::from(st.cv_only), st.target_ma,
             st.ceiling_ma, st.thermal_pred, st.timer_count, st.drop_count, st.proto_replug_mask, csv_base,
             st.limit_code, st.limit_level, st.limit_text, st.limit_voter, st.limit_val_ma
         );
@@ -1018,6 +1018,7 @@ impl Controller {
             health,
             temp_full_once: crate::charge_limit::temp_full_active(&self.env),
             mmi_supported: self.env.mmi_file.exists(),
+            local_hhmm: local_hhmm_if_locked(),
             screen_on,
         }
     }

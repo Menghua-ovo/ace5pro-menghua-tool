@@ -533,6 +533,22 @@ if [ -f "$_new_conf" ]; then
     grep -q '^CHARGE_LIMIT_MODE=' "$_new_conf" 2>/dev/null || {
         printf '# plc_or_suspend = 优先让渡系统 PLC 旁路，否则 mmi_charging_enable=0 停充；suspend = 直接停充\nCHARGE_LIMIT_MODE=plc_or_suspend\n' >> "$_new_conf"
     }
+    # V3.1.0 2C 新增：分时段 / 夜间慢充调度（默认关闭；逐个补齐缺失键，保留用户已有值）
+    grep -q '^NIGHT_MODE_ENABLE=' "$_new_conf" 2>/dev/null || {
+        printf '\n# ---- 分时段 / 夜间慢充调度（默认关闭）----\n# 1 = 启用；0 = 关闭（默认）\nNIGHT_MODE_ENABLE=0\n' >> "$_new_conf"
+    }
+    grep -q '^NIGHT_START_HM=' "$_new_conf" 2>/dev/null || {
+        printf '# 夜间开始时间（严格 HH:MM，支持跨午夜）\nNIGHT_START_HM=23:00\n' >> "$_new_conf"
+    }
+    grep -q '^NIGHT_END_HM=' "$_new_conf" 2>/dev/null || {
+        printf '# 夜间结束时间（严格 HH:MM，左闭右开）\nNIGHT_END_HM=07:00\n' >> "$_new_conf"
+    }
+    grep -q '^NIGHT_THERMAL_TARGET=' "$_new_conf" 2>/dev/null || {
+        printf '# 夜间温控目标（0.1°C，300..500；与 THERMAL_TARGET 取 min）\nNIGHT_THERMAL_TARGET=380\n' >> "$_new_conf"
+    }
+    grep -q '^NIGHT_CAP_MAX=' "$_new_conf" 2>/dev/null || {
+        printf '# 夜间附加电流封顶 mA（0 = 不额外限流；1000..9100）\nNIGHT_CAP_MAX=0\n' >> "$_new_conf"
+    }
 fi
 
 # ---- 合并解容辅助 DTBO（dtbo_desc_module）的 2% 防省电开关并移除，避免双份 dumpsys 伪装 ----

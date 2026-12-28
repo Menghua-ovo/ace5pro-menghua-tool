@@ -7,6 +7,7 @@ use crate::config::Config;
 use crate::charge_limit::{
     evaluate_charge_limit, ChargeLimitDecision, ChargeLimitInput, ChargeLimitMode,
 };
+use crate::night_mode::{apply_night_cap, evaluate_night_mode};
 use crate::control::arbiter::{
     CandidateKind, StageACandidate, StageBVotes, TwoStageArbiter, VoteSource,
 };
@@ -158,6 +159,8 @@ pub struct TickObs {
     pub temp_full_once: bool,
     /// `mmi_charging_enable` 节点可用。
     pub mmi_supported: bool,
+    /// 本地墙钟 `HH:MM`（仅时区已锁定或合法覆盖时由 shell 注入，否则 None Fail-Safe）。
+    pub local_hhmm: Option<u16>,
     /// 梦华独占：屏幕是否点亮（未知时按亮屏处理，与 Shell `screen_is_on` 兜底一致）。
     pub screen_on: bool,
 }
@@ -184,6 +187,7 @@ impl Default for TickObs {
             health: None,
             temp_full_once: false,
             mmi_supported: true,
+            local_hhmm: None,
             screen_on: true,
         }
     }
@@ -323,6 +327,8 @@ pub struct StateSnapshot {
     pub phase: &'static str,
     /// ChargeLimit 相位的执行模式 tag（否则空串），供 `CHARGE_LIMIT_ACT_MODE` 透出。
     pub charge_limit_mode: &'static str,
+    /// 夜间慢充调度当前是否生效（供 `NIGHT_ACTIVE` 透出）。
+    pub night_active: bool,
     pub engaged: bool,
     pub cv_only: bool,
     pub target_ma: i64,
@@ -619,6 +625,8 @@ pub struct SessionMemory {
     pub conservative_cell: bool,
     /// `unavailable` 降级日志去重标记（每会话只提示一次）。
     pub charge_limit_unavail_logged: bool,
+    /// 夜间慢充调度当前是否生效（由每拍 `local_hhmm` 推导，不残留脏状态）。
+    pub night_active: bool,
 }
 
 impl SessionMemory {
@@ -643,7 +651,7 @@ pub struct ControlEngine {
     cell_series_cfg_last: u8,
     proto_safety_logged: bool,
     tick: u64,
-    cap_current: i64,
+    pub(crate) cap_current: i64,
     cap_valid: bool,
     cap_logged: i64,
     fetch_fail: i64,
@@ -820,6 +828,7 @@ impl ControlEngine {
                 ChargePhase::Hold(HoldState::ChargeLimit { mode_tag }) => mode_tag,
                 _ => "",
             },
+            night_active: self.session.night_active,
             engaged,
             cv_only,
             target_ma,
@@ -943,10 +952,22 @@ impl ControlEngine {
                 0,
             );
         }
+        if self.session.night_active {
+            return mk(
+                "night_mode",
+                "info",
+                "夜间慢充调度生效中（温控目标与电流上限已下调）",
+                "",
+                0,
+            );
+        }
         if proto == 8
             && !self.dtbo_pps_5a
             && self.cfg.pps_5a_enable == 1
             && self.cap_current <= 3000
+            && !(self.session.night_active
+                && self.cfg.night_cap_max > 0
+                && self.cfg.night_cap_max <= 3000)
         {
             return mk(
                 "dtbo_3a",
@@ -1059,6 +1080,17 @@ impl ControlEngine {
             Some(ovp) if self.cap_current > 0 => self.cap_current.min(ovp.0),
             Some(ovp) => ovp.0,
             None => self.cap_current,
+        }
+    }
+
+    /// 当前有效温控目标：夜间生效时单向取 `min(thermal_target, night_thermal_target)`，绝不抬高。
+    pub(crate) fn effective_thermal_target(&self) -> i64 {
+        if self.session.night_active {
+            self.cfg
+                .thermal_target
+                .min(self.cfg.night_thermal_target)
+        } else {
+            self.cfg.thermal_target
         }
     }
 
@@ -1541,7 +1573,7 @@ impl ControlEngine {
             temp: Temp01C(self.batt.batt_temp),
             cap: BusMa(self.effective_cap_ma()),
             floor: BusMa(self.cfg.derate_floor_ma),
-            target: Temp01C(self.cfg.thermal_target),
+            target: Temp01C(self.effective_thermal_target()),
             now_ms,
             cv_only,
             discharging: self.batt.discharging,
@@ -1619,6 +1651,11 @@ impl ControlEngine {
                 } else {
                     pc.cap_ma
                 };
+                let cap_ma = if self.session.night_active {
+                    apply_night_cap(cap_ma, self.cfg.night_cap_max)
+                } else {
+                    cap_ma
+                };
                 let prev_cap = self.cap_current;
                 self.cap_current = cap_ma;
                 // When protocol cap rises mid-session (e.g. runtime 55W PPS unlock activating on tick 2
@@ -1628,7 +1665,7 @@ impl ControlEngine {
                     && self.cap_current > prev_cap
                     && self.session.thermal.init
                     && self.session.thermal.ith_cur >= prev_cap
-                    && self.batt.batt_temp < self.cfg.thermal_target - 5
+                    && self.batt.batt_temp < self.effective_thermal_target() - 5
                 {
                     self.session.thermal.ith_cur = self.cap_current;
                     self.session.thermal.ceil = self.cap_current;
@@ -2129,7 +2166,39 @@ impl ControlEngine {
             );
         }
 
+        // 夜间慢充调度：先更新状态与边沿日志，再刷新协议 cap（使用更新后的 night_active）
+        let prev_night = self.session.night_active;
+        let night = evaluate_night_mode(&self.cfg, obs.local_hhmm);
+        self.session.night_active = night.active;
+        if night.active != prev_night {
+            Self::log(
+                ev,
+                format!(
+                    "{} active={} eff_tgt={} eff_cap={} hhmm={}",
+                    if night.active {
+                        "NIGHT_MODE_ENTER"
+                    } else {
+                        "NIGHT_MODE_EXIT"
+                    },
+                    u8::from(night.active),
+                    night.eff_thermal_target,
+                    night.eff_cap_max,
+                    obs.local_hhmm
+                        .map_or_else(|| "none".to_string(), |v| format!("{:04}", v)),
+                ),
+            );
+        }
         self.update_cap(ev, obs);
+        // 夜间退出恢复必须在 update_cap 之后：此时 cap_current 已恢复为日间协议 cap
+        if prev_night
+            && !self.session.night_active
+            && self.cap_current > 0
+            && self.session.thermal.init
+            && self.batt.batt_temp < self.effective_thermal_target() - 5
+        {
+            self.session.thermal.ith_cur = self.cap_current;
+            self.session.thermal.ceil = self.cap_current;
+        }
         self.refresh_eff(obs.cvchg_loaded);
         if self.write_fail {
             return Some(self.exit_fatal(obs, ev, "WRITE_FAIL"));
@@ -3026,7 +3095,7 @@ impl ControlEngine {
                     &mut ev,
                     format!(
                         "THERMAL t={} pred={} tgt={} ith={} ceiling={} target={}",
-                        self.batt.batt_temp, self.session.thermal.pred, self.cfg.thermal_target,
+                        self.batt.batt_temp, self.session.thermal.pred, self.effective_thermal_target(),
                         self.session.thermal.ith_cur, ceiling.0, bound.0
                     ),
                 );
@@ -3642,7 +3711,7 @@ impl ControlEngine {
         if !self.batt.discharging {
             self.session.thermal.anchor_headroom(
                 Temp01C(temp),
-                Temp01C(self.cfg.thermal_target),
+                Temp01C(self.effective_thermal_target()),
                 ibat_ibus,
                 BusMa(floor),
                 BusMa(cap),
@@ -3654,7 +3723,7 @@ impl ControlEngine {
             temp: Temp01C(temp),
             cap: BusMa(cap),
             floor: BusMa(floor),
-            target: Temp01C(self.cfg.thermal_target),
+            target: Temp01C(self.effective_thermal_target()),
             now_ms: now,
             cv_only: self.batt.ui_soc >= ADSP_VOOC_RATCHET_SOC,
             discharging: self.batt.discharging,
@@ -3684,7 +3753,7 @@ impl ControlEngine {
                 &mut ev,
                 format!(
                     "ADSP_VOOC_ASSIST on temp={} tgt={} soc={} cap={} vooc_curr={}mA",
-                    temp, self.cfg.thermal_target, self.batt.ui_soc, cap, vooc_ma
+                    temp, self.effective_thermal_target(), self.batt.ui_soc, cap, vooc_ma
                 ),
             );
         }

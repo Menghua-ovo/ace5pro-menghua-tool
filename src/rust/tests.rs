@@ -1968,10 +1968,15 @@ fn test_op13_pjz110_snapshot_zero_regression() {
             "CFG_CHARGE_LIMIT_ENABLE=0\n",
             "CFG_CHARGE_LIMIT_SOC=85\n",
             "CFG_CHARGE_LIMIT_HYST=3\n",
+            "CFG_NIGHT_MODE_ENABLE=0\n",
+            "CFG_NIGHT_THERMAL_TARGET=380\n",
+            "CFG_NIGHT_CAP_MAX=0\n",
             "CFG_LOW_BATT_HOLD_MODE=native\n",
             "CFG_ZRAM_ALGO=zstd\n",
             "CFG_DISPLAY_OC_TRIGGER=unlock\n",
             "CFG_CHARGE_LIMIT_MODE=plc_or_suspend\n",
+            "CFG_NIGHT_START_HM=23:00\n",
+            "CFG_NIGHT_END_HM=07:00\n",
         )
     );
 
@@ -12792,6 +12797,391 @@ fn test_2b_mmi_set_enable_idempotent_and_restore() {
     let out2 = ctl.engine.step_tick(&obs);
     ctl.apply_tick_output(out2);
     assert_eq!(fs::read_to_string(&env.mmi_file).unwrap().trim(), "1");
+    let _ = fs::remove_dir_all(&base);
+}
+
+// ==================== V3.1.0 2C：分时段 / 夜间慢充调度单测 ====================
+
+fn night_obs(now_ms: u64, hhmm: Option<u16>, ct: i64, soc: i64, temp: i64) -> TickObs {
+    let mut o = charge_limit_obs(now_ms, ct, soc, temp);
+    o.local_hhmm = hhmm;
+    o
+}
+
+#[test]
+fn test_2c_config_night_defaults_bounds_sanitize_template() {
+    use crate::config::{render_default_conf_for_policy, Config};
+    use crate::device::DevicePolicy;
+    let policy = DevicePolicy::op13_baseline();
+    let cfg = Config::default_for(&policy);
+    assert_eq!(cfg.night_mode_enable, 0);
+    assert_eq!(cfg.night_start_hm, "23:00");
+    assert_eq!(cfg.night_end_hm, "07:00");
+    assert_eq!(cfg.night_thermal_target, 380);
+    assert_eq!(cfg.night_cap_max, 0);
+
+    let mut c = Config::default();
+    assert!(c.set_var("NIGHT_MODE_ENABLE", "1").is_ok());
+    assert!(c.set_var("NIGHT_START_HM", "01:00").is_ok());
+    assert!(c.set_var("NIGHT_END_HM", "06:00").is_ok());
+    assert!(c.set_var("NIGHT_THERMAL_TARGET", "300").is_ok());
+    assert!(c.set_var("NIGHT_THERMAL_TARGET", "500").is_ok());
+    assert!(c.set_var("NIGHT_CAP_MAX", "1000").is_ok());
+    assert!(c.set_var("NIGHT_CAP_MAX", "9100").is_ok());
+    assert!(c.set_var("NIGHT_CAP_MAX", "0").is_ok());
+    for bad in ["24:00", "7:00", "23:60", "25:00", "aa:bb", "2300", "23:0"] {
+        assert!(
+            c.set_var("NIGHT_START_HM", bad).is_err(),
+            "bad HM accepted: {}",
+            bad
+        );
+    }
+    assert!(c.set_var("NIGHT_MODE_ENABLE", "2").is_err());
+
+    // start == end 且启用 → validate 拒绝
+    let eq = Config {
+        night_mode_enable: 1,
+        night_start_hm: "23:00".to_string(),
+        night_end_hm: "23:00".to_string(),
+        ..Config::default()
+    };
+    assert!(eq.validate_for(&policy).is_err());
+
+    let mut bad = Config {
+        night_thermal_target: 299,
+        ..Config::default()
+    };
+    assert!(bad.validate_for(&policy).is_err());
+    bad.night_thermal_target = 501;
+    assert!(bad.validate_for(&policy).is_err());
+    bad.night_thermal_target = 380;
+    bad.night_cap_max = 999;
+    assert!(bad.validate_for(&policy).is_err());
+    bad.night_cap_max = 9101;
+    assert!(bad.validate_for(&policy).is_err());
+    bad.night_cap_max = 0;
+    bad.night_start_hm = "7:00".to_string();
+    assert!(bad.validate_for(&policy).is_err());
+
+    // sanitize：越界回落；enable=1 且 start==end → 关闭 enable 并回落默认窗口
+    let mut san = Config {
+        night_mode_enable: 9,
+        night_start_hm: "23:00".to_string(),
+        night_end_hm: "23:00".to_string(),
+        night_thermal_target: 999,
+        night_cap_max: 999,
+        ..Config::default()
+    };
+    san.night_mode_enable = 1;
+    san.sanitize_for(&policy);
+    assert_eq!(san.night_mode_enable, 0);
+    assert_eq!(san.night_start_hm, "23:00");
+    assert_eq!(san.night_end_hm, "07:00");
+    assert_eq!(san.night_thermal_target, 380);
+    assert_eq!(san.night_cap_max, 0);
+
+    let kv = cfg.emit_cfg_kv();
+    for k in [
+        "CFG_NIGHT_MODE_ENABLE=0",
+        "CFG_NIGHT_START_HM=23:00",
+        "CFG_NIGHT_END_HM=07:00",
+        "CFG_NIGHT_THERMAL_TARGET=380",
+        "CFG_NIGHT_CAP_MAX=0",
+    ] {
+        assert!(kv.contains(k), "missing {} in {}", k, kv);
+    }
+    let tpl = render_default_conf_for_policy(&policy);
+    for k in [
+        "NIGHT_MODE_ENABLE=0",
+        "NIGHT_START_HM=23:00",
+        "NIGHT_END_HM=07:00",
+        "NIGHT_THERMAL_TARGET=380",
+        "NIGHT_CAP_MAX=0",
+    ] {
+        assert!(tpl.contains(k), "missing {} in template", k);
+    }
+}
+
+#[test]
+fn test_2c_night_window_cross_midnight_boundaries() {
+    use crate::night_mode::is_in_night_window;
+    let (start, end) = (2300u16, 700u16);
+    assert!(!is_in_night_window(2259, start, end));
+    assert!(is_in_night_window(2300, start, end));
+    assert!(is_in_night_window(0, start, end));
+    assert!(is_in_night_window(659, start, end));
+    assert!(!is_in_night_window(700, start, end));
+    assert!(!is_in_night_window(1200, start, end));
+    // 非法/相等窗口恒 false
+    assert!(!is_in_night_window(2300, 2300, 2300));
+    assert!(!is_in_night_window(2400, start, end));
+}
+
+#[test]
+fn test_2c_night_window_same_day_boundaries() {
+    use crate::night_mode::is_in_night_window;
+    let (start, end) = (100u16, 600u16);
+    assert!(!is_in_night_window(59, start, end));
+    assert!(is_in_night_window(100, start, end));
+    assert!(is_in_night_window(559, start, end));
+    assert!(!is_in_night_window(600, start, end));
+    assert!(!is_in_night_window(1200, start, end));
+    assert!(!is_in_night_window(100, 100, 100));
+    assert!(!is_in_night_window(100, 760, 600));
+}
+
+#[test]
+fn test_2c_local_hhmm_if_locked_failsafe_and_override() {
+    use crate::sys::resolve_local_hhmm_if_locked;
+    let epoch = 1_767_225_600u64; // 2026-01-01T00:00:00Z
+    assert_eq!(resolve_local_hhmm_if_locked(epoch, 0, false, None), None);
+    assert_eq!(resolve_local_hhmm_if_locked(epoch, 28800, true, None), Some(800));
+    assert_eq!(
+        resolve_local_hhmm_if_locked(epoch, 28800, false, Some("28800")),
+        Some(800)
+    );
+    assert_eq!(
+        resolve_local_hhmm_if_locked(epoch, -18000, false, Some("-18000")),
+        Some(1900)
+    );
+    assert_eq!(resolve_local_hhmm_if_locked(epoch, 0, false, Some("50401")), None);
+    assert_eq!(resolve_local_hhmm_if_locked(epoch, 0, false, Some("-50401")), None);
+    assert_eq!(resolve_local_hhmm_if_locked(epoch, 0, false, Some("abc")), None);
+    assert_eq!(
+        resolve_local_hhmm_if_locked(epoch, 28800, true, Some("abc")),
+        Some(800)
+    );
+    // 跨午夜 UTC+8：UTC 16:00 → 本地次日 00:00
+    assert_eq!(
+        resolve_local_hhmm_if_locked(epoch - 8 * 3600, 28800, true, None),
+        Some(0)
+    );
+}
+
+#[test]
+fn test_2c_night_clamp_conservative_and_bright_cap_min() {
+    use crate::config::Config;
+    use crate::night_mode::{apply_night_cap, evaluate_night_mode};
+    let cfg = Config {
+        thermal_target: 430,
+        night_mode_enable: 1,
+        night_start_hm: "23:00".to_string(),
+        night_end_hm: "07:00".to_string(),
+        night_thermal_target: 450,
+        night_cap_max: 3000,
+        ..Config::default()
+    };
+    let st = evaluate_night_mode(&cfg, Some(2300));
+    assert!(st.active);
+    assert_eq!(st.eff_thermal_target, 430, "night must never raise target");
+    assert_eq!(st.eff_cap_max, 3000);
+    assert_eq!(apply_night_cap(8000, 3000), 3000, "bright cap 8000 min night 3000");
+    assert_eq!(apply_night_cap(5000, 0), 5000);
+    let off = evaluate_night_mode(&cfg, Some(700));
+    assert!(!off.active);
+    assert_eq!(off.eff_thermal_target, 430);
+    assert_eq!(off.eff_cap_max, 0);
+    let none = evaluate_night_mode(&cfg, None);
+    assert!(!none.active);
+    assert_eq!(none.eff_cap_max, 0);
+}
+
+#[test]
+fn test_2c_engine_night_enter_cap_and_exit_recovery() {
+    use crate::control::engine::TickEvent;
+    for night_cap in [0i64, 3000] {
+        let (base, env) = make_temp_env(&format!("2c_night_cap_{}", night_cap));
+        let mut ctl = Controller::new(env.clone());
+        ctl.disarm_cleanup_for_test();
+        ctl.engine.cfg.thermal_target = 450;
+        ctl.engine.cfg.night_mode_enable = 1;
+        ctl.engine.cfg.night_start_hm = "23:00".to_string();
+        ctl.engine.cfg.night_end_hm = "07:00".to_string();
+        ctl.engine.cfg.night_thermal_target = 380;
+        ctl.engine.cfg.night_cap_max = night_cap;
+        let count_log = |ev: &[TickEvent], needle: &str| {
+            ev.iter()
+                .filter(|e| matches!(e, TickEvent::Log(s) if s.contains(needle)))
+                .count()
+        };
+
+        let out = ctl.engine.step_tick(&night_obs(1000, Some(2300), 15, 50, 350));
+        assert!(ctl.engine.state_snapshot().night_active, "cap={}", night_cap);
+        assert_eq!(ctl.engine.effective_thermal_target(), 380);
+        if night_cap > 0 {
+            assert!(
+                ctl.engine.cap_current <= night_cap,
+                "cap={} cur={}",
+                night_cap,
+                ctl.engine.cap_current
+            );
+        } else {
+            assert!(
+                ctl.engine.cap_current > 3000,
+                "night_cap=0 must not cap current: {}",
+                ctl.engine.cap_current
+            );
+        }
+        assert_eq!(count_log(&out.events, "NIGHT_MODE_ENTER"), 1);
+        // 连续同值不重复日志
+        let out2 = ctl.engine.step_tick(&night_obs(3000, Some(2300), 15, 50, 350));
+        assert_eq!(count_log(&out2.events, "NIGHT_MODE_ENTER"), 0);
+
+        // 模拟夜间热控已降档
+        assert!(
+            ctl.engine.session.thermal.init,
+            "thermal must be initialized after engaging"
+        );
+        ctl.engine.session.thermal.ith_cur = 1500;
+        ctl.engine.session.thermal.ceil = 1500;
+
+        let out3 = ctl.engine.step_tick(&night_obs(5000, Some(700), 15, 50, 350));
+        assert!(!ctl.engine.state_snapshot().night_active);
+        assert_eq!(ctl.engine.effective_thermal_target(), 450);
+        assert!(
+            ctl.engine.cap_current > night_cap.max(3000),
+            "cap must restore day value: cap={} cur={}",
+            night_cap,
+            ctl.engine.cap_current
+        );
+        assert_eq!(
+            ctl.engine.session.thermal.ith_cur, ctl.engine.cap_current,
+            "night exit must lift thermal ceiling after update_cap"
+        );
+        assert_eq!(count_log(&out3.events, "NIGHT_MODE_EXIT"), 1);
+
+        // 关闭 NIGHT_MODE_ENABLE 立即恢复
+        let _ = ctl.engine.step_tick(&night_obs(7000, Some(2300), 15, 50, 350));
+        assert!(ctl.engine.state_snapshot().night_active);
+        ctl.engine.cfg.night_mode_enable = 0;
+        let out5 = ctl.engine.step_tick(&night_obs(9000, Some(2300), 15, 50, 350));
+        assert!(!ctl.engine.state_snapshot().night_active);
+        assert_eq!(ctl.engine.effective_thermal_target(), 450);
+        assert!(ctl.engine.cap_current > night_cap.max(3000));
+        assert_eq!(count_log(&out5.events, "NIGHT_MODE_EXIT"), 1);
+        let _ = fs::remove_dir_all(&base);
+    }
+}
+
+#[test]
+fn test_2c_engine_night_none_hhmm_no_trigger() {
+    let (base, env) = make_temp_env("2c_night_none");
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    ctl.engine.cfg.night_mode_enable = 1;
+    ctl.engine.cfg.night_start_hm = "00:00".to_string();
+    ctl.engine.cfg.night_end_hm = "23:59".to_string();
+    ctl.engine.cfg.night_cap_max = 2000;
+    let _ = ctl.engine.step_tick(&night_obs(1000, None, 15, 50, 350));
+    assert!(!ctl.engine.state_snapshot().night_active);
+    assert!(ctl.engine.cap_current > 2000);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_2c_limit_attribution_night_not_dtbo_3a() {
+    use crate::control::engine::{ChargePhase, HoldState};
+    let (base, env) = make_temp_env("2c_attr");
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    ctl.engine.batt.wired_online = 1;
+    ctl.engine.batt.charge_type = 8;
+    ctl.engine.batt.ui_soc = 50;
+    ctl.engine.dtbo_pps_5a = false;
+    ctl.engine.cfg.pps_5a_enable = 1;
+    ctl.engine.cfg.night_cap_max = 3000;
+    ctl.engine.cap_current = 3000;
+    ctl.engine.session.night_active = true;
+    assert_eq!(ctl.engine.limit_attribution().code, "night_mode");
+    ctl.engine.session.night_active = false;
+    assert_eq!(ctl.engine.limit_attribution().code, "dtbo_3a");
+    ctl.engine.session.night_active = true;
+    ctl.engine.phase = ChargePhase::Hold(HoldState::FailsafeLatch {
+        calm_since_ms: 0,
+        rest_since_ms: 0,
+    });
+    assert_eq!(ctl.engine.limit_attribution().code, "failsafe");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_2c_webui_status_night_contract() {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    struct Restore(Option<String>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(v) => std::env::set_var("CVCHG_TZ_OFFSET_SECS", v),
+                None => std::env::remove_var("CVCHG_TZ_OFFSET_SECS"),
+            }
+        }
+    }
+    let (base, env) = make_temp_env("2c_webui");
+    let old = std::env::var("CVCHG_TZ_OFFSET_SECS").ok();
+    let _r = Restore(old);
+    // 计算使本地时间落到 23:30 的合法偏移（±14h 内）
+    let now = crate::sys::epoch_secs();
+    let target = 23 * 3600 + 30 * 60;
+    let mut off = target as i64 - (now % 86400) as i64;
+    while off > 50400 {
+        off -= 86400;
+    }
+    while off < -50400 {
+        off += 86400;
+    }
+    std::env::set_var("CVCHG_TZ_OFFSET_SECS", off.to_string());
+    assert!(conf_update_keys(
+        &env,
+        &[
+            "NIGHT_MODE_ENABLE=1".to_string(),
+            "NIGHT_START_HM=23:00".to_string(),
+            "NIGHT_END_HM=07:00".to_string(),
+            "NIGHT_THERMAL_TARGET=380".to_string(),
+            "NIGHT_CAP_MAX=3000".to_string(),
+        ],
+        false
+    ));
+    let (rc, out) = dispatch_webui(&env, &["status".into()]);
+    assert_eq!(rc, 0);
+    let mut seen = std::collections::HashSet::new();
+    let mut dup = Vec::new();
+    let mut kv = std::collections::HashMap::new();
+    for line in out.lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            if !seen.insert(k.to_string()) {
+                dup.push(k.to_string());
+            }
+            kv.insert(k, v);
+        }
+    }
+    assert!(dup.is_empty(), "duplicate keys: {:?}", dup);
+    for k in [
+        "CFG_NIGHT_MODE_ENABLE",
+        "CFG_NIGHT_START_HM",
+        "CFG_NIGHT_END_HM",
+        "CFG_NIGHT_THERMAL_TARGET",
+        "CFG_NIGHT_CAP_MAX",
+        "NIGHT_MODE_ACTIVE",
+        "NIGHT_EFF_THERMAL_TARGET",
+        "NIGHT_EFF_CAP_MAX",
+    ] {
+        assert!(kv.contains_key(k), "missing status key {}", k);
+    }
+    assert_eq!(kv.get("NIGHT_MODE_ACTIVE").copied(), Some("1"));
+    assert_eq!(kv.get("NIGHT_EFF_CAP_MAX").copied(), Some("3000"));
+    assert_eq!(kv.get("NIGHT_EFF_THERMAL_TARGET").copied(), Some("380"));
+
+    assert!(conf_update_keys(
+        &env,
+        &["NIGHT_MODE_ENABLE=0".to_string()],
+        false
+    ));
+    let (_, out2) = dispatch_webui(&env, &["status".into()]);
+    let kv2: std::collections::HashMap<&str, &str> =
+        out2.lines().filter_map(|l| l.split_once('=')).collect();
+    assert_eq!(kv2.get("NIGHT_MODE_ACTIVE").copied(), Some("0"));
+    assert_eq!(kv2.get("NIGHT_EFF_CAP_MAX").copied(), Some("0"));
     let _ = fs::remove_dir_all(&base);
 }
 

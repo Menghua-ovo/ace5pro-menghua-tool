@@ -583,6 +583,7 @@ fn replay_csv_records(
             pps_unlock_stat: None,
             temp_full_once: false,
             mmi_supported: true,
+            local_hhmm: None,
         };
 
         let pre_eff_cap = engine.effective_cap_ma();
@@ -905,6 +906,7 @@ fn replay_csv_counterfactual(
             pps_unlock_stat: None,
             temp_full_once: false,
             mmi_supported: true,
+            local_hhmm: None,
         };
 
         let pre_eff_cap = engine.effective_cap_ma();

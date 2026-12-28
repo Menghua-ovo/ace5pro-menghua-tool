@@ -116,6 +116,12 @@ pub struct Config {
     pub charge_limit_soc: i64,
     pub charge_limit_hyst: i64,
     pub charge_limit_mode: String,
+    // ---- V3.1.0 2C：分时段 / 夜间慢充调度（默认关闭）----
+    pub night_mode_enable: u8,
+    pub night_start_hm: String,
+    pub night_end_hm: String,
+    pub night_thermal_target: i64,
+    pub night_cap_max: i64,
 }
 
 #[derive(Default)]
@@ -221,6 +227,11 @@ impl Config {
             charge_limit_soc: 85,
             charge_limit_hyst: 3,
             charge_limit_mode: "plc_or_suspend".to_string(),
+            night_mode_enable: 0,
+            night_start_hm: "23:00".to_string(),
+            night_end_hm: "07:00".to_string(),
+            night_thermal_target: 380,
+            night_cap_max: 0,
         }
     }
 
@@ -397,6 +408,27 @@ impl Config {
                 }
                 self.charge_limit_mode = val.to_string();
             }
+            "NIGHT_MODE_ENABLE" => self.night_mode_enable = parse_bool(val)?,
+            "NIGHT_START_HM" => {
+                if crate::night_mode::parse_hm(val).is_none() {
+                    return Err(ConfError {
+                        code: "invalid_value",
+                        detail: key.to_string(),
+                    });
+                }
+                self.night_start_hm = val.to_string();
+            }
+            "NIGHT_END_HM" => {
+                if crate::night_mode::parse_hm(val).is_none() {
+                    return Err(ConfError {
+                        code: "invalid_value",
+                        detail: key.to_string(),
+                    });
+                }
+                self.night_end_hm = val.to_string();
+            }
+            "NIGHT_THERMAL_TARGET" => self.night_thermal_target = parse_num(val)?,
+            "NIGHT_CAP_MAX" => self.night_cap_max = parse_num(val)?,
             _ => {
                 return Err(ConfError {
                     code: "unknown_key",
@@ -755,6 +787,26 @@ impl Config {
         if self.charge_limit_mode != "plc_or_suspend" && self.charge_limit_mode != "suspend" {
             self.charge_limit_mode = "plc_or_suspend".to_string();
         }
+        if self.night_mode_enable > 1 {
+            self.night_mode_enable = 0;
+        }
+        if crate::night_mode::parse_hm(&self.night_start_hm).is_none() {
+            self.night_start_hm = "23:00".to_string();
+        }
+        if crate::night_mode::parse_hm(&self.night_end_hm).is_none() {
+            self.night_end_hm = "07:00".to_string();
+        }
+        if self.night_mode_enable == 1 && self.night_start_hm == self.night_end_hm {
+            self.night_mode_enable = 0;
+            self.night_start_hm = "23:00".to_string();
+            self.night_end_hm = "07:00".to_string();
+        }
+        if !(300..=500).contains(&self.night_thermal_target) {
+            self.night_thermal_target = 380;
+        }
+        if self.night_cap_max != 0 && !(1000..=9100).contains(&self.night_cap_max) {
+            self.night_cap_max = 0;
+        }
     }
 
     #[cfg(test)]
@@ -1031,6 +1083,24 @@ impl Config {
         if self.charge_limit_mode != "plc_or_suspend" && self.charge_limit_mode != "suspend" {
             return err("invalid_value", "CHARGE_LIMIT_MODE");
         }
+        if self.night_mode_enable > 1 {
+            return err("invalid_value", "NIGHT_MODE_ENABLE");
+        }
+        if crate::night_mode::parse_hm(&self.night_start_hm).is_none() {
+            return err("invalid_value", "NIGHT_START_HM");
+        }
+        if crate::night_mode::parse_hm(&self.night_end_hm).is_none() {
+            return err("invalid_value", "NIGHT_END_HM");
+        }
+        if self.night_mode_enable == 1 && self.night_start_hm == self.night_end_hm {
+            return err("invalid_value", "NIGHT_MODE_WINDOW");
+        }
+        if !(300..=500).contains(&self.night_thermal_target) {
+            return err("invalid_value", "NIGHT_THERMAL_TARGET");
+        }
+        if self.night_cap_max != 0 && !(1000..=9100).contains(&self.night_cap_max) {
+            return err("invalid_value", "NIGHT_CAP_MAX");
+        }
         Ok(())
     }
 
@@ -1041,7 +1111,7 @@ impl Config {
 
     pub fn emit_cfg_kv(&self) -> String {
         let mut s = String::with_capacity(1152);
-        let pairs: [(&str, i64); 74] = [
+        let pairs: [(&str, i64); 77] = [
             ("CFG_THERMAL_TARGET", self.thermal_target),
             ("CFG_DERATE_FLOOR_MA", self.derate_floor_ma),
             ("CFG_SHELL_TEMP_INJECT", self.shell_temp_inject as i64),
@@ -1116,6 +1186,9 @@ impl Config {
             ("CFG_CHARGE_LIMIT_ENABLE", self.charge_limit_enable as i64),
             ("CFG_CHARGE_LIMIT_SOC", self.charge_limit_soc),
             ("CFG_CHARGE_LIMIT_HYST", self.charge_limit_hyst),
+            ("CFG_NIGHT_MODE_ENABLE", self.night_mode_enable as i64),
+            ("CFG_NIGHT_THERMAL_TARGET", self.night_thermal_target),
+            ("CFG_NIGHT_CAP_MAX", self.night_cap_max),
         ];
         for (k, v) in pairs {
             s.push_str(k);
@@ -1134,6 +1207,12 @@ impl Config {
         s.push('\n');
         s.push_str("CFG_CHARGE_LIMIT_MODE=");
         s.push_str(&self.charge_limit_mode);
+        s.push('\n');
+        s.push_str("CFG_NIGHT_START_HM=");
+        s.push_str(&self.night_start_hm);
+        s.push('\n');
+        s.push_str("CFG_NIGHT_END_HM=");
+        s.push_str(&self.night_end_hm);
         s.push('\n');
         s
     }
@@ -1609,7 +1688,19 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
          # 回差 %（1..10）；恢复阈值 = SOC - HYST\n\
          CHARGE_LIMIT_HYST={charge_limit_hyst}\n\
          # plc_or_suspend = 优先让渡系统 PLC 旁路，否则 mmi_charging_enable=0 停充；suspend = 直接停充\n\
-         CHARGE_LIMIT_MODE={charge_limit_mode}\n",
+         CHARGE_LIMIT_MODE={charge_limit_mode}\n\
+         \n\
+         # ---- 分时段 / 夜间慢充调度（默认关闭）----\n\
+         # 1 = 启用；0 = 关闭（默认）\n\
+         NIGHT_MODE_ENABLE={night_mode_enable}\n\
+         # 夜间开始时间（严格 HH:MM，支持跨午夜）\n\
+         NIGHT_START_HM={night_start_hm}\n\
+         # 夜间结束时间（严格 HH:MM，左闭右开）\n\
+         NIGHT_END_HM={night_end_hm}\n\
+         # 夜间温控目标（0.1°C，300..500；与 THERMAL_TARGET 取 min）\n\
+         NIGHT_THERMAL_TARGET={night_thermal_target}\n\
+         # 夜间附加电流封顶 mA（0 = 不额外限流；1000..9100）\n\
+         NIGHT_CAP_MAX={night_cap_max}\n",
         pps_5a_enable = cfg.pps_5a_enable,
         pps_55w_ko_enable = cfg.pps_55w_ko_enable,
         bright_screen_cap_enable = cfg.bright_screen_cap_enable,
@@ -1639,6 +1730,11 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
         charge_limit_soc = cfg.charge_limit_soc,
         charge_limit_hyst = cfg.charge_limit_hyst,
         charge_limit_mode = cfg.charge_limit_mode,
+        night_mode_enable = cfg.night_mode_enable,
+        night_start_hm = cfg.night_start_hm,
+        night_end_hm = cfg.night_end_hm,
+        night_thermal_target = cfg.night_thermal_target,
+        night_cap_max = cfg.night_cap_max,
     ));
     out
 }

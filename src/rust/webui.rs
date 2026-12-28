@@ -354,6 +354,7 @@ pub fn cmd_status(env: &SysEnv) -> String {
     let mut st_loaded = false;
     let mut st_phase = String::new();
     let mut st_charge_limit_mode = String::new();
+    let mut st_night_active: Option<bool> = None;
     let mut st_engaged = false;
     let mut st_cv_only = false;
     let mut st_drop_count: i64 = 0;
@@ -377,6 +378,7 @@ pub fn cmd_status(env: &SysEnv) -> String {
                     match k.trim() {
                         "PHASE" => st_phase = v.to_string(),
                         "CHARGE_LIMIT_MODE" => st_charge_limit_mode = v.to_string(),
+                        "NIGHT_ACTIVE" => st_night_active = Some(v == "1"),
                         "ENGAGED" => st_engaged = v == "1",
                         "CV_ONLY" => st_cv_only = v == "1",
                         "TARGET_MA" => {
@@ -1321,6 +1323,16 @@ pub fn cmd_status(env: &SysEnv) -> String {
         u8::from(charge_limit_active),
         charge_limit_mode,
         u8::from(temp_full_active),
+    ));
+    let night_live = crate::night_mode::evaluate_night_mode(&cfg, crate::sys::local_hhmm_if_locked());
+    let night_active = st_night_active.unwrap_or(night_live.active);
+    let (night_eff_thermal_target, night_eff_cap_max) =
+        crate::night_mode::effective_night_limits(&cfg, night_active);
+    out.push_str(&format!(
+        "NIGHT_MODE_ACTIVE={}\nNIGHT_EFF_THERMAL_TARGET={}\nNIGHT_EFF_CAP_MAX={}\n",
+        u8::from(night_active),
+        night_eff_thermal_target,
+        night_eff_cap_max,
     ));
     out
 }

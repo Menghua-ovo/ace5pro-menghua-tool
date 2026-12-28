@@ -13,6 +13,7 @@ mod display_oc;
 mod dtbo;
 mod low_batt;
 mod netlink;
+mod night_mode;
 mod power;
 mod service;
 mod sys;

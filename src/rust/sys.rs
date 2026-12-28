@@ -914,6 +914,36 @@ pub fn format_compact_ts() -> String {
     format!("{:04}{:02}{:02}-{:02}{:02}{:02}", y, mo, d, h, mi, s)
 }
 
+/// 纯函数：时区锁定/覆盖判定 + 本地 `HH:MM` 换算（供单测无竞态验证）。
+pub(crate) fn resolve_local_hhmm_if_locked(
+    epoch: u64,
+    tz_offset_secs: i64,
+    tz_locked: bool,
+    override_raw: Option<&str>,
+) -> Option<u16> {
+    let override_ok = override_raw
+        .and_then(parse_i64_strict)
+        .is_some_and(|n| (-50400..=50400).contains(&n));
+    if !override_ok && !tz_locked {
+        return None;
+    }
+    let (_, _, _, h, mi, _) = unix_to_civil_with_offset(epoch, tz_offset_secs);
+    Some((h * 100 + mi) as u16)
+}
+
+/// 仅当系统时区已锁定或 `CVCHG_TZ_OFFSET_SECS` 合法覆盖时返回本地 `hh*100+mm`；
+/// 否则返回 `None`（Fail-Safe：绝不按 UTC 0 偏移误判夜间时段）。
+pub fn local_hhmm_if_locked() -> Option<u16> {
+    let override_raw = std::env::var("CVCHG_TZ_OFFSET_SECS").ok();
+    let off = local_tz_offset_secs();
+    resolve_local_hhmm_if_locked(
+        epoch_secs(),
+        off,
+        LOCAL_TZ_LOCKED.load(Ordering::Acquire),
+        override_raw.as_deref(),
+    )
+}
+
 pub fn chmod_mode(path: &Path, mode: u32) {
     if let Ok(meta) = fs::metadata(path) {
         let mut perm = meta.permissions();
