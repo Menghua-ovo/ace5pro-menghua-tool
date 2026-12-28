@@ -268,6 +268,61 @@ fn write_redacted(dir: &Path, name: &str, content: &str) -> bool {
     fs::write(&p, redact_text(content)).is_ok()
 }
 
+/// 内置 LZ4KDS 诊断采证（mm_stat / sddc_stat / 自检码 / 下游 holders / preinit.conf / ksud 状态）。
+fn build_zram_lz4kds_report(env: &SysEnv) -> String {
+    let zram_root = Path::new(crate::zram::ZRAM_ROOT);
+    let mod_sys = Path::new(crate::zram_lz4kds::MOD_SYS_DIR);
+    let mut out = String::new();
+    out.push_str("=== mm_stat ===\n");
+    out.push_str(
+        &read_full(&zram_root.join("mm_stat")).unwrap_or_else(|| "(missing)\n".to_string()),
+    );
+    out.push_str("\n=== sddc_stat ===\n");
+    out.push_str(
+        &read_full(&zram_root.join("sddc_stat")).unwrap_or_else(|| "(missing)\n".to_string()),
+    );
+    out.push_str("\n=== module_params ===\n");
+    let params = crate::zram_lz4kds::read_module_params(mod_sys);
+    out.push_str(&format!(
+        "selftest_codec={}\nselftest_io={}\nlz4kds_nodegrade={}\n",
+        params.selftest_codec.unwrap_or_default(),
+        params.selftest_io.unwrap_or_default(),
+        params.lz4kds_nodegrade.unwrap_or_default()
+    ));
+    out.push_str("\n=== downstream_holders ===\n");
+    let holders = crate::zram_lz4kds::read_downstream_holders(mod_sys);
+    out.push_str(&format!(
+        "downstream_ok={}\nholders={}\n",
+        u8::from(holders.downstream_ok),
+        holders.holders.join(",")
+    ));
+    out.push_str("\n=== preinit.conf ===\n");
+    out.push_str(
+        &read_full(
+            &env.mod_dir
+                .join(crate::zram_lz4kds::PREINIT_DIR)
+                .join(crate::zram_lz4kds::PREINIT_CONF),
+        )
+        .unwrap_or_else(|| "(missing)\n".to_string()),
+    );
+    out.push_str("\n=== ksud module preinit status ===\n");
+    if cfg!(test) {
+        out.push_str("(skipped in test)\n");
+    } else {
+        match Command::new(find_cmd("ksud"))
+            .args(["module", "preinit", "status"])
+            .output()
+        {
+            Ok(o) if o.status.success() => {
+                out.push_str(&String::from_utf8_lossy(&o.stdout));
+            }
+            Ok(_) => out.push_str("(command failed)\n"),
+            Err(_) => out.push_str("(unavailable)\n"),
+        }
+    }
+    out
+}
+
 /// Build and write a sanitized `.tar.gz` diagnostic bundle (`menghua_diag_*.tar.gz`).
 pub fn export_diag_bundle(
     env: &SysEnv,
@@ -352,6 +407,10 @@ pub fn export_diag_bundle(
     }
     let (_, probe_txt) = cmd_probe(env);
     if write_redacted(&tmp, "02_state/probe.txt", &probe_txt) {
+        files += 1;
+    }
+    let zram_txt = build_zram_lz4kds_report(env);
+    if write_redacted(&tmp, "02_state/zram_lz4kds.txt", &zram_txt) {
         files += 1;
     }
 

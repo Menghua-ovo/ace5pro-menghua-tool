@@ -1,0 +1,43 @@
+{
+    "device":  "PKR110 (OnePlus Ace 5 Pro)",
+    "kmi":  "6.6.118-android15-8",
+    "vermagic":  "6.6.118-android15-8-o-4k SMP preempt mod_unload modversions aarch64",
+    "abi":  {
+                "this_module_size":  "0x600",
+                "init_module_off":  "0x188",
+                "cleanup_module_off":  "0x5b8",
+                "init_kcfi_hash":  "0x36b1c5a6",
+                "pac_required":  true,
+                "stack_canary_off":  1568
+            },
+    "required_exports":  {
+                             "free_zram_is_ok":  {
+                                                     "export_type":  "EXPORT_SYMBOL_GPL",
+                                                     "crc":  "0x6707077b"
+                                                 },
+                             "get_mem_cgroup_app_name":  {
+                                                             "export_type":  "EXPORT_SYMBOL_GPL",
+                                                             "crc":  "0x624f07cb"
+                                                         },
+                             "get_mem_cgroup_app_uid":  {
+                                                            "export_type":  "EXPORT_SYMBOL_GPL",
+                                                            "crc":  "0xd4be919d"
+                                                        },
+                             "get_next_memcg":  {
+                                                    "export_type":  "EXPORT_SYMBOL_GPL",
+                                                    "crc":  "0x5479186f"
+                                                },
+                             "get_next_memcg_break":  {
+                                                          "export_type":  "EXPORT_SYMBOL_GPL",
+                                                          "crc":  "0x3456ab52"
+                                                      },
+                             "kcompressd_enabled":  {
+                                                        "export_type":  "EXPORT_SYMBOL",
+                                                        "crc":  "0x316567ff"
+                                                    },
+                             "schedule_bio_write":  {
+                                                        "export_type":  "EXPORT_SYMBOL",
+                                                        "crc":  "0x32d18726"
+                                                    }
+                         }
+}

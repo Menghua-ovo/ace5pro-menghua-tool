@@ -19,6 +19,7 @@ mod units;
 mod volume;
 mod webui;
 mod zram;
+mod zram_lz4kds;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -150,7 +151,7 @@ fn main() -> ExitCode {
             if act == "reset" {
                 zram::reset(&env, root, dev)
             } else {
-                if cfg.zram_enable == 1 && zram::detect_lz4kds().module_active {
+                if cfg.zram_enable == 1 && zram::detect_lz4kds(&env).module_active {
                     println!(
                         "WARN lz4kds_module_active (manual zram apply overrides the third-party lz4kds module)"
                     );

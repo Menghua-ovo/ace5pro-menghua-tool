@@ -1130,14 +1130,128 @@ pub fn cmd_status(env: &SysEnv) -> String {
     out.push_str(&format!("ZRAM_ALGO_ACTIVE={}\n", zram_algo_active));
     out.push_str(&format!("ZRAM_AVAILABLE_ALGOS={}\n", zram_algos.join(" ")));
     out.push_str(&format!("ZRAM_MANAGED={}\n", zram_managed));
-    let lz4kds = crate::zram::detect_lz4kds();
+    let lz4kds = crate::zram::detect_lz4kds(env);
     out.push_str(&format!(
         "ZRAM_LZ4KDS_DETECTED={}\n",
         u8::from(lz4kds.detected)
     ));
     out.push_str(&format!(
         "ZRAM_LZ4KDS_CONFLICT={}\n",
-        u8::from(crate::zram::lz4kds_conflict(lz4kds, cfg.zram_enable))
+        u8::from(crate::zram::lz4kds_conflict(&lz4kds, cfg.zram_enable))
+    ));
+    out.push_str(&format!(
+        "ZRAM_LZ4KDS_EXT_ID={}\n",
+        lz4kds.external_module_id.clone().unwrap_or_default()
+    ));
+    let gate_ctx = crate::zram_lz4kds::collect_gate_context(env, &lz4kds);
+    let gate_res = crate::zram_lz4kds::check_preinit_gate(&gate_ctx);
+    out.push_str(&format!(
+        "ZRAM_LZ4KDS_BUILTIN_SUPPORTED={}\n",
+        u8::from(gate_res.is_ok())
+    ));
+    out.push_str(&format!(
+        "ZRAM_LZ4KDS_BUILTIN_BLOCK_REASON={}\n",
+        gate_res.err().unwrap_or_default()
+    ));
+    let builtin_enabled = lz4kds.builtin_preinit_enabled;
+    out.push_str(&format!(
+        "ZRAM_LZ4KDS_BUILTIN_ENABLED={}\n",
+        u8::from(builtin_enabled)
+    ));
+    let builtin_active = builtin_enabled
+        && !lz4kds.module_active
+        && (lz4kds.algo_present || lz4kds.sddc_present);
+    out.push_str(&format!(
+        "ZRAM_LZ4KDS_BUILTIN_ACTIVE={}\n",
+        u8::from(builtin_active)
+    ));
+    let builtin_reboot_pending = crate::zram_lz4kds::builtin_reboot_pending(
+        builtin_enabled,
+        builtin_active,
+        lz4kds.module_active,
+        lz4kds.sddc_present,
+        lz4kds.algo_present,
+    );
+    out.push_str(&format!(
+        "ZRAM_LZ4KDS_BUILTIN_REBOOT_PENDING={}\n",
+        u8::from(builtin_reboot_pending)
+    ));
+    let (builtin_size_mb, builtin_algo) = fs::read_to_string(
+        env.mod_dir
+            .join(crate::zram_lz4kds::PREINIT_DIR)
+            .join(crate::zram_lz4kds::PREINIT_CONF),
+    )
+    .ok()
+    .and_then(|t| crate::zram_lz4kds::parse_preinit_conf(&t))
+    .unwrap_or((0, String::new()));
+    out.push_str(&format!(
+        "ZRAM_LZ4KDS_BUILTIN_SIZE_MB={}\n",
+        builtin_size_mb
+    ));
+    out.push_str(&format!("ZRAM_LZ4KDS_BUILTIN_ALGO={}\n", builtin_algo));
+    let zram_root = Path::new(crate::zram::ZRAM_ROOT);
+    let mm_stat = fs::read_to_string(zram_root.join("mm_stat"))
+        .ok()
+        .and_then(|t| crate::zram_lz4kds::parse_mm_stat(&t))
+        .unwrap_or_default();
+    out.push_str(&format!("ZRAM_MM_ORIG_BYTES={}\n", mm_stat.orig_data_size));
+    out.push_str(&format!(
+        "ZRAM_MM_COMPR_BYTES={}\n",
+        mm_stat.compr_data_size
+    ));
+    out.push_str(&format!(
+        "ZRAM_MM_MEM_USED_BYTES={}\n",
+        mm_stat.mem_used_total
+    ));
+    out.push_str(&format!(
+        "ZRAM_SDDC_PRESENT={}\n",
+        u8::from(lz4kds.sddc_present)
+    ));
+    let sddc_stat = fs::read_to_string(zram_root.join("sddc_stat"))
+        .ok()
+        .and_then(|t| crate::zram_lz4kds::parse_sddc_stat(&t))
+        .unwrap_or_default();
+    out.push_str(&format!("ZRAM_SDDC_ENABLED={}\n", sddc_stat.enabled));
+    out.push_str(&format!("ZRAM_SDDC_ALIASES={}\n", sddc_stat.aliases));
+    out.push_str(&format!("ZRAM_SDDC_DELTAS={}\n", sddc_stat.deltas));
+    out.push_str(&format!(
+        "ZRAM_SDDC_SAVED_BYTES={}\n",
+        sddc_stat.saved_bytes
+    ));
+    out.push_str(&format!(
+        "ZRAM_SDDC_SAVED_TOTAL_BYTES={}\n",
+        sddc_stat.saved_bytes_total
+    ));
+    out.push_str(&format!(
+        "ZRAM_SDDC_CONV_FAIL={}\n",
+        sddc_stat.conversion_failures
+    ));
+    out.push_str(&format!(
+        "ZRAM_SDDC_DECODE_FAIL={}\n",
+        sddc_stat.decode_failures
+    ));
+    let mod_sys = Path::new(crate::zram_lz4kds::MOD_SYS_DIR);
+    let mparams = crate::zram_lz4kds::read_module_params(mod_sys);
+    out.push_str(&format!(
+        "ZRAM_LZ4KDS_SELFTEST_CODEC={}\n",
+        mparams.selftest_codec.unwrap_or_default()
+    ));
+    out.push_str(&format!(
+        "ZRAM_LZ4KDS_SELFTEST_IO={}\n",
+        mparams.selftest_io.unwrap_or_default()
+    ));
+    out.push_str(&format!(
+        "ZRAM_LZ4KDS_NODEGRADE={}\n",
+        mparams.lz4kds_nodegrade.unwrap_or_default()
+    ));
+    let holders = crate::zram_lz4kds::read_downstream_holders(mod_sys);
+    out.push_str(&format!(
+        "ZRAM_LZ4KDS_DOWNSTREAM_OK={}\n",
+        u8::from(holders.downstream_ok)
+    ));
+    out.push_str(&format!(
+        "ZRAM_LZ4KDS_DOWNSTREAM_HOLDERS={}\n",
+        holders.holders.join(",")
     ));
     // 1C：仅只读 .display_oc_state，绝不在此处调用 dumpsys。
     let doc_state = crate::display_oc::read_state(env);
@@ -1478,6 +1592,19 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
             }
         }
     }
+    let mut preinit_synced = 0u8;
+    if (cfg.zram_size_mb != old_zram_size || cfg.zram_algo != old_zram_algo)
+        && env
+            .mod_dir
+            .join(crate::zram_lz4kds::PREINIT_DIR)
+            .join(crate::zram_lz4kds::PREINIT_CONF)
+            .is_file()
+        && crate::zram_lz4kds::valid_size_mb(cfg.zram_size_mb)
+        && crate::zram_lz4kds::valid_algo(&cfg.zram_algo)
+        && crate::zram_lz4kds::sync_preinit_conf(env, cfg.zram_size_mb, &cfg.zram_algo)
+    {
+        preinit_synced = 1;
+    }
     if cfg.low_batt_hold_enable != old_low_batt || cfg.low_batt_hold_mode != old_low_batt_mode {
         if cfg.low_batt_hold_enable != 1 {
             let _ = Command::new(find_cmd("dumpsys"))
@@ -1508,7 +1635,7 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
     (
         0,
         format!(
-            "RESULT=ok\nCODE=ok\nREPLUG_REQUIRED={}\nDEFERRED_HIGH_TEMP={}\nVOLUME_REBOOT_REQUIRED={}\nZRAM_CHANGED={}\nZRAM_APPLY_RC={}\nZRAM_APPLIED_MB={}\nZRAM_APPLIED_ALGO={}\nZRAM_FALLBACK={}\n",
+            "RESULT=ok\nCODE=ok\nREPLUG_REQUIRED={}\nDEFERRED_HIGH_TEMP={}\nVOLUME_REBOOT_REQUIRED={}\nZRAM_CHANGED={}\nZRAM_APPLY_RC={}\nZRAM_APPLIED_MB={}\nZRAM_APPLIED_ALGO={}\nZRAM_FALLBACK={}\nZRAM_LZ4KDS_PREINIT_SYNCED={}\n",
             replug,
             deferred_ht,
             vol_changed,
@@ -1516,7 +1643,8 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
             zram_rc,
             zram_applied_mb,
             zram_applied_algo,
-            zram_fallback
+            zram_fallback,
+            preinit_synced
         ),
     )
 }
@@ -3010,6 +3138,57 @@ pub fn cmd_display_oc_probe(env: &SysEnv) -> (i32, String) {
     )
 }
 
+fn cmd_zram_lz4kds_enable(env: &SysEnv, args: &[String]) -> (i32, String) {
+    let (cfg, _) = load_config_and_policy(env);
+    let mut size_mb: Option<i64> = None;
+    let mut algo: Option<String> = None;
+    for arg in args {
+        let Some((k, v)) = arg.split_once('=') else {
+            return (1, err_out("invalid_arg", Some(arg)));
+        };
+        match k {
+            "size_mb" => match v.parse::<i64>() {
+                Ok(n) => size_mb = Some(n),
+                Err(_) => return (1, err_out("invalid_arg", Some(arg))),
+            },
+            "algo" => algo = Some(v.to_string()),
+            _ => return (1, err_out("invalid_arg", Some(arg))),
+        }
+    }
+    let size_mb = match size_mb {
+        Some(n) => n,
+        None if cfg.zram_enable == 1 => cfg.zram_size_mb,
+        None => {
+            let text = fs::read_to_string("/proc/meminfo").unwrap_or_default();
+            crate::zram_lz4kds::default_size_mb_from_meminfo(&text)
+        }
+    };
+    let algo = algo.unwrap_or_else(|| "lz4kds".to_string());
+    if !crate::zram_lz4kds::valid_size_mb(size_mb) || !crate::zram_lz4kds::valid_algo(&algo) {
+        return (1, err_out("invalid_arg", Some("zram_size_or_algo")));
+    }
+    match crate::zram_lz4kds::enable_builtin_preinit(env, size_mb, &algo) {
+        Ok(()) => (
+            0,
+            format!(
+                "RESULT=ok\nCODE=ok\nREBOOT_REQUIRED=1\nZRAM_LZ4KDS_BUILTIN_ENABLED=1\nZRAM_LZ4KDS_BUILTIN_SIZE_MB={}\nZRAM_LZ4KDS_BUILTIN_ALGO={}\n",
+                size_mb, algo
+            ),
+        ),
+        Err(code) => (1, err_out(&code, None)),
+    }
+}
+
+fn cmd_zram_lz4kds_disable(env: &SysEnv) -> (i32, String) {
+    match crate::zram_lz4kds::disable_builtin_preinit(env) {
+        Ok(()) => (
+            0,
+            "RESULT=ok\nCODE=ok\nREBOOT_REQUIRED=1\nZRAM_LZ4KDS_BUILTIN_ENABLED=0\n".to_string(),
+        ),
+        Err(code) => (1, err_out(&code, None)),
+    }
+}
+
 pub fn dispatch_webui(env: &SysEnv, args: &[String]) -> (i32, String) {
     let sub = args.first().map(|s| s.as_str()).unwrap_or("");
     let rest = if args.len() > 1 { &args[1..] } else { &[] };
@@ -3047,6 +3226,8 @@ pub fn dispatch_webui(env: &SysEnv, args: &[String]) -> (i32, String) {
         "first_run_done" => cmd_first_run_done(env),
         "install_apk" => cmd_install_apk(env),
         "ota_ack" => cmd_ota_ack(env),
+        "zram_lz4kds_enable" => cmd_zram_lz4kds_enable(env, rest),
+        "zram_lz4kds_disable" => cmd_zram_lz4kds_disable(env),
         "diag_bundle" => cmd_diag_bundle(env, rest),
         "display_oc_kick" => cmd_display_oc_kick(env),
         "display_oc_probe" => cmd_display_oc_probe(env),

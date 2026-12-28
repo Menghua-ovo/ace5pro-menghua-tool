@@ -9,6 +9,13 @@ MODDIR=$(cd "$_udir" 2>/dev/null && pwd)
 [ -n "$MODDIR" ] || MODDIR=/data/adb/modules/menghua_ace5pro
 CORE="$MODDIR/bin/menghua_core"
 if [ ! -x "$CORE" ]; then
+    # 兜底：核心缺失时也要清理内置 LZ4KDS 的 preinit 副本，重启 100% 还原原厂
+    for _base in /metadata/vold/ksu/preinit /metadata/watchdog/ksu/preinit /metadata/ksu/preinit; do
+        rm -rf "$_base/menghua_ace5pro" 2>/dev/null
+    done
+    if [ -x /data/adb/ksu/bin/ksud ]; then
+        /data/adb/ksu/bin/ksud initrc refresh >/dev/null 2>&1 || true
+    fi
     echo "menghua_ace5pro: missing $CORE" >&2
     exit 1
 fi

@@ -79,13 +79,33 @@ jobs:
       - name: Stage A source checks (cvchg.c / gen_symvers / verify_ko_elf)
         run: |
           set -e
-          python3 -m py_compile tools/gen_symvers.py tools/verify_ko_elf.py
+          python3 -m py_compile \
+            tools/gen_symvers.py tools/verify_ko_elf.py \
+            tools/gen_zram_symvers.py tools/align_export_crc.py tools/verify_zram_ko.py
           grep -q '^#define CVCHG_KO_ABI 10$' src/cvchg.c
           grep -q 'SPDX-License-Identifier: GPL-2.0' src/cvchg.c
           grep -q 'SPDX-License-Identifier: GPL-2.0-only' tools/gen_symvers.py
           grep -q 'SPDX-License-Identifier: GPL-2.0-only' tools/verify_ko_elf.py
+          grep -q 'SPDX-License-Identifier: GPL-2.0-only' tools/gen_zram_symvers.py
+          grep -q 'SPDX-License-Identifier: GPL-2.0-only' tools/align_export_crc.py
+          grep -q 'SPDX-License-Identifier: GPL-2.0-only' tools/verify_zram_ko.py
+          python3 -m json.tool src/zram_lz4kds/pkr110_exports.json >/dev/null
+          SYM_CNT=$(grep -vcE '^\s*(#|$)' src/zram_lz4kds/pkr110.symvers)
+          echo "pkr110.symvers active entries: $SYM_CNT"
+          [ "$SYM_CNT" -ge 299 ]
           grep -q 'MODULE_LICENSE("GPL")' src/cvchg.c
-          echo "阶段 A 源码检查通过"
+          echo "阶段 A 源码与 LZ4KDS 符号基线检查通过"
+
+      - name: Reject any tracked binaries (.ko / .zip / .o / .o.d / .tgz)
+        run: |
+          set -e
+          BAD=$(git ls-files | grep -E '\.(ko|zip|o|o\.d|tgz)$' || true)
+          if [ -n "$BAD" ]; then
+            echo "::error::Forbidden binary or build artifact tracked in repository:"
+            echo "$BAD"
+            exit 1
+          fi
+          echo "Pure-source tree verified (0 binaries tracked)"
 
       - name: Stage B Rust checks (zero deps + SPDX GPL-2.0-only)
         run: |
@@ -131,6 +151,13 @@ jobs:
           for rel in required_stage_a:
               if not os.path.isfile(rel):
                   errors.append('缺少阶段 A 源码 ' + rel)
+          required_lz4kds = ['src/zram_lz4kds/Makefile', 'src/zram_lz4kds/Kconfig',
+                             'src/zram_lz4kds/pkr110.symvers', 'src/zram_lz4kds/pkr110_exports.json',
+                             'tools/gen_zram_symvers.py', 'tools/align_export_crc.py',
+                             'tools/verify_zram_ko.py']
+          for rel in required_lz4kds:
+              if not os.path.isfile(rel):
+                  errors.append('缺少 LZ4KDS 底座文件 ' + rel)
           required_portal = ['update.json', 'CHANGELOG.md', 'module.yaml', 'SHA256SUMS.txt']
           for rel in required_portal:
               if not os.path.isfile(rel):
@@ -251,6 +278,15 @@ jobs:
           name: ko-6.6-android15-8-4k
           path: _artifacts/ko
 
+      - name: Download oplus_bsp_hybridswap_zram.ko artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ko-zram-lz4kds-pkr110
+          path: _artifacts/zram
+
+      - name: Verify oplus_bsp_hybridswap_zram.ko checksum
+        run: (cd _artifacts/zram && sha256sum -c oplus_bsp_hybridswap_zram.ko.sha256)
+
       # ==================== 模块 ZIP ====================
 
       - name: Build module ZIP
@@ -312,6 +348,9 @@ jobs:
           ko_src = os.path.join(BASE, '_artifacts', 'ko', '6.6-android15-8-4k.ko')
           if not os.path.isfile(ko_src):
               raise SystemExit('缺少 build-ko 产物: _artifacts/ko/6.6-android15-8-4k.ko')
+          zram_ko_src = os.path.join(BASE, '_artifacts', 'zram', 'oplus_bsp_hybridswap_zram.ko')
+          if not os.path.isfile(zram_ko_src):
+              raise SystemExit('缺少 build-ko 产物: _artifacts/zram/oplus_bsp_hybridswap_zram.ko')
 
           def add_artifact(zf, arcname, src, mode):
               zi = zipfile.ZipInfo(arcname)
@@ -326,6 +365,8 @@ jobs:
               # V3.0 Rust 主控与 ko_abi=10 .ko
               add_artifact(zf, 'bin/menghua_core', core_src, 0o755)
               add_artifact(zf, 'bin/ko/6.6-android15-8-4k.ko', ko_src, 0o644)
+              # V3.1 内置 LZ4KDS 侧载 KO（仅驻留 lib/zram，默认关闭，不打包 preinit/）
+              add_artifact(zf, 'lib/zram/oplus_bsp_hybridswap_zram.ko', zram_ko_src, 0o644)
               # 内置 APK 壳（首次设置向导里一键安装/更新）
               apk_dir = os.path.join(BASE, 'apk')
               apk_cands = sorted([n for n in os.listdir(apk_dir)
@@ -338,7 +379,7 @@ jobs:
               zf.writestr('apk/version', sv + '\n')
 
           size = os.path.getsize(out_name)
-          print('打包: %.1f KB  条目 %d' % (size / 1024, len(files) + 4))
+          print('打包: %.1f KB  条目 %d' % (size / 1024, len(files) + 5))
 
           # 校验：白名单断言
           with zipfile.ZipFile(out_name) as zf:
@@ -346,10 +387,13 @@ jobs:
               bad = [n for n in names if '\\' in n]
               assert not bad, '发现反斜杠路径: %s' % bad[:3]
               allowed = set(ALLOW_FILES) | {'apk/menghua_ace5pro_toolbox.apk', 'apk/version',
-                                             'bin/menghua_core', 'bin/ko/6.6-android15-8-4k.ko'}
+                                             'bin/menghua_core', 'bin/ko/6.6-android15-8-4k.ko',
+                                             'lib/zram/oplus_bsp_hybridswap_zram.ko'}
               unexpected = [n for n in names
                             if n not in allowed and not any(n.startswith(d) for d in ALLOW_DIRS)]
               assert not unexpected, 'ZIP 包含白名单外文件: %s' % unexpected[:5]
+              assert not any(n == 'preinit' or n.startswith('preinit/') for n in names), \
+                  'ZIP 根目录严禁包含 preinit/'
               # 额外防线：绝不打包源码目录、任务书/审查文档或任何私钥材料
               banned_prefix = ('.git/', 'webroot-src/', 'docs/', 'tools/', 'src/', 'dtbo/', 'node_modules/', '.cargo/', 'target/')
               banned_names = ('package.json', 'bun.lock', 'bun.lockb', 'Cargo.toml', 'Cargo.lock')
@@ -364,6 +408,7 @@ jobs:
                           'service.sh', 'post-fs-data.sh', 'uninstall.sh', 'customize.sh',
                           'bin/menghua_core', 'bin/menghua_ace5pro_webui.sh',
                           'bin/ko/6.6-android15-8-4k.ko',
+                          'lib/zram/oplus_bsp_hybridswap_zram.ko',
                           'META-INF/com/google/android/update-binary',
                           'META-INF/com/google/android/updater-script',
                           'apk/menghua_ace5pro_toolbox.apk', 'apk/version'):
@@ -486,11 +531,10 @@ jobs:
             fi
           fi
 
-  # ==================== V3.0 阶段 A：GKI 6.6 内核钩子构建与 ELF/ABI/CRC 门禁 ====================
-  # 仅保留 Ace 5 Pro 的 6.6-android15-8-4k 专精构建；push / pull_request / workflow_dispatch 均触发。
-  # 产物供 `build` 作业注入模块 ZIP 的 `bin/ko/6.6-android15-8-4k.ko`（ko_abi=10），不写入仓库。
+  # ==================== V3.1 阶段 2E-1：同树双 KO 构建（cvchg.ko + LZ4KDS ZRAM KO） ====================
+  # 一次 modules_prepare 编出两个 KO；产物分别注入模块 ZIP 的 bin/ko/ 与 lib/zram/，均不写入仓库。
   build-ko:
-    name: Build cvchg.ko (6.6-android15-8-4k)
+    name: Build cvchg.ko + oplus_bsp_hybridswap_zram.ko (6.6-android15-8-4k)
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
@@ -512,7 +556,7 @@ jobs:
             echo "LLVM_BIN=/usr/bin" >> "$GITHUB_ENV"
           fi
 
-      - name: Shallow-clone GKI 6.6 tree, verify ABI config & generate Module.symvers
+      - name: Shallow-clone Ace 5 Pro GKI 6.6 tree, verify ABI config & modules_prepare
         run: |
           set -euo pipefail
           export PATH="${LLVM_BIN}:$PATH"
@@ -522,11 +566,22 @@ jobs:
           mkdir -p "$KT"
           git -C "$KT" init -q
           git -C "$KT" remote add origin https://github.com/OnePlusOSS/android_kernel_common_oneplus_sm8750.git
-          git -C "$KT" fetch --depth=1 origin oneplus/sm8750_b_16.0.0_oneplus_13
+          git -C "$KT" fetch --depth=1 origin oneplus/sm8750_b_16.0.0_oneplus_ace5_pro
           git -C "$KT" checkout -q FETCH_HEAD
+
+          # 仅拉取官方 thp_zsmalloc 头文件（ZRAM KO 依赖）
+          MODS=/tmp/op_mods
+          rm -rf "$MODS"
+          git clone --depth=1 --filter=blob:none --sparse \
+            --branch oneplus/sm8750_b_16.0.0_oneplus_ace5_pro \
+            https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8750.git "$MODS"
+          git -C "$MODS" sparse-checkout set vendor/oplus/kernel/mm/thp_zsmalloc
+          test -f "$MODS/vendor/oplus/kernel/mm/thp_zsmalloc/zsmalloc.h"
 
           make -C "$KT" ARCH=arm64 LLVM=1 gki_defconfig
           "$KT/scripts/config" --file "$KT/.config" \
+            --set-str CONFIG_LOCALVERSION "-android15-8-o-4k" \
+            --disable CONFIG_LOCALVERSION_AUTO \
             --disable CONFIG_RUST \
             --disable CONFIG_ANDROID_BINDER_IPC_RUST \
             --disable CONFIG_ASHMEM_RUST \
@@ -544,12 +599,14 @@ jobs:
             "^CONFIG_DEBUG_INFO_BTF_MODULES=y$"
             "^CONFIG_MODVERSIONS=y$"
             "^CONFIG_KUNIT=m$"
+            "^CONFIG_KERNEL_MODE_NEON=y$"
+            "^CONFIG_ARM64_4K_PAGES=y$"
             "^CONFIG_MODULE_SIG=y$"
           )
           for cfg in "${REQ_CFGS[@]}"; do
             grep -qE "$cfg" "$KT/.config" || {
               echo "::error::Missing required GKI ABI config for 6.6-android15-8-4k: $cfg"
-              grep -E 'CONFIG_(CFI|SHADOW_CALL|DEBUG_INFO_BTF|MODVERSIONS|KUNIT|MODULE_SIG)' "$KT/.config" || true
+              grep -E 'CONFIG_(CFI|SHADOW_CALL|DEBUG_INFO_BTF|MODVERSIONS|KUNIT|KERNEL_MODE_NEON|ARM64_4K_PAGES|MODULE_SIG)' "$KT/.config" || true
               exit 1
             }
           done
@@ -561,14 +618,14 @@ jobs:
             HOSTCFLAGS="-Wno-error=incompatible-pointer-types-discards-qualifiers" \
             -j"$(nproc)" modules_prepare
 
-          # 11 符号 CRC 来自 GKI abi.stg；叠加 src/cvchg.symvers 中真机实证的 CRC
-          python3 tools/gen_symvers.py "$KT" "$KT/Module.symvers" --override src/cvchg.symvers
-
-      - name: Compile cvchg.ko (LLVM, kCFI + PAC/SCS)
+      # ---- Step A：cvchg.ko（ko_abi=10，与既有消费端 100% 兼容）----
+      - name: Step A - generate symvers & compile cvchg.ko (LLVM, kCFI + PAC/SCS)
         run: |
           set -euo pipefail
           export PATH="${LLVM_BIN}:$PATH"
           KT=/tmp/kt_6.6-android15-8-4k
+          # 11 符号 CRC 来自 GKI abi.stg；叠加 src/cvchg.symvers 中真机实证的 CRC
+          python3 tools/gen_symvers.py "$KT" "$KT/Module.symvers" --override src/cvchg.symvers
           B=/tmp/build_cvchg
           rm -rf "$B"
           mkdir -p "$B"
@@ -580,7 +637,7 @@ jobs:
           grep -qE -- '(-mbranch-protection=pac-ret|-fsanitize=shadow-call-stack)' "$B/.cvchg.o.cmd"
           echo "KO_PATH=$B/cvchg.ko" >> "$GITHUB_ENV"
 
-      - name: ELF / ABI / CRC gates (verify_ko_elf.py)
+      - name: Step A - ELF / ABI / CRC gates (verify_ko_elf.py)
         run: |
           set -euo pipefail
           python3 tools/verify_ko_elf.py "$KO_PATH"
@@ -588,11 +645,54 @@ jobs:
           cp -f "$KO_PATH" /tmp/build_cvchg/6.6-android15-8-4k.ko
           ls -l /tmp/build_cvchg/6.6-android15-8-4k.ko
 
-      - name: Upload 6.6-android15-8-4k.ko artifact
+      - name: Step A - Upload 6.6-android15-8-4k.ko artifact
         uses: actions/upload-artifact@v4
         with:
           name: ko-6.6-android15-8-4k
           path: /tmp/build_cvchg/6.6-android15-8-4k.ko
+          if-no-files-found: error
+          retention-days: 7
+
+      # ---- Step B：oplus_bsp_hybridswap_zram.ko（LZ4KD + SDDC，PKR110 7 重门禁）----
+      - name: Step B - generate symvers & compile oplus_bsp_hybridswap_zram.ko
+        run: |
+          set -euo pipefail
+          export PATH="${LLVM_BIN}:$PATH"
+          KT=/tmp/kt_6.6-android15-8-4k
+          STAGE=/tmp/build_mm
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE/thp_zsmalloc" "$STAGE/hybridswap_zram"
+          cp /tmp/op_mods/vendor/oplus/kernel/mm/thp_zsmalloc/zsmalloc.h "$STAGE/thp_zsmalloc/zsmalloc.h"
+          cp -a src/zram_lz4kds/. "$STAGE/hybridswap_zram/"
+          # 288 vmlinux + 11 oplus_bsp_zsmalloc 符号 CRC；覆盖自 src/zram_lz4kds/pkr110.symvers
+          python3 tools/gen_zram_symvers.py "$KT" "$KT/Module.symvers" --override src/zram_lz4kds/pkr110.symvers
+          LOCALVERSION="" make -C "$KT" ARCH=arm64 LLVM=1 \
+            M="$STAGE/hybridswap_zram" -j"$(nproc)" modules
+          KO="$STAGE/hybridswap_zram/oplus_bsp_hybridswap_zram.ko"
+          ls -lh "$KO"
+          grep -q -- '-fsanitize=kcfi' "$STAGE/hybridswap_zram/.zram_drv.o.cmd"
+          grep -qE -- '(-mbranch-protection=pac-ret|-fsanitize=shadow-call-stack)' "$STAGE/hybridswap_zram/.zram_drv.o.cmd"
+          echo "ZRAM_KO=$KO" >> "$GITHUB_ENV"
+
+      - name: Step B - align export CRCs & run Seven-Gate verification
+        run: |
+          set -euo pipefail
+          modinfo "$ZRAM_KO"
+          python3 tools/align_export_crc.py "$ZRAM_KO" --exports src/zram_lz4kds/pkr110_exports.json
+          python3 tools/verify_zram_ko.py "$ZRAM_KO" \
+            --exports src/zram_lz4kds/pkr110_exports.json \
+            --pkr-symvers src/zram_lz4kds/pkr110.symvers \
+            --build-symvers /tmp/kt_6.6-android15-8-4k/Module.symvers
+          mkdir -p _zram_artifacts
+          cp -f "$ZRAM_KO" _zram_artifacts/oplus_bsp_hybridswap_zram.ko
+          (cd _zram_artifacts && sha256sum oplus_bsp_hybridswap_zram.ko > oplus_bsp_hybridswap_zram.ko.sha256)
+          cat _zram_artifacts/oplus_bsp_hybridswap_zram.ko.sha256
+
+      - name: Step B - Upload ko-zram-lz4kds-pkr110 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ko-zram-lz4kds-pkr110
+          path: _zram_artifacts/
           if-no-files-found: error
           retention-days: 7
 

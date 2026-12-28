@@ -11128,48 +11128,51 @@ fn test_1c_zram_lz4kds_detect_variants() {
     let base = mht_1c_tmp("zram_detect");
     let modules = base.join("modules");
     let zroot = base.join("zram0");
+    let self_mod = base.join("self");
     fs::create_dir_all(&modules).unwrap();
     fs::create_dir_all(&zroot).unwrap();
+    fs::create_dir_all(&self_mod).unwrap();
 
     // 原厂 lz4kd（无 s）绝不误报
     fs::write(zroot.join("comp_algorithm"), "lzo-rle lz4 lz4kd [zstd]\n").unwrap();
-    let st = detect_lz4kds_at(&modules, &zroot);
+    let st = detect_lz4kds_at(&modules, &zroot, &self_mod);
     assert!(!st.algo_present);
     assert!(!st.detected);
-    assert!(!lz4kds_conflict(st, 1));
+    assert!(!lz4kds_conflict(&st, 1));
 
     // lz4kds（带 s）→ 算法识别，但仅算法不算冲突
     fs::write(zroot.join("comp_algorithm"), "lz4 lz4kds [zstd]\n").unwrap();
-    let st = detect_lz4kds_at(&modules, &zroot);
+    let st = detect_lz4kds_at(&modules, &zroot, &self_mod);
     assert!(st.algo_present);
     assert!(st.detected);
-    assert!(!lz4kds_conflict(st, 1));
+    assert!(!lz4kds_conflict(&st, 1));
 
     // 模块目录活跃
     fs::write(zroot.join("comp_algorithm"), "[zstd]\n").unwrap();
     let mdir = modules.join("lz4kds");
     fs::create_dir_all(&mdir).unwrap();
-    let st = detect_lz4kds_at(&modules, &zroot);
+    let st = detect_lz4kds_at(&modules, &zroot, &self_mod);
     assert!(st.module_active);
+    assert_eq!(st.external_module_id.as_deref(), Some("lz4kds"));
     assert!(st.detected);
-    assert!(lz4kds_conflict(st, 1));
-    assert!(!lz4kds_conflict(st, 0));
+    assert!(lz4kds_conflict(&st, 1));
+    assert!(!lz4kds_conflict(&st, 0));
 
     // disable / remove → 非活跃
     fs::write(mdir.join("disable"), "").unwrap();
-    assert!(!detect_lz4kds_at(&modules, &zroot).module_active);
+    assert!(!detect_lz4kds_at(&modules, &zroot, &self_mod).module_active);
     fs::remove_file(mdir.join("disable")).unwrap();
     fs::write(mdir.join("remove"), "").unwrap();
-    assert!(!detect_lz4kds_at(&modules, &zroot).module_active);
+    assert!(!detect_lz4kds_at(&modules, &zroot, &self_mod).module_active);
     fs::remove_file(mdir.join("remove")).unwrap();
 
     // sddc_stat → 接管痕迹，算冲突
     fs::write(zroot.join("sddc_stat"), "x\n").unwrap();
-    let st = detect_lz4kds_at(&modules, &zroot);
+    let st = detect_lz4kds_at(&modules, &zroot, &self_mod);
     assert!(st.sddc_present);
     assert!(st.detected);
-    assert!(lz4kds_conflict(st, 1));
-    assert!(!lz4kds_conflict(st, 0));
+    assert!(lz4kds_conflict(&st, 1));
+    assert!(!lz4kds_conflict(&st, 0));
 
     let _ = fs::remove_dir_all(&base);
 }
@@ -11180,8 +11183,10 @@ fn test_1c_zram_apply_guarded_defers() {
     let base = mht_1c_tmp("zram_guarded");
     let modules = base.join("modules");
     let zroot = base.join("zram0");
+    let self_mod = base.join("self");
     fs::create_dir_all(modules.join("lz4kds")).unwrap();
     fs::create_dir_all(&zroot).unwrap();
+    fs::create_dir_all(&self_mod).unwrap();
     fs::write(zroot.join("disksize"), "1234\n").unwrap();
     fs::write(zroot.join("comp_algorithm"), "[zstd] lz4\n").unwrap();
     let (env_base, mut env) = make_temp_env("c1_guarded");
@@ -11193,17 +11198,17 @@ fn test_1c_zram_apply_guarded_defers() {
         ..Config::default()
     };
     let dev = std::path::Path::new("/dev/block/zram0");
-    let rc = apply_guarded_at(&env, &cfg, &zroot, dev, &modules);
+    let rc = apply_guarded_at(&env, &cfg, &zroot, dev, &modules, &self_mod);
     assert_eq!(rc, APPLY_RC_DEFERRED_LZ4KDS);
     assert_eq!(fs::read_to_string(zroot.join("disksize")).unwrap().trim(), "1234");
     // 关闭开关 → 0，不触碰
     let mut off = cfg.clone();
     off.zram_enable = 0;
-    assert_eq!(apply_guarded_at(&env, &off, &zroot, dev, &modules), 0);
+    assert_eq!(apply_guarded_at(&env, &off, &zroot, dev, &modules, &self_mod), 0);
     // 无独立模块 → 透传 apply
     let modules2 = base.join("modules2");
     fs::create_dir_all(&modules2).unwrap();
-    let rc = apply_guarded_at(&env, &cfg, &zroot, dev, &modules2);
+    let rc = apply_guarded_at(&env, &cfg, &zroot, dev, &modules2, &self_mod);
     assert_eq!(rc, 0);
     assert_eq!(fs::read_to_string(zroot.join("disksize")).unwrap().trim(), "4096M");
     let _ = fs::remove_dir_all(&base);
@@ -11310,5 +11315,597 @@ fn test_1c_status_contract_new_keys_no_duplicates() {
         let v = kv.get(k).copied().unwrap_or("");
         assert!(v == "0" || v == "1", "key {} invalid value {:?}", k, v);
     }
+    let _ = fs::remove_dir_all(&base);
+}
+
+// ==================== V3.1.0 2E-1：内置 LZ4KDS 零侵入后端单测 ====================
+
+fn zram_lz4kds_gate_ok() -> crate::zram_lz4kds::PreinitGateContext {
+    crate::zram_lz4kds::PreinitGateContext {
+        ksu_dir_exists: true,
+        ksud_executable: true,
+        late_load: false,
+        arch: "aarch64".to_string(),
+        page_size: 4096,
+        kernel_release: "6.6.118-android15-8-g9bc34d5b0c79-abogki537459655-4k".to_string(),
+        vendor_zsmalloc_exists: true,
+        ko_asset_exists: true,
+        metadata_avail_kb: Some(10240),
+        external_module_id: None,
+    }
+}
+
+#[test]
+fn test_2e1_preinit_gate_all_branches() {
+    use crate::zram_lz4kds::check_preinit_gate;
+    let ok = zram_lz4kds_gate_ok();
+    assert_eq!(check_preinit_gate(&ok), Ok(()));
+
+    let mut c = ok.clone();
+    c.arch = "arm64".to_string();
+    assert_eq!(check_preinit_gate(&c), Ok(()));
+
+    let mut c = ok.clone();
+    c.ksu_dir_exists = false;
+    assert_eq!(check_preinit_gate(&c), Err("not_ksu".to_string()));
+
+    let mut c = ok.clone();
+    c.ksud_executable = false;
+    assert_eq!(check_preinit_gate(&c), Err("not_ksu".to_string()));
+
+    let mut c = ok.clone();
+    c.late_load = true;
+    assert_eq!(check_preinit_gate(&c), Err("ksu_late_load".to_string()));
+
+    let mut c = ok.clone();
+    c.arch = "x86_64".to_string();
+    assert_eq!(check_preinit_gate(&c), Err("bad_arch".to_string()));
+
+    let mut c = ok.clone();
+    c.page_size = 16384;
+    assert_eq!(check_preinit_gate(&c), Err("bad_pagesize".to_string()));
+
+    let mut c = ok.clone();
+    c.kernel_release = "6.6.118-android15-16-gabc-4k".to_string();
+    assert_eq!(check_preinit_gate(&c), Err("kmi_mismatch".to_string()));
+
+    let mut c = ok.clone();
+    c.kernel_release = "6.6.118-android15-8".to_string();
+    assert_eq!(check_preinit_gate(&c), Err("kmi_mismatch".to_string()));
+
+    let mut c = ok.clone();
+    c.vendor_zsmalloc_exists = false;
+    assert_eq!(
+        check_preinit_gate(&c),
+        Err("vendor_zsmalloc_missing".to_string())
+    );
+
+    let mut c = ok.clone();
+    c.ko_asset_exists = false;
+    assert_eq!(check_preinit_gate(&c), Err("ko_asset_missing".to_string()));
+
+    let mut c = ok.clone();
+    c.metadata_avail_kb = None;
+    assert_eq!(check_preinit_gate(&c), Err("metadata_low_space".to_string()));
+
+    let mut c = ok.clone();
+    c.metadata_avail_kb = Some(10239);
+    assert_eq!(check_preinit_gate(&c), Err("metadata_low_space".to_string()));
+
+    let mut c = ok.clone();
+    c.external_module_id = Some("lz4kds".to_string());
+    assert_eq!(
+        check_preinit_gate(&c),
+        Err("external_conflict:lz4kds".to_string())
+    );
+}
+
+#[test]
+fn test_2e1_default_size_mb_from_meminfo() {
+    use crate::zram_lz4kds::default_size_mb_from_meminfo;
+    let f = |kb: i64| {
+        default_size_mb_from_meminfo(&format!(
+            "MemTotal:       {} kB\nMemFree: 1 kB\n",
+            kb
+        ))
+    };
+    assert_eq!(f(24_000_000), 24576);
+    assert_eq!(f(16_000_000), 16384);
+    assert_eq!(f(12_000_000), 12288);
+    assert_eq!(f(8_000_000), 8192);
+    assert_eq!(f(4_000_000), 0);
+    // 严格大于边界：恰好等于阈值落到下一档
+    assert_eq!(f(20_971_520), 16384);
+    assert_eq!(f(13_631_488), 12288);
+    assert_eq!(f(9_437_184), 8192);
+    assert_eq!(f(6_291_456), 0);
+    assert_eq!(default_size_mb_from_meminfo("MemTotal: abc kB\n"), 0);
+    assert_eq!(default_size_mb_from_meminfo("MemFree: 1 kB\n"), 0);
+    assert_eq!(default_size_mb_from_meminfo(""), 0);
+}
+
+#[test]
+fn test_2e1_preinit_conf_render_parse_and_injection() {
+    use crate::zram_lz4kds::{
+        parse_preinit_conf, render_preinit_conf, valid_algo, valid_size_mb, VALID_ALGOS,
+    };
+    let conf = render_preinit_conf(16384, "lz4kds").unwrap();
+    assert_eq!(
+        conf,
+        "# SPDX-License-Identifier: GPL-2.0-only\n# Managed by menghua_ace5pro (reuse stock zsmalloc, Fail-Closed fallback to vendor.modprobe)\ninsmod /vendor_dlkm/lib/modules/oplus_bsp_zsmalloc.ko\ninsmod oplus_bsp_hybridswap_zram.ko zram_size_mb=16384 zram_algo=lz4kds\n"
+    );
+    let zero = render_preinit_conf(0, "lz4kds").unwrap();
+    assert!(zero.contains("insmod oplus_bsp_hybridswap_zram.ko zram_algo=lz4kds\n"));
+    assert!(!zero.contains("zram_size_mb="));
+    for algo in VALID_ALGOS {
+        assert!(valid_algo(algo));
+        let rendered = render_preinit_conf(8192, algo).unwrap();
+        assert_eq!(
+            parse_preinit_conf(&rendered),
+            Some((8192, (*algo).to_string()))
+        );
+    }
+    assert_eq!(parse_preinit_conf(&conf), Some((16384, "lz4kds".to_string())));
+    assert_eq!(parse_preinit_conf(&zero), Some((0, "lz4kds".to_string())));
+
+    for bad in [
+        "lz4kds\ninsmod /evil.ko",
+        "lz4kds;rm",
+        "lz4 kds",
+        "",
+        "LZ4KDS",
+        "lz4kds\0",
+    ] {
+        assert!(!valid_algo(bad), "bad algo accepted: {:?}", bad);
+        assert!(render_preinit_conf(16384, bad).is_none());
+    }
+    assert!(!valid_size_mb(511));
+    assert!(!valid_size_mb(65537));
+    assert!(!valid_size_mb(-1));
+    assert!(valid_size_mb(512));
+    assert!(valid_size_mb(65536));
+    assert!(render_preinit_conf(511, "lz4kds").is_none());
+
+    let injected = "insmod /vendor_dlkm/lib/modules/oplus_bsp_zsmalloc.ko\ninsmod oplus_bsp_hybridswap_zram.ko zram_algo=lz4kds\ninsmod /evil.ko\n";
+    assert_eq!(parse_preinit_conf(injected), None);
+    assert_eq!(
+        parse_preinit_conf(
+            "insmod oplus_bsp_hybridswap_zram.ko zram_algo=lz4kds extra=1\n"
+        ),
+        None
+    );
+    assert_eq!(
+        parse_preinit_conf(
+            "insmod oplus_bsp_hybridswap_zram.ko zram_size_mb=511 zram_algo=lz4kds\n"
+        ),
+        None
+    );
+    assert_eq!(
+        parse_preinit_conf("insmod oplus_bsp_hybridswap_zram.ko zram_algo=evil\n"),
+        None
+    );
+    assert_eq!(parse_preinit_conf("hello world\n"), None);
+    assert_eq!(parse_preinit_conf(""), None);
+}
+
+#[test]
+fn test_2e1_enable_disable_and_metadata_cleanup() {
+    use crate::zram_lz4kds::{
+        cleanup_at, disable_builtin_preinit, enable_builtin_preinit_with, render_preinit_conf,
+    };
+    use std::os::unix::fs::PermissionsExt;
+    let (base, env) = make_temp_env("2e1_enable");
+    let ko_asset = env
+        .mod_dir
+        .join("lib/zram/oplus_bsp_hybridswap_zram.ko");
+    fs::create_dir_all(ko_asset.parent().unwrap()).unwrap();
+    fs::write(&ko_asset, b"KO").unwrap();
+
+    let gate = zram_lz4kds_gate_ok();
+    assert_eq!(
+        enable_builtin_preinit_with(&env, &gate, 16384, "lz4kds"),
+        Ok(())
+    );
+    let preinit = env.mod_dir.join("preinit");
+    assert!(preinit.is_dir());
+    assert_eq!(
+        fs::metadata(&preinit).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+    let ko_dst = preinit.join("oplus_bsp_hybridswap_zram.ko");
+    let conf = preinit.join("preinit.conf");
+    assert_eq!(fs::read(&ko_dst).unwrap(), b"KO");
+    assert_eq!(
+        fs::metadata(&ko_dst).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+    assert_eq!(
+        fs::metadata(&conf).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+    assert_eq!(
+        fs::read_to_string(&conf).unwrap(),
+        render_preinit_conf(16384, "lz4kds").unwrap()
+    );
+
+    // 非法参数：拒绝
+    assert_eq!(
+        enable_builtin_preinit_with(&env, &gate, 16384, "evil"),
+        Err("invalid_arg".to_string())
+    );
+    // 门禁失败：不创建 preinit
+    let base2 = mht_1c_tmp("zram_2e1_gate_fail");
+    let env2 = SysEnv {
+        mod_dir: base2.clone(),
+        ..env.clone()
+    };
+    let mut bad = gate.clone();
+    bad.metadata_avail_kb = Some(1023);
+    assert_eq!(
+        enable_builtin_preinit_with(&env2, &bad, 16384, "lz4kds"),
+        Err("metadata_low_space".to_string())
+    );
+    assert!(!base2.join("preinit").exists());
+    let _ = fs::remove_dir_all(&base2);
+
+    // 3 个 metadata 目录清理 + 保留 lib/zram 资产
+    let meta = base.join("meta");
+    let roots: Vec<PathBuf> = ["vold", "watchdog", ""]
+        .iter()
+        .map(|sub| {
+            let r = if sub.is_empty() {
+                meta.join("ksu/preinit/menghua_ace5pro")
+            } else {
+                meta.join(sub).join("ksu/preinit/menghua_ace5pro")
+            };
+            fs::create_dir_all(&r).unwrap();
+            fs::write(r.join("preinit.conf"), "x").unwrap();
+            r
+        })
+        .collect();
+    cleanup_at(&preinit, &roots, &base.join("ksud"), false).unwrap();
+    assert!(!preinit.exists());
+    for r in &roots {
+        assert!(!r.exists());
+    }
+    assert!(ko_asset.is_file(), "lib/zram asset must be preserved");
+
+    // disable（本机真实 /metadata 不存在，安全 no-op）
+    assert_eq!(disable_builtin_preinit(&env), Ok(()));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_2e1_external_whitelist_priority_and_builtin_letgo() {
+    use crate::zram::{
+        apply_guarded_at, detect_lz4kds_at, lz4kds_conflict, APPLY_RC_DEFERRED_LZ4KDS,
+    };
+    let base = mht_1c_tmp("zram_2e1_ext");
+    let modules = base.join("modules");
+    let zroot = base.join("zram0");
+    let self_mod = base.join("self");
+    fs::create_dir_all(&modules).unwrap();
+    fs::create_dir_all(&zroot).unwrap();
+    fs::create_dir_all(&self_mod).unwrap();
+    for id in [
+        "ace5pro_lz4kds",
+        "lz4kds",
+        "lz4kds_sidecar",
+        "op13_zram_extend",
+    ] {
+        fs::create_dir_all(modules.join(id)).unwrap();
+    }
+    let st = detect_lz4kds_at(&modules, &zroot, &self_mod);
+    assert_eq!(st.external_module_id.as_deref(), Some("ace5pro_lz4kds"));
+    assert!(st.module_active);
+    fs::write(modules.join("ace5pro_lz4kds/disable"), "").unwrap();
+    assert_eq!(
+        detect_lz4kds_at(&modules, &zroot, &self_mod)
+            .external_module_id
+            .as_deref(),
+        Some("lz4kds")
+    );
+    fs::remove_file(modules.join("ace5pro_lz4kds/disable")).unwrap();
+    fs::write(modules.join("ace5pro_lz4kds/remove"), "").unwrap();
+    assert_eq!(
+        detect_lz4kds_at(&modules, &zroot, &self_mod)
+            .external_module_id
+            .as_deref(),
+        Some("lz4kds")
+    );
+    for id in ["lz4kds", "lz4kds_sidecar", "op13_zram_extend"] {
+        fs::remove_dir_all(modules.join(id)).unwrap();
+    }
+    assert_eq!(
+        detect_lz4kds_at(&modules, &zroot, &self_mod).external_module_id,
+        None
+    );
+
+    // 内置 preinit 开启
+    let modules2 = base.join("modules2");
+    fs::create_dir_all(&modules2).unwrap();
+    let self2 = base.join("self2");
+    fs::create_dir_all(self2.join("preinit")).unwrap();
+    fs::write(self2.join("preinit/preinit.conf"), "x").unwrap();
+    fs::write(self2.join("preinit/oplus_bsp_hybridswap_zram.ko"), "KO").unwrap();
+    let st = detect_lz4kds_at(&modules2, &zroot, &self2);
+    assert!(st.builtin_preinit_enabled);
+    assert!(st.detected);
+    assert!(!st.module_active);
+
+    // 内置 preinit 开启后，即使有 sddc 痕迹也不再判冲突
+    fs::write(zroot.join("sddc_stat"), "enabled: 1\n").unwrap();
+    let st = detect_lz4kds_at(&modules2, &zroot, &self2);
+    assert!(!lz4kds_conflict(&st, 1));
+    // 外部模块活跃时仍冲突
+    let st = detect_lz4kds_at(&modules, &zroot, &self_mod);
+    assert!(lz4kds_conflict(&st, 1));
+
+    // 让渡：内置 preinit 开启 → rc=7
+    let (env_base, mut env) = make_temp_env("2e1_letgo");
+    env.dry_run = true;
+    let cfg = Config {
+        zram_enable: 1,
+        zram_algo: "zstd".to_string(),
+        zram_size_mb: 4096,
+        ..Config::default()
+    };
+    let dev = std::path::Path::new("/dev/block/zram0");
+    fs::write(zroot.join("comp_algorithm"), "[zstd]\n").unwrap();
+    let rc = apply_guarded_at(&env, &cfg, &zroot, dev, &modules2, &self2);
+    assert_eq!(rc, APPLY_RC_DEFERRED_LZ4KDS);
+    let _ = fs::remove_dir_all(&base);
+    let _ = fs::remove_dir_all(&env_base);
+}
+
+#[test]
+fn test_2e1_sddc_and_mm_stat_parse() {
+    use crate::zram_lz4kds::{parse_mm_stat, parse_sddc_stat};
+    let sddc = "enabled: 1\nqueued: 717956\ncoalesced: 0\nineligible: 0\nobserved: 717956\nindexed: 318033\nrefs: 36442\nref_bytes: 71171623\naliases: 157958\ndeltas: 54946\ndelta_bytes: 40058254\nalias_attempts: 309710\nalias_hits: 298296\ndelta_attempts: 110466\ndelta_hits: 101627\nsaved_bytes: 462895117\nsaved_bytes_total: 865354793\nconversion_failures: 0\ndecode_failures: 0\n";
+    let st = parse_sddc_stat(sddc).unwrap();
+    assert_eq!(st.enabled, 1);
+    assert_eq!(st.aliases, 157958);
+    assert_eq!(st.deltas, 54946);
+    assert_eq!(st.saved_bytes, 462895117);
+    assert_eq!(st.saved_bytes_total, 865354793);
+    assert_eq!(st.conversion_failures, 0);
+    assert_eq!(st.decode_failures, 0);
+    assert!(parse_sddc_stat("garbage\n").is_none());
+    assert!(parse_sddc_stat("enabled: abc\n").is_none());
+    assert!(parse_sddc_stat("").is_none());
+    assert!(parse_sddc_stat("enabled: 1\n").is_some());
+
+    let mm = parse_mm_stat("123 45 67 1 2 3\n").unwrap();
+    assert_eq!(
+        (mm.orig_data_size, mm.compr_data_size, mm.mem_used_total),
+        (123, 45, 67)
+    );
+    assert!(parse_mm_stat("123 45\n").is_none());
+    assert!(parse_mm_stat("a b c\n").is_none());
+}
+
+#[test]
+fn test_2e1_holders_and_module_params() {
+    use crate::zram_lz4kds::{read_downstream_holders, read_module_params};
+    let base = mht_1c_tmp("zram_2e1_holders");
+    let sys = base.join("mod_sys");
+    let params = sys.join("parameters");
+    fs::create_dir_all(&params).unwrap();
+    fs::write(params.join("selftest_codec"), "0\n").unwrap();
+    fs::write(params.join("selftest_io"), "0\n").unwrap();
+    fs::write(params.join("lz4kds_nodegrade"), "Y\n").unwrap();
+    let p = read_module_params(&sys);
+    assert_eq!(p.selftest_codec.as_deref(), Some("0"));
+    assert_eq!(p.selftest_io.as_deref(), Some("0"));
+    assert_eq!(p.lz4kds_nodegrade.as_deref(), Some("Y"));
+    assert_eq!(read_module_params(&base.join("missing")).selftest_codec, None);
+
+    let holders = sys.join("holders");
+    for m in [
+        "oplus_bsp_fg_protect",
+        "oplus_bsp_zram_opt",
+        "oplus_exit_mm_optimize",
+    ] {
+        fs::create_dir_all(holders.join(m)).unwrap();
+    }
+    let h = read_downstream_holders(&sys);
+    assert_eq!(
+        h.holders,
+        vec![
+            "oplus_bsp_fg_protect",
+            "oplus_bsp_zram_opt",
+            "oplus_exit_mm_optimize"
+        ]
+    );
+    assert!(h.downstream_ok);
+    fs::remove_dir_all(holders.join("oplus_exit_mm_optimize")).unwrap();
+    let h = read_downstream_holders(&sys);
+    assert!(!h.downstream_ok);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_2e1_builtin_reboot_pending_four_states() {
+    use crate::zram_lz4kds::builtin_reboot_pending;
+    // 开启未生效：enabled=1, active=0
+    assert!(builtin_reboot_pending(true, false, false, false, false));
+    // 运行中已生效：enabled=1, active=1
+    assert!(!builtin_reboot_pending(true, true, false, true, true));
+    // 刚关闭但内核仍驻留 sddc / lz4kds
+    assert!(builtin_reboot_pending(false, false, false, true, false));
+    assert!(builtin_reboot_pending(false, false, false, false, true));
+    // 外部模块接管时不算内置待重启
+    assert!(!builtin_reboot_pending(false, false, true, true, true));
+    // 关闭且无驻留 → 不待重启
+    assert!(!builtin_reboot_pending(false, false, false, false, false));
+}
+
+#[test]
+fn test_2e1_bundle_exports_zram_report() {
+    let (base, env) = make_temp_env("2e1_bundle");
+    fs::create_dir_all(env.mod_dir.join("preinit")).unwrap();
+    fs::write(
+        env.mod_dir.join("preinit/preinit.conf"),
+        "# test\ninsmod oplus_bsp_hybridswap_zram.ko zram_size_mb=8192 zram_algo=lz4kds\n",
+    )
+    .unwrap();
+    let (rc, out) = dispatch_webui(&env, &["export".into(), "bundle".into()]);
+    assert_eq!(rc, 0, "export failed: {}", out);
+    let path = out
+        .lines()
+        .find_map(|l| l.strip_prefix("PATH="))
+        .expect("PATH missing");
+    let listing = std::process::Command::new("tar")
+        .args(["-tzf", path])
+        .output()
+        .expect("tar must be available");
+    assert!(listing.status.success());
+    let names = String::from_utf8_lossy(&listing.stdout);
+    assert!(
+        names.contains("02_state/zram_lz4kds.txt"),
+        "zram report missing: {}",
+        names
+    );
+    let content = std::process::Command::new("tar")
+        .args(["-xzOf", path, "./02_state/zram_lz4kds.txt"])
+        .output()
+        .expect("tar must be available");
+    assert!(content.status.success());
+    let txt = String::from_utf8_lossy(&content.stdout);
+    assert!(txt.contains("=== mm_stat ==="));
+    assert!(txt.contains("=== sddc_stat ==="));
+    assert!(txt.contains("=== downstream_holders ==="));
+    assert!(txt.contains("zram_algo=lz4kds"));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_2e1_status_contract_and_actions() {
+    let (base, env) = make_temp_env("2e1_status");
+    let (rc, out) = dispatch_webui(&env, &["status".into()]);
+    assert_eq!(rc, 0);
+    let mut seen = std::collections::HashSet::new();
+    let mut dup = Vec::new();
+    let mut kv = std::collections::HashMap::new();
+    for line in out.lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            if !seen.insert(k.to_string()) {
+                dup.push(k.to_string());
+            }
+            kv.insert(k, v);
+        }
+    }
+    assert!(dup.is_empty(), "duplicate keys: {:?}", dup);
+    for k in [
+        "ZRAM_LZ4KDS_EXT_ID",
+        "ZRAM_LZ4KDS_BUILTIN_SUPPORTED",
+        "ZRAM_LZ4KDS_BUILTIN_BLOCK_REASON",
+        "ZRAM_LZ4KDS_BUILTIN_ENABLED",
+        "ZRAM_LZ4KDS_BUILTIN_ACTIVE",
+        "ZRAM_LZ4KDS_BUILTIN_REBOOT_PENDING",
+        "ZRAM_LZ4KDS_BUILTIN_SIZE_MB",
+        "ZRAM_LZ4KDS_BUILTIN_ALGO",
+        "ZRAM_MM_ORIG_BYTES",
+        "ZRAM_MM_COMPR_BYTES",
+        "ZRAM_MM_MEM_USED_BYTES",
+        "ZRAM_SDDC_PRESENT",
+        "ZRAM_SDDC_ENABLED",
+        "ZRAM_SDDC_ALIASES",
+        "ZRAM_SDDC_DELTAS",
+        "ZRAM_SDDC_SAVED_BYTES",
+        "ZRAM_SDDC_SAVED_TOTAL_BYTES",
+        "ZRAM_SDDC_CONV_FAIL",
+        "ZRAM_SDDC_DECODE_FAIL",
+        "ZRAM_LZ4KDS_SELFTEST_CODEC",
+        "ZRAM_LZ4KDS_SELFTEST_IO",
+        "ZRAM_LZ4KDS_NODEGRADE",
+        "ZRAM_LZ4KDS_DOWNSTREAM_OK",
+        "ZRAM_LZ4KDS_DOWNSTREAM_HOLDERS",
+    ] {
+        assert!(kv.contains_key(k), "missing status key {}", k);
+    }
+    assert_eq!(kv.get("ZRAM_MM_ORIG_BYTES").copied(), Some("0"));
+    assert_eq!(kv.get("ZRAM_LZ4KDS_BUILTIN_ENABLED").copied(), Some("0"));
+
+    // 启用 preinit 后状态切换为 enabled=1 / reboot_pending=1
+    fs::create_dir_all(env.mod_dir.join("preinit")).unwrap();
+    fs::write(
+        env.mod_dir.join("preinit/preinit.conf"),
+        crate::zram_lz4kds::render_preinit_conf(8192, "lz4kds").unwrap(),
+    )
+    .unwrap();
+    fs::write(env.mod_dir.join("preinit/oplus_bsp_hybridswap_zram.ko"), "KO").unwrap();
+    let (_, out2) = dispatch_webui(&env, &["status".into()]);
+    let kv2: std::collections::HashMap<&str, &str> =
+        out2.lines().filter_map(|l| l.split_once('=')).collect();
+    assert_eq!(kv2.get("ZRAM_LZ4KDS_BUILTIN_ENABLED").copied(), Some("1"));
+    assert_eq!(kv2.get("ZRAM_LZ4KDS_BUILTIN_SIZE_MB").copied(), Some("8192"));
+    assert_eq!(
+        kv2.get("ZRAM_LZ4KDS_BUILTIN_ALGO").copied(),
+        Some("lz4kds")
+    );
+    assert_eq!(
+        kv2.get("ZRAM_LZ4KDS_BUILTIN_REBOOT_PENDING").copied(),
+        Some("1")
+    );
+
+    // 失败协议格式：RESULT=err + CODE + ERR（绝不出现 RESULT=error）
+    let (rc, out) = dispatch_webui(&env, &["zram_lz4kds_enable".into(), "size_mb=abc".into()]);
+    assert_ne!(rc, 0);
+    assert!(out.contains("RESULT=err\n"), "{}", out);
+    assert!(out.contains("CODE=invalid_arg\n"), "{}", out);
+    assert!(out.contains("ERR=invalid_arg\n"), "{}", out);
+    assert!(!out.contains("RESULT=error"), "{}", out);
+
+    let (rc, out) = dispatch_webui(&env, &["zram_lz4kds_enable".into()]);
+    assert_ne!(rc, 0);
+    assert!(out.contains("RESULT=err\n"), "{}", out);
+    assert!(out.contains("ERR="), "{}", out);
+    assert!(!out.contains("RESULT=error"), "{}", out);
+
+    let (rc, out) = dispatch_webui(&env, &["zram_lz4kds_disable".into()]);
+    assert_eq!(rc, 0);
+    assert!(out.contains("RESULT=ok\n"), "{}", out);
+    assert!(out.contains("ZRAM_LZ4KDS_BUILTIN_ENABLED=0\n"), "{}", out);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_2e1_set_conf_preinit_sync() {
+    let (base, env) = make_temp_env("2e1_sync");
+    let conf_txt = fs::read_to_string(&env.conf_path).unwrap();
+    fs::write(
+        &env.conf_path,
+        conf_txt.replace("ZRAM_ALGO=zstd", "ZRAM_ALGO=lz4kds"),
+    )
+    .unwrap();
+    fs::create_dir_all(env.mod_dir.join("preinit")).unwrap();
+    let conf_path = env.mod_dir.join("preinit/preinit.conf");
+    fs::write(
+        &conf_path,
+        crate::zram_lz4kds::render_preinit_conf(16384, "lz4kds").unwrap(),
+    )
+    .unwrap();
+    let (rc, out) = dispatch_webui(&env, &["set_conf".into(), "ZRAM_SIZE_MB=8192".into()]);
+    assert_eq!(rc, 0, "set_conf failed: {}", out);
+    assert!(out.contains("ZRAM_LZ4KDS_PREINIT_SYNCED=1\n"), "{}", out);
+    let txt = fs::read_to_string(&conf_path).unwrap();
+    assert!(
+        txt.contains("zram_size_mb=8192 zram_algo=lz4kds"),
+        "{}",
+        txt
+    );
+
+    // 非白名单算法：Fail-Closed 拒绝覆写
+    let before = fs::read_to_string(&conf_path).unwrap();
+    let (rc, out) = dispatch_webui(&env, &["set_conf".into(), "ZRAM_ALGO=evil".into()]);
+    assert_eq!(rc, 0, "set_conf failed: {}", out);
+    assert!(out.contains("ZRAM_LZ4KDS_PREINIT_SYNCED=0\n"), "{}", out);
+    assert_eq!(fs::read_to_string(&conf_path).unwrap(), before);
+
+    // 直接校验 sync_preinit_conf 的白名单拒绝
+    assert!(!crate::zram_lz4kds::sync_preinit_conf(&env, 8192, "evil"));
+    assert!(!crate::zram_lz4kds::sync_preinit_conf(&env, 100, "lz4kds"));
+    assert_eq!(fs::read_to_string(&conf_path).unwrap(), before);
     let _ = fs::remove_dir_all(&base);
 }

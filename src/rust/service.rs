@@ -1358,7 +1358,7 @@ pub fn run_service(mut env: SysEnv) -> i32 {
             "ZRAM_DEFER rc=7 reason=lz4kds_module_active (third-party lz4kds module owns zram0; skip toolbox auto rebuild)",
         );
     } else {
-        let lz4kds = zram::detect_lz4kds();
+        let lz4kds = zram::detect_lz4kds(&env);
         if cfg0.zram_enable == 1 && lz4kds.sddc_present && !lz4kds.module_active {
             append_log(
                 &log_path,
@@ -1700,6 +1700,7 @@ pub fn run_uninstall(env: SysEnv) -> i32 {
     let _ = sync_plc_force_buck(&env, false);
     ht_hold_clear(&env);
     let _ = touch::restore(&env);
+    let _ = crate::zram_lz4kds::cleanup_preinit_and_metadata(&env);
     let _ = zram::reset(&env, Path::new(zram::ZRAM_ROOT), Path::new(zram::ZRAM_DEV));
     low_batt::stop(&env, &low_batt::policy_xml());
     display_oc::stop(&env);

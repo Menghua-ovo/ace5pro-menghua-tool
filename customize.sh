@@ -228,6 +228,29 @@ if [ -n "$_modpath_norm" ] && [ "$_modpath_norm" != "/data/adb/modules/menghua_a
               "$MODPATH/logs/.state.tmp."* 2>/dev/null
     fi
 fi
+# ---- 覆盖升级：按需刷新内置 LZ4KDS preinit（零侵入，默认不创建）----
+_old_mod=/data/adb/modules/menghua_ace5pro
+_old_preinit_conf="$_old_mod/preinit/preinit.conf"
+_new_ko="$MODPATH/lib/zram/oplus_bsp_hybridswap_zram.ko"
+_ext_conflict=0
+for _id in ace5pro_lz4kds lz4kds lz4kds_sidecar op13_zram_extend; do
+    if [ -d "/data/adb/modules/$_id" ] && \
+       [ ! -f "/data/adb/modules/$_id/disable" ] && \
+       [ ! -f "/data/adb/modules/$_id/remove" ]; then
+        _ext_conflict=1
+    fi
+done
+if [ -f "$_old_preinit_conf" ] && [ "$_ext_conflict" = "0" ] && [ -f "$_new_ko" ]; then
+    mkdir -p "$MODPATH/preinit"
+    cp -f "$_new_ko" "$MODPATH/preinit/oplus_bsp_hybridswap_zram.ko"
+    # 原地安装时 MODPATH 与旧模块目录相同，禁止同文件自拷贝
+    if [ "$_modpath_norm" != "$_old_mod" ]; then
+        cp -f "$_old_preinit_conf" "$MODPATH/preinit/preinit.conf"
+    fi
+    ui_print "- 已刷新内置 LZ4KDS KO（继承原 preinit.conf）"
+else
+    rm -rf "$MODPATH/preinit"
+fi
 # ---- 从旧 pkr110_menghuaovo 模块迁移配置、日志与 CSV ----
 _old=/data/adb/modules/pkr110_menghuaovo
 if [ -d "$_old" ] && [ "$_old" != "$_modpath_norm" ]; then
@@ -573,6 +596,11 @@ done
 [ -d "$MODPATH/lib" ] && set_perm_recursive "$MODPATH/lib" 0 0 0755 0644
 [ -d "$MODPATH/webroot" ] && set_perm_recursive "$MODPATH/webroot" 0 0 0755 0644
 [ -d "$MODPATH/touch" ] && set_perm_recursive "$MODPATH/touch" 0 0 0755 0644
+if [ -d "$MODPATH/preinit" ]; then
+    set_perm "$MODPATH/preinit" 0 0 0755
+    [ -f "$MODPATH/preinit/preinit.conf" ] && set_perm "$MODPATH/preinit/preinit.conf" 0 0 0644
+    [ -f "$MODPATH/preinit/oplus_bsp_hybridswap_zram.ko" ] && set_perm "$MODPATH/preinit/oplus_bsp_hybridswap_zram.ko" 0 0 0644
+fi
 set_perm "$MODPATH/service.sh" 0 0 0755
 set_perm "$MODPATH/post-fs-data.sh" 0 0 0755
 [ -f "$MODPATH/uninstall.sh" ] && set_perm "$MODPATH/uninstall.sh" 0 0 0755
