@@ -13,7 +13,8 @@
 #   4. .rela.gnu.linkonce.this_module 中 init_module == 0x188、
 #      cleanup_module == 0x5b8（真机实证的 BTF_MODULES 布局偏移）；
 #   5. init_module 前 4 字节 kCFI 哈希 == 0x36b1c5a6，且 .note.gnu.property 含 PAC 位；
-#   6. .modinfo/.rodata 含 ko_abi、tfg_stat、svooc_stat 参数；若代码存在
+#   6. .modinfo/.rodata 含 ko_abi、tfg_stat、svooc_stat、pps_unlock_stat、
+#      svooc_canary、pps_unlock_55w、pps_ibat_target_ma 参数（ko_abi=10）；若代码存在
 #      `mrs Xt, sp_el0` 栈保护读金丝雀，则紧随其后的 LDR 偏移必须 == 1568。
 #
 # 用法：
@@ -42,8 +43,16 @@ GKI66_SYMBOL_WHITELIST = {
     "param_ops_int",
 }
 
-# 必须出现在模块参数里的三个新参数（ko_abi=7 / T_FG / SVOOC）
-REQUIRED_MODULE_PARAMS = ("ko_abi", "tfg_stat", "svooc_stat")
+# 必须出现在模块参数里的 7 个参数（ko_abi=10 / T_FG / SVOOC / Hook G）
+REQUIRED_MODULE_PARAMS = (
+    "ko_abi",
+    "tfg_stat",
+    "svooc_stat",
+    "pps_unlock_stat",
+    "svooc_canary",
+    "pps_unlock_55w",
+    "pps_ibat_target_ma",
+)
 
 # AArch64 指令编码常量
 MRS_SP_EL0_BASE = 0xD5384100  # mrs Xt, sp_el0（Rt = 低 5 位）
@@ -316,9 +325,9 @@ def main(argv):
     print("   PAC 位已置位")
 
     # ---- 门禁 6：模块参数 + stack canary 偏移 ----
-    print("== 门禁 6：模块参数 ko_abi/tfg_stat/svooc_stat + stack canary 偏移 ==")
+    print("== 门禁 6：模块参数 ko_abi/tfg_stat/svooc_stat/pps_unlock_stat/svooc_canary/pps_unlock_55w/pps_ibat_target_ma + stack canary 偏移 ==")
     check_modinfo_params(ef)
-    print("   模块参数 ko_abi / tfg_stat / svooc_stat 均存在")
+    print("   模块参数 ko_abi / tfg_stat / svooc_stat / pps_unlock_stat / svooc_canary / pps_unlock_55w / pps_ibat_target_ma 均存在")
     canary_hits, mrs_hits = check_stack_canary(ef, exp_canary)
     print("   mrs sp_el0 命中 %d 处（其中金丝雀读取 %d 处），金丝雀偏移均为 %d"
           % (mrs_hits, canary_hits, exp_canary))

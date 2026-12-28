@@ -326,9 +326,25 @@ pub fn lookup_profile(model: &str) -> Option<&'static DeviceProfile> {
     })
 }
 
-/// 读取梦华 `logs/.dtbo_caps` 缓存判断是否已刷 5A PPS DTBO。
-/// `Some(true)` = 明确 5A；`Some(false)` = 明确非 5A；`None` = 无缓存（按非 5A 保守处理）。
+/// 统一 3A/5A DTBO 探测：优先 `logs/.dtbo_caps` 有效缓存，缺失时回退真实 DT
+/// `oplus,pps_charge/oplus,curr_max_ma`（`>= 5000` 视为 5A）。
+/// 安全护栏：真实 DT 明确 `>= 5000` 或缓存明确 5A 一律视为已刷 5A。
+/// `Some(true)` = 5A；`Some(false)` = 3A；`None` = 两者均缺失（调用方 fail-closed）。
 pub fn probe_dtbo_pps_5a(env: &SysEnv) -> Option<bool> {
+    let cached = read_dtbo_caps_pps_5a(env);
+    let dt_ma = probe_dt_pps_curr_max_ma(&env.dt_root);
+    // 安全护栏：真实 DT 明确读到 >= 5000 或缓存明确 5A，一律视为已刷 5A（绝不误触发 55W）。
+    if dt_ma.is_some_and(|ma| ma >= 5000) || cached == Some(true) {
+        return Some(true);
+    }
+    match cached {
+        Some(v) => Some(v),
+        None => dt_ma.map(|ma| ma >= 5000),
+    }
+}
+
+/// 仅读取 `logs/.dtbo_caps` 中的 PPS 5A 缓存（缺失/无效返回 `None`）。
+fn read_dtbo_caps_pps_5a(env: &SysEnv) -> Option<bool> {
     let txt = fs::read_to_string(env.log_dir.join(".dtbo_caps")).ok()?;
     for raw in txt.lines() {
         let line = raw.split('#').next().unwrap_or("").trim();
@@ -351,6 +367,177 @@ pub fn probe_dtbo_pps_5a(env: &SysEnv) -> Option<bool> {
         }
     }
     None
+}
+
+fn parse_fdt_u32_be_vec(path: &Path) -> Option<Vec<u32>> {
+    let bytes = fs::read(path).ok()?;
+    if bytes.len() < 4 || bytes.len() % 4 != 0 || bytes.len() > 8192 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4);
+    for chunk in bytes.chunks_exact(4) {
+        out.push(u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+    }
+    Some(out)
+}
+
+fn dt_path_in_mirror(p: &Path) -> bool {
+    p.ancestors().skip(1).take(8).any(|a| {
+        a.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+            n.contains("__fixups__") || n.contains("__symbols__") || n.contains("__local_fixups__")
+        })
+    })
+}
+
+fn dt_node_enabled(node: &Path) -> bool {
+    match fs::read_to_string(node.join("status")) {
+        Ok(s) => {
+            let v = s.trim();
+            v.is_empty() || v == "okay" || v == "ok"
+        }
+        Err(_) => true,
+    }
+}
+
+fn dt_prop_enabled(prop: &Path) -> bool {
+    prop.parent().is_some_and(dt_node_enabled)
+}
+
+fn is_pps_dt_prop(p: &Path) -> bool {
+    let parent = p
+        .parent()
+        .and_then(|d| d.file_name())
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    if parent.contains("ufcs") {
+        return false;
+    }
+    if parent.contains("pps") {
+        return true;
+    }
+    let grand = p
+        .parent()
+        .and_then(|d| d.parent())
+        .and_then(|d| d.file_name())
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    grand.contains("pps") && !grand.contains("ufcs")
+}
+
+/// 读取真实 DT `oplus,pps_charge/oplus,curr_max_ma`（大端 u32，单位 mA）。
+/// 返回 `None` 表示节点缺失/不可读/被禁用（调用方按 fail-closed 处理）。
+pub fn probe_dt_pps_curr_max_ma(dt_root: &Path) -> Option<i64> {
+    let parse_pps_curr = |p: &Path| -> Option<i64> {
+        if dt_path_in_mirror(p) || !dt_prop_enabled(p) || !is_pps_dt_prop(p) {
+            return None;
+        }
+        let v = parse_fdt_u32_be(p)? as i64;
+        (500..=20_000).contains(&v).then_some(v)
+    };
+    for rel in [
+        "soc/oplus,pps_charge/oplus,curr_max_ma",
+        "oplus,pps_charge/oplus,curr_max_ma",
+        "soc/oplus_chg/oplus,pps_charge/oplus,curr_max_ma",
+    ] {
+        let cand = dt_root.join(rel);
+        if cand.is_file() {
+            if let Some(v) = parse_pps_curr(&cand) {
+                return Some(v);
+            }
+        }
+    }
+    if dt_root.is_dir() {
+        return find_dt_prop_matching(dt_root, "oplus,curr_max_ma", 5, &parse_pps_curr);
+    }
+    None
+}
+
+fn collect_cp_input_max_by_phandle(
+    dir: &Path,
+    targets: &[u32],
+    max_depth: usize,
+    matched: &mut Vec<u32>,
+    sum_ma: &mut i64,
+) {
+    if !dt_node_enabled(dir) || matched.len() >= targets.len() || dt_path_in_mirror(dir) {
+        return;
+    }
+    let ph = parse_fdt_u32_be(&dir.join("phandle"))
+        .or_else(|| parse_fdt_u32_be(&dir.join("linux,phandle")));
+    if let Some(ph) = ph {
+        if targets.contains(&ph) && !matched.contains(&ph) {
+            if let Some(vals) = parse_fdt_u32_be_vec(&dir.join("oplus,input_curr_max_ma")) {
+                let node_sum: i64 = vals
+                    .into_iter()
+                    .map(|v| v as i64)
+                    .filter(|&v| (500..=20_000).contains(&v))
+                    .sum();
+                if node_sum > 0 {
+                    *sum_ma = sum_ma.saturating_add(node_sum);
+                    matched.push(ph);
+                }
+            }
+        }
+    }
+    if max_depth == 0 || matched.len() >= targets.len() {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            collect_cp_input_max_by_phandle(
+                &entry.path(),
+                targets,
+                max_depth - 1,
+                matched,
+                sum_ma,
+            );
+            if matched.len() >= targets.len() {
+                break;
+            }
+        }
+    }
+}
+
+/// 探测 `oplus,pps_charge/oplus,cp_ic` phandle 列表引用的 `virtual_cp` 节点
+/// `oplus,input_curr_max_ma` 之和（单位 mA）。缺失返回 `None`。
+pub fn probe_pps_cp_max_ma(dt_root: &Path) -> Option<i64> {
+    let parse_cp_phandles = |p: &Path| -> Option<Vec<u32>> {
+        if dt_path_in_mirror(p) || !dt_prop_enabled(p) || !is_pps_dt_prop(p) {
+            return None;
+        }
+        let mut phs: Vec<u32> = parse_fdt_u32_be_vec(p)?
+            .into_iter()
+            .filter(|&v| v != 0 && v != u32::MAX)
+            .collect();
+        phs.sort_unstable();
+        phs.dedup();
+        (!phs.is_empty()).then_some(phs)
+    };
+    let mut phandles = None;
+    for rel in [
+        "soc/oplus,pps_charge/oplus,cp_ic",
+        "oplus,pps_charge/oplus,cp_ic",
+        "soc/oplus_chg/oplus,pps_charge/oplus,cp_ic",
+    ] {
+        let cand = dt_root.join(rel);
+        if cand.is_file() {
+            if let Some(phs) = parse_cp_phandles(&cand) {
+                phandles = Some(phs);
+                break;
+            }
+        }
+    }
+    if phandles.is_none() && dt_root.is_dir() {
+        phandles = find_dt_prop_matching(dt_root, "oplus,cp_ic", 5, &parse_cp_phandles);
+    }
+    let targets = phandles?;
+    let mut matched = Vec::with_capacity(targets.len());
+    let mut sum_ma = 0i64;
+    collect_cp_input_max_by_phandle(dt_root, &targets, 5, &mut matched, &mut sum_ma);
+    (1000..=30_000).contains(&sum_ma).then_some(sum_ma)
 }
 
 /// Single source of truth for per-device voltage, current, topology & thermal policy.
@@ -380,6 +567,11 @@ pub struct DevicePolicy {
     pub failsafe_recover: CellMv,
     pub ufcs_cap_max: BusMa,
     pub pps_cap_max: BusMa,
+    /// Sum of DT `virtual_cp` `oplus,input_curr_max_ma` referenced by `oplus,pps_charge/oplus,cp_ic`.
+    pub pps_cp_max_ma: Option<i64>,
+    /// True when this is a stock 33W PPS SKU (DTBO 3A confirmed) whose PPS charge-pump path
+    /// is DT-rated >= 10000 mA (or PKR110 calibrated profile fallback), allowing runtime 55W PPS unlock.
+    pub pps_55w_unlockable: bool,
     pub vooc_max_w: i64,
     pub over_high_temp: Temp01C,
     pub warm_target_temp: Temp01C,
@@ -420,6 +612,8 @@ impl DevicePolicy {
             failsafe_recover: CellMv(fs_rec),
             ufcs_cap_max: BusMa(p.ufcs_cap_max_ma),
             pps_cap_max: BusMa(p.pps_cap_max_ma),
+            pps_cp_max_ma: None,
+            pps_55w_unlockable: false,
             vooc_max_w: p.vooc_max_w,
             over_high_temp: Temp01C(p.over_high_temp_01c),
             warm_target_temp: Temp01C(p.warm_target_temp_01c()),
@@ -472,15 +666,26 @@ impl DevicePolicy {
             pol.cell_series = cell_series;
             pol.cell_series_source = series_source;
             pol.factory_fv = factory_fv_mv.map(CellMv);
+            let dtbo_5a = probe_dtbo_pps_5a(env);
+            let dt_pps_ma = probe_dt_pps_curr_max_ma(&env.dt_root);
+            pol.pps_cp_max_ma = probe_pps_cp_max_ma(&env.dt_root);
             // 梦华 P2：PKR110 按 DTBO_PPS_5A 动态决定 PPS 默认上限（5A=5000，非 5A=3000）；
             // 硬上限仍由 PPS_CAP_MAX_LIMIT=6000 统一约束。
             if pol.model == "PKR110" {
-                pol.pps_cap_max = BusMa(if probe_dtbo_pps_5a(env).unwrap_or(false) {
+                pol.pps_cap_max = BusMa(if dtbo_5a.unwrap_or(false) {
                     5000
                 } else {
                     3000
                 });
             }
+            // 免 DTBO 55W PPS 准入：必须明确原厂 3A DTBO（缓存或真实 DT 均不得出现 >=5000），
+            // 且具备 55W 电荷泵能力（DT cp_max >= 10000，或 PKR110 已知硬件白名单兜底）。
+            let explicit_5a = dtbo_5a == Some(true) || dt_pps_ma.is_some_and(|ma| ma >= 5000);
+            let explicit_3a = dtbo_5a == Some(false) || dt_pps_ma.is_some_and(|ma| ma < 5000);
+            pol.pps_55w_unlockable = !explicit_5a
+                && explicit_3a
+                && (pol.pps_cp_max_ma.is_some_and(|cp| cp >= 10_000)
+                    || (pol.model == "PKR110" && pol.pps_cp_max_ma.is_none()));
             return pol;
         }
 
@@ -527,6 +732,8 @@ impl DevicePolicy {
             failsafe_recover: CellMv(fs_rec),
             ufcs_cap_max: BusMa(ufcs_cap_max),
             pps_cap_max: BusMa(5000),
+            pps_cp_max_ma: None,
+            pps_55w_unlockable: false,
             vooc_max_w,
             over_high_temp: Temp01C(510),
             warm_target_temp: Temp01C(MAX_SAFE_TEMP_01C),
@@ -536,6 +743,15 @@ impl DevicePolicy {
     /// Approximate stock UFCS rated power (W) from 11V-bus `ufcs_cap_max`.
     pub const fn ufcs_max_w(&self) -> i64 {
         (self.ufcs_cap_max.0 * 11 + 500) / 1000
+    }
+
+    /// Stock-aligned 55W PPS cell-side OCP target (`pps_ibat_over_third`, mA) for this topology:
+    /// PKR110 2S 1:1 direct charge -> 6400 mA; 1S 2:1 CP -> 11400 mA.
+    pub const fn pps_ibat_over_target_ma(&self) -> i64 {
+        match self.cell_series {
+            CellSeries::S1 => 11400,
+            CellSeries::S2 => 6400,
+        }
     }
 
     /// True when the device's stock private UFCS rating is meaningfully lower (>=10W) than its SVOOC rating.
@@ -1294,6 +1510,13 @@ pub fn run_recon(env: &SysEnv) -> String {
             .map_or_else(|| "NA".to_string(), |v| v.to_string())
     ));
     out.push_str(&format!("svooc_cap_max_ma={}\n\n", dev.svooc_cap_max().0));
+    if let Some(ma) = dev.pps_cp_max_ma {
+        out.push_str(&format!("dt_pps_cp_max_ma={}\n", ma));
+    }
+    out.push_str(&format!(
+        "pps_55w_unlockable={}\n\n",
+        u8::from(dev.pps_55w_unlockable)
+    ));
 
     out.push_str("[PATHS]\n");
     out.push_str(&format!("vot_dir={}\n", env.vot_dir.display()));
@@ -1359,9 +1582,13 @@ pub fn run_recon(env: &SysEnv) -> String {
         "pdo_stat",
         "svooc_stat",
         "tfg_stat",
+        "pps_unlock_stat",
     ] {
         let v = read_trimmed(&env.cvchg_param_dir.join(p)).unwrap_or_else(|| "NA".into());
         out.push_str(&format!("{}={}\n", p, v));
+    }
+    if let Some(canary) = read_trimmed(&env.cvchg_param_dir.join("svooc_canary")) {
+        out.push_str(&format!("svooc_canary={}\n", canary));
     }
     out.push('\n');
 

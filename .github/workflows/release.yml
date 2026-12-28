@@ -80,7 +80,7 @@ jobs:
         run: |
           set -e
           python3 -m py_compile tools/gen_symvers.py tools/verify_ko_elf.py
-          grep -q '^#define CVCHG_KO_ABI 7$' src/cvchg.c
+          grep -q '^#define CVCHG_KO_ABI 10$' src/cvchg.c
           grep -q 'SPDX-License-Identifier: GPL-2.0' src/cvchg.c
           grep -q 'SPDX-License-Identifier: GPL-2.0-only' tools/gen_symvers.py
           grep -q 'SPDX-License-Identifier: GPL-2.0-only' tools/verify_ko_elf.py
@@ -323,7 +323,7 @@ jobs:
           with zipfile.ZipFile(out_name, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
               for full, rel in files:
                   zf.write(full, rel)
-              # V3.0 Rust 主控与 ko_abi=7 .ko
+              # V3.0 Rust 主控与 ko_abi=10 .ko
               add_artifact(zf, 'bin/menghua_core', core_src, 0o755)
               add_artifact(zf, 'bin/ko/6.6-android15-8-4k.ko', ko_src, 0o644)
               # 内置 APK 壳（首次设置向导里一键安装/更新）
@@ -488,7 +488,7 @@ jobs:
 
   # ==================== V3.0 阶段 A：GKI 6.6 内核钩子构建与 ELF/ABI/CRC 门禁 ====================
   # 仅保留 Ace 5 Pro 的 6.6-android15-8-4k 专精构建；push / pull_request / workflow_dispatch 均触发。
-  # 产物供 `build` 作业注入模块 ZIP 的 `bin/ko/6.6-android15-8-4k.ko`（ko_abi=7），不写入仓库。
+  # 产物供 `build` 作业注入模块 ZIP 的 `bin/ko/6.6-android15-8-4k.ko`（ko_abi=10），不写入仓库。
   build-ko:
     name: Build cvchg.ko (6.6-android15-8-4k)
     runs-on: ubuntu-24.04

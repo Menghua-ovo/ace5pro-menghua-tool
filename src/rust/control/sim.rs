@@ -1035,6 +1035,7 @@ fn run_closed_loop_sim(sc: &SimScenario) -> SimReport {
             warm_stat: sc.warm_stat,
             svooc_stat: sc.svooc_stat,
             tfg_stat,
+            pps_unlock_stat: None,
             cvchg_loaded: sc.cvchg_loaded,
             plc_on,
             plc_status: plc_st,

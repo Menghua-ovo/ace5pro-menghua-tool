@@ -16,9 +16,10 @@ use crate::control::proto::{compute_pps_envelope, FastProto, PpsEnvContext, PpsE
 use crate::control::thermal::{TfgGuardState, ThermalInput, ThermalState};
 use crate::control::thresholds::{
     compute_eff_thresholds_full, effective_temp_bounds_with_svooc,
-    need_ladder_hook, should_conservative_engage, timer_reset_floor, EffThresholds,
+    need_ladder_hook, pps_55w_unlock_active as eval_pps_55w_unlock_active,
+    should_conservative_engage, timer_reset_floor, EffThresholds,
     FullTermOutcome, FullTermSample, FullTermTracker, KernelSafetyParseResult,
-    KernelSafetyShadowTracker, SustainedPeakTracker, SvoocStat, SvoocTrVerify,
+    KernelSafetyShadowTracker, PpsUnlockStat, SustainedPeakTracker, SvoocStat, SvoocTrVerify,
     SvoocTrVerifyOutcome, TempBounds, TfgStat, TrThrottleObs, TrThrottleTracker, WarmStat,
 };
 use crate::device::{DevicePolicy, PlatformCaps};
@@ -143,6 +144,7 @@ pub struct TickObs {
     pub warm_stat: Option<WarmStat>,
     pub svooc_stat: Option<SvoocStat>,
     pub tfg_stat: Option<TfgStat>,
+    pub pps_unlock_stat: Option<PpsUnlockStat>,
     pub cvchg_loaded: bool,
     pub plc_on: bool,
     pub plc_status: String,
@@ -166,6 +168,7 @@ impl Default for TickObs {
             warm_stat: None,
             svooc_stat: None,
             tfg_stat: None,
+            pps_unlock_stat: None,
             cvchg_loaded: true,
             plc_on: false,
             plc_status: String::new(),
@@ -210,6 +213,10 @@ pub struct DesiredHooks {
     pub svooc_warm: bool,
     /// Pre-armed first-handshake SVOOC unlock cap (`svooc_init_cap_ma`, 0 = off).
     pub svooc_init_cap_ma: i64,
+    /// Runtime 55W PPS OCP alignment hook (`pps_unlock_55w`, `pps_ibat_target_ma`).
+    pub pps_unlock_55w: bool,
+    pub pps_unlock_canary: bool,
+    pub pps_ibat_target_ma: i64,
     pub shell_inject_val: Option<i64>,
 }
 
@@ -223,6 +230,7 @@ impl DesiredHooks {
             || self.svooc_full
             || self.svooc_warm
             || self.svooc_init_cap_ma > 0
+            || self.pps_unlock_55w
     }
 }
 
@@ -913,7 +921,11 @@ impl ControlEngine {
                 0,
             );
         }
-        if proto == 8 && !self.dtbo_pps_5a && self.cfg.pps_5a_enable == 1 {
+        if proto == 8
+            && !self.dtbo_pps_5a
+            && self.cfg.pps_5a_enable == 1
+            && self.cap_current <= 3000
+        {
             return mk(
                 "dtbo_3a",
                 "warn",
@@ -1209,6 +1221,7 @@ impl ControlEngine {
         &self,
         warm_stat: Option<&WarmStat>,
         svooc_stat: Option<&SvoocStat>,
+        pps_unlock_stat: Option<&PpsUnlockStat>,
         cvchg_loaded: bool,
         force_write: bool,
     ) -> DesiredHw {
@@ -1319,6 +1332,23 @@ impl ControlEngine {
             0
         };
 
+        let pps_unlock_canary = pps_unlock_stat.is_some_and(|st| st.canary);
+        let pps_unlock_55w = cvchg_loaded
+            && !pps_unlock_canary
+            && self.batt.charge_type == FastProto::Pps.chgtype()
+            && self.caps.has_pps_curr
+            && !self.dtbo_pps_5a
+            && self.policy.pps_55w_unlockable
+            && self.cfg.pps_enable == 1
+            && self.cfg.pps_5a_enable == 1
+            && self.cfg.pps_55w_ko_enable == 1
+            && (allow_ufcs_pps || (gates.warm && !exiting));
+        let pps_ibat_target_ma = if pps_unlock_55w {
+            self.policy.pps_ibat_over_target_ma()
+        } else {
+            0
+        };
+
         DesiredHw {
             control,
             chg_disable: fs,
@@ -1335,6 +1365,9 @@ impl ControlEngine {
                 svooc_full: allow_svooc && self.cfg.full_hook_enable == 1,
                 svooc_warm: gates.svooc_warm,
                 svooc_init_cap_ma,
+                pps_unlock_55w,
+                pps_unlock_canary,
+                pps_ibat_target_ma,
                 shell_inject_val,
             },
         }
@@ -1409,6 +1442,7 @@ impl ControlEngine {
         let hw = self.desired_hw(
             obs.warm_stat.as_ref(),
             obs.svooc_stat.as_ref(),
+            obs.pps_unlock_stat.as_ref(),
             obs.cvchg_loaded,
             force_write,
         );
@@ -1533,6 +1567,13 @@ impl ControlEngine {
         } else {
             (0, 0)
         };
+        let pps_55w_unlock_active = eval_pps_55w_unlock_active(
+            self.batt.charge_type,
+            &self.cfg,
+            &self.policy,
+            obs.cvchg_loaded,
+            obs.pps_unlock_stat,
+        );
         match cap_for_proto_req(ProtoCapReq {
             chgtype: self.batt.charge_type,
             adp_mw: obs.adapter_power,
@@ -1542,6 +1583,7 @@ impl ControlEngine {
             svooc_cap_max: self.cfg.svooc_cap_max,
             adapter_imax,
             ufcs_base_max,
+            pps_55w_unlock_active,
         }) {
             Some(pc) => {
                 // 梦华 U4：PPS_5A_ENABLE=0 时在协议上限层硬封顶 3000mA。
@@ -1550,18 +1592,32 @@ impl ControlEngine {
                 } else {
                     pc.cap_ma
                 };
+                let prev_cap = self.cap_current;
                 self.cap_current = cap_ma;
+                // When protocol cap rises mid-session (e.g. runtime 55W PPS unlock activating on tick 2
+                // while thermal PI was un-derated at the previous cap ceiling), lift `thermal.ith_cur`
+                // with the new cap so warming `slope60 > 0` cannot pin charging at 3A.
+                if prev_cap > 0
+                    && self.cap_current > prev_cap
+                    && self.session.thermal.init
+                    && self.session.thermal.ith_cur >= prev_cap
+                    && self.batt.batt_temp < self.cfg.thermal_target - 5
+                {
+                    self.session.thermal.ith_cur = self.cap_current;
+                    self.session.thermal.ceil = self.cap_current;
+                }
                 if self.cap_current != self.cap_logged {
                     Self::log(
                         ev,
                         format!(
-                            "CAP proto={} power={} mW -> {} mA (ufcs_cap={} pps_cap={} svooc_cap={})",
+                            "CAP proto={} power={} mW -> {} mA (ufcs_cap={} pps_cap={} svooc_cap={}{})",
                             self.batt.charge_type,
                             pc.power_mw,
                             self.cap_current,
                             self.cfg.ufcs_cap_max,
                             self.cfg.pps_cap_max,
-                            self.cfg.svooc_cap_max
+                            self.cfg.svooc_cap_max,
+                            if pps_55w_unlock_active { " pps55w=1" } else { "" }
                         ),
                     );
                     self.cap_logged = self.cap_current;
@@ -1853,7 +1909,13 @@ impl ControlEngine {
         self.session.last_drop_ms = obs.now_ms;
         self.session.shell_gate_active = false;
         let hw =
-            self.desired_hw(obs.warm_stat.as_ref(), obs.svooc_stat.as_ref(), obs.cvchg_loaded, false);
+            self.desired_hw(
+                obs.warm_stat.as_ref(),
+                obs.svooc_stat.as_ref(),
+                None,
+                obs.cvchg_loaded,
+                false,
+            );
         (hw, ev)
     }
 
@@ -2119,7 +2181,13 @@ impl ControlEngine {
             self.enter_phase(ChargePhase::Idle, false);
         }
         let hw =
-            self.desired_hw(obs.warm_stat.as_ref(), obs.svooc_stat.as_ref(), obs.cvchg_loaded, false);
+            self.desired_hw(
+                obs.warm_stat.as_ref(),
+                obs.svooc_stat.as_ref(),
+                obs.pps_unlock_stat.as_ref(),
+                obs.cvchg_loaded,
+                false,
+            );
         TickOutput {
             hw,
             events: std::mem::take(ev),
@@ -2137,7 +2205,13 @@ impl ControlEngine {
             }
             Self::log(&mut ev, format!("unplugged (usb_online={}), exit", usb_str));
             return TickOutput {
-                hw: self.desired_hw(obs.warm_stat.as_ref(), obs.svooc_stat.as_ref(), obs.cvchg_loaded, false),
+                hw: self.desired_hw(
+                    obs.warm_stat.as_ref(),
+                    obs.svooc_stat.as_ref(),
+                    obs.pps_unlock_stat.as_ref(),
+                    obs.cvchg_loaded,
+                    false,
+                ),
                 events: ev,
                 sleep_ms: 0,
                 exit_code: Some(0),

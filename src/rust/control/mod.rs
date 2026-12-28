@@ -67,9 +67,9 @@ use proto::TimerResetStrategy as TrStrategy;
 #[cfg(test)]
 pub use thermal::{thermal_anti_windup_margin, TfgGuardState, ThermalInput, ThermalState};
 pub use thresholds::{
-    effective_temp_bounds_with_svooc, file_meta_sig, parse_svooc_stat, parse_warm_stat,
-    read_effective_temp_bounds, read_kernel_safety, read_svooc_stat, read_tfg_stat,
-    read_warm_stat, timer_reset_poll_should_break,
+    effective_temp_bounds_with_svooc, file_meta_sig, parse_pps_unlock_stat, parse_svooc_stat,
+    parse_warm_stat, pps_55w_unlock_active, read_effective_temp_bounds, read_kernel_safety,
+    read_svooc_stat, read_tfg_stat, read_warm_stat, timer_reset_poll_should_break,
 };
 #[cfg(test)]
 pub use thresholds::{
@@ -84,6 +84,12 @@ pub use thresholds::{
 use proto::FastProto as ActiveProto;
 
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+/// Kernel `svooc_canary != 0` means the SVOOC runtime range canary tripped and the kernel
+/// disabled SVOOC writes (fail-closed). Userspace must stop writing SVOOC kernel params.
+pub(crate) fn svooc_canary_tripped(env: &SysEnv) -> bool {
+    read_num_val(&env.cvchg_param_dir.join("svooc_canary")) != 0
+}
 
 #[cfg(target_os = "linux")]
 const SIG_IGN: usize = 1;
@@ -305,6 +311,10 @@ struct HwReconciler {
     svooc_full_on: bool,
     svooc_warm_on: bool,
     svooc_init_cap_ma: i64,
+    pps_unlock_on: bool,
+    pps_ibat_target_ma: i64,
+    pps_canary_logged: bool,
+    svooc_canary_logged: bool,
     shell_inject_val: Option<i64>,
     ladder_mv_last: i64,
     ladder_fail_logged: bool,
@@ -356,6 +366,8 @@ impl HwReconciler {
         self.pdo_on = false;
         self.svooc_full_on = false;
         self.svooc_warm_on = false;
+        self.pps_unlock_on = false;
+        self.pps_ibat_target_ma = 0;
         self.shell_inject_val = None;
     }
 
@@ -409,6 +421,46 @@ impl HwReconciler {
 
         sync_bool_hook(env, "warm_hook", h.warm, &mut self.warm_on, "WARM_HOOK");
         sync_bool_hook(env, "pdo_hook", h.pdo, &mut self.pdo_on, "PDO_HOOK");
+        let pps_u_path = env.cvchg_param_dir.join("pps_unlock_55w");
+        let pps_t_path = env.cvchg_param_dir.join("pps_ibat_target_ma");
+        if pps_u_path.exists() && pps_t_path.exists() {
+            let cur_u = parse_kernel_bool(&read_trimmed(&pps_u_path).unwrap_or_default());
+            let cur_t = read_num_val(&pps_t_path);
+            if h.pps_unlock_canary && !self.pps_canary_logged {
+                self.pps_canary_logged = true;
+                log_line("PPS_UNLOCK_55W_CANARY_TRIPPED -> disabling pps_unlock_55w");
+            }
+            if h.pps_unlock_55w && h.pps_ibat_target_ma > 0 {
+                let tgt_ok = if cur_t == h.pps_ibat_target_ma
+                    && self.pps_ibat_target_ma == h.pps_ibat_target_ma
+                {
+                    true
+                } else {
+                    cv_set(env, "pps_ibat_target_ma", &h.pps_ibat_target_ma.to_string())
+                };
+                if tgt_ok {
+                    self.pps_ibat_target_ma = h.pps_ibat_target_ma;
+                    if (!self.pps_unlock_on || !cur_u) && cv_set(env, "pps_unlock_55w", "1") {
+                        self.pps_unlock_on = true;
+                        log_line(&format!(
+                            "PPS_UNLOCK_55W on ibat_target={}mA",
+                            h.pps_ibat_target_ma
+                        ));
+                    }
+                }
+            } else if self.pps_unlock_on || cur_u || self.pps_ibat_target_ma != 0 || cur_t != 0 {
+                let _ = cv_set(env, "pps_unlock_55w", "0");
+                let _ = cv_set(env, "pps_ibat_target_ma", "0");
+                if (self.pps_unlock_on || cur_u) && !h.pps_unlock_canary {
+                    log_line("PPS_UNLOCK_55W off");
+                }
+                self.pps_unlock_on = false;
+                self.pps_ibat_target_ma = 0;
+            }
+        } else {
+            self.pps_unlock_on = false;
+            self.pps_ibat_target_ma = 0;
+        }
         sync_bool_hook(
             env,
             "svooc_full_hook",
@@ -427,7 +479,16 @@ impl HwReconciler {
         let sv_init_path = env.cvchg_param_dir.join("svooc_init_cap_ma");
         if sv_init_path.exists() {
             let cur_init = read_num_val(&sv_init_path);
-            if cur_init == h.svooc_init_cap_ma {
+            if h.svooc_init_cap_ma > 0 && svooc_canary_tripped(env) {
+                if !self.svooc_canary_logged {
+                    self.svooc_canary_logged = true;
+                    log_line("SVOOC_CANARY_TRIPPED -> skipping svooc kernel writes");
+                }
+                if cur_init != 0 {
+                    let _ = cv_set(env, "svooc_init_cap_ma", "0");
+                }
+                self.svooc_init_cap_ma = 0;
+            } else if cur_init == h.svooc_init_cap_ma {
                 self.svooc_init_cap_ma = h.svooc_init_cap_ma;
             } else if (!env.dry_run || h.svooc_init_cap_ma != self.svooc_init_cap_ma)
                 && cv_set(env, "svooc_init_cap_ma", &h.svooc_init_cap_ma.to_string())
@@ -590,10 +651,16 @@ impl HwReconciler {
                 {
                     self.last_force_check_ms = now_t;
                     let curr_ok = match act {
-                        CurrentActuator::KernelParam(param) => kernel_param_integrity_ok(
-                            self.last_hw_ma,
-                            read_trimmed(&env.cvchg_param_dir.join(param)).as_deref(),
-                        ),
+                        CurrentActuator::KernelParam(param) => {
+                            if proto == ActiveProto::Svooc && svooc_canary_tripped(env) {
+                                true
+                            } else {
+                                kernel_param_integrity_ok(
+                                    self.last_hw_ma,
+                                    read_trimmed(&env.cvchg_param_dir.join(param)).as_deref(),
+                                )
+                            }
+                        }
                         CurrentActuator::Votable(node) => vot_force_active_is_on(env, node),
                     };
                     if !curr_ok
@@ -651,7 +718,13 @@ impl HwReconciler {
                 // Write quantized bus current via protocol's declared `CurrentActuator`
                 match act {
                     CurrentActuator::KernelParam(param) => {
-                        if bus_ma < proto.min_active_bus_ma() {
+                        if proto == ActiveProto::Svooc && svooc_canary_tripped(env) {
+                            if !self.svooc_canary_logged {
+                                self.svooc_canary_logged = true;
+                                log_line("SVOOC_CANARY_TRIPPED -> skipping svooc kernel writes");
+                            }
+                            self.last_hw_ma = -1;
+                        } else if bus_ma < proto.min_active_bus_ma() {
                             let _ = cv_set(env, param, "0");
                             self.last_hw_ma = -1;
                         } else if force_write || bus_ma != self.last_hw_ma {
@@ -906,6 +979,8 @@ impl Controller {
             warm_stat: read_warm_stat(&self.env),
             svooc_stat: read_svooc_stat(&self.env),
             tfg_stat: read_tfg_stat(&self.env),
+            pps_unlock_stat: read_trimmed(&self.env.cvchg_param_dir.join("pps_unlock_stat"))
+                .and_then(|raw| parse_pps_unlock_stat(&raw)),
             cvchg_loaded: cvchg_loaded(&self.env),
             plc_on,
             plc_status,

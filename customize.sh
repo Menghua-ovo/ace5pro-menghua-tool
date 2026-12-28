@@ -23,7 +23,7 @@ ui_print "- media_volume: 媒体音量 原厂(不做修改)/适中(30，默认)/
 ui_print "- zram: 开机按配置重建 zram0，容量 10–24G 预设/自定义，算法自动检测内核支持"
 ui_print "- webui_config: KernelSU/Magisk WebUI 配置、状态与监控"
 ui_print "- 5A PPS 的硬前提是已刷入修改版 dtbo；未刷时 5A 请求会被原厂过流/满充判据打断"
-ui_print "- 内置 bin/ko/6.6-android15-8-4k.ko（ko_abi=7，GKI 6.6 KMI）已在一加 Ace 5 Pro 内核实测可加载；启动时按 KMI 自动判断并用 puc_stat 校验钩子，不可用时降级用户态控充"
+ui_print "- 内置 bin/ko/6.6-android15-8-4k.ko（ko_abi=10，GKI 6.6 KMI）已在一加 Ace 5 Pro 内核实测可加载；启动时按 KMI 自动判断并用 puc_stat 校验钩子，不可用时降级用户态控充"
 
 # ---- 兼容性检测摘要（只读，不修改配置）----
 _mh_kmi_key() {
@@ -471,6 +471,11 @@ if [ -f "$_new_conf" ]; then
     grep -q '^LOW_BATT_HOLD_MODE=' "$_new_conf" 2>/dev/null || {
         printf '# LOW_BATT_HOLD_MODE=native（原生策略）/ dumpsys（电量伪装）\nLOW_BATT_HOLD_MODE=native\n' >> "$_new_conf"
     }
+    # V3.0.1 新增：内核免 DTBO 55W PPS 开关（默认关闭；兼容旧别名 PPS_55W_UNLOCK）
+    if ! grep -q '^PPS_55W_KO_ENABLE=' "$_new_conf" 2>/dev/null && \
+       ! grep -q '^PPS_55W_UNLOCK=' "$_new_conf" 2>/dev/null; then
+        printf '\n# ---- 内核免 DTBO 55W PPS（默认关闭；仅原厂 3A DTBO 且内核 Hook G 就绪时生效）----\nPPS_55W_KO_ENABLE=0\n' >> "$_new_conf"
+    fi
 fi
 
 # ---- 合并解容辅助 DTBO（dtbo_desc_module）的 2% 防省电开关并移除，避免双份 dumpsys 伪装 ----

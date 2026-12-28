@@ -1943,6 +1943,7 @@ fn test_op13_pjz110_snapshot_zero_regression() {
             "CFG_VOTABLE_DIV=1\n",
             "CFG_CELL_SERIES=0\n",
             "CFG_PPS_5A_ENABLE=1\n",
+            "CFG_PPS_55W_KO_ENABLE=0\n",
             "CFG_BRIGHT_SCREEN_CAP_ENABLE=0\n",
             "CFG_BRIGHT_SCREEN_CAP_MAX=8000\n",
             "CFG_SCREEN_OFF_CAP_MAX=13700\n",
@@ -1997,6 +1998,7 @@ fn test_op13_pjz110_snapshot_zero_regression() {
         "LADDER_HOOK=0\n",
         "WARM_HOOK=0\n",
         "PDO_HOOK=0\n",
+        "PPS_UNLOCK_55W=0\n",
         "SVOOC_FULL_HOOK=0\n",
         "SVOOC_WARM_HOOK=0\n",
         "SVOOC_IBUS_MA=0\n",
@@ -2007,6 +2009,10 @@ fn test_op13_pjz110_snapshot_zero_regression() {
         "PDO_STAT=1 456 24 0 10880 1 0 0 0\n",
         "SVOOC_STAT=\n",
         "TFG_STAT=\n",
+        "PPS_UNLOCK_STAT=\n",
+        "SVOOC_CANARY=0\n",
+        "PPS_55W_KO_BACKEND=upstream_hook_g\n",
+        "PPS_55W_KO_ACTIVE=0\n",
         "PUC_PATCHED=2\n",
         "PUC_SKIPPED=0\n",
         "VBAT_MV=4420\n",
@@ -2056,6 +2062,9 @@ fn test_op13_pjz110_snapshot_zero_regression() {
         "POLICY_SVOOC_MAX_W=100\n",
         "POLICY_UFCS_LT_SVOOC=0\n",
         "POLICY_PPS_CAP_MAX=5000\n",
+        "POLICY_PPS_55W_UNLOCKABLE=0\n",
+        "POLICY_PPS_CP_MAX_MA=0\n",
+        "POLICY_PPS_IBAT_TARGET_MA=6400\n",
         "POLICY_SVOOC_CAP_MAX=9100\n",
         "POLICY_WARM_TARGET=495\n",
         "POLICY_OVER_HIGH=510\n",
@@ -5408,6 +5417,7 @@ fn test_svooc_ap_unit_gates_quantization_cap_and_cleanup() {
         svooc_cap_max: 7300,
         adapter_imax: 0,
         ufcs_base_max: 0,
+        pps_55w_unlock_active: false,
     })
     .unwrap();
     assert_eq!(pc.cap_ma, 7300);
@@ -5420,6 +5430,7 @@ fn test_svooc_ap_unit_gates_quantization_cap_and_cleanup() {
         svooc_cap_max: 12700,
         adapter_imax: 0,
         ufcs_base_max: 0,
+        pps_55w_unlock_active: false,
     })
     .unwrap();
     assert_eq!(pc_hi.cap_ma, 12700);
@@ -6373,6 +6384,7 @@ fn test_ufcs_adapter_imax_and_oem_ocp_voters_respected() {
         svooc_cap_max: 9100,
         adapter_imax: 9100,
         ufcs_base_max: 0,
+        pps_55w_unlock_active: false,
     })
     .unwrap();
     assert_eq!(op13_100w.cap_ma, 9100);
@@ -6387,6 +6399,7 @@ fn test_ufcs_adapter_imax_and_oem_ocp_voters_respected() {
         svooc_cap_max: 10_900,
         adapter_imax: 10_900,
         ufcs_base_max: 0,
+        pps_55w_unlock_active: false,
     })
     .unwrap();
     assert_eq!(op15_120w.cap_ma, 10_900);
@@ -6950,8 +6963,8 @@ fn test_hook_gates_zero_leak_on_5v_dcp_pd_and_post_full_trickle() {
     assert_eq!(o_hot.hw.hooks.shell_inject_val, Some(360));
 
     // 5. desired_hw(&self) purity: repeated calls return identical snapshots without mutating state
-    let hw_a = ctl.engine.desired_hw(None, sv_ok.as_ref(), true, false);
-    let hw_b = ctl.engine.desired_hw(None, sv_ok.as_ref(), true, false);
+    let hw_a = ctl.engine.desired_hw(None, sv_ok.as_ref(), None, true, false);
+    let hw_b = ctl.engine.desired_hw(None, sv_ok.as_ref(), None, true, false);
     assert_eq!(hw_a, hw_b);
 
     let _ = fs::remove_dir_all(&base);
@@ -8557,6 +8570,9 @@ fn test_c2_status_contract_160_keys_and_no_duplicates() {
         "OTA_SUPER_PS_WARN", "CFG_THERMAL_TARGET", "CFG_DERATE_FLOOR_MA", "CFG_ENGAGE_MAX_TEMP",
         "CFG_ENGAGE_RESUME_TEMP", "CFG_UFCS_ENABLE", "CFG_VOOC_ENABLE", "CFG_PPS_ENABLE",
         "CFG_PPS_5A_ENABLE", "CFG_FULL_HOOK_ENABLE", "CFG_LADDER_HOOK_ENABLE", "CFG_CAP_MAX",
+        "CFG_PPS_55W_KO_ENABLE", "PPS_55W_KO_BACKEND", "POLICY_PPS_55W_UNLOCKABLE",
+        "POLICY_PPS_IBAT_TARGET_MA", "PPS_UNLOCK_55W", "PPS_UNLOCK_STAT", "PPS_55W_KO_ACTIVE",
+        "SVOOC_CANARY",
         "CFG_PPS_CAP_MAX", "CFG_RAMP_COARSE_MA", "CFG_RAMP_COARSE_BELOW_PCT", "CFG_SOC_CV_ONLY",
         "CFG_VBAT_CV_ONLY", "CFG_SETPOINT", "CFG_PPS_SETPOINT", "CFG_VOLT_MAX", "CFG_WARN_ZONE",
         "CFG_STOP_ZONE", "CFG_HARD_RED", "CFG_FAILSAFE", "CFG_FAILSAFE_HOLD_TICKS",
@@ -9534,6 +9550,7 @@ fn test_v301_1a_t2_power_ufcs_base_max_clamp() {
         svooc_cap_max: 9100,
         adapter_imax: 10_950,
         ufcs_base_max,
+        pps_55w_unlock_active: false,
     };
     let u = cap_for_proto_req(mk(15, 4100)).unwrap();
     assert_eq!(u.cap_ma, 4100);
@@ -10002,4 +10019,403 @@ fn test_v301_1a_t17_update_binary_contract() {
         abort_def > layer2,
         "abort must be lazily defined after the Layer 2 standard path"
     );
+}
+
+// ============================================================================
+// V3.0.1 阶段 1B：Hook G（免 DTBO 55W PPS）/ ko_abi=10 / svooc_canary 单测
+// ============================================================================
+
+fn v301_1b_pkr110_env(
+    name: &str,
+    dt_pps_ma: Option<u32>,
+    dtbo_cache: Option<&str>,
+) -> (PathBuf, SysEnv) {
+    let (base, env) = make_temp_env(name);
+    fs::write(env.device_model_cache_file(), "PKR110\n").unwrap();
+    if let Some(ma) = dt_pps_ma {
+        f3_write_be32(
+            &env.dt_root.join("soc/oplus,pps_charge/oplus,curr_max_ma"),
+            ma,
+        );
+        f3_write_be32(&env.dt_root.join("soc/oplus,pps_charge/oplus,cp_ic"), 0x76);
+        f3_write_be32(&env.dt_root.join("soc/oplus,ufcs_virtual_cp/phandle"), 0x76);
+        let arr = env
+            .dt_root
+            .join("soc/oplus,ufcs_virtual_cp/oplus,input_curr_max_ma");
+        fs::create_dir_all(arr.parent().unwrap()).unwrap();
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&13700u32.to_be_bytes());
+        buf.extend_from_slice(&0u32.to_be_bytes());
+        fs::write(&arr, buf).unwrap();
+    }
+    if let Some(c) = dtbo_cache {
+        fs::write(env.log_dir.join(".dtbo_caps"), c).unwrap();
+    }
+    (base, env)
+}
+
+fn v301_1b_pps_obs(now_ms: u64, stat: Option<&str>) -> TickObs {
+    TickObs {
+        now_ms,
+        usb_online: Some(true),
+        adapter_power: 55_000,
+        cpa_power: 33_000,
+        cvchg_loaded: true,
+        pps_unlock_stat: stat.and_then(crate::control::parse_pps_unlock_stat),
+        batt: Some(BatteryLog {
+            charge_type: 8,
+            wired_online: 1,
+            wired_vbus_mv: 9000,
+            vbat_mv: 4200,
+            ibat_ma: 3000,
+            batt_temp: 350,
+            ui_soc: 50,
+            ..Default::default()
+        }),
+        ..TickObs::default()
+    }
+}
+
+#[test]
+fn test_v301_1b_expected_ko_abi_is_10() {
+    assert_eq!(EXPECTED_KO_ABI, 10);
+    let (base, env) = make_temp_env("v301_1b_abi");
+    fs::write(env.cvchg_param_dir.join("ko_abi"), "7\n").unwrap();
+    assert!(matches!(
+        plan_ko_load(&env, "6.6.118-android15-8-g-4k", false),
+        KoLoadPlan::HotReplace { .. } | KoLoadPlan::KeepStale { .. }
+    ));
+    fs::write(env.cvchg_param_dir.join("ko_abi"), "10\n").unwrap();
+    assert_eq!(
+        plan_ko_load(&env, "6.6.118-android15-8-g-4k", false),
+        KoLoadPlan::AlreadyCurrent(10)
+    );
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v301_1b_parse_pps_unlock_stat_and_ready_gate() {
+    let ok = crate::control::parse_pps_unlock_stat("1 1 1 4400 6400 6400 0 1").unwrap();
+    assert!(ok.is_ready_for_target(6400));
+    assert!(!ok.is_ready_for_target(11400));
+    let native = crate::control::parse_pps_unlock_stat("1 1 0 6400 6400 0 0 0").unwrap();
+    assert!(native.is_ready_for_target(6400));
+    let low = crate::control::parse_pps_unlock_stat("1 1 0 6400 4400 0 0 0").unwrap();
+    assert!(!low.is_ready_for_target(6400));
+    let canary = crate::control::parse_pps_unlock_stat("1 1 0 4400 4400 6400 1 1").unwrap();
+    assert!(!canary.is_ready_for_target(6400));
+    let noscan = crate::control::parse_pps_unlock_stat("0 0 0 0 0 6400 0 0").unwrap();
+    assert!(!noscan.is_ready_for_target(6400));
+    let nocap = crate::control::parse_pps_unlock_stat("1 0 0 4400 6400 6400 0 0").unwrap();
+    assert!(!nocap.is_ready_for_target(6400));
+    assert!(crate::control::parse_pps_unlock_stat("1 1 1").is_none());
+}
+
+#[test]
+fn test_v301_1b_pps_55w_unlock_active_truth_table() {
+    let (base, env) = v301_1b_pkr110_env("v301_1b_gate", Some(3000), Some("DTBO_PPS_5A=0\n"));
+    let pol = DevicePolicy::resolve(&env, 0);
+    assert!(pol.pps_55w_unlockable);
+    let st_ok = crate::control::parse_pps_unlock_stat("1 1 1 4400 6400 6400 0 1");
+    let cfg = Config::parse_str_for("PPS_55W_KO_ENABLE=1\nPPS_CAP_MAX=5000\n", &pol);
+    let eval = |c: &Config| crate::control::pps_55w_unlock_active(8, c, &pol, true, st_ok);
+    assert!(eval(&cfg));
+    assert!(!crate::control::pps_55w_unlock_active(15, &cfg, &pol, true, st_ok));
+    assert!(!crate::control::pps_55w_unlock_active(8, &cfg, &pol, false, st_ok));
+    let mut c = cfg.clone();
+    c.pps_enable = 0;
+    assert!(!eval(&c));
+    let mut c = cfg.clone();
+    c.pps_5a_enable = 0;
+    assert!(!eval(&c));
+    let mut c = cfg.clone();
+    c.pps_55w_ko_enable = 0;
+    assert!(!eval(&c));
+    assert!(!crate::control::pps_55w_unlock_active(
+        8,
+        &cfg,
+        &pol,
+        true,
+        crate::control::parse_pps_unlock_stat("1 1 1 4400 6400 6400 1 1")
+    ));
+    assert!(!crate::control::pps_55w_unlock_active(
+        8,
+        &cfg,
+        &pol,
+        true,
+        crate::control::parse_pps_unlock_stat("0 1 1 4400 6400 6400 0 1")
+    ));
+    assert!(!crate::control::pps_55w_unlock_active(8, &cfg, &pol, true, None));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v301_1b_dt_probe_priority_and_unlockable() {
+    // 3A DT: no cache -> Some(false) + unlockable (cp_max 13700)
+    let (base, env) = v301_1b_pkr110_env("v301_1b_dt3a", Some(3000), None);
+    assert_eq!(crate::device::probe_dtbo_pps_5a(&env), Some(false));
+    let pol = DevicePolicy::resolve(&env, 0);
+    assert_eq!(pol.pps_cp_max_ma, Some(13700));
+    assert!(pol.pps_55w_unlockable);
+    assert_eq!(pol.pps_ibat_over_target_ma(), 6400);
+    // 5A DT: Some(true) + not unlockable
+    let (base5, env5) = v301_1b_pkr110_env("v301_1b_dt5a", Some(5000), None);
+    assert_eq!(crate::device::probe_dtbo_pps_5a(&env5), Some(true));
+    assert!(!DevicePolicy::resolve(&env5, 0).pps_55w_unlockable);
+    // cache 5A + DT 3000 -> safety guard keeps 5A
+    let (base6, env6) =
+        v301_1b_pkr110_env("v301_1b_cache5a", Some(3000), Some("DTBO_PPS_5A=1\n"));
+    assert_eq!(crate::device::probe_dtbo_pps_5a(&env6), Some(true));
+    assert!(!DevicePolicy::resolve(&env6, 0).pps_55w_unlockable);
+    // missing both -> None (fail-closed)
+    let (base7, env7) = v301_1b_pkr110_env("v301_1b_dtmiss", None, None);
+    assert_eq!(crate::device::probe_dtbo_pps_5a(&env7), None);
+    assert!(!DevicePolicy::resolve(&env7, 0).pps_55w_unlockable);
+    for b in [base, base5, base6, base7] {
+        let _ = fs::remove_dir_all(b);
+    }
+}
+
+#[test]
+fn test_v301_1b_power_cap_respects_user_limit_and_3a_cable() {
+    use crate::power::{cap_for_proto_req, ProtoCapReq};
+    let mk = |adp_mw: i64, pps_cap: i64, active: bool| ProtoCapReq {
+        chgtype: 8,
+        adp_mw,
+        cpa_mw: 33_000,
+        ufcs_cap_max: 13_700,
+        pps_cap_max: pps_cap,
+        svooc_cap_max: 9100,
+        adapter_imax: 0,
+        ufcs_base_max: 0,
+        pps_55w_unlock_active: active,
+    };
+    let pc = cap_for_proto_req(mk(55_000, 5000, true)).unwrap();
+    assert_eq!((pc.power_mw, pc.cap_ma), (55_000, 5000));
+    // user explicit PPS_CAP_MAX=4000 must be respected
+    let pc = cap_for_proto_req(mk(55_000, 4000, true)).unwrap();
+    assert_eq!(pc.cap_ma, 4000);
+    // 3A cable/charger falls back to 33W
+    let pc = cap_for_proto_req(mk(33_000, 5000, true)).unwrap();
+    assert_eq!((pc.power_mw, pc.cap_ma), (33_000, 3000));
+    // not active: DTBO cpa cap 33W -> 3000
+    let pc = cap_for_proto_req(mk(55_000, 5000, false)).unwrap();
+    assert_eq!((pc.power_mw, pc.cap_ma), (33_000, 3000));
+}
+
+#[test]
+fn test_v301_1b_config_key_alias_and_default_cap_raise() {
+    let (base, env) = v301_1b_pkr110_env("v301_1b_conf", Some(3000), Some("DTBO_PPS_5A=0\n"));
+    let pol = DevicePolicy::resolve(&env, 0);
+    // default off -> pps_cap_max stays 3000
+    let c = Config::parse_str_for("", &pol);
+    assert_eq!((c.pps_55w_ko_enable, c.pps_cap_max), (0, 3000));
+    // enabled + PPS_CAP_MAX omitted -> default raised to 5000
+    let c = Config::parse_str_for("PPS_55W_KO_ENABLE=1\n", &pol);
+    assert_eq!((c.pps_55w_ko_enable, c.pps_cap_max), (1, 5000));
+    // enabled + explicit 4000 respected
+    let c = Config::parse_str_for("PPS_55W_KO_ENABLE=1\nPPS_CAP_MAX=4000\n", &pol);
+    assert_eq!(c.pps_cap_max, 4000);
+    // alias inherited when explicit key absent
+    let c = Config::parse_str_for("PPS_55W_UNLOCK=1\n", &pol);
+    assert_eq!((c.pps_55w_ko_enable, c.pps_cap_max), (1, 5000));
+    // explicit key wins over alias regardless of order
+    let c = Config::parse_str_for("PPS_55W_UNLOCK=0\nPPS_55W_KO_ENABLE=1\n", &pol);
+    assert_eq!(c.pps_55w_ko_enable, 1);
+    let c = Config::parse_str_for("PPS_55W_KO_ENABLE=1\nPPS_55W_UNLOCK=0\n", &pol);
+    assert_eq!(c.pps_55w_ko_enable, 1);
+    // invalid value rejected by set_conf
+    let (rc, out) = dispatch_webui(
+        &env,
+        &["set_conf".into(), "PPS_55W_KO_ENABLE=2".into()],
+    );
+    assert_eq!(rc, 1, "{}", out);
+    assert!(out.contains("PPS_55W_KO_ENABLE"), "{}", out);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v301_1b_dtbo_5a_never_arms_pps_unlock_55w() {
+    let (base, env) =
+        v301_1b_pkr110_env("v301_1b_noarm5a", Some(5000), Some("DTBO_PPS_5A=1\n"));
+    fs::write(
+        &env.conf_path,
+        "PPS_55W_KO_ENABLE=1\nPPS_CAP_MAX=5000\nPPS_5A_ENABLE=1\n",
+    )
+    .unwrap();
+    fs::write(env.cvchg_param_dir.join("pps_unlock_55w"), "0\n").unwrap();
+    fs::write(env.cvchg_param_dir.join("pps_ibat_target_ma"), "0\n").unwrap();
+    fs::write(
+        env.cvchg_param_dir.join("pps_unlock_stat"),
+        "1 1 1 4400 6400 6400 0 1\n",
+    )
+    .unwrap();
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    let out = ctl.engine.step_tick(&v301_1b_pps_obs(
+        1000,
+        Some("1 1 1 4400 6400 6400 0 1"),
+    ));
+    assert!(!out.hw.hooks.pps_unlock_55w);
+    assert_eq!(out.hw.hooks.pps_ibat_target_ma, 0);
+    assert!(!out.hw.hooks.pps_unlock_canary);
+    ctl.apply_tick_output(out);
+    assert_eq!(
+        fs::read_to_string(env.cvchg_param_dir.join("pps_unlock_55w"))
+            .unwrap()
+            .trim(),
+        "0"
+    );
+    assert_eq!(
+        fs::read_to_string(env.cvchg_param_dir.join("pps_ibat_target_ma"))
+            .unwrap()
+            .trim(),
+        "0"
+    );
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v301_1b_controller_writes_clears_and_canary() {
+    let (base, env) = v301_1b_pkr110_env("v301_1b_ctl", Some(3000), Some("DTBO_PPS_5A=0\n"));
+    fs::write(
+        &env.conf_path,
+        "PPS_55W_KO_ENABLE=1\nPPS_CAP_MAX=5000\nPPS_5A_ENABLE=1\n",
+    )
+    .unwrap();
+    fs::write(env.cvchg_param_dir.join("pps_unlock_55w"), "0").unwrap();
+    fs::write(env.cvchg_param_dir.join("pps_ibat_target_ma"), "0").unwrap();
+    fs::write(
+        env.cvchg_param_dir.join("pps_unlock_stat"),
+        "1 1 1 4400 6400 6400 0 1\n",
+    )
+    .unwrap();
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    let out = ctl.engine.step_tick(&v301_1b_pps_obs(
+        1000,
+        Some("1 1 1 4400 6400 6400 0 1"),
+    ));
+    assert!(out.hw.hooks.pps_unlock_55w);
+    assert_eq!(out.hw.hooks.pps_ibat_target_ma, 6400);
+    assert!(!out.hw.hooks.pps_unlock_canary);
+    ctl.apply_tick_output(out);
+    assert_eq!(
+        crate::sys::read_num_val(&env.cvchg_param_dir.join("pps_unlock_55w")),
+        1
+    );
+    assert_eq!(
+        crate::sys::read_num_val(&env.cvchg_param_dir.join("pps_ibat_target_ma")),
+        6400
+    );
+    // canary trip via obs only (no sysfs re-read) disarms on the same tick
+    let _ = fs::remove_file(env.cvchg_param_dir.join("pps_unlock_stat"));
+    let out_c = ctl.engine.step_tick(&v301_1b_pps_obs(
+        2000,
+        Some("1 1 0 4400 4400 6400 1 1"),
+    ));
+    assert!(out_c.hw.hooks.pps_unlock_canary);
+    assert!(!out_c.hw.hooks.pps_unlock_55w);
+    assert_eq!(out_c.hw.hooks.pps_ibat_target_ma, 0);
+    ctl.apply_tick_output(out_c);
+    assert_eq!(
+        crate::sys::read_num_val(&env.cvchg_param_dir.join("pps_unlock_55w")),
+        0
+    );
+    assert_eq!(
+        crate::sys::read_num_val(&env.cvchg_param_dir.join("pps_ibat_target_ma")),
+        0
+    );
+    assert!(fs::read_to_string(env.cvchg_param_dir.join("pps_ibat_target_ma"))
+        .unwrap()
+        .starts_with("0"));
+    // clear_kernel_hooks always resets pps_unlock_55w / pps_ibat_target_ma
+    fs::write(env.cvchg_param_dir.join("pps_unlock_55w"), "1").unwrap();
+    fs::write(env.cvchg_param_dir.join("pps_ibat_target_ma"), "6400").unwrap();
+    crate::sys::clear_kernel_hooks(&env);
+    assert_eq!(
+        crate::sys::read_num_val(&env.cvchg_param_dir.join("pps_unlock_55w")),
+        0
+    );
+    assert_eq!(
+        crate::sys::read_num_val(&env.cvchg_param_dir.join("pps_ibat_target_ma")),
+        0
+    );
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v301_1b_thermal_lift_on_cap_rise_and_limit_code() {
+    let (base, env) = v301_1b_pkr110_env("v301_1b_thermal", Some(3000), Some("DTBO_PPS_5A=0\n"));
+    fs::write(
+        &env.conf_path,
+        "PPS_55W_KO_ENABLE=1\nPPS_CAP_MAX=5000\nPPS_5A_ENABLE=1\n",
+    )
+    .unwrap();
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    // Tick 1: not ready -> cap 3000, dtbo_3a attribution
+    let out1 = ctl
+        .engine
+        .step_tick(&v301_1b_pps_obs(1000, Some("0 0 0 0 0 0 0 0")));
+    assert_eq!(ctl.engine.effective_cap_ma(), 3000);
+    assert_eq!(ctl.engine.limit_attribution().code, "dtbo_3a");
+    ctl.engine.session.thermal.init = true;
+    ctl.engine.session.thermal.ith_cur = 3000;
+    ctl.engine.session.thermal.ceil = 3000;
+    // Tick 2: unlock ready -> cap 5000 and thermal PI lifted
+    let _out2 = ctl.engine.step_tick(&v301_1b_pps_obs(
+        2000,
+        Some("1 1 1 4400 6400 6400 0 1"),
+    ));
+    assert_eq!(ctl.engine.effective_cap_ma(), 5000);
+    assert_eq!(ctl.engine.session.thermal.ith_cur, 5000);
+    assert_eq!(ctl.engine.session.thermal.ceil, 5000);
+    assert_ne!(ctl.engine.limit_attribution().code, "dtbo_3a");
+    let _ = out1;
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v301_1b_svooc_canary_skips_kernel_writes_and_recon_status() {
+    let (base, env) = v301_1b_pkr110_env("v301_1b_canary", Some(3000), Some("DTBO_PPS_5A=0\n"));
+    fs::write(env.cvchg_param_dir.join("svooc_init_cap_ma"), "0\n").unwrap();
+    fs::write(env.cvchg_param_dir.join("svooc_canary"), "1\n").unwrap();
+    let (cfg, pol) = crate::config::load_config_and_policy(&env);
+    assert!(crate::service::sync_svooc_init_cap_for(&env, &cfg, &pol));
+    assert_eq!(
+        fs::read_to_string(env.cvchg_param_dir.join("svooc_init_cap_ma"))
+            .unwrap()
+            .trim(),
+        "0"
+    );
+    // recon: svooc_canary printed only when node exists
+    let recon = run_recon(&env);
+    assert!(recon.contains("svooc_canary=1\n"), "{}", recon);
+    assert!(recon.contains("pps_55w_unlockable=1\n"), "{}", recon);
+    assert!(recon.contains("dt_pps_cp_max_ma=13700\n"), "{}", recon);
+    fs::remove_file(env.cvchg_param_dir.join("svooc_canary")).unwrap();
+    let recon2 = run_recon(&env);
+    assert!(!recon2.contains("svooc_canary="), "{}", recon2);
+    // warm_stat 15-col (and legacy 11-col) + svooc_stat 18-col backward compat
+    assert!(crate::control::parse_warm_stat("1 1 1 440 1 1 0 440 20 2 0 495 510 495 510").is_some());
+    assert!(crate::control::parse_warm_stat("1 1 1 440 1 0 0 0 20 2 0").is_some());
+    assert!(crate::control::parse_svooc_stat("1 1 1 3 5 0 0 0 1 1 440 495 500 0 0 1 0 0").is_some());
+    assert!(crate::control::parse_svooc_stat("1 1 1 3 5 0 0 0 1 1 440 495 500 0 0 1 0 0 0").is_some());
+    // status keys
+    let (rc, st) = dispatch_webui(&env, &["status".into()]);
+    assert_eq!(rc, 0);
+    for line in [
+        "CFG_PPS_55W_KO_ENABLE=0\n",
+        "PPS_55W_KO_BACKEND=upstream_hook_g\n",
+        "POLICY_PPS_55W_UNLOCKABLE=1\n",
+        "POLICY_PPS_IBAT_TARGET_MA=6400\n",
+        "PPS_UNLOCK_55W=0\n",
+        "PPS_UNLOCK_STAT=\n",
+        "PPS_55W_KO_ACTIVE=0\n",
+        "SVOOC_CANARY=0\n",
+    ] {
+        assert!(st.contains(line), "missing {} in status:\n{}", line, st);
+    }
+    let _ = fs::remove_dir_all(&base);
 }

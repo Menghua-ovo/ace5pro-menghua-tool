@@ -82,6 +82,8 @@ pub struct Config {
     pub cell_series: u8,
     // ---- 梦华独占配置键（C8，默认值对齐现网 lib/menghua_ace5pro_common.sh）----
     pub pps_5a_enable: u8,
+    /// 内核免 DTBO 55W PPS（上游 Hook G）开关，默认 0（关闭）。
+    pub pps_55w_ko_enable: u8,
     pub bright_screen_cap_enable: u8,
     pub bright_screen_cap_max: i64,
     pub screen_off_cap_max: i64,
@@ -102,6 +104,13 @@ pub struct Config {
     pub zram_enable: u8,
     pub zram_algo: String,
     pub zram_size_mb: i64,
+}
+
+#[derive(Default)]
+struct RawConfFlags {
+    saw_pps_cap_max: bool,
+    saw_pps_55w_ko_enable: bool,
+    alias_pps_55w_unlock: Option<u8>,
 }
 
 impl Default for Config {
@@ -171,6 +180,7 @@ impl Config {
             votable_div: default_div,
             cell_series: 0,
             pps_5a_enable: 1,
+            pps_55w_ko_enable: 0,
             bright_screen_cap_enable: 0,
             bright_screen_cap_max: 8000,
             screen_off_cap_max: 13700,
@@ -289,6 +299,9 @@ impl Config {
                 self.cell_series = n as u8;
             }
             "PPS_5A_ENABLE" => self.pps_5a_enable = parse_bool(val)?,
+            "PPS_55W_KO_ENABLE" => self.pps_55w_ko_enable = parse_bool(val)?,
+            // 上游别名：仅当未显式设置 PPS_55W_KO_ENABLE 时由 apply_raw_str 继承（直接 set_conf 也可用）
+            "PPS_55W_UNLOCK" => self.pps_55w_ko_enable = parse_bool(val)?,
             "BRIGHT_SCREEN_CAP_ENABLE" => self.bright_screen_cap_enable = parse_bool(val)?,
             "SHUTDOWN_ENABLE" => self.shutdown_enable = parse_bool(val)?,
             "SHUTDOWN_TERM_ENABLE" => self.shutdown_term_enable = parse_bool(val)?,
@@ -344,7 +357,12 @@ impl Config {
         Ok(())
     }
 
-    fn apply_raw_str(&mut self, content: &str, mut errors: Option<&mut Vec<String>>) {
+    fn apply_raw_str_tracked(
+        &mut self,
+        content: &str,
+        mut errors: Option<&mut Vec<String>>,
+    ) -> RawConfFlags {
+        let mut flags = RawConfFlags::default();
         let mut saw_ufcs_cap_max = false;
         let mut saw_gauge_shutdown = false;
         let mut saw_gauge_term = false;
@@ -360,6 +378,24 @@ impl Config {
                     if k == "CAP_MAX" && saw_ufcs_cap_max {
                         continue;
                     }
+                    if k == "PPS_55W_UNLOCK" {
+                        // 兼容别名：只记录，最终仅在未显式设置 PPS_55W_KO_ENABLE 时采用
+                        match v {
+                            "0" => flags.alias_pps_55w_unlock = Some(0),
+                            "1" => flags.alias_pps_55w_unlock = Some(1),
+                            _ => {
+                                if let Some(ref mut errs) = errors {
+                                    errs.push(format!(
+                                        "line {} ({}={}): invalid_value",
+                                        idx + 1,
+                                        k,
+                                        v
+                                    ));
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     if let Err(e) = self.set_var(k, v) {
                         if let Some(ref mut errs) = errors {
                             errs.push(format!("line {} ({}={}): {}", idx + 1, k, v, e.code));
@@ -367,6 +403,12 @@ impl Config {
                     } else {
                         if k == "UFCS_CAP_MAX" {
                             saw_ufcs_cap_max = true;
+                        }
+                        if k == "PPS_CAP_MAX" {
+                            flags.saw_pps_cap_max = true;
+                        }
+                        if k == "PPS_55W_KO_ENABLE" {
+                            flags.saw_pps_55w_ko_enable = true;
                         }
                         if k == "GAUGE_SHUTDOWN_VOLTAGE" {
                             saw_gauge_shutdown = true;
@@ -387,11 +429,32 @@ impl Config {
                 self.gauge_term_voltage = self.shutdown_voltage;
             }
         }
+        flags
+    }
+
+    /// 加载收尾的隐式默认值：
+    /// 1. 旧别名 `PPS_55W_UNLOCK` 仅当 `PPS_55W_KO_ENABLE` 未显式出现时继承；
+    /// 2. 原厂 3A DTBO + 开启 55W + conf 省略 `PPS_CAP_MAX` 时，默认上限抬至 5000，
+    ///    避免默认 `policy.pps_cap_max=3000` 自锁；用户显式 `PPS_CAP_MAX` 一律尊重。
+    fn apply_implicit_defaults(&mut self, policy: &DevicePolicy, flags: &RawConfFlags) {
+        if !flags.saw_pps_55w_ko_enable {
+            if let Some(v) = flags.alias_pps_55w_unlock {
+                self.pps_55w_ko_enable = v;
+            }
+        }
+        if !flags.saw_pps_cap_max
+            && self.pps_55w_ko_enable == 1
+            && policy.pps_55w_unlockable
+            && self.pps_cap_max < 5000
+        {
+            self.pps_cap_max = 5000;
+        }
     }
 
     pub fn parse_str_for(content: &str, policy: &DevicePolicy) -> Self {
         let mut cfg = Self::default_for(policy);
-        cfg.apply_raw_str(content, None);
+        let flags = cfg.apply_raw_str_tracked(content, None);
+        cfg.apply_implicit_defaults(policy, &flags);
         cfg.sanitize_for(policy);
         cfg
     }
@@ -551,6 +614,9 @@ impl Config {
         // ---- 梦华独占键清洗（对齐现网 lib 默认值）----
         if self.pps_5a_enable > 1 {
             self.pps_5a_enable = 1;
+        }
+        if self.pps_55w_ko_enable > 1 {
+            self.pps_55w_ko_enable = 0;
         }
         if self.bright_screen_cap_enable > 1 {
             self.bright_screen_cap_enable = 0;
@@ -789,6 +855,9 @@ impl Config {
         if self.pps_5a_enable > 1 {
             return err("invalid_value", "PPS_5A_ENABLE");
         }
+        if self.pps_55w_ko_enable > 1 {
+            return err("invalid_value", "PPS_55W_KO_ENABLE");
+        }
         if self.bright_screen_cap_enable > 1 {
             return err("invalid_value", "BRIGHT_SCREEN_CAP_ENABLE");
         }
@@ -859,7 +928,7 @@ impl Config {
 
     pub fn emit_cfg_kv(&self) -> String {
         let mut s = String::with_capacity(1152);
-        let pairs: [(&str, i64); 65] = [
+        let pairs: [(&str, i64); 66] = [
             ("CFG_THERMAL_TARGET", self.thermal_target),
             ("CFG_DERATE_FLOOR_MA", self.derate_floor_ma),
             ("CFG_SHELL_TEMP_INJECT", self.shell_temp_inject as i64),
@@ -909,6 +978,7 @@ impl Config {
             ("CFG_VOTABLE_DIV", self.votable_div),
             ("CFG_CELL_SERIES", self.cell_series as i64),
             ("CFG_PPS_5A_ENABLE", self.pps_5a_enable as i64),
+            ("CFG_PPS_55W_KO_ENABLE", self.pps_55w_ko_enable as i64),
             ("CFG_BRIGHT_SCREEN_CAP_ENABLE", self.bright_screen_cap_enable as i64),
             ("CFG_BRIGHT_SCREEN_CAP_MAX", self.bright_screen_cap_max),
             ("CFG_SCREEN_OFF_CAP_MAX", self.screen_off_cap_max),
@@ -1163,7 +1233,8 @@ pub fn check_conf_file(env: &SysEnv) -> (i32, String) {
     let policy = DevicePolicy::resolve(env, series_ov);
     let mut cfg = Config::default_for(&policy);
     let mut parse_errors: Vec<String> = Vec::new();
-    cfg.apply_raw_str(&raw, Some(&mut parse_errors));
+    let flags = cfg.apply_raw_str_tracked(&raw, Some(&mut parse_errors));
+    cfg.apply_implicit_defaults(&policy, &flags);
 
     let val_err = cfg.validate_for(&policy).err();
     let fv_warn = cfg.above_device_fv_warning(&policy);
@@ -1369,6 +1440,8 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
     out.push_str(&format!(
         "\n# ---- 梦华独占配置（默认值对齐现网 lib/menghua_ace5pro_common.sh）----\n\
          PPS_5A_ENABLE={pps_5a_enable}\n\
+         # 内核免 DTBO 55W PPS（上游 Hook G，默认 0 关闭；仅原厂 3A DTBO 且内核校验通过时生效；已刷 5A DTBO 自动忽略）\n\
+         PPS_55W_KO_ENABLE={pps_55w_ko_enable}\n\
          BRIGHT_SCREEN_CAP_ENABLE={bright_screen_cap_enable}\n\
          BRIGHT_SCREEN_CAP_MAX={bright_screen_cap_max}\n\
          SCREEN_OFF_CAP_MAX={screen_off_cap_max}\n\
@@ -1387,6 +1460,7 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
          ZRAM_ALGO={zram_algo}\n\
          ZRAM_SIZE_MB={zram_size_mb}\n",
         pps_5a_enable = cfg.pps_5a_enable,
+        pps_55w_ko_enable = cfg.pps_55w_ko_enable,
         bright_screen_cap_enable = cfg.bright_screen_cap_enable,
         bright_screen_cap_max = cfg.bright_screen_cap_max,
         screen_off_cap_max = cfg.screen_off_cap_max,

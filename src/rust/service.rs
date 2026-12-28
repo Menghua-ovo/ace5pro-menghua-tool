@@ -947,6 +947,9 @@ pub(crate) fn sync_svooc_init_cap_for(env: &SysEnv, cfg: &Config, policy: &Devic
     if !p.exists() {
         return true;
     }
+    if crate::control::svooc_canary_tripped(env) {
+        return true;
+    }
     let caps = PlatformCaps::probe(env);
     let target_ma = crate::power::desired_svooc_init_cap_ma(
         cfg.svooc_cv_enable,
@@ -1390,13 +1393,21 @@ pub fn run_service(mut env: SysEnv) -> i32 {
                 read_trimmed(&env.cvchg_param_dir.join("pdo_stat")).unwrap_or_else(|| "NA".into());
             let svs = read_trimmed(&env.cvchg_param_dir.join("svooc_stat"))
                 .unwrap_or_else(|| "NA".into());
+            let pus = read_trimmed(&env.cvchg_param_dir.join("pps_unlock_stat"))
+                .unwrap_or_else(|| "NA".into());
             append_log(
                 &log_path,
                 &format!(
-                    "hooks ready: puc_stat={} warm_stat={} pdo_stat={} svooc_stat={}",
-                    ps, ws, pds, svs
+                    "hooks ready: puc_stat={} warm_stat={} pdo_stat={} svooc_stat={} pps_unlock_stat={}",
+                    ps, ws, pds, svs, pus
                 ),
             );
+            if crate::control::svooc_canary_tripped(&env) {
+                append_log(
+                    &log_path,
+                    "SVOOC_CANARY_TRIPPED svooc_canary!=0 -> skipping svooc kernel writes (fail-closed)",
+                );
+            }
         }
         if !controller_running(&env) {
             clear_control_forces(&env, false);
