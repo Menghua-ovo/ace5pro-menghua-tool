@@ -3,12 +3,13 @@ import { CSV_SERIES_META, DISPLAY_OC_SKIP_TEXT, FORM_FIELDS, POLL_MS, ZRAM_ALGO_
 import { $, enqueueMutation, execAsync, formatCmdError, isCmdOk, isValidCsvName, num, onEl, openExternal, parseKV, sh } from "./bridge.js";
 import { hooks, runtime, setBusy, state } from "./state.js";
 import { afterSlide, bindBackTop, bindLayerBack, bindSwipe, closeModal, closeOptionSheet, dSvgRect, initAccent, initTheme, initUiStyle, isOptionSheetOpen, openModal, openOptionSheet, setDiagActivate, setSwitch, switchTab, toast, tryFullscreen } from "./ui-core.js";
-import { applyConfPairs, closeShareSheet, confirmShareImport, copyShareCode, fmtZramSize, invalidateShareParse, isFormDirty, openShareSheet, parseShareInput, readNumInput, readShareFromClipboard, renderBrightCap, renderDisplayOc, renderPresets, renderVolumeControls, renderZramControls, requestApplyPreset, restoreAllFieldsFromBaseline, restoreHvFieldsFromBaseline, setDirty, syncFsRecoverMax } from "./tuning.js";
+import { applyConfPairs, closeShareSheet, confirmShareImport, copyShareCode, fmtZramSize, invalidateShareParse, isFormDirty, loadAppChargeRules, openShareSheet, parseShareInput, readNumInput, readShareFromClipboard, renderBrightCap, renderDisplayOc, renderPresets, renderVolumeControls, renderZramControls, requestApplyPreset, restoreAllFieldsFromBaseline, restoreHvFieldsFromBaseline, setDirty, syncFsRecoverMax } from "./tuning.js";
 import { RULE_EDIT, closeAppPicker, closeRuleEdit, doAppSearch, loadAppNames, loadTouchRules, openAppPicker, renderTouchAuto, renderTouchRate } from "./touch.js";
 import { closeCsvModal, closeCsvSheet, loadCsvData, openCsvModal, openCsvSheet, renderCsvChart, renderCsvDetailChart, requestDeleteCsv, scrubCsvAtClientX, syncSeriesChipsUi, updateCsvScrubVisual } from "./sessions.js";
 import { ackOta, closeHealthSheet, loadStatus, openDtboToolbox, openHealthSheet, renderStatus } from "./overview.js";
-import { bindUpdate, bindWizard, exportDiagBundle, loadDiag, loadLogs, loadNodes, maybeStartWizard, renderLogs, triggerLoadDiag } from "./diag.js";
+import { bindUpdate, bindWizard, exportDiagBundle, loadAdvInfo, loadDiag, loadLogs, loadNodes, maybeStartWizard, renderLogs, triggerLoadDiag } from "./diag.js";
 import { bindShellIntegration } from "./shell.js";
+import { appChargeProfileLabel, validateNightWindow } from "./strategy.js";
 
 function bindAboutLinks() {
   var pairs = [
@@ -1238,6 +1239,11 @@ function bindEvents() {
       toast("解锁电压 FAILSAFE_RECOVER_MV (" + vals.FAILSAFE_RECOVER_MV + "mV) 不能大于慢升区 WARN_ZONE (" + vals.WARN_ZONE + "mV)");
       return;
     }
+    if (vals.NIGHT_CAP_MAX !== undefined && vals.NIGHT_CAP_MAX !== 0 &&
+        (vals.NIGHT_CAP_MAX < 1000 || vals.NIGHT_CAP_MAX > 9100)) {
+      toast("夜间电流封顶 NIGHT_CAP_MAX 仅允许 0（不限）或 1000–9100 mA");
+      return;
+    }
     if (state.status.CFG_LADDER_HOOK_ENABLE === "0" && vals.PPS_SETPOINT > 4490) {
       toast("阶梯钩子关闭时 PPS_SETPOINT (" + vals.PPS_SETPOINT + "mV) 不能大于 4490mV");
       return;
@@ -1494,6 +1500,280 @@ function bindEvents() {
   // UI-2：OTA 自检卡片操作
   onEl("otaToolBtn", "click", openDtboToolbox);
   onEl("otaAckBtn", "click", ackOta);
+
+  /* ================= V3.1.0 2E-2：电源策略 WebUI 一体化 ================= */
+
+  // 2E 协议互斥运行态预设（仅本次生效，拔线自动还原）
+  onEl("protoPresetTrigger", "click", function () {
+    if (!state.status) return;
+    var cur = String(state.status.PROTO_PRESET_ACTIVE || "auto");
+    openOptionSheet({
+      title: "本次协议互斥预设",
+      subtitle: "仅本次生效 · 拔线 4s 自动还原 · 不写入配置",
+      current: cur,
+      triggerId: "protoPresetTrigger",
+      options: [
+        { value: "auto", label: "自动", desc: "按已启用协议正常协商" },
+        { value: "ufcs", label: "仅 UFCS", desc: "本次仅允许 UFCS 握手" },
+        { value: "pps", label: "仅 PPS", desc: "本次仅允许 PPS 握手" },
+        { value: "svooc", label: "仅 SuperVOOC", desc: "本次仅允许 SuperVOOC 握手" }
+      ],
+      onSelect: function (v) {
+        enqueueMutation(async function () {
+          var res = await execAsync(sh("proto_preset set " + v));
+          var kv = parseKV(res.out);
+          if (!isCmdOk(res, kv)) { toast(formatCmdError(res, kv, "设置协议预设失败")); return; }
+          if (kv.DEFERRED_HIGH_TEMP === "1") toast("已记录；高温退回原厂期间暂不同步硬件节点");
+          else if (kv.ONLINE === "1") toast("已生效，请重新插拔充电线触发新协议握手");
+          else toast("已记录，插入充电线后生效；拔线 4s 自动还原");
+          loadStatus(true);
+        });
+      }
+    });
+  });
+
+  // 2B 自定义停充
+  onEl("chargeLimitSwitch", "click", function () {
+    enqueueMutation(async function () {
+      if (!state.status) return;
+      var prev = state.status.CFG_CHARGE_LIMIT_ENABLE === "1" ? "1" : "0";
+      var next = prev === "1" ? "0" : "1";
+      setSwitch("chargeLimitSwitch", next === "1");
+      state.status.CFG_CHARGE_LIMIT_ENABLE = next;
+      await applyConfPairs(["CHARGE_LIMIT_ENABLE=" + next], {
+        quiet: true,
+        revertOnFail: true,
+        keepDirty: true,
+        onRollback: function () {
+          if (state.status) state.status.CFG_CHARGE_LIMIT_ENABLE = prev;
+          setSwitch("chargeLimitSwitch", prev === "1");
+        }
+      });
+    });
+  });
+  onEl("chargeLimitModeTrigger", "click", function () {
+    if (!state.status) return;
+    var cur = state.status.CFG_CHARGE_LIMIT_MODE === "suspend" ? "suspend" : "plc_or_suspend";
+    openOptionSheet({
+      title: "停充模式",
+      subtitle: "到达阈值后的处理方式",
+      current: cur,
+      triggerId: "chargeLimitModeTrigger",
+      options: [
+        { value: "plc_or_suspend", label: "优先 PLC 旁路", desc: "系统旁路供电可用时让渡，否则安全停充" },
+        { value: "suspend", label: "直接安全停充", desc: "写入 mmi_charging_enable=0" }
+      ],
+      onSelect: function (v) {
+        enqueueMutation(async function () {
+          if (!state.status) return;
+          var prev = state.status.CFG_CHARGE_LIMIT_MODE === "suspend" ? "suspend" : "plc_or_suspend";
+          state.status.CFG_CHARGE_LIMIT_MODE = v;
+          await applyConfPairs(["CHARGE_LIMIT_MODE=" + v], {
+            quiet: true,
+            revertOnFail: true,
+            keepDirty: true,
+            onRollback: function () { if (state.status) state.status.CFG_CHARGE_LIMIT_MODE = prev; }
+          });
+        });
+      }
+    });
+  });
+  onEl("tempFullBtn", "click", function () {
+    enqueueMutation(async function () {
+      if (!state.status) return;
+      var cur = state.status.TEMP_FULL_ONCE_ACTIVE === "1";
+      var res = await execAsync(sh("charge_limit_temp_full " + (cur ? "0" : "1")));
+      var kv = parseKV(res.out);
+      if (!isCmdOk(res, kv)) { toast(formatCmdError(res, kv, "切换临时充满失败")); return; }
+      toast(cur ? "已取消本次临时充满" : "本次临时充满已开启，拔线自动还原");
+      loadStatus(true);
+    });
+  });
+
+  // 2C 分时段 / 夜间慢充
+  onEl("nightModeSwitch", "click", function () {
+    enqueueMutation(async function () {
+      if (!state.status) return;
+      var prev = state.status.CFG_NIGHT_MODE_ENABLE === "1" ? "1" : "0";
+      var next = prev === "1" ? "0" : "1";
+      setSwitch("nightModeSwitch", next === "1");
+      state.status.CFG_NIGHT_MODE_ENABLE = next;
+      await applyConfPairs(["NIGHT_MODE_ENABLE=" + next], {
+        quiet: true,
+        revertOnFail: true,
+        keepDirty: true,
+        onRollback: function () {
+          if (state.status) state.status.CFG_NIGHT_MODE_ENABLE = prev;
+          setSwitch("nightModeSwitch", prev === "1");
+        }
+      });
+    });
+  });
+  function bindNightTime(inputId, confKey) {
+    onEl(inputId, "change", function () {
+      if (!state.status) return;
+      var s = $("inNightStart") ? $("inNightStart").value : "";
+      var e = $("inNightEnd") ? $("inNightEnd").value : "";
+      var vr = validateNightWindow(s, e);
+      if (!vr.ok) {
+        toast(vr.error);
+        this.value = confKey === "NIGHT_START_HM"
+          ? (state.status.CFG_NIGHT_START_HM || "23:00")
+          : (state.status.CFG_NIGHT_END_HM || "07:00");
+        return;
+      }
+      var val = confKey === "NIGHT_START_HM" ? String(s).trim() : String(e).trim();
+      enqueueMutation(async function () {
+        await applyConfPairs([confKey + "=" + val], {
+          quiet: true,
+          revertOnFail: true,
+          keepDirty: true,
+          onRollback: function () { loadStatus(true); }
+        });
+      });
+    });
+  }
+  bindNightTime("inNightStart", "NIGHT_START_HM");
+  bindNightTime("inNightEnd", "NIGHT_END_HM");
+
+  // 2D 前台应用联动充电策略
+  onEl("appChargeSwitch", "click", function () {
+    enqueueMutation(async function () {
+      if (!state.status) return;
+      var prev = state.status.CFG_APP_CHARGE_ENABLE === "1" ? "1" : "0";
+      var next = prev === "1" ? "0" : "1";
+      setSwitch("appChargeSwitch", next === "1");
+      state.status.CFG_APP_CHARGE_ENABLE = next;
+      await applyConfPairs(["APP_CHARGE_ENABLE=" + next], {
+        quiet: true,
+        revertOnFail: true,
+        keepDirty: true,
+        onRollback: function () {
+          if (state.status) state.status.CFG_APP_CHARGE_ENABLE = prev;
+          setSwitch("appChargeSwitch", prev === "1");
+        }
+      });
+    });
+  });
+  onEl("appChargeRulePickBtn", "click", function () {
+    openAppPicker("inAppChargeRulePkg");
+  });
+  onEl("appChargeProfileTrigger", "click", function () {
+    var cur = state.appChargeProfile || "gentle";
+    openOptionSheet({
+      title: "前台应用充电档位",
+      subtitle: "命中后仅在前台且亮屏时生效",
+      current: cur,
+      triggerId: "appChargeProfileTrigger",
+      options: [
+        { value: "default", label: "原样", desc: "不改动充电策略" },
+        { value: "gentle", label: "温和控温", desc: "降低温控目标" },
+        { value: "cap", label: "亮屏限流", desc: "限制充电电流上限" },
+        { value: "bypass", label: "优先旁路", desc: "电量达标时优先旁路供电" }
+      ],
+      onSelect: function (v) {
+        state.appChargeProfile = v;
+        if ($("appChargeProfileValue")) $("appChargeProfileValue").textContent = appChargeProfileLabel(v);
+      }
+    });
+  });
+  onEl("appChargeRuleAddBtn", "click", function () {
+    enqueueMutation(async function () {
+      var inp = $("inAppChargeRulePkg");
+      var pkg = inp ? String(inp.value || "").trim() : "";
+      if (!/^[A-Za-z0-9_.]{1,128}$/.test(pkg)) { toast("请输入合法包名（字母/数字/_/.)"); return; }
+      var prof = state.appChargeProfile || "gentle";
+      var res = await execAsync(sh("app_charge_rules add " + pkg + " " + prof));
+      var kv = parseKV(res.out);
+      if (!isCmdOk(res, kv)) { toast(formatCmdError(res, kv, "保存规则失败")); return; }
+      toast("规则已保存：" + pkg + " · " + appChargeProfileLabel(prof));
+      if (inp) inp.value = "";
+      loadAppChargeRules().catch(function () {});
+      loadStatus(true);
+    });
+  });
+  onEl("appChargeRuleClearBtn", "click", function () {
+    openModal("清空应用规则", "将删除全部前台应用充电规则，确定继续？", function () {
+      enqueueMutation(async function () {
+        var res = await execAsync(sh("app_charge_rules clear"));
+        var kv = parseKV(res.out);
+        if (!isCmdOk(res, kv)) { toast(formatCmdError(res, kv, "清空规则失败")); return; }
+        toast("已清空应用规则");
+        loadAppChargeRules().catch(function () {});
+        loadStatus(true);
+      });
+    });
+  });
+  onEl("appChargeRulesList", "click", function (e) {
+    var btn = e.target && e.target.closest ? e.target.closest("[data-del-pkg]") : null;
+    if (!btn) return;
+    var pkg = btn.getAttribute("data-del-pkg");
+    if (!pkg) return;
+    enqueueMutation(async function () {
+      var res = await execAsync(sh("app_charge_rules del " + pkg));
+      var kv = parseKV(res.out);
+      if (!isCmdOk(res, kv)) { toast(formatCmdError(res, kv, "删除规则失败")); return; }
+      toast("已删除规则：" + pkg);
+      loadAppChargeRules().catch(function () {});
+      loadStatus(true);
+    });
+  });
+
+  // ZRAM 内置 LZ4KDS 侧载（参数遵循后端 1:1 运存对齐语义）
+  onEl("zramBuiltinSwitch", "click", function () {
+    if (!state.status) return;
+    var curOn = state.status.ZRAM_LZ4KDS_BUILTIN_ENABLED === "1";
+    if (!curOn) {
+      openModal(
+        "启用 LZ4KDS 内核侧载",
+        "将写入模块 preinit/ 并在重启后生效（不修改原厂 zram 模块）。确定继续？",
+        function () {
+          enqueueMutation(async function () {
+            if (!state.status) return;
+            var cmd = "zram_lz4kds_enable algo=lz4kds";
+            var cfgOn = state.status.CFG_ZRAM_ENABLE === "1";
+            var sz = Math.round(num(state.status.CFG_ZRAM_SIZE_MB, 0));
+            if (cfgOn && sz >= 256 && sz <= 32768) cmd += " size_mb=" + sz;
+            var res = await execAsync(sh(cmd));
+            var kv = parseKV(res.out);
+            if (!isCmdOk(res, kv)) { toast(formatCmdError(res, kv, "启用内置 LZ4KDS 失败")); return; }
+            toast("已写入内置 LZ4KDS 侧载，重启后生效");
+            loadStatus(true);
+          });
+        }
+      );
+    } else {
+      openModal(
+        "关闭 LZ4KDS 内核侧载",
+        "将移除 preinit 配置，重启后还原原厂 zram 模块。确定继续？",
+        function () {
+          enqueueMutation(async function () {
+            var res = await execAsync(sh("zram_lz4kds_disable"));
+            var kv = parseKV(res.out);
+            if (!isCmdOk(res, kv)) { toast(formatCmdError(res, kv, "关闭内置 LZ4KDS 失败")); return; }
+            toast("已关闭内置 LZ4KDS 侧载，重启后还原");
+            loadStatus(true);
+          });
+        }
+      );
+    }
+  });
+  onEl("zramDisableToolBtn", "click", function () {
+    enqueueMutation(async function () {
+      await applyConfPairs(["ZRAM_ENABLE=0"], {
+        quiet: true,
+        revertOnFail: true,
+        keepDirty: true,
+        successMsg: "已关闭工具箱 ZRAM 接管"
+      });
+      loadStatus(true);
+    });
+  });
+
+  // 2A adv_info 按需刷新
+  onEl("advRefreshBtn", "click", function () {
+    loadAdvInfo(true).catch(function () {});
+  });
 }
 
 document.addEventListener("pointerdown", function once() {
@@ -1539,6 +1819,7 @@ bindShellIntegration();
 loadStatus(true).catch(function () {});
 maybeStartWizard();
 loadTouchRules().catch(function () {});
+loadAppChargeRules().catch(function () {});
 loadAppNames().then(function () { loadTouchRules().catch(function () {}); }).catch(function () {});
 
 setInterval(function () {

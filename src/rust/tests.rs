@@ -12804,6 +12804,347 @@ fn test_2b_mmi_set_enable_idempotent_and_restore() {
     let _ = fs::remove_dir_all(&base);
 }
 
+/* ================= V3.1.0 阶段 2E-2：协议互斥运行态预设 ================= */
+
+#[test]
+fn test_2e2_proto_preset_parse_read_write_roundtrip() {
+    use crate::proto_preset::{proto_preset_active, proto_preset_read, proto_preset_set, ProtoPreset};
+    let (base, env) = make_temp_env("2e2_proto_roundtrip");
+    assert_eq!(proto_preset_read(&env), ProtoPreset::Auto);
+    assert!(!proto_preset_active(&env));
+    let conf = "UFCS_ENABLE=1\nVOOC_ENABLE=1\nPPS_ENABLE=1\n";
+    fs::write(&env.conf_path, conf).unwrap();
+    for p in [ProtoPreset::Ufcs, ProtoPreset::Pps, ProtoPreset::Svooc] {
+        assert!(proto_preset_set(&env, p));
+        let path = env.proto_preset_file();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            format!("{}\n", p.as_str())
+        );
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o644);
+        assert_eq!(proto_preset_read(&env), p);
+        assert!(proto_preset_active(&env));
+    }
+    assert!(proto_preset_set(&env, ProtoPreset::Auto));
+    assert!(!env.proto_preset_file().exists());
+    assert_eq!(proto_preset_read(&env), ProtoPreset::Auto);
+    assert_eq!(fs::read_to_string(&env.conf_path).unwrap(), conf);
+    for bad in ["garbage\n", "", "PPS\n", "auto extra\n", "svooc\nmore\n"] {
+        fs::write(env.proto_preset_file(), bad).unwrap();
+        assert_eq!(proto_preset_read(&env), ProtoPreset::Auto, "bad={:?}", bad);
+        assert!(!proto_preset_active(&env));
+    }
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_2e2_proto_preset_resolve_fail_closed() {
+    use crate::proto_preset::{resolve_effective_proto_switches, ProtoPreset};
+    let mut cfg = Config {
+        ufcs_enable: 1,
+        vooc_enable: 1,
+        pps_enable: 1,
+        ..Config::default()
+    };
+    assert_eq!(
+        resolve_effective_proto_switches(&cfg, ProtoPreset::Auto),
+        (1, 1, 1)
+    );
+    assert_eq!(
+        resolve_effective_proto_switches(&cfg, ProtoPreset::Ufcs),
+        (1, 0, 0)
+    );
+    assert_eq!(
+        resolve_effective_proto_switches(&cfg, ProtoPreset::Pps),
+        (0, 0, 1)
+    );
+    assert_eq!(
+        resolve_effective_proto_switches(&cfg, ProtoPreset::Svooc),
+        (0, 1, 0)
+    );
+    cfg.ufcs_enable = 0;
+    cfg.vooc_enable = 0;
+    cfg.pps_enable = 0;
+    assert_eq!(
+        resolve_effective_proto_switches(&cfg, ProtoPreset::Auto),
+        (0, 0, 1)
+    );
+    for p in [
+        ProtoPreset::Auto,
+        ProtoPreset::Ufcs,
+        ProtoPreset::Pps,
+        ProtoPreset::Svooc,
+    ] {
+        let (u, v, q) = resolve_effective_proto_switches(&cfg, p);
+        assert!(u != 0 || v != 0 || q != 0, "all protocols disabled for {:?}", p);
+    }
+}
+
+#[test]
+fn test_2e2_proto_preset_active_and_zero_wait_guard() {
+    use crate::charge_limit::{temp_full_active, UnplugDebounceTracker};
+    use crate::proto_preset::{proto_preset_active, proto_preset_set, ProtoPreset};
+    let (base, env) = make_temp_env("2e2_guard");
+    assert!(!temp_full_active(&env));
+    assert!(!proto_preset_active(&env));
+    assert!(!(temp_full_active(&env) || proto_preset_active(&env)));
+    assert!(proto_preset_set(&env, ProtoPreset::Pps));
+    assert!(proto_preset_active(&env));
+    let mut tr = UnplugDebounceTracker::default();
+    assert!(!tr.observe(false, 1000));
+    assert!(!tr.observe(false, 4500));
+    assert!(tr.observe(false, 5100));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_2e2_unplug_cleanup_clears_preset_and_restores_nodes() {
+    use crate::proto_preset::{proto_preset_set, resolve_effective_proto_switches, ProtoPreset};
+    use crate::sys::read_trimmed;
+    let (base, env) = make_temp_env("2e2_unplug_cleanup");
+    fs::write(
+        &env.conf_path,
+        "UFCS_ENABLE=1\nVOOC_ENABLE=1\nPPS_ENABLE=0\n",
+    )
+    .unwrap();
+    assert!(proto_preset_set(&env, ProtoPreset::Pps));
+    let (cfg, _) = load_config_and_policy(&env);
+    let (u, v, p) = resolve_effective_proto_switches(&cfg, ProtoPreset::Pps);
+    assert!(sync_protocol_disables(&env, u, v, p));
+    assert_eq!(
+        read_trimmed(&env.vot_dir.join("UFCS_DISABLE/force_active")).as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        read_trimmed(&env.vot_dir.join("VOOC_DISABLE/force_active")).as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        read_trimmed(&env.vot_dir.join("PPS_DISABLE/force_active")).as_deref(),
+        Some("0")
+    );
+    let log = env.log_file();
+    assert!(crate::service::clear_unplug_runtime_state(&env, &log));
+    assert!(!env.proto_preset_file().exists());
+    assert_eq!(
+        read_trimmed(&env.vot_dir.join("UFCS_DISABLE/force_active")).as_deref(),
+        Some("0")
+    );
+    assert_eq!(
+        read_trimmed(&env.vot_dir.join("VOOC_DISABLE/force_active")).as_deref(),
+        Some("0")
+    );
+    assert_eq!(
+        read_trimmed(&env.vot_dir.join("PPS_DISABLE/force_active")).as_deref(),
+        Some("1")
+    );
+    let logtxt = fs::read_to_string(&log).unwrap();
+    assert!(logtxt.contains("PROTO_PRESET cleared"), "{}", logtxt);
+    assert!(logtxt.contains("PROTO_PRESET restore"), "{}", logtxt);
+    let _ = fs::remove_dir_all(&base);
+}
+
+fn mk_release_hw(apply_proto_switches: bool, clear_proto_disables: bool) -> crate::control::DesiredHw {
+    use crate::control::{ControlOut, DesiredHooks, DesiredHw};
+    DesiredHw {
+        control: ControlOut::Released { clear_proto_disables },
+        chg_disable: false,
+        apply_proto_switches,
+        ht_hold: false,
+        mmi_suspend: false,
+        fv_target: 0,
+        gauge_rate: 0,
+        hooks: DesiredHooks {
+            full: false,
+            ladder: false,
+            ladder_mv: 0,
+            warm: false,
+            pdo: false,
+            svooc_full: false,
+            svooc_warm: false,
+            svooc_init_cap_ma: 0,
+            pps_unlock_55w: false,
+            pps_unlock_canary: false,
+            pps_ibat_target_ma: 0,
+            shell_inject_val: None,
+        },
+    }
+}
+
+#[test]
+fn test_2e2_reconciler_uses_effective_switches() {
+    use crate::control::TickOutput;
+    use crate::proto_preset::{proto_preset_set, ProtoPreset};
+    use crate::sys::read_trimmed;
+    let (base, env) = make_temp_env("2e2_reconciler_preset");
+    fs::write(
+        &env.conf_path,
+        "UFCS_ENABLE=1\nVOOC_ENABLE=1\nPPS_ENABLE=1\n",
+    )
+    .unwrap();
+    assert!(proto_preset_set(&env, ProtoPreset::Pps));
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    ctl.apply_tick_output(TickOutput {
+        hw: mk_release_hw(true, false),
+        events: vec![],
+        sleep_ms: 0,
+        exit_code: None,
+    });
+    assert_eq!(
+        read_trimmed(&env.vot_dir.join("UFCS_DISABLE/force_val")).as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        read_trimmed(&env.vot_dir.join("VOOC_DISABLE/force_val")).as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        read_trimmed(&env.vot_dir.join("PPS_DISABLE/force_val")).as_deref(),
+        Some("0")
+    );
+    // 高温交还原厂路径（apply_proto_switches=false）不覆写预设：全部协议节点清零
+    ctl.apply_tick_output(TickOutput {
+        hw: mk_release_hw(false, true),
+        events: vec![],
+        sleep_ms: 0,
+        exit_code: None,
+    });
+    assert_eq!(
+        read_trimmed(&env.vot_dir.join("UFCS_DISABLE/force_val")).as_deref(),
+        Some("0")
+    );
+    assert_eq!(
+        read_trimmed(&env.vot_dir.join("PPS_DISABLE/force_val")).as_deref(),
+        Some("0")
+    );
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_2e2_restore_temp_proto_disable_respects_preset() {
+    use crate::proto_preset::{proto_preset_set, ProtoPreset};
+    use crate::sys::read_trimmed;
+    let (base, env) = make_temp_env("2e2_restore_preset");
+    fs::write(
+        &env.conf_path,
+        "UFCS_ENABLE=1\nVOOC_ENABLE=1\nPPS_ENABLE=1\nTIMER_RESET_ENABLE=1\n",
+    )
+    .unwrap();
+    fs::write(&env.proc_modules, "cvchg 1 0 - Live 0x0\n").unwrap();
+    assert!(proto_preset_set(&env, ProtoPreset::Ufcs));
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    assert!(ctl.temp_isolate_disable_node("PPS_DISABLE"));
+    assert!(ctl.temp_isolate_disable_node("VOOC_DISABLE"));
+    assert!(ctl.restore_temp_proto_disable());
+    // 预设 ufcs = (1,0,0)：VOOC/PPS 禁用，UFCS 可用
+    assert_eq!(
+        read_trimmed(&env.vot_dir.join("UFCS_DISABLE/force_val")).as_deref(),
+        Some("0")
+    );
+    assert_eq!(
+        read_trimmed(&env.vot_dir.join("VOOC_DISABLE/force_val")).as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        read_trimmed(&env.vot_dir.join("PPS_DISABLE/force_val")).as_deref(),
+        Some("1")
+    );
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_2e2_webui_proto_preset_contract() {
+    let (base, env) = make_temp_env("2e2_webui_contract");
+    let (rc, out) = dispatch_webui(&env, &["proto_preset".into(), "get".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    assert!(out.contains("RESULT=ok\n"));
+    assert!(out.contains("PROTO_PRESET=auto\n"));
+    let (rc, out) = dispatch_webui(
+        &env,
+        &["proto_preset".into(), "set".into(), "pps".into()],
+    );
+    assert_eq!(rc, 0, "{}", out);
+    assert!(out.contains("RESULT=ok\n"));
+    assert!(out.contains("PROTO_PRESET=pps\n"));
+    assert!(out.contains("ONLINE="));
+    assert!(out.contains("DEFERRED_HIGH_TEMP="));
+    assert!(env.proto_preset_file().is_file());
+    let (_, status) = dispatch_webui(&env, &["status".into()]);
+    assert_eq!(status.matches("PROTO_PRESET_ACTIVE=").count(), 1);
+    assert!(status.contains("PROTO_PRESET_ACTIVE=pps\n"));
+    let (rc, out) = dispatch_webui(&env, &["proto_preset".into(), "clear".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    assert!(out.contains("PROTO_PRESET=auto\n"));
+    assert!(!env.proto_preset_file().exists());
+    let (rc, _) = dispatch_webui(
+        &env,
+        &["proto_preset".into(), "set".into(), "bogus".into()],
+    );
+    assert_eq!(rc, 1);
+    assert!(!env.proto_preset_file().exists());
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_2e2_set_conf_protocol_change_respects_preset() {
+    use crate::proto_preset::{proto_preset_set, ProtoPreset};
+    use crate::sys::read_trimmed;
+    let (base, env) = make_temp_env("2e2_setconf_preset");
+    fs::write(
+        &env.conf_path,
+        "UFCS_ENABLE=1\nVOOC_ENABLE=1\nPPS_ENABLE=1\n",
+    )
+    .unwrap();
+    assert!(proto_preset_set(&env, ProtoPreset::Pps));
+    let (rc, out) = dispatch_webui(&env, &["set_conf".into(), "UFCS_ENABLE=0".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    assert_eq!(
+        read_trimmed(&env.vot_dir.join("UFCS_DISABLE/force_val")).as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        read_trimmed(&env.vot_dir.join("VOOC_DISABLE/force_val")).as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        read_trimmed(&env.vot_dir.join("PPS_DISABLE/force_val")).as_deref(),
+        Some("0")
+    );
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_2e2_cleanup_transient_files_removes_preset() {
+    use crate::proto_preset::{proto_preset_set, ProtoPreset};
+    let (base, env) = make_temp_env("2e2_cleanup_transient");
+    assert!(proto_preset_set(&env, ProtoPreset::Svooc));
+    assert!(env.proto_preset_file().is_file());
+    crate::service::cleanup_transient_files(&env, false);
+    assert!(!env.proto_preset_file().exists());
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_2e2_stop_and_clear_and_clear_forces_reset_preset() {
+    use crate::proto_preset::{proto_preset_active, proto_preset_read, proto_preset_set, ProtoPreset};
+    let (base, env) = make_temp_env("2e2_clear_preset");
+    assert!(proto_preset_set(&env, ProtoPreset::Pps));
+    let (rc, out) = dispatch_webui(&env, &["stop_and_clear".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    assert!(!env.proto_preset_file().exists());
+    assert!(!proto_preset_active(&env));
+    assert_eq!(proto_preset_read(&env), ProtoPreset::Auto);
+    assert!(proto_preset_set(&env, ProtoPreset::Ufcs));
+    let (rc, out) = dispatch_webui(&env, &["clear_forces".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    assert!(!env.proto_preset_file().exists());
+    assert_eq!(proto_preset_read(&env), ProtoPreset::Auto);
+    let _ = fs::remove_dir_all(&base);
+}
+
 // ==================== V3.1.0 2C：分时段 / 夜间慢充调度单测 ====================
 
 fn night_obs(now_ms: u64, hhmm: Option<u16>, ct: i64, soc: i64, temp: i64) -> TickObs {

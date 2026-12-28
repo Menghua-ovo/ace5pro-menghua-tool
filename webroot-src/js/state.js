@@ -20,6 +20,7 @@ export var state = {
   volumeCustomOpen: false,
   zramCustomOpen: false,
   zramAlgoSig: "",
+  appChargeProfile: "gentle",
   liveBuf: [],
   healthOpen: false,
   busy: false

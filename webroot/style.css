@@ -209,12 +209,12 @@ html, body {
 /* 返回顶部悬浮按钮 */
 .back-top {
   position: fixed;
-  right: 18px;
-  /* 底栏高 58 + 底部 14 + 间距 14 = 86，确保浮在导航胶囊之上不遮挡 */
-  bottom: calc(86px + var(--bottom-inset));
+  right: calc(12px + var(--back-top-shift, 0px));
+  /* 底栏高 58 + 底部 14 + 间距 6 = 78，紧凑避让卡片右上角徽章 */
+  bottom: calc(78px + var(--bottom-inset));
   z-index: 55;
-  width: 40px;
-  height: 40px;
+  width: 36px;
+  height: 36px;
   padding: 0;
   border: 1px solid var(--mx-border);
   border-radius: 50%;
@@ -227,12 +227,12 @@ html, body {
   -webkit-tap-highlight-color: transparent;
   opacity: 0;
   transform: translateY(8px) scale(0.9);
-  transition: opacity .2s ease, transform .22s cubic-bezier(.34,1.4,.64,1), background .16s ease;
+  transition: opacity .2s ease, transform .22s cubic-bezier(.34,1.4,.64,1), background .16s ease, right .18s ease;
   pointer-events: none;
 }
 .back-top svg {
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
 }
 .back-top.is-visible {
   opacity: 1;
@@ -328,24 +328,24 @@ html, body {
 .notices {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   flex: none;
-  padding: 0 16px;
-  margin-bottom: 12px;
+  padding: 0 14px;
+  margin-bottom: 10px;
 }
 .notices:empty { display: none; }
 
 .notice {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   box-sizing: border-box;
   max-width: 100%;
   min-width: 0;
-  padding: 9px 12px;
-  border-radius: 10px;
-  font-size: 12px;
-  line-height: 1.4;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  line-height: 1.35;
   background: var(--mx-primary-tint);
   color: var(--mx-primary-text);
   overflow-wrap: anywhere;
@@ -355,18 +355,44 @@ html, body {
 .notice.danger { background: var(--mx-red-tint); color: var(--mx-red); }
 .notice.ok { background: var(--mx-green-tint); color: var(--mx-green); }
 .notice-ico {
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
   flex: none;
   display: grid;
   place-items: center;
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 700;
   background: currentColor;
   margin-top: 1px;
 }
 .notice-ico span { color: var(--mx-surface); }
+
+/* V3.1.0 2E-2：当前充电策略归因条（Reason Pill） */
+.reason-bar { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
+.reason-pill { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 4px 9px; border-radius: 999px; font-size: 11.5px; line-height: 1.3; background: var(--mx-primary-tint); color: var(--mx-primary-text); }
+.reason-pill__label { font-weight: 600; white-space: nowrap; }
+.reason-pill__detail { opacity: .85; overflow-wrap: anywhere; }
+.reason-pill--ok { background: var(--mx-green-tint); color: var(--mx-green); }
+.reason-pill--warn { background: var(--mx-amber-tint); color: var(--mx-amber); }
+.reason-pill--danger { background: var(--mx-red-tint); color: var(--mx-red); }
+
+/* ZRAM 卡片头部徽章组 / 告警 / 指标 */
+.card-head-badges { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: flex-end; }
+.zram-alert { flex-wrap: wrap; margin-bottom: 10px; }
+.zram-alert__text { flex: 1 1 200px; min-width: 0; }
+.zram-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 10px 0; }
+.zram-metric { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 7px 9px; border-radius: 10px; background: var(--mx-surface-2); }
+.zram-metric > span { font-size: 11px; color: var(--mx-text-muted); }
+.zram-metric > b { font-size: 12.5px; overflow-wrap: anywhere; }
+#zramSelftest.is-bad { color: var(--mx-red); }
+@media (max-width: 360px) { .zram-metrics { grid-template-columns: 1fr; } }
+
+/* 前台应用联动规则列表 */
+.app-rule-editor { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.app-rule-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.app-rule-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-radius: 10px; background: var(--mx-surface-2); font-size: 12px; }
+.app-rule-info { min-width: 0; overflow-wrap: anywhere; }
 
 /* Tab 滑轨容器（400ms 平移过渡） */
 .mx-swipe {

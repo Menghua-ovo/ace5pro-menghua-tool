@@ -77,6 +77,69 @@ export async function loadDiag(includeCsvChart) {
   if (includeCsvChart && firstCsv) {
     await loadCsvData(firstCsv);
   }
+  loadAdvInfo(false).catch(function () {});
+  return true;
+}
+
+/* V3.1.0 2A/2E-2：多协议握手与链路阻抗只读展示（按需调用，不进 2s 轮询） */
+function setAdvText(id, text) {
+  var el = $(id);
+  if (!el) return;
+  var s = String(text == null ? "" : text).trim();
+  el.textContent = s || "—";
+}
+
+export function renderAdvInfo(kv) {
+  kv = kv || {};
+  var proto = String(kv.PROTOCOL_TYPE || "").trim();
+  var fast = String(kv.FAST_CHG_TYPE || "").trim();
+  var protoBits = [];
+  if (proto) protoBits.push(proto);
+  if (fast && fast !== proto) protoBits.push("fast=" + fast);
+  if (!protoBits.length && kv.CHARGE_TYPE) protoBits.push("type=" + kv.CHARGE_TYPE);
+  setAdvText("advProto", protoBits.join(" · "));
+
+  var adapterBits = [];
+  if (String(kv.ADAPTER_T || "").trim()) adapterBits.push("适配器 " + String(kv.ADAPTER_T).trim());
+  var ap = Number(kv.ADAPTER_POWER_MW);
+  if (isFinite(ap) && ap > 0) adapterBits.push((ap / 1000).toFixed(1) + "W");
+  if (String(kv.EMARK_CABLE_TYPE || "").trim()) adapterBits.push("线材 " + String(kv.EMARK_CABLE_TYPE).trim());
+  var ep = Number(kv.EMARK_POWER_MW);
+  if (isFinite(ep) && ep > 0) adapterBits.push("eMark " + (ep / 1000).toFixed(1) + "W");
+  setAdvText("advAdapter", adapterBits.join(" · "));
+
+  /* 优先消费真实握手 PDO/APDO 键；为空时才回退内核投票者列表 */
+  var pdBits = [];
+  if (String(kv.PPS_PDO_ACTIVE || "").trim()) pdBits.push("PPS " + String(kv.PPS_PDO_ACTIVE).trim());
+  if (String(kv.UFCS_PDOS || "").trim()) pdBits.push("UFCS " + String(kv.UFCS_PDOS).trim());
+  if (String(kv.PPS_PDOS || "").trim()) pdBits.push("PPS组 " + String(kv.PPS_PDOS).trim());
+  if (String(kv.PD_SOURCE_CAPS || "").trim()) pdBits.push("PD " + String(kv.PD_SOURCE_CAPS).trim());
+  if (!pdBits.length) {
+    if (String(kv.UFCS_VOTERS || "").trim()) pdBits.push("UFCS voters " + String(kv.UFCS_VOTERS).trim());
+    if (String(kv.PPS_VOTERS || "").trim()) pdBits.push("PPS voters " + String(kv.PPS_VOTERS).trim());
+  }
+  setAdvText("advPdSummary", pdBits.join(" · "));
+
+  var busBits = [];
+  if (String(kv.VBUS_MV || "").trim()) busBits.push(String(kv.VBUS_MV).trim() + " mV");
+  if (String(kv.IBAT_RAW_MA || "").trim()) busBits.push(String(kv.IBAT_RAW_MA).trim() + " mA");
+  setAdvText("advBus", busBits.join(" / "));
+
+  var impBits = [];
+  if (String(kv.INPUT_R_MOHM || "").trim()) impBits.push("输入 " + String(kv.INPUT_R_MOHM).trim() + " mΩ");
+  if (String(kv.MOS_R_MOHM || "").trim()) impBits.push("MOS " + String(kv.MOS_R_MOHM).trim() + " mΩ");
+  setAdvText("advImpedance", impBits.join(" · "));
+}
+
+export async function loadAdvInfo(refresh) {
+  var res = await execAsync(sh(refresh ? "adv_info refresh" : "adv_info"));
+  var kv = parseKV(res.out);
+  if (!isCmdOk(res, kv)) {
+    if (hasKsu() && refresh) toast(formatCmdError(res, kv, "读取握手信息失败"));
+    renderAdvInfo({});
+    return false;
+  }
+  renderAdvInfo(kv);
   return true;
 }
 

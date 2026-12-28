@@ -5,6 +5,8 @@ import { hooks, runtime, setBusy, state } from "./state.js";
 import { layerBackPush, layerBackRequestClose, openModal, setSwitch, syncScrollLock, toast } from "./ui-core.js";
 import { buildPresetChanges, matchPreset, presetById, validatePreset } from "./presets.js";
 import { SHARE_FIELD_RULES, collectShareValues, encodeShareValues, formatShareValue, parseShareCode, summarizeShareValues } from "./sharecode.js";
+import { appChargeProfileLabel, formatMiB, formatZramRatio, protoPresetLabel, zramLz4kdsState, zramSelftestOk } from "./strategy.js";
+import { appLabel } from "./touch.js";
 
 /* V3.0 阶段 E2：关键封顶/壳温字段的 JS 越界边界（不依赖 HTML min/max 属性）。 */
 export var FORM_LIMITS = {
@@ -13,7 +15,14 @@ export var FORM_LIMITS = {
   SVOOC_CAP_MAX: { min: 500, max: 12700 },
   SHELL_TEMP_INJECT_VAL: { min: 350, max: 450 },
   DISPLAY_OC_DELAY_MS: { min: 200, max: 3000 },
-  DISPLAY_OC_STEP_GAP_MS: { min: 50, max: 1000 }
+  DISPLAY_OC_STEP_GAP_MS: { min: 50, max: 1000 },
+  CHARGE_LIMIT_SOC: { min: 70, max: 95 },
+  CHARGE_LIMIT_HYST: { min: 1, max: 10 },
+  NIGHT_THERMAL_TARGET: { min: 300, max: 500 },
+  NIGHT_CAP_MAX: { min: 0, max: 9100 },
+  APP_CHARGE_GENTLE_THERMAL: { min: 300, max: 500 },
+  APP_CHARGE_CAP_MA: { min: 1000, max: 9100 },
+  APP_CHARGE_BYPASS_MIN_SOC: { min: 10, max: 90 }
 };
 
 export function readNumInput(id, label, scale, confKey) {
@@ -191,8 +200,87 @@ export function renderZramControls(d) {
       : "来自本机内核支持列表";
     $("zramAlgoSummary").textContent = algoSummary;
   }
-  if ($("zramLz4kdsBadge")) $("zramLz4kdsBadge").hidden = d.ZRAM_LZ4KDS_DETECTED !== "1";
-  if ($("zramLz4kdsWarn")) $("zramLz4kdsWarn").hidden = d.ZRAM_LZ4KDS_CONFLICT !== "1";
+  // V3.1.0 2E-2：头部徽章 + 独立告警卡 + 内置 LZ4KDS 侧载状态 + 实时指标（全部安全 DOM API）
+  var extConflict = d.ZRAM_LZ4KDS_CONFLICT === "1";
+  var extId = String(d.ZRAM_LZ4KDS_EXT_ID || "").trim();
+  var bState = zramLz4kdsState(d);
+  var badge = $("zramLz4kdsBadge");
+  if (badge) {
+    var badgeOn = d.ZRAM_LZ4KDS_DETECTED === "1" || d.ZRAM_LZ4KDS_BUILTIN_ENABLED === "1";
+    badge.hidden = !badgeOn;
+    if (badgeOn) {
+      badge.textContent = extConflict
+        ? ("外部模块 " + (extId || "lz4kds"))
+        : (d.ZRAM_LZ4KDS_BUILTIN_ENABLED === "1" ? "内置 LZ4KDS 侧载" : "lz4kds 已检测");
+    }
+  }
+  var warn = $("zramLz4kdsWarn");
+  if (warn) {
+    warn.hidden = !extConflict;
+    if (extConflict) {
+      var wt = $("zramLz4kdsWarnText");
+      if (wt) wt.textContent = "检测到外部独立模块 " + (extId || "lz4kds") + " 正在接管 ZRAM，工具箱已自动让渡（不双加载）。";
+      var disableBtn = $("zramDisableToolBtn");
+      if (disableBtn) disableBtn.hidden = !extId;
+    }
+  }
+  var bSw = $("zramBuiltinSwitch");
+  if (bSw) {
+    setSwitch("zramBuiltinSwitch", d.ZRAM_LZ4KDS_BUILTIN_ENABLED === "1");
+    bSw.disabled = bState.key === "unsupported" && d.ZRAM_LZ4KDS_BUILTIN_ENABLED !== "1";
+  }
+  var bPill = $("zramBuiltinState");
+  if (bPill) {
+    bPill.className = "node-pill";
+    if (bState.tone && bState.tone !== "offline") bPill.classList.add(bState.tone);
+    bPill.textContent = bState.label;
+  }
+  var bHint = $("zramBuiltinHint");
+  if (bHint) {
+    bHint.textContent = bState.key === "unsupported"
+      ? ("不可开启：" + (bState.reason || "条件不满足"))
+      : (bState.key === "pending"
+        ? "已写入 preinit，重启后生效；关闭同样需重启还原原厂。"
+        : (bState.key === "active"
+          ? "内置 LZ4KDS 内核侧载运行中。"
+          : "开启后写入 preinit 并需重启生效；不修改原厂 zram 模块。"));
+  }
+  var metrics = $("zramMetrics");
+  if (metrics) {
+    var ratioTxt = formatZramRatio(d.ZRAM_MM_ORIG_BYTES, d.ZRAM_MM_COMPR_BYTES);
+    var usedTxt = formatMiB(d.ZRAM_MM_MEM_USED_BYTES);
+    var savedTxt = formatMiB(d.ZRAM_SDDC_SAVED_BYTES);
+    var codec = String(d.ZRAM_LZ4KDS_SELFTEST_CODEC == null ? "" : d.ZRAM_LZ4KDS_SELFTEST_CODEC).trim();
+    var io = String(d.ZRAM_LZ4KDS_SELFTEST_IO == null ? "" : d.ZRAM_LZ4KDS_SELFTEST_IO).trim();
+    var holders = String(d.ZRAM_LZ4KDS_DOWNSTREAM_HOLDERS || "").trim();
+    var anyMetric = ratioTxt !== "—" || savedTxt !== "—" || codec !== "" || io !== "" || holders !== "" ||
+      d.ZRAM_LZ4KDS_DOWNSTREAM_OK === "1" || d.ZRAM_SDDC_PRESENT === "1";
+    metrics.hidden = !anyMetric;
+    if (anyMetric) {
+      if ($("zramRatio")) $("zramRatio").textContent = ratioTxt;
+      if ($("zramUsed")) $("zramUsed").textContent = usedTxt;
+      if ($("zramSddcSaved")) $("zramSddcSaved").textContent = savedTxt;
+      if ($("zramSddcDetail")) $("zramSddcDetail").textContent =
+        "aliases " + Math.round(num(d.ZRAM_SDDC_ALIASES, 0)) +
+        " · deltas " + Math.round(num(d.ZRAM_SDDC_DELTAS, 0)) +
+        " · decode_failures " + Math.round(num(d.ZRAM_SDDC_DECODE_FAIL, 0));
+      var stEl = $("zramSelftest");
+      if (stEl) {
+        var stOk = zramSelftestOk(codec, io);
+        stEl.textContent = "codec=" + (codec || "—") + " / io=" + (io || "—") +
+          (codec === "" && io === "" ? "" : (stOk ? " · 正常" : " · 异常"));
+        stEl.classList.toggle("is-bad", (codec !== "" || io !== "") && !stOk);
+      }
+      if ($("zramDownstream")) {
+        $("zramDownstream").textContent =
+          (d.ZRAM_LZ4KDS_DOWNSTREAM_OK === "1" ? "下游模块正常" : "下游模块未就绪") +
+          (holders ? (" · " + holders) : "");
+      }
+      if ($("zramNodegradeTip")) {
+        $("zramNodegradeTip").hidden = !String(d.ZRAM_LZ4KDS_NODEGRADE || "").trim();
+      }
+    }
+  }
   if ($("zramAlgoTip")) {
     if (!supported) {
       $("zramAlgoTip").textContent = "未检测到 zram0 或内核未启用 ZRAM，无法读取压缩算法列表。";
@@ -201,6 +289,126 @@ export function renderZramControls(d) {
       var runTxt = active ? ("当前运行 " + (activeAlgo || "—") + " / " + fmtZramSize(activeMb)) : "当前未挂载 swap";
       $("zramAlgoTip").textContent = "本机内核支持：" + listTxt + "；" + runTxt + "。配置值不可用时会自动回退。";
     }
+  }
+}
+
+/* ================= V3.1.0 2E-2：协议互斥 / 停充 / 夜间 / 前台联动 渲染 ================= */
+
+export function renderProtoPreset(d) {
+  var cur = String(d.PROTO_PRESET_ACTIVE || "auto");
+  if ($("protoPresetValue")) $("protoPresetValue").textContent = protoPresetLabel(cur);
+  var pill = $("protoPresetPill");
+  if (pill) {
+    pill.className = "node-pill";
+    if (cur === "auto") {
+      pill.classList.add("offline");
+      pill.textContent = "自动";
+    } else {
+      pill.classList.add("warn");
+      pill.textContent = "仅本次";
+    }
+  }
+  if ($("protoPresetHint")) {
+    $("protoPresetHint").textContent = cur === "auto"
+      ? "自动协商全部已启用协议；选择后仅本次生效，拔线 4s 自动还原，不写入配置。"
+      : ("当前仅限 " + protoPresetLabel(cur) + " · 仅本次生效 · 拔线 4s 自动还原（不写入配置）");
+  }
+}
+
+export function renderChargeLimitControls(d) {
+  var on = d.CFG_CHARGE_LIMIT_ENABLE === "1";
+  setSwitch("chargeLimitSwitch", on);
+  var mode = d.CFG_CHARGE_LIMIT_MODE === "suspend" ? "suspend" : "plc_or_suspend";
+  if ($("chargeLimitModeValue")) {
+    $("chargeLimitModeValue").textContent = mode === "suspend" ? "直接安全停充" : "优先 PLC 旁路";
+  }
+  var tempOn = d.TEMP_FULL_ONCE_ACTIVE === "1";
+  var btn = $("tempFullBtn");
+  if (btn) btn.textContent = tempOn ? "取消本次临时充满" : "本次临时充满 100%";
+  if ($("tempFullState")) {
+    $("tempFullState").textContent = tempOn ? "生效中 · 拔线自动还原" : "未启用";
+    $("tempFullState").className = "node-pill " + (tempOn ? "ok" : "offline");
+  }
+  if ($("chargeLimitHint")) {
+    $("chargeLimitHint").textContent = "停充阈值 " + Math.round(num(d.CFG_CHARGE_LIMIT_SOC, 85)) +
+      "%，回差 " + Math.round(num(d.CFG_CHARGE_LIMIT_HYST, 3)) + "%；" +
+      (d.CHARGE_LIMIT_ACT_MODE === "suspend_mmi" ? "当前停充中"
+        : d.CHARGE_LIMIT_ACT_MODE === "plc_passthrough" ? "当前 PLC 旁路让渡"
+          : "当前未触发停充") + "。临时充满不改配置，拔线自动还原。";
+  }
+}
+
+export function renderNightModeControls(d) {
+  var on = d.CFG_NIGHT_MODE_ENABLE === "1";
+  setSwitch("nightModeSwitch", on);
+  var sEl = $("inNightStart");
+  var eEl = $("inNightEnd");
+  if (sEl && document.activeElement !== sEl) sEl.value = String(d.CFG_NIGHT_START_HM || "23:00");
+  if (eEl && document.activeElement !== eEl) eEl.value = String(d.CFG_NIGHT_END_HM || "07:00");
+  if ($("nightModeHint")) {
+    if (d.NIGHT_MODE_ACTIVE === "1") {
+      var th = num(d.NIGHT_EFF_THERMAL_TARGET, 380) / 10;
+      var cap = num(d.NIGHT_EFF_CAP_MAX, 0);
+      $("nightModeHint").textContent = "夜间慢充生效中：温控目标 " + th.toFixed(1) + "°C，电流上限 " +
+        (cap > 0 ? (cap + " mA") : "不限") + "。";
+    } else {
+      $("nightModeHint").textContent = "仅在设定时段内生效（支持跨午夜），时段外自动恢复常规策略；开始与结束时间不能相同。";
+    }
+  }
+}
+
+export function renderAppChargeControls(d) {
+  var on = d.CFG_APP_CHARGE_ENABLE === "1";
+  setSwitch("appChargeSwitch", on);
+  if ($("appChargeRuleCount")) {
+    $("appChargeRuleCount").textContent = "共 " + Math.round(num(d.APP_CHARGE_RULE_COUNT, 0)) + " 条规则";
+  }
+  if ($("appChargeHint")) {
+    $("appChargeHint").textContent = d.APP_CHARGE_ACTIVE === "1"
+      ? ("生效中：" + (d.APP_CHARGE_FG_PKG || "未知应用") + " · " + appChargeProfileLabel(d.APP_CHARGE_PROFILE))
+      : "仅前台应用命中规则时生效；切出、息屏或停服自动恢复默认策略。";
+  }
+  if ($("appChargeProfileValue")) {
+    $("appChargeProfileValue").textContent = appChargeProfileLabel(state.appChargeProfile || "gentle");
+  }
+}
+
+export async function loadAppChargeRules() {
+  var res = await execAsync(sh("app_charge_rules list"));
+  var kv = parseKV(res.out);
+  renderAppChargeRules(kv);
+  return kv;
+}
+
+export function renderAppChargeRules(kv) {
+  var host = $("appChargeRulesList");
+  if (!host) return;
+  host.textContent = "";
+  var n = Math.round(num(kv && kv.RULE_COUNT, 0));
+  for (var i = 1; i <= n; i++) {
+    var pkg = String((kv && kv["RULE_" + i + "_PKG"]) || "").trim();
+    var prof = String((kv && kv["RULE_" + i + "_PROFILE"]) || "default");
+    if (!pkg) continue;
+    var row = document.createElement("div");
+    row.className = "app-rule-row";
+    var info = document.createElement("span");
+    info.className = "app-rule-info";
+    var name = (state.appNames && state.appNames[pkg]) || appLabel(pkg) || "";
+    info.textContent = (name ? (name + "（" + pkg + "）") : pkg) + " · " + appChargeProfileLabel(prof);
+    var del = document.createElement("button");
+    del.type = "button";
+    del.className = "miuix-btn neutral small";
+    del.setAttribute("data-del-pkg", pkg);
+    del.textContent = "删除";
+    row.appendChild(info);
+    row.appendChild(del);
+    host.appendChild(row);
+  }
+  if (!host.childNodes.length) {
+    var empty = document.createElement("div");
+    empty.className = "empty-tip";
+    empty.textContent = "暂无规则";
+    host.appendChild(empty);
   }
 }
 

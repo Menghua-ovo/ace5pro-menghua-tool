@@ -118,7 +118,14 @@ export var FORM_FIELDS = [
   ["GAUGE_TERM_VOLTAGE",      "inTermVolt",         "电量计截止电压",          1,  2800, false],
   ["SHELL_TEMP_INJECT_VAL",   "inShellInjectVal",   "注入壳温",                10, 360,   false],
   ["DISPLAY_OC_DELAY_MS",     "inDisplayOcDelay",   "超频恢复延迟",            1,  800,   false],
-  ["DISPLAY_OC_STEP_GAP_MS",  "inDisplayOcGap",     "跳板间隔",                1,  200,   false]
+  ["DISPLAY_OC_STEP_GAP_MS",  "inDisplayOcGap",     "跳板间隔",                1,  200,   false],
+  ["CHARGE_LIMIT_SOC",        "inChargeLimitSoc",   "停充阈值",                1,  85,    false],
+  ["CHARGE_LIMIT_HYST",       "inChargeLimitHyst",  "停充回差",                1,  3,     false],
+  ["NIGHT_THERMAL_TARGET",    "inNightThermal",     "夜间温控目标",            10, 380,   false],
+  ["NIGHT_CAP_MAX",           "inNightCap",         "夜间电流封顶",            1,  0,     false],
+  ["APP_CHARGE_GENTLE_THERMAL", "inAppChargeThermal", "前台联动温和控温目标",  10, 390,   false],
+  ["APP_CHARGE_CAP_MA",       "inAppChargeCap",     "前台联动限流上限",        1,  3000,  false],
+  ["APP_CHARGE_BYPASS_MIN_SOC", "inAppChargeBypassSoc", "前台联动旁路最低电量", 1,  20,    false]
 ];
 
 export var NOTE_EVENT_MAP = {

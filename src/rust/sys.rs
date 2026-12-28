@@ -458,6 +458,11 @@ impl SysEnv {
         self.log_dir.join(".temp_full_once")
     }
 
+    /// 运行态协议互斥单选预设（`logs/.proto_preset_once`）。
+    pub fn proto_preset_file(&self) -> PathBuf {
+        self.log_dir.join(".proto_preset_once")
+    }
+
     pub fn thermal_file(&self) -> PathBuf {
         self.mod_dir.join("logs/.thermal")
     }

@@ -967,10 +967,52 @@ fn apply_protocol_modes(env: &SysEnv, log_path: &Path) -> Config {
     if !cfg.enforce_protocol_safety() {
         append_log(log_path, "ALL_PROTOCOLS_DISABLED fail-closed -> PPS_ENABLE=1");
     }
-    let _ = sync_protocol_disables(env, cfg.ufcs_enable, cfg.vooc_enable, cfg.pps_enable);
+    let preset = crate::proto_preset::proto_preset_read(env);
+    let (u, v, p) = crate::proto_preset::resolve_effective_proto_switches(&cfg, preset);
+    let _ = sync_protocol_disables(env, u, v, p);
     let _ = sync_plc_force_buck(env, cfg.bypass_force_buck == 1);
     let _ = sync_svooc_init_cap_for(env, &cfg, &policy);
     cfg
+}
+
+/// 拔线防抖满 4s 后清除运行态临时标记；若协议互斥预设存在，立即按配置回写硬件协议禁用节点。
+pub(crate) fn clear_unplug_runtime_state(env: &SysEnv, log_path: &Path) -> bool {
+    let temp_path = env.temp_full_file();
+    if temp_path.is_file() {
+        let _ = fs::remove_file(&temp_path);
+        append_log(log_path, "TEMP_FULL_ONCE cleared after >=4000ms unplug");
+    }
+    let preset_path = env.proto_preset_file();
+    if !preset_path.is_file() {
+        return false;
+    }
+    let preset = crate::proto_preset::proto_preset_read(env);
+    let _ = fs::remove_file(&preset_path);
+    append_log(
+        log_path,
+        &format!(
+            "PROTO_PRESET cleared after >=4000ms unplug (was {})",
+            preset.as_str()
+        ),
+    );
+    if ht_hold_exists(env) {
+        append_log(log_path, "PROTO_PRESET restore deferred (high-temp hold)");
+        return false;
+    }
+    let (cfg, _) = load_config_and_policy(env);
+    let (u, v, p) = crate::proto_preset::resolve_effective_proto_switches(
+        &cfg,
+        crate::proto_preset::ProtoPreset::Auto,
+    );
+    let ok = sync_protocol_disables(env, u, v, p);
+    append_log(
+        log_path,
+        &format!(
+            "PROTO_PRESET restore sync_protocol_disables ok={} switches={}/{}/{}",
+            ok, u, v, p
+        ),
+    );
+    ok
 }
 
 fn service_sync_lifecycle(env: &SysEnv, log_path: &Path, force_clear: bool) -> (bool, Config) {
@@ -1467,8 +1509,10 @@ pub fn run_service(mut env: SysEnv) -> i32 {
             append_log(&log_path, "usb online, skip netlink wait");
             None
         } else {
-            // 仅当 .temp_full_once 存在时才做最多 4s 离线防抖确认（500ms 步进，响应 SVC_STOP）
-            if crate::charge_limit::temp_full_active(&env) {
+            // 仅当 .temp_full_once 或 .proto_preset_once 存在时才做最多 4s 离线防抖确认（500ms 步进，响应 SVC_STOP）
+            if crate::charge_limit::temp_full_active(&env)
+                || crate::proto_preset::proto_preset_active(&env)
+            {
                 let mut tracker = crate::charge_limit::UnplugDebounceTracker::default();
                 let mut cleared = false;
                 while !SVC_STOP.load(Ordering::Relaxed) {
@@ -1483,8 +1527,7 @@ pub fn run_service(mut env: SysEnv) -> i32 {
                     sleep_stop_aware(500);
                 }
                 if cleared {
-                    let _ = fs::remove_file(env.temp_full_file());
-                    append_log(&log_path, "TEMP_FULL_ONCE cleared after >=4000ms unplug");
+                    let _ = clear_unplug_runtime_state(&env, &log_path);
                 }
             }
             // Run `cvchg wait` as a child process and record .wait.pid so WebUI can observe CW_PID in O(1).
@@ -1744,7 +1787,7 @@ pub fn run_uninstall(env: SysEnv) -> i32 {
     0
 }
 
-fn cleanup_transient_files(env: &SysEnv, include_ko_guard: bool) {
+pub(crate) fn cleanup_transient_files(env: &SysEnv, include_ko_guard: bool) {
     let logs = env.mod_dir.join("logs");
     let _ = fs::remove_dir_all(logs.join(".cvchg.lock"));
     let _ = fs::remove_dir_all(logs.join(".service.lock"));
@@ -1767,6 +1810,7 @@ fn cleanup_transient_files(env: &SysEnv, include_ko_guard: bool) {
     let _ = fs::remove_file(logs.join(".uv_guard"));
     let _ = fs::remove_file(env.session_adv_file());
     let _ = fs::remove_file(env.temp_full_file());
+    let _ = fs::remove_file(env.proto_preset_file());
     if include_ko_guard {
         let _ = fs::remove_file(env.ko_guard_file());
     }

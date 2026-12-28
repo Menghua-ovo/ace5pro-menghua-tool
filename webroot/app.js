@@ -114,7 +114,14 @@
     ["GAUGE_TERM_VOLTAGE", "inTermVolt", "电量计截止电压", 1, 2800, false],
     ["SHELL_TEMP_INJECT_VAL", "inShellInjectVal", "注入壳温", 10, 360, false],
     ["DISPLAY_OC_DELAY_MS", "inDisplayOcDelay", "超频恢复延迟", 1, 800, false],
-    ["DISPLAY_OC_STEP_GAP_MS", "inDisplayOcGap", "跳板间隔", 1, 200, false]
+    ["DISPLAY_OC_STEP_GAP_MS", "inDisplayOcGap", "跳板间隔", 1, 200, false],
+    ["CHARGE_LIMIT_SOC", "inChargeLimitSoc", "停充阈值", 1, 85, false],
+    ["CHARGE_LIMIT_HYST", "inChargeLimitHyst", "停充回差", 1, 3, false],
+    ["NIGHT_THERMAL_TARGET", "inNightThermal", "夜间温控目标", 10, 380, false],
+    ["NIGHT_CAP_MAX", "inNightCap", "夜间电流封顶", 1, 0, false],
+    ["APP_CHARGE_GENTLE_THERMAL", "inAppChargeThermal", "前台联动温和控温目标", 10, 390, false],
+    ["APP_CHARGE_CAP_MA", "inAppChargeCap", "前台联动限流上限", 1, 3000, false],
+    ["APP_CHARGE_BYPASS_MIN_SOC", "inAppChargeBypassSoc", "前台联动旁路最低电量", 1, 20, false]
   ];
   var NOTE_EVENT_MAP = {
     BUS_DROP: "掉 5V 释放",
@@ -713,6 +720,7 @@
     volumeCustomOpen: false,
     zramCustomOpen: false,
     zramAlgoSig: "",
+    appChargeProfile: "gentle",
     liveBuf: [],
     healthOpen: false,
     busy: false
@@ -748,6 +756,154 @@
     var bar = $("busyBar");
     if (bar)
       bar.hidden = !on;
+  }
+
+  // webroot-src/js/strategy.js
+  var PROTO_PRESET_LABELS = {
+    auto: "自动",
+    ufcs: "仅 UFCS",
+    pps: "仅 PPS",
+    svooc: "仅 SuperVOOC"
+  };
+  var APP_CHARGE_PROFILE_LABELS = {
+    off: "未生效",
+    default: "原样",
+    gentle: "温和控温",
+    cap: "亮屏限流",
+    bypass: "优先旁路",
+    bypass_low_soc: "优先旁路 · 电量不足",
+    bypass_unavail: "优先旁路 · 不可用"
+  };
+  var LZ4KDS_BLOCK_REASON_TEXT = {
+    not_ksu: "未检测到 KernelSU 环境",
+    ksu_late_load: "KernelSU 为 late-load 模式，不支持 preinit",
+    bad_arch: "架构不是 arm64",
+    bad_pagesize: "内核页大小不是 4K",
+    kmi_mismatch: "内核 KMI 不匹配 6.6.118-android15-8-*",
+    vendor_zsmalloc_missing: "机内缺少原厂 oplus_bsp_zsmalloc.ko",
+    ko_asset_missing: "模块包缺少 ZRAM KO 资产",
+    metadata_low_space: "/metadata 剩余空间不足 10 MiB"
+  };
+  function protoPresetLabel(v) {
+    var k = String(v == null ? "" : v).trim();
+    return PROTO_PRESET_LABELS[k] || PROTO_PRESET_LABELS.auto;
+  }
+  function appChargeProfileLabel(v) {
+    var k = String(v == null ? "" : v).trim();
+    return APP_CHARGE_PROFILE_LABELS[k] || (k || "—");
+  }
+  function parseHmStrict(s) {
+    var m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(s == null ? "" : s).trim());
+    if (!m)
+      return null;
+    return Number(m[1]) * 60 + Number(m[2]);
+  }
+  function validateNightWindow(start, end) {
+    var a = parseHmStrict(start);
+    if (a === null)
+      return { ok: false, error: "开始时间格式应为 HH:MM" };
+    var b = parseHmStrict(end);
+    if (b === null)
+      return { ok: false, error: "结束时间格式应为 HH:MM" };
+    if (a === b)
+      return { ok: false, error: "开始时间与结束时间不能相同" };
+    return { ok: true, error: "" };
+  }
+  function formatMiB(bytes) {
+    var n = Number(bytes);
+    if (!isFinite(n) || n <= 0)
+      return "—";
+    return (n / 1048576).toFixed(1) + " MiB";
+  }
+  function formatZramRatio(orig, compr) {
+    var o = Number(orig);
+    var c = Number(compr);
+    if (!isFinite(o) || !isFinite(c) || o <= 0 || c <= 0)
+      return "—";
+    return (o / c).toFixed(2) + "x";
+  }
+  function zramSelftestOk(codec, io) {
+    var c = String(codec == null ? "" : codec).trim();
+    var i = String(io == null ? "" : io).trim();
+    return c === "0" && i === "0";
+  }
+  function lz4kdsBlockReasonText(code) {
+    var raw = String(code == null ? "" : code).trim();
+    if (!raw)
+      return "";
+    if (raw.indexOf("external_conflict:") === 0) {
+      return "外部独立模块 " + raw.slice("external_conflict:".length) + " 正在接管 ZRAM";
+    }
+    return LZ4KDS_BLOCK_REASON_TEXT[raw] || raw;
+  }
+  function zramLz4kdsState(d) {
+    d = d || {};
+    if (d.ZRAM_LZ4KDS_BUILTIN_SUPPORTED !== "1") {
+      return {
+        key: "unsupported",
+        tone: "offline",
+        label: "不支持",
+        reason: lz4kdsBlockReasonText(d.ZRAM_LZ4KDS_BUILTIN_BLOCK_REASON)
+      };
+    }
+    if (d.ZRAM_LZ4KDS_BUILTIN_ACTIVE === "1") {
+      return { key: "active", tone: "ok", label: "已生效", reason: "" };
+    }
+    if (d.ZRAM_LZ4KDS_BUILTIN_ENABLED === "1") {
+      return { key: "pending", tone: "warn", label: "待重启生效", reason: "" };
+    }
+    return { key: "disabled", tone: "offline", label: "已禁用", reason: "" };
+  }
+  function buildReasonItems(d) {
+    d = d || {};
+    var out = [];
+    if (d.TEMP_FULL_ONCE_ACTIVE === "1") {
+      out.push({ key: "temp_full", tone: "ok", label: "本次临时充满 100%", detail: "拔线还原" });
+    }
+    var mode = String(d.CHARGE_LIMIT_ACT_MODE || "off");
+    var limitSoc = Math.round(Number(d.CFG_CHARGE_LIMIT_SOC));
+    if (!isFinite(limitSoc) || limitSoc <= 0)
+      limitSoc = 85;
+    if (mode === "suspend_mmi") {
+      out.push({ key: "charge_limit", tone: "warn", label: "停充中", detail: "阈值 " + limitSoc + "%" });
+    } else if (mode === "plc_passthrough") {
+      out.push({ key: "charge_limit", tone: "info", label: "PLC 旁路让渡", detail: "阈值 " + limitSoc + "%" });
+    }
+    if (d.NIGHT_MODE_ACTIVE === "1") {
+      var th = Number(d.NIGHT_EFF_THERMAL_TARGET);
+      if (!isFinite(th) || th <= 0)
+        th = 380;
+      var cap = Number(d.NIGHT_EFF_CAP_MAX);
+      if (!isFinite(cap) || cap < 0)
+        cap = 0;
+      out.push({
+        key: "night",
+        tone: "info",
+        label: "夜间慢充",
+        detail: "温控目标 " + (th / 10).toFixed(1) + "°C · " + (cap > 0 ? "限流 " + Math.round(cap) + " mA" : "不限流")
+      });
+    }
+    if (d.APP_CHARGE_ACTIVE === "1") {
+      var pkg = String(d.APP_CHARGE_FG_PKG || "").trim();
+      var prof = appChargeProfileLabel(d.APP_CHARGE_PROFILE);
+      out.push({
+        key: "app",
+        tone: "info",
+        label: "前台联动",
+        detail: (pkg || "未知应用") + " · " + prof
+      });
+    }
+    var preset = String(d.PROTO_PRESET_ACTIVE || "auto");
+    if (preset !== "auto") {
+      out.push({ key: "proto", tone: "warn", label: protoPresetLabel(preset), detail: "拔线还原" });
+    }
+    return out;
+  }
+  function rectsIntersect(a, b, pad) {
+    if (!a || !b)
+      return false;
+    var p = Number(pad) || 0;
+    return a.left - p < b.right && a.right + p > b.left && a.top - p < b.bottom && a.bottom + p > b.top;
   }
 
   // webroot-src/js/ui-core.js
@@ -1427,10 +1583,30 @@
     var btn = $("backTopBtn");
     if (!btn)
       return;
-    var THRESHOLD = 320;
+    var THRESHOLD = 360;
     var ticking = false;
     function currentPanel() {
       return $("tab-" + state.tab);
+    }
+    function badgeShift(p) {
+      var vw = window.innerWidth || 0;
+      var vh = window.innerHeight || 0;
+      if (!vw || !vh || !p)
+        return 0;
+      var btnRect = { left: vw - 12 - 36, right: vw - 12, top: vh - 78 - 36, bottom: vh - 78 };
+      var badges = p.querySelectorAll(".badge");
+      for (var i = 0;i < badges.length; i++) {
+        var el = badges[i];
+        if (el.hidden)
+          continue;
+        var r = el.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0)
+          continue;
+        if (rectsIntersect(btnRect, { left: r.left, right: r.right, top: r.top, bottom: r.bottom }, 6)) {
+          return 52;
+        }
+      }
+      return 0;
     }
     function sync() {
       ticking = false;
@@ -1438,6 +1614,7 @@
       var show = !!(p && p.scrollTop > THRESHOLD);
       btn.hidden = false;
       btn.classList.toggle("is-visible", show);
+      btn.style.setProperty("--back-top-shift", (show ? badgeShift(p) : 0) + "px");
     }
     function onScroll() {
       if (ticking)
@@ -1628,7 +1805,20 @@
     DISPLAY_OC_STEP_HZ: 1,
     DISPLAY_OC_TRIGGER: 1,
     DISPLAY_OC_DELAY_MS: 1,
-    DISPLAY_OC_STEP_GAP_MS: 1
+    DISPLAY_OC_STEP_GAP_MS: 1,
+    CHARGE_LIMIT_ENABLE: 1,
+    CHARGE_LIMIT_SOC: 1,
+    CHARGE_LIMIT_HYST: 1,
+    CHARGE_LIMIT_MODE: 1,
+    NIGHT_MODE_ENABLE: 1,
+    NIGHT_START_HM: 1,
+    NIGHT_END_HM: 1,
+    NIGHT_THERMAL_TARGET: 1,
+    NIGHT_CAP_MAX: 1,
+    APP_CHARGE_ENABLE: 1,
+    APP_CHARGE_GENTLE_THERMAL: 1,
+    APP_CHARGE_CAP_MA: 1,
+    APP_CHARGE_BYPASS_MIN_SOC: 1
   };
   var SHARE_KEY_ALIASES = {
     CAP_MAX: "UFCS_CAP_MAX"
@@ -2143,6 +2333,431 @@
     return { ok: true, error: "" };
   }
 
+  // webroot-src/js/touch.js
+  function setEmptyTip(box, text) {
+    if (!box)
+      return;
+    box.textContent = "";
+    var tip = document.createElement("div");
+    tip.className = "sess-empty";
+    tip.textContent = text;
+    box.appendChild(tip);
+  }
+  function renderTouchRate(rate, available, enabled) {
+    var group = $("touchRateGroup");
+    if (!group)
+      return;
+    var isPreset = rate === 120 || rate === 240 || rate === 360;
+    var showCustom = state.touchCustomOpen || !isPreset;
+    var btns = group.querySelectorAll("[data-touch-rate]");
+    for (var i = 0;i < btns.length; i++) {
+      var v = btns[i].getAttribute("data-touch-rate");
+      var active = v === "custom" ? showCustom : !showCustom && Number(v) === rate;
+      btns[i].classList.toggle("active", active);
+      btns[i].setAttribute("aria-pressed", active ? "true" : "false");
+      btns[i].disabled = !available;
+    }
+    var row = $("touchCustomRow");
+    if (row)
+      row.hidden = !showCustom;
+    var input = $("inTouchRate");
+    if (input) {
+      input.disabled = !available;
+      if (document.activeElement !== input)
+        input.value = String(rate);
+    }
+    var applyBtn = $("touchRateApplyBtn");
+    if (applyBtn)
+      applyBtn.disabled = !available;
+    var cur = $("touchRateCurrent");
+    if (cur) {
+      if (!available)
+        cur.textContent = "未检测到 touchHidlTest";
+      else if (!enabled)
+        cur.textContent = rate + "Hz（已关闭）";
+      else
+        cur.textContent = rate + "Hz";
+    }
+  }
+  function renderTouchAuto(d) {
+    var on = d.CFG_TOUCH_AUTO_SWITCH === "1";
+    setSwitch("touchAutoSwitch", on);
+    var g = num(d.CFG_TOUCH_RATE_GLOBAL, num(d.CFG_TOUCH_RATE, 360));
+    var cur = $("touchGlobalCurrent");
+    if (cur)
+      cur.textContent = on ? "全局 " + g + "Hz" : "未启用";
+    var grp = $("touchGlobalGroup");
+    if (grp) {
+      var btns = grp.querySelectorAll("[data-touch-global]");
+      for (var i = 0;i < btns.length; i++) {
+        var v = num(btns[i].getAttribute("data-touch-global"), 0);
+        btns[i].classList.toggle("active", v === g);
+      }
+      grp.style.opacity = on ? "" : "0.5";
+    }
+    renderTouchRulesVisibility(on);
+    updateTouchAutoState(on, num(state.touchRuleCount, 0), g);
+  }
+  function updateTouchAutoState(on, ruleCount, globalRate) {
+    var el = $("touchAutoState");
+    if (!el)
+      return;
+    if (!on) {
+      el.textContent = "关闭";
+      el.className = "touch-auto-state off";
+      return;
+    }
+    var parts = ["自动"];
+    if (ruleCount > 0)
+      parts.push(ruleCount + " 条规则");
+    parts.push(globalRate + "Hz");
+    el.textContent = parts.join(" · ");
+    el.className = "touch-auto-state on";
+  }
+  function renderTouchRulesVisibility(autoOn) {
+    var blk = $("touchRulesBlock");
+    if (!blk)
+      return;
+    blk.style.opacity = autoOn ? "" : "0.55";
+    blk.style.pointerEvents = autoOn ? "" : "none";
+  }
+  function renderTouchRules(kv) {
+    var list = $("touchRulesList");
+    var cnt = $("touchRulesCount");
+    if (!list)
+      return;
+    var n = num(kv.RULE_COUNT, 0);
+    state.touchRuleCount = n;
+    if (cnt)
+      cnt.textContent = n > 0 ? n + " 条" : "暂无";
+    if (state.status) {
+      updateTouchAutoState(state.status.CFG_TOUCH_AUTO_SWITCH === "1", n, num(state.status.CFG_TOUCH_RATE_GLOBAL, num(state.status.CFG_TOUCH_RATE, 360)));
+    }
+    list.textContent = "";
+    if (n === 0) {
+      var p = document.createElement("p");
+      p.className = "touch-tip";
+      p.textContent = "暂无规则。点下方「选择应用」挑选（常见应用自动带名称，其他显示包名）。";
+      list.appendChild(p);
+      return;
+    }
+    for (var i = 1;i <= n; i++) {
+      var pkg = kv["RULE_" + i + "_PKG"] || "";
+      var rate = kv["RULE_" + i + "_RATE"] || "";
+      if (!pkg)
+        continue;
+      var row = document.createElement("div");
+      row.className = "touch-rule-row";
+      var name = document.createElement("span");
+      name.className = "touch-rule-pkg";
+      var _al = typeof appLabel === "function" ? appLabel(pkg) : "";
+      name.textContent = _al ? _al + "  " + pkg : pkg;
+      if (_al)
+        name.title = pkg;
+      var badge = document.createElement("span");
+      badge.className = "touch-rule-rate";
+      badge.textContent = rate + "Hz";
+      var del = document.createElement("button");
+      del.type = "button";
+      del.className = "touch-rule-del";
+      del.textContent = "×";
+      del.setAttribute("data-rule-del", pkg);
+      row.appendChild(name);
+      row.appendChild(badge);
+      row.appendChild(del);
+      (function(p, r) {
+        row.addEventListener("click", function(e) {
+          if (e.target === del)
+            return;
+          openRuleEdit(p, r);
+        });
+      })(pkg, rate);
+      list.appendChild(row);
+    }
+  }
+  async function loadTouchRules() {
+    var res = await execAsync(sh("touch_rules list"));
+    var kv = parseKV(res.out);
+    renderTouchRules(kv);
+    return kv;
+  }
+  function appLabel(pkg) {
+    if (!pkg)
+      return "";
+    if (state.appNames && state.appNames[pkg])
+      return state.appNames[pkg];
+    return APP_ALIAS[pkg] || "";
+  }
+  async function loadAppNames() {
+    try {
+      var res = await execAsync(sh("touch_names list"));
+      var kv = parseKV(res.out);
+      var n = num(kv.NAME_COUNT, 0);
+      var map = {};
+      for (var i = 1;i <= n; i++) {
+        var p = kv["NAME_" + i + "_PKG"] || "";
+        var v = kv["NAME_" + i + "_VAL"] || "";
+        if (p)
+          map[p] = v;
+      }
+      state.appNames = map;
+      return map;
+    } catch (e) {
+      state.appNames = state.appNames || {};
+      return state.appNames;
+    }
+  }
+  async function rememberAppName(pkg, name) {
+    pkg = String(pkg || "").replace(/[\r\n]+/g, "").trim();
+    name = String(name || "").replace(/[\r\n]+/g, "").trim();
+    if (!pkg || !name)
+      return;
+    if (state.appNames && state.appNames[pkg] === name)
+      return;
+    try {
+      await execAsync(sh("touch_names setname '" + pkg.replace(/'/g, "") + "' '" + name.replace(/'/g, "") + "'"));
+      if (!state.appNames)
+        state.appNames = {};
+      state.appNames[pkg] = name;
+    } catch (e) {}
+  }
+  async function fetchApps(keyword) {
+    var kw = String(keyword || "").trim();
+    var cmd = kw ? "touch_apps '" + kw.replace(/'/g, "") + "' 80" : "touch_apps";
+    var res = await execAsync(sh(cmd));
+    var kv = parseKV(res.out);
+    var n = num(kv.APP_COUNT, 0);
+    var out = [];
+    for (var i = 1;i <= n; i++) {
+      var raw = String(kv["APP_" + i] || "").replace(/[\r\n]+/g, "");
+      if (!raw)
+        continue;
+      var seg = raw.split("|");
+      var pkg = String(seg[0] || "").replace(/[\r\n]+/g, "").trim();
+      if (!pkg)
+        continue;
+      var label = String(seg[1] || "").replace(/[\r\n]+/g, "").trim();
+      out.push({ pkg, label, sys: (seg[2] || "3").trim() === "1" });
+    }
+    return out;
+  }
+  function aliasMatch(kw) {
+    var out = [];
+    if (!kw)
+      return out;
+    var k = kw.toLowerCase();
+    for (var pkg in APP_ALIAS) {
+      if (!APP_ALIAS.hasOwnProperty(pkg))
+        continue;
+      if (APP_ALIAS[pkg].toLowerCase().indexOf(k) >= 0)
+        out.push(pkg);
+    }
+    return out;
+  }
+  var APP_PICK_TARGET = "inTouchRulePkg";
+  function renderAppRows(list, keyword) {
+    var box = $("appPickerList");
+    if (!box)
+      return;
+    box.textContent = "";
+    var kw = String(keyword || "").trim().toLowerCase();
+    var seen = {};
+    var merged = [];
+    for (var j = 0;j < list.length; j++) {
+      var it = list[j];
+      var pk = typeof it === "string" ? it : it.pkg;
+      if (!pk || seen[pk])
+        continue;
+      seen[pk] = 1;
+      merged.push({ pkg: pk, label: typeof it === "string" ? "" : it.label || "", sys: typeof it === "string" ? false : !!it.sys });
+    }
+    var aliases = aliasMatch(kw);
+    var front = [];
+    for (var i = 0;i < aliases.length; i++) {
+      if (!seen[aliases[i]]) {
+        seen[aliases[i]] = 1;
+        front.push({ pkg: aliases[i], label: appLabel(aliases[i]), sys: false });
+      }
+    }
+    merged = front.concat(merged);
+    if (!merged.length) {
+      var e = document.createElement("div");
+      e.className = "sess-empty";
+      e.textContent = kw ? "没有匹配的应用" : "没有可用的应用";
+      box.appendChild(e);
+      return;
+    }
+    for (var k = 0;k < merged.length; k++) {
+      var item = merged[k];
+      var p = item.pkg;
+      var label = item.label || appLabel(p);
+      var row = document.createElement("div");
+      row.className = "app-picker-item";
+      row.setAttribute("data-pkg", p);
+      var nm = document.createElement("span");
+      nm.className = "app-picker-name";
+      nm.textContent = label || p.split(".").pop();
+      var pg = document.createElement("span");
+      pg.className = "app-picker-pkg";
+      pg.textContent = p;
+      row.appendChild(nm);
+      row.appendChild(pg);
+      row.addEventListener("click", function() {
+        var pkg = this.getAttribute("data-pkg");
+        var inp = $(APP_PICK_TARGET);
+        if (inp)
+          inp.value = pkg;
+        var known = appLabel(pkg);
+        if (known)
+          rememberAppName(pkg, known);
+        closeAppPicker();
+        toast("已选择：" + (known ? known + "（" + pkg + "）" : pkg));
+      });
+      box.appendChild(row);
+    }
+  }
+  function doAppSearch(kw) {
+    var box = $("appPickerList");
+    setEmptyTip(box, "搜索中…");
+    fetchApps(kw).then(function(list) {
+      renderAppRows(list, kw);
+    }).catch(function() {
+      setEmptyTip(box, "搜索失败");
+    });
+  }
+  function openAppPicker(targetId) {
+    APP_PICK_TARGET = targetId ? String(targetId) : "inTouchRulePkg";
+    var layer = $("appPickerSheet");
+    if (!layer)
+      return;
+    var sheet = layer.querySelector(".mx-sheet");
+    if (!sheet)
+      return;
+    var box = $("appPickerList");
+    setEmptyTip(box, "加载中…");
+    var inp = $("appPickerSearch");
+    if (inp)
+      inp.value = "";
+    var wasHidden = layer.hidden;
+    layer.classList.remove("is-open");
+    sheet.classList.remove("is-in", "is-out");
+    layer.hidden = false;
+    if (wasHidden)
+      layerBackPush("appPicker");
+    if (typeof syncScrollLock === "function")
+      syncScrollLock();
+    var started = false;
+    function anim() {
+      if (started)
+        return;
+      started = true;
+      layer.classList.add("is-open");
+      sheet.classList.add("is-in");
+    }
+    requestAnimationFrame(function() {
+      requestAnimationFrame(anim);
+    });
+    setTimeout(anim, 32);
+    doAppSearch("");
+  }
+  function closeAppPicker() {
+    var layer = $("appPickerSheet");
+    if (!layer || layer.hidden)
+      return;
+    if (layerBackRequestClose("appPicker"))
+      return;
+    var sheet = layer.querySelector(".mx-sheet");
+    if (sheet) {
+      sheet.classList.remove("is-in");
+      sheet.classList.add("is-out");
+    }
+    layer.classList.remove("is-open");
+    setTimeout(function() {
+      layer.hidden = true;
+      if (sheet)
+        sheet.classList.remove("is-out");
+      if (typeof syncScrollLock === "function")
+        syncScrollLock();
+    }, 240);
+  }
+  var RULE_EDIT = { pkg: "", rate: 0 };
+  function openRuleEdit(pkg, rate) {
+    RULE_EDIT.pkg = pkg;
+    RULE_EDIT.rate = num(rate, 120);
+    var layer = $("ruleEditSheet");
+    if (!layer)
+      return;
+    var sheet = layer.querySelector(".mx-sheet");
+    if (!sheet)
+      return;
+    var t = $("ruleEditTitle");
+    if (t)
+      t.textContent = "修改采样率";
+    var p = $("ruleEditPkg");
+    if (p)
+      p.textContent = (appLabel(pkg) ? appLabel(pkg) + " · " : "") + pkg;
+    var grp = $("ruleEditRates");
+    if (grp) {
+      grp.textContent = "";
+      var opts = [120, 180, 240, 300, 360];
+      for (var i = 0;i < opts.length; i++) {
+        (function(v) {
+          var b = document.createElement("button");
+          b.type = "button";
+          b.className = "chip-btn" + (v === RULE_EDIT.rate ? " active" : "");
+          b.textContent = v + "Hz";
+          b.addEventListener("click", function() {
+            RULE_EDIT.rate = v;
+            var all = grp.querySelectorAll(".chip-btn");
+            for (var k = 0;k < all.length; k++)
+              all[k].classList.toggle("active", all[k] === b);
+          });
+          grp.appendChild(b);
+        })(opts[i]);
+      }
+    }
+    var wasHidden = layer.hidden;
+    layer.classList.remove("is-open");
+    sheet.classList.remove("is-in", "is-out");
+    layer.hidden = false;
+    if (wasHidden)
+      layerBackPush("ruleEdit");
+    if (typeof syncScrollLock === "function")
+      syncScrollLock();
+    var started = false;
+    function anim2() {
+      if (started)
+        return;
+      started = true;
+      layer.classList.add("is-open");
+      sheet.classList.add("is-in");
+    }
+    requestAnimationFrame(function() {
+      requestAnimationFrame(anim2);
+    });
+    setTimeout(anim2, 32);
+  }
+  function closeRuleEdit() {
+    var layer = $("ruleEditSheet");
+    if (!layer || layer.hidden)
+      return;
+    if (layerBackRequestClose("ruleEdit"))
+      return;
+    var sheet = layer.querySelector(".mx-sheet");
+    if (sheet) {
+      sheet.classList.remove("is-in");
+      sheet.classList.add("is-out");
+    }
+    layer.classList.remove("is-open");
+    setTimeout(function() {
+      layer.hidden = true;
+      if (sheet)
+        sheet.classList.remove("is-out");
+      if (typeof syncScrollLock === "function")
+        syncScrollLock();
+    }, 240);
+  }
+
   // webroot-src/js/tuning.js
   var FORM_LIMITS = {
     UFCS_CAP_MAX: { min: 500, max: 13700 },
@@ -2150,7 +2765,14 @@
     SVOOC_CAP_MAX: { min: 500, max: 12700 },
     SHELL_TEMP_INJECT_VAL: { min: 350, max: 450 },
     DISPLAY_OC_DELAY_MS: { min: 200, max: 3000 },
-    DISPLAY_OC_STEP_GAP_MS: { min: 50, max: 1000 }
+    DISPLAY_OC_STEP_GAP_MS: { min: 50, max: 1000 },
+    CHARGE_LIMIT_SOC: { min: 70, max: 95 },
+    CHARGE_LIMIT_HYST: { min: 1, max: 10 },
+    NIGHT_THERMAL_TARGET: { min: 300, max: 500 },
+    NIGHT_CAP_MAX: { min: 0, max: 9100 },
+    APP_CHARGE_GENTLE_THERMAL: { min: 300, max: 500 },
+    APP_CHARGE_CAP_MA: { min: 1000, max: 9100 },
+    APP_CHARGE_BYPASS_MIN_SOC: { min: 10, max: 90 }
   };
   function readNumInput(id, label, scale, confKey) {
     var el = $(id);
@@ -2340,10 +2962,78 @@
       var algoSummary = uniqAlgos.length ? "支持 " + uniqAlgos.length + " 种" + (activeAlgo ? " · 当前运行 " + activeAlgo : "") : "来自本机内核支持列表";
       $("zramAlgoSummary").textContent = algoSummary;
     }
-    if ($("zramLz4kdsBadge"))
-      $("zramLz4kdsBadge").hidden = d.ZRAM_LZ4KDS_DETECTED !== "1";
-    if ($("zramLz4kdsWarn"))
-      $("zramLz4kdsWarn").hidden = d.ZRAM_LZ4KDS_CONFLICT !== "1";
+    var extConflict = d.ZRAM_LZ4KDS_CONFLICT === "1";
+    var extId = String(d.ZRAM_LZ4KDS_EXT_ID || "").trim();
+    var bState = zramLz4kdsState(d);
+    var badge = $("zramLz4kdsBadge");
+    if (badge) {
+      var badgeOn = d.ZRAM_LZ4KDS_DETECTED === "1" || d.ZRAM_LZ4KDS_BUILTIN_ENABLED === "1";
+      badge.hidden = !badgeOn;
+      if (badgeOn) {
+        badge.textContent = extConflict ? "外部模块 " + (extId || "lz4kds") : d.ZRAM_LZ4KDS_BUILTIN_ENABLED === "1" ? "内置 LZ4KDS 侧载" : "lz4kds 已检测";
+      }
+    }
+    var warn = $("zramLz4kdsWarn");
+    if (warn) {
+      warn.hidden = !extConflict;
+      if (extConflict) {
+        var wt = $("zramLz4kdsWarnText");
+        if (wt)
+          wt.textContent = "检测到外部独立模块 " + (extId || "lz4kds") + " 正在接管 ZRAM，工具箱已自动让渡（不双加载）。";
+        var disableBtn = $("zramDisableToolBtn");
+        if (disableBtn)
+          disableBtn.hidden = !extId;
+      }
+    }
+    var bSw = $("zramBuiltinSwitch");
+    if (bSw) {
+      setSwitch("zramBuiltinSwitch", d.ZRAM_LZ4KDS_BUILTIN_ENABLED === "1");
+      bSw.disabled = bState.key === "unsupported" && d.ZRAM_LZ4KDS_BUILTIN_ENABLED !== "1";
+    }
+    var bPill = $("zramBuiltinState");
+    if (bPill) {
+      bPill.className = "node-pill";
+      if (bState.tone && bState.tone !== "offline")
+        bPill.classList.add(bState.tone);
+      bPill.textContent = bState.label;
+    }
+    var bHint = $("zramBuiltinHint");
+    if (bHint) {
+      bHint.textContent = bState.key === "unsupported" ? "不可开启：" + (bState.reason || "条件不满足") : bState.key === "pending" ? "已写入 preinit，重启后生效；关闭同样需重启还原原厂。" : bState.key === "active" ? "内置 LZ4KDS 内核侧载运行中。" : "开启后写入 preinit 并需重启生效；不修改原厂 zram 模块。";
+    }
+    var metrics = $("zramMetrics");
+    if (metrics) {
+      var ratioTxt = formatZramRatio(d.ZRAM_MM_ORIG_BYTES, d.ZRAM_MM_COMPR_BYTES);
+      var usedTxt = formatMiB(d.ZRAM_MM_MEM_USED_BYTES);
+      var savedTxt = formatMiB(d.ZRAM_SDDC_SAVED_BYTES);
+      var codec = String(d.ZRAM_LZ4KDS_SELFTEST_CODEC == null ? "" : d.ZRAM_LZ4KDS_SELFTEST_CODEC).trim();
+      var io = String(d.ZRAM_LZ4KDS_SELFTEST_IO == null ? "" : d.ZRAM_LZ4KDS_SELFTEST_IO).trim();
+      var holders = String(d.ZRAM_LZ4KDS_DOWNSTREAM_HOLDERS || "").trim();
+      var anyMetric = ratioTxt !== "—" || savedTxt !== "—" || codec !== "" || io !== "" || holders !== "" || d.ZRAM_LZ4KDS_DOWNSTREAM_OK === "1" || d.ZRAM_SDDC_PRESENT === "1";
+      metrics.hidden = !anyMetric;
+      if (anyMetric) {
+        if ($("zramRatio"))
+          $("zramRatio").textContent = ratioTxt;
+        if ($("zramUsed"))
+          $("zramUsed").textContent = usedTxt;
+        if ($("zramSddcSaved"))
+          $("zramSddcSaved").textContent = savedTxt;
+        if ($("zramSddcDetail"))
+          $("zramSddcDetail").textContent = "aliases " + Math.round(num(d.ZRAM_SDDC_ALIASES, 0)) + " · deltas " + Math.round(num(d.ZRAM_SDDC_DELTAS, 0)) + " · decode_failures " + Math.round(num(d.ZRAM_SDDC_DECODE_FAIL, 0));
+        var stEl = $("zramSelftest");
+        if (stEl) {
+          var stOk = zramSelftestOk(codec, io);
+          stEl.textContent = "codec=" + (codec || "—") + " / io=" + (io || "—") + (codec === "" && io === "" ? "" : stOk ? " · 正常" : " · 异常");
+          stEl.classList.toggle("is-bad", (codec !== "" || io !== "") && !stOk);
+        }
+        if ($("zramDownstream")) {
+          $("zramDownstream").textContent = (d.ZRAM_LZ4KDS_DOWNSTREAM_OK === "1" ? "下游模块正常" : "下游模块未就绪") + (holders ? " · " + holders : "");
+        }
+        if ($("zramNodegradeTip")) {
+          $("zramNodegradeTip").hidden = !String(d.ZRAM_LZ4KDS_NODEGRADE || "").trim();
+        }
+      }
+    }
     if ($("zramAlgoTip")) {
       if (!supported) {
         $("zramAlgoTip").textContent = "未检测到 zram0 或内核未启用 ZRAM，无法读取压缩算法列表。";
@@ -2352,6 +3042,115 @@
         var runTxt = active ? "当前运行 " + (activeAlgo || "—") + " / " + fmtZramSize(activeMb) : "当前未挂载 swap";
         $("zramAlgoTip").textContent = "本机内核支持：" + listTxt + "；" + runTxt + "。配置值不可用时会自动回退。";
       }
+    }
+  }
+  function renderProtoPreset(d) {
+    var cur = String(d.PROTO_PRESET_ACTIVE || "auto");
+    if ($("protoPresetValue"))
+      $("protoPresetValue").textContent = protoPresetLabel(cur);
+    var pill = $("protoPresetPill");
+    if (pill) {
+      pill.className = "node-pill";
+      if (cur === "auto") {
+        pill.classList.add("offline");
+        pill.textContent = "自动";
+      } else {
+        pill.classList.add("warn");
+        pill.textContent = "仅本次";
+      }
+    }
+    if ($("protoPresetHint")) {
+      $("protoPresetHint").textContent = cur === "auto" ? "自动协商全部已启用协议；选择后仅本次生效，拔线 4s 自动还原，不写入配置。" : "当前仅限 " + protoPresetLabel(cur) + " · 仅本次生效 · 拔线 4s 自动还原（不写入配置）";
+    }
+  }
+  function renderChargeLimitControls(d) {
+    var on = d.CFG_CHARGE_LIMIT_ENABLE === "1";
+    setSwitch("chargeLimitSwitch", on);
+    var mode = d.CFG_CHARGE_LIMIT_MODE === "suspend" ? "suspend" : "plc_or_suspend";
+    if ($("chargeLimitModeValue")) {
+      $("chargeLimitModeValue").textContent = mode === "suspend" ? "直接安全停充" : "优先 PLC 旁路";
+    }
+    var tempOn = d.TEMP_FULL_ONCE_ACTIVE === "1";
+    var btn = $("tempFullBtn");
+    if (btn)
+      btn.textContent = tempOn ? "取消本次临时充满" : "本次临时充满 100%";
+    if ($("tempFullState")) {
+      $("tempFullState").textContent = tempOn ? "生效中 · 拔线自动还原" : "未启用";
+      $("tempFullState").className = "node-pill " + (tempOn ? "ok" : "offline");
+    }
+    if ($("chargeLimitHint")) {
+      $("chargeLimitHint").textContent = "停充阈值 " + Math.round(num(d.CFG_CHARGE_LIMIT_SOC, 85)) + "%，回差 " + Math.round(num(d.CFG_CHARGE_LIMIT_HYST, 3)) + "%；" + (d.CHARGE_LIMIT_ACT_MODE === "suspend_mmi" ? "当前停充中" : d.CHARGE_LIMIT_ACT_MODE === "plc_passthrough" ? "当前 PLC 旁路让渡" : "当前未触发停充") + "。临时充满不改配置，拔线自动还原。";
+    }
+  }
+  function renderNightModeControls(d) {
+    var on = d.CFG_NIGHT_MODE_ENABLE === "1";
+    setSwitch("nightModeSwitch", on);
+    var sEl = $("inNightStart");
+    var eEl = $("inNightEnd");
+    if (sEl && document.activeElement !== sEl)
+      sEl.value = String(d.CFG_NIGHT_START_HM || "23:00");
+    if (eEl && document.activeElement !== eEl)
+      eEl.value = String(d.CFG_NIGHT_END_HM || "07:00");
+    if ($("nightModeHint")) {
+      if (d.NIGHT_MODE_ACTIVE === "1") {
+        var th = num(d.NIGHT_EFF_THERMAL_TARGET, 380) / 10;
+        var cap = num(d.NIGHT_EFF_CAP_MAX, 0);
+        $("nightModeHint").textContent = "夜间慢充生效中：温控目标 " + th.toFixed(1) + "°C，电流上限 " + (cap > 0 ? cap + " mA" : "不限") + "。";
+      } else {
+        $("nightModeHint").textContent = "仅在设定时段内生效（支持跨午夜），时段外自动恢复常规策略；开始与结束时间不能相同。";
+      }
+    }
+  }
+  function renderAppChargeControls(d) {
+    var on = d.CFG_APP_CHARGE_ENABLE === "1";
+    setSwitch("appChargeSwitch", on);
+    if ($("appChargeRuleCount")) {
+      $("appChargeRuleCount").textContent = "共 " + Math.round(num(d.APP_CHARGE_RULE_COUNT, 0)) + " 条规则";
+    }
+    if ($("appChargeHint")) {
+      $("appChargeHint").textContent = d.APP_CHARGE_ACTIVE === "1" ? "生效中：" + (d.APP_CHARGE_FG_PKG || "未知应用") + " · " + appChargeProfileLabel(d.APP_CHARGE_PROFILE) : "仅前台应用命中规则时生效；切出、息屏或停服自动恢复默认策略。";
+    }
+    if ($("appChargeProfileValue")) {
+      $("appChargeProfileValue").textContent = appChargeProfileLabel(state.appChargeProfile || "gentle");
+    }
+  }
+  async function loadAppChargeRules() {
+    var res = await execAsync(sh("app_charge_rules list"));
+    var kv = parseKV(res.out);
+    renderAppChargeRules(kv);
+    return kv;
+  }
+  function renderAppChargeRules(kv) {
+    var host = $("appChargeRulesList");
+    if (!host)
+      return;
+    host.textContent = "";
+    var n = Math.round(num(kv && kv.RULE_COUNT, 0));
+    for (var i = 1;i <= n; i++) {
+      var pkg = String(kv && kv["RULE_" + i + "_PKG"] || "").trim();
+      var prof = String(kv && kv["RULE_" + i + "_PROFILE"] || "default");
+      if (!pkg)
+        continue;
+      var row = document.createElement("div");
+      row.className = "app-rule-row";
+      var info = document.createElement("span");
+      info.className = "app-rule-info";
+      var name = state.appNames && state.appNames[pkg] || appLabel(pkg) || "";
+      info.textContent = (name ? name + "（" + pkg + "）" : pkg) + " · " + appChargeProfileLabel(prof);
+      var del = document.createElement("button");
+      del.type = "button";
+      del.className = "miuix-btn neutral small";
+      del.setAttribute("data-del-pkg", pkg);
+      del.textContent = "删除";
+      row.appendChild(info);
+      row.appendChild(del);
+      host.appendChild(row);
+    }
+    if (!host.childNodes.length) {
+      var empty = document.createElement("div");
+      empty.className = "empty-tip";
+      empty.textContent = "暂无规则";
+      host.appendChild(empty);
     }
   }
   function renderBrightCap(d) {
@@ -3175,429 +3974,6 @@
       $("displayOcLastTs").textContent = d.DISPLAY_OC_LAST_TS || "—";
     if ($("displayOcKickCount"))
       $("displayOcKickCount").textContent = String(num(d.DISPLAY_OC_KICK_COUNT, 0));
-  }
-
-  // webroot-src/js/touch.js
-  function setEmptyTip(box, text) {
-    if (!box)
-      return;
-    box.textContent = "";
-    var tip = document.createElement("div");
-    tip.className = "sess-empty";
-    tip.textContent = text;
-    box.appendChild(tip);
-  }
-  function renderTouchRate(rate, available, enabled) {
-    var group = $("touchRateGroup");
-    if (!group)
-      return;
-    var isPreset = rate === 120 || rate === 240 || rate === 360;
-    var showCustom = state.touchCustomOpen || !isPreset;
-    var btns = group.querySelectorAll("[data-touch-rate]");
-    for (var i = 0;i < btns.length; i++) {
-      var v = btns[i].getAttribute("data-touch-rate");
-      var active = v === "custom" ? showCustom : !showCustom && Number(v) === rate;
-      btns[i].classList.toggle("active", active);
-      btns[i].setAttribute("aria-pressed", active ? "true" : "false");
-      btns[i].disabled = !available;
-    }
-    var row = $("touchCustomRow");
-    if (row)
-      row.hidden = !showCustom;
-    var input = $("inTouchRate");
-    if (input) {
-      input.disabled = !available;
-      if (document.activeElement !== input)
-        input.value = String(rate);
-    }
-    var applyBtn = $("touchRateApplyBtn");
-    if (applyBtn)
-      applyBtn.disabled = !available;
-    var cur = $("touchRateCurrent");
-    if (cur) {
-      if (!available)
-        cur.textContent = "未检测到 touchHidlTest";
-      else if (!enabled)
-        cur.textContent = rate + "Hz（已关闭）";
-      else
-        cur.textContent = rate + "Hz";
-    }
-  }
-  function renderTouchAuto(d) {
-    var on = d.CFG_TOUCH_AUTO_SWITCH === "1";
-    setSwitch("touchAutoSwitch", on);
-    var g = num(d.CFG_TOUCH_RATE_GLOBAL, num(d.CFG_TOUCH_RATE, 360));
-    var cur = $("touchGlobalCurrent");
-    if (cur)
-      cur.textContent = on ? "全局 " + g + "Hz" : "未启用";
-    var grp = $("touchGlobalGroup");
-    if (grp) {
-      var btns = grp.querySelectorAll("[data-touch-global]");
-      for (var i = 0;i < btns.length; i++) {
-        var v = num(btns[i].getAttribute("data-touch-global"), 0);
-        btns[i].classList.toggle("active", v === g);
-      }
-      grp.style.opacity = on ? "" : "0.5";
-    }
-    renderTouchRulesVisibility(on);
-    updateTouchAutoState(on, num(state.touchRuleCount, 0), g);
-  }
-  function updateTouchAutoState(on, ruleCount, globalRate) {
-    var el = $("touchAutoState");
-    if (!el)
-      return;
-    if (!on) {
-      el.textContent = "关闭";
-      el.className = "touch-auto-state off";
-      return;
-    }
-    var parts = ["自动"];
-    if (ruleCount > 0)
-      parts.push(ruleCount + " 条规则");
-    parts.push(globalRate + "Hz");
-    el.textContent = parts.join(" · ");
-    el.className = "touch-auto-state on";
-  }
-  function renderTouchRulesVisibility(autoOn) {
-    var blk = $("touchRulesBlock");
-    if (!blk)
-      return;
-    blk.style.opacity = autoOn ? "" : "0.55";
-    blk.style.pointerEvents = autoOn ? "" : "none";
-  }
-  function renderTouchRules(kv) {
-    var list = $("touchRulesList");
-    var cnt = $("touchRulesCount");
-    if (!list)
-      return;
-    var n = num(kv.RULE_COUNT, 0);
-    state.touchRuleCount = n;
-    if (cnt)
-      cnt.textContent = n > 0 ? n + " 条" : "暂无";
-    if (state.status) {
-      updateTouchAutoState(state.status.CFG_TOUCH_AUTO_SWITCH === "1", n, num(state.status.CFG_TOUCH_RATE_GLOBAL, num(state.status.CFG_TOUCH_RATE, 360)));
-    }
-    list.textContent = "";
-    if (n === 0) {
-      var p = document.createElement("p");
-      p.className = "touch-tip";
-      p.textContent = "暂无规则。点下方「选择应用」挑选（常见应用自动带名称，其他显示包名）。";
-      list.appendChild(p);
-      return;
-    }
-    for (var i = 1;i <= n; i++) {
-      var pkg = kv["RULE_" + i + "_PKG"] || "";
-      var rate = kv["RULE_" + i + "_RATE"] || "";
-      if (!pkg)
-        continue;
-      var row = document.createElement("div");
-      row.className = "touch-rule-row";
-      var name = document.createElement("span");
-      name.className = "touch-rule-pkg";
-      var _al = typeof appLabel === "function" ? appLabel(pkg) : "";
-      name.textContent = _al ? _al + "  " + pkg : pkg;
-      if (_al)
-        name.title = pkg;
-      var badge = document.createElement("span");
-      badge.className = "touch-rule-rate";
-      badge.textContent = rate + "Hz";
-      var del = document.createElement("button");
-      del.type = "button";
-      del.className = "touch-rule-del";
-      del.textContent = "×";
-      del.setAttribute("data-rule-del", pkg);
-      row.appendChild(name);
-      row.appendChild(badge);
-      row.appendChild(del);
-      (function(p, r) {
-        row.addEventListener("click", function(e) {
-          if (e.target === del)
-            return;
-          openRuleEdit(p, r);
-        });
-      })(pkg, rate);
-      list.appendChild(row);
-    }
-  }
-  async function loadTouchRules() {
-    var res = await execAsync(sh("touch_rules list"));
-    var kv = parseKV(res.out);
-    renderTouchRules(kv);
-    return kv;
-  }
-  function appLabel(pkg) {
-    if (!pkg)
-      return "";
-    if (state.appNames && state.appNames[pkg])
-      return state.appNames[pkg];
-    return APP_ALIAS[pkg] || "";
-  }
-  async function loadAppNames() {
-    try {
-      var res = await execAsync(sh("touch_names list"));
-      var kv = parseKV(res.out);
-      var n = num(kv.NAME_COUNT, 0);
-      var map = {};
-      for (var i = 1;i <= n; i++) {
-        var p = kv["NAME_" + i + "_PKG"] || "";
-        var v = kv["NAME_" + i + "_VAL"] || "";
-        if (p)
-          map[p] = v;
-      }
-      state.appNames = map;
-      return map;
-    } catch (e) {
-      state.appNames = state.appNames || {};
-      return state.appNames;
-    }
-  }
-  async function rememberAppName(pkg, name) {
-    pkg = String(pkg || "").replace(/[\r\n]+/g, "").trim();
-    name = String(name || "").replace(/[\r\n]+/g, "").trim();
-    if (!pkg || !name)
-      return;
-    if (state.appNames && state.appNames[pkg] === name)
-      return;
-    try {
-      await execAsync(sh("touch_names setname '" + pkg.replace(/'/g, "") + "' '" + name.replace(/'/g, "") + "'"));
-      if (!state.appNames)
-        state.appNames = {};
-      state.appNames[pkg] = name;
-    } catch (e) {}
-  }
-  async function fetchApps(keyword) {
-    var kw = String(keyword || "").trim();
-    var cmd = kw ? "touch_apps '" + kw.replace(/'/g, "") + "' 80" : "touch_apps";
-    var res = await execAsync(sh(cmd));
-    var kv = parseKV(res.out);
-    var n = num(kv.APP_COUNT, 0);
-    var out = [];
-    for (var i = 1;i <= n; i++) {
-      var raw = String(kv["APP_" + i] || "").replace(/[\r\n]+/g, "");
-      if (!raw)
-        continue;
-      var seg = raw.split("|");
-      var pkg = String(seg[0] || "").replace(/[\r\n]+/g, "").trim();
-      if (!pkg)
-        continue;
-      var label = String(seg[1] || "").replace(/[\r\n]+/g, "").trim();
-      out.push({ pkg, label, sys: (seg[2] || "3").trim() === "1" });
-    }
-    return out;
-  }
-  function aliasMatch(kw) {
-    var out = [];
-    if (!kw)
-      return out;
-    var k = kw.toLowerCase();
-    for (var pkg in APP_ALIAS) {
-      if (!APP_ALIAS.hasOwnProperty(pkg))
-        continue;
-      if (APP_ALIAS[pkg].toLowerCase().indexOf(k) >= 0)
-        out.push(pkg);
-    }
-    return out;
-  }
-  function renderAppRows(list, keyword) {
-    var box = $("appPickerList");
-    if (!box)
-      return;
-    box.textContent = "";
-    var kw = String(keyword || "").trim().toLowerCase();
-    var seen = {};
-    var merged = [];
-    for (var j = 0;j < list.length; j++) {
-      var it = list[j];
-      var pk = typeof it === "string" ? it : it.pkg;
-      if (!pk || seen[pk])
-        continue;
-      seen[pk] = 1;
-      merged.push({ pkg: pk, label: typeof it === "string" ? "" : it.label || "", sys: typeof it === "string" ? false : !!it.sys });
-    }
-    var aliases = aliasMatch(kw);
-    var front = [];
-    for (var i = 0;i < aliases.length; i++) {
-      if (!seen[aliases[i]]) {
-        seen[aliases[i]] = 1;
-        front.push({ pkg: aliases[i], label: appLabel(aliases[i]), sys: false });
-      }
-    }
-    merged = front.concat(merged);
-    if (!merged.length) {
-      var e = document.createElement("div");
-      e.className = "sess-empty";
-      e.textContent = kw ? "没有匹配的应用" : "没有可用的应用";
-      box.appendChild(e);
-      return;
-    }
-    for (var k = 0;k < merged.length; k++) {
-      var item = merged[k];
-      var p = item.pkg;
-      var label = item.label || appLabel(p);
-      var row = document.createElement("div");
-      row.className = "app-picker-item";
-      row.setAttribute("data-pkg", p);
-      var nm = document.createElement("span");
-      nm.className = "app-picker-name";
-      nm.textContent = label || p.split(".").pop();
-      var pg = document.createElement("span");
-      pg.className = "app-picker-pkg";
-      pg.textContent = p;
-      row.appendChild(nm);
-      row.appendChild(pg);
-      row.addEventListener("click", function() {
-        var pkg = this.getAttribute("data-pkg");
-        var inp = $("inTouchRulePkg");
-        if (inp)
-          inp.value = pkg;
-        var known = appLabel(pkg);
-        if (known)
-          rememberAppName(pkg, known);
-        closeAppPicker();
-        toast("已选择：" + (known ? known + "（" + pkg + "）" : pkg));
-      });
-      box.appendChild(row);
-    }
-  }
-  function doAppSearch(kw) {
-    var box = $("appPickerList");
-    setEmptyTip(box, "搜索中…");
-    fetchApps(kw).then(function(list) {
-      renderAppRows(list, kw);
-    }).catch(function() {
-      setEmptyTip(box, "搜索失败");
-    });
-  }
-  function openAppPicker() {
-    var layer = $("appPickerSheet");
-    if (!layer)
-      return;
-    var sheet = layer.querySelector(".mx-sheet");
-    if (!sheet)
-      return;
-    var box = $("appPickerList");
-    setEmptyTip(box, "加载中…");
-    var inp = $("appPickerSearch");
-    if (inp)
-      inp.value = "";
-    var wasHidden = layer.hidden;
-    layer.classList.remove("is-open");
-    sheet.classList.remove("is-in", "is-out");
-    layer.hidden = false;
-    if (wasHidden)
-      layerBackPush("appPicker");
-    if (typeof syncScrollLock === "function")
-      syncScrollLock();
-    var started = false;
-    function anim() {
-      if (started)
-        return;
-      started = true;
-      layer.classList.add("is-open");
-      sheet.classList.add("is-in");
-    }
-    requestAnimationFrame(function() {
-      requestAnimationFrame(anim);
-    });
-    setTimeout(anim, 32);
-    doAppSearch("");
-  }
-  function closeAppPicker() {
-    var layer = $("appPickerSheet");
-    if (!layer || layer.hidden)
-      return;
-    if (layerBackRequestClose("appPicker"))
-      return;
-    var sheet = layer.querySelector(".mx-sheet");
-    if (sheet) {
-      sheet.classList.remove("is-in");
-      sheet.classList.add("is-out");
-    }
-    layer.classList.remove("is-open");
-    setTimeout(function() {
-      layer.hidden = true;
-      if (sheet)
-        sheet.classList.remove("is-out");
-      if (typeof syncScrollLock === "function")
-        syncScrollLock();
-    }, 240);
-  }
-  var RULE_EDIT = { pkg: "", rate: 0 };
-  function openRuleEdit(pkg, rate) {
-    RULE_EDIT.pkg = pkg;
-    RULE_EDIT.rate = num(rate, 120);
-    var layer = $("ruleEditSheet");
-    if (!layer)
-      return;
-    var sheet = layer.querySelector(".mx-sheet");
-    if (!sheet)
-      return;
-    var t = $("ruleEditTitle");
-    if (t)
-      t.textContent = "修改采样率";
-    var p = $("ruleEditPkg");
-    if (p)
-      p.textContent = (appLabel(pkg) ? appLabel(pkg) + " · " : "") + pkg;
-    var grp = $("ruleEditRates");
-    if (grp) {
-      grp.textContent = "";
-      var opts = [120, 180, 240, 300, 360];
-      for (var i = 0;i < opts.length; i++) {
-        (function(v) {
-          var b = document.createElement("button");
-          b.type = "button";
-          b.className = "chip-btn" + (v === RULE_EDIT.rate ? " active" : "");
-          b.textContent = v + "Hz";
-          b.addEventListener("click", function() {
-            RULE_EDIT.rate = v;
-            var all = grp.querySelectorAll(".chip-btn");
-            for (var k = 0;k < all.length; k++)
-              all[k].classList.toggle("active", all[k] === b);
-          });
-          grp.appendChild(b);
-        })(opts[i]);
-      }
-    }
-    var wasHidden = layer.hidden;
-    layer.classList.remove("is-open");
-    sheet.classList.remove("is-in", "is-out");
-    layer.hidden = false;
-    if (wasHidden)
-      layerBackPush("ruleEdit");
-    if (typeof syncScrollLock === "function")
-      syncScrollLock();
-    var started = false;
-    function anim2() {
-      if (started)
-        return;
-      started = true;
-      layer.classList.add("is-open");
-      sheet.classList.add("is-in");
-    }
-    requestAnimationFrame(function() {
-      requestAnimationFrame(anim2);
-    });
-    setTimeout(anim2, 32);
-  }
-  function closeRuleEdit() {
-    var layer = $("ruleEditSheet");
-    if (!layer || layer.hidden)
-      return;
-    if (layerBackRequestClose("ruleEdit"))
-      return;
-    var sheet = layer.querySelector(".mx-sheet");
-    if (sheet) {
-      sheet.classList.remove("is-in");
-      sheet.classList.add("is-out");
-    }
-    layer.classList.remove("is-open");
-    setTimeout(function() {
-      layer.hidden = true;
-      if (sheet)
-        sheet.classList.remove("is-out");
-      if (typeof syncScrollLock === "function")
-        syncScrollLock();
-    }, 240);
   }
 
   // webroot-src/js/sessions.js
@@ -5064,6 +5440,10 @@
       d.ZRAM_ALGO_ACTIVE || "",
       d.ZRAM_LZ4KDS_DETECTED || "",
       d.ZRAM_LZ4KDS_CONFLICT || "",
+      d.ZRAM_LZ4KDS_EXT_ID || "",
+      d.ZRAM_LZ4KDS_BUILTIN_ENABLED || "",
+      d.ZRAM_LZ4KDS_BUILTIN_ACTIVE || "",
+      d.ZRAM_LZ4KDS_BUILTIN_REBOOT_PENDING || "",
       d.RUN_MODE || "",
       d.WATCHDOG_ACTIVE || "",
       d.TFG_TEMP || "",
@@ -5142,8 +5522,11 @@
     } else if (d.CFG_ZRAM_ENABLE === "1" && d.ZRAM_SUPPORTED === "1" && d.ZRAM_ACTIVE !== "1") {
       addNotice("warn", "ZRAM 已启用但 swap 未挂载，请重启设备或重新应用配置。");
     }
-    if (d.CFG_ZRAM_ENABLE === "1" && d.ZRAM_LZ4KDS_CONFLICT === "1") {
-      addNotice("warn", "已检测到独立 lz4kds 内存压缩模块接管中，工具箱已自动让渡跳过双重建，建议仅在单侧接管");
+    if (d.ZRAM_LZ4KDS_CONFLICT === "1") {
+      var extId = String(d.ZRAM_LZ4KDS_EXT_ID || "").trim();
+      addNotice("warn", "检测到外部独立模块 " + (extId || "lz4kds") + " 正在接管 ZRAM，工具箱已自动让渡（不双加载）；如需改由工具箱管理，请先关闭该模块。");
+    } else if (d.ZRAM_LZ4KDS_BUILTIN_ENABLED === "1" && d.ZRAM_LZ4KDS_BUILTIN_REBOOT_PENDING === "1") {
+      addNotice("info", "内置 LZ4KDS 侧载已写入，重启后生效。");
     } else if (d.CFG_ZRAM_ENABLE === "1" && d.ZRAM_MANAGED !== "1" && d.ZRAM_ACTIVE === "1") {
       addNotice("warn", "ZRAM 当前运行参数与配置不一致（配置 " + fmtZramSize(num(d.CFG_ZRAM_SIZE_MB, 0)) + " / " + (d.CFG_ZRAM_ALGO || "—") + "），重新应用后会重建。");
     }
@@ -5322,6 +5705,33 @@
       bar.removeAttribute("role");
       bar.removeAttribute("tabindex");
     }
+  }
+  function renderStrategyReason(d) {
+    var bar = $("strategyReasonBar");
+    if (!bar)
+      return;
+    bar.textContent = "";
+    var items = buildReasonItems(d);
+    if (!items.length) {
+      bar.hidden = true;
+      return;
+    }
+    for (var i = 0;i < items.length; i++) {
+      var it = items[i];
+      var pill = document.createElement("span");
+      pill.className = "reason-pill reason-pill--" + (it.tone || "info");
+      pill.setAttribute("data-reason", it.key || "");
+      var label = document.createElement("span");
+      label.className = "reason-pill__label";
+      label.textContent = it.label || "";
+      var detail = document.createElement("span");
+      detail.className = "reason-pill__detail";
+      detail.textContent = it.detail || "";
+      pill.appendChild(label);
+      pill.appendChild(detail);
+      bar.appendChild(pill);
+    }
+    bar.hidden = false;
   }
   function renderJierongDiag(d) {
     var v0 = num(d.UV_ORIG_VBAT0_MV, 0);
@@ -5515,6 +5925,7 @@
     $("phaseText").textContent = ph.text;
     renderNotices(d);
     renderChargeLimit(d);
+    renderStrategyReason(d);
     renderDtboCaps(d);
     renderOtaAlert(d);
     var rawIbat = num(d.IBAT_MA, 0);
@@ -5868,6 +6279,10 @@
     renderKvTwoLine($("dropState"), dropCnt + " / " + maxRe + " 次", dropSub);
     renderDiagHookStates(d, hookLoaded);
     renderModuleStatus(d);
+    renderProtoPreset(d);
+    renderChargeLimitControls(d);
+    renderNightModeControls(d);
+    renderAppChargeControls(d);
     renderVolumeControls(d);
     renderZramControls(d);
     renderPps55w(d);
@@ -6074,6 +6489,79 @@
     if (includeCsvChart && firstCsv) {
       await loadCsvData(firstCsv);
     }
+    loadAdvInfo(false).catch(function() {});
+    return true;
+  }
+  function setAdvText(id, text) {
+    var el = $(id);
+    if (!el)
+      return;
+    var s = String(text == null ? "" : text).trim();
+    el.textContent = s || "—";
+  }
+  function renderAdvInfo(kv) {
+    kv = kv || {};
+    var proto = String(kv.PROTOCOL_TYPE || "").trim();
+    var fast = String(kv.FAST_CHG_TYPE || "").trim();
+    var protoBits = [];
+    if (proto)
+      protoBits.push(proto);
+    if (fast && fast !== proto)
+      protoBits.push("fast=" + fast);
+    if (!protoBits.length && kv.CHARGE_TYPE)
+      protoBits.push("type=" + kv.CHARGE_TYPE);
+    setAdvText("advProto", protoBits.join(" · "));
+    var adapterBits = [];
+    if (String(kv.ADAPTER_T || "").trim())
+      adapterBits.push("适配器 " + String(kv.ADAPTER_T).trim());
+    var ap = Number(kv.ADAPTER_POWER_MW);
+    if (isFinite(ap) && ap > 0)
+      adapterBits.push((ap / 1000).toFixed(1) + "W");
+    if (String(kv.EMARK_CABLE_TYPE || "").trim())
+      adapterBits.push("线材 " + String(kv.EMARK_CABLE_TYPE).trim());
+    var ep = Number(kv.EMARK_POWER_MW);
+    if (isFinite(ep) && ep > 0)
+      adapterBits.push("eMark " + (ep / 1000).toFixed(1) + "W");
+    setAdvText("advAdapter", adapterBits.join(" · "));
+    var pdBits = [];
+    if (String(kv.PPS_PDO_ACTIVE || "").trim())
+      pdBits.push("PPS " + String(kv.PPS_PDO_ACTIVE).trim());
+    if (String(kv.UFCS_PDOS || "").trim())
+      pdBits.push("UFCS " + String(kv.UFCS_PDOS).trim());
+    if (String(kv.PPS_PDOS || "").trim())
+      pdBits.push("PPS组 " + String(kv.PPS_PDOS).trim());
+    if (String(kv.PD_SOURCE_CAPS || "").trim())
+      pdBits.push("PD " + String(kv.PD_SOURCE_CAPS).trim());
+    if (!pdBits.length) {
+      if (String(kv.UFCS_VOTERS || "").trim())
+        pdBits.push("UFCS voters " + String(kv.UFCS_VOTERS).trim());
+      if (String(kv.PPS_VOTERS || "").trim())
+        pdBits.push("PPS voters " + String(kv.PPS_VOTERS).trim());
+    }
+    setAdvText("advPdSummary", pdBits.join(" · "));
+    var busBits = [];
+    if (String(kv.VBUS_MV || "").trim())
+      busBits.push(String(kv.VBUS_MV).trim() + " mV");
+    if (String(kv.IBAT_RAW_MA || "").trim())
+      busBits.push(String(kv.IBAT_RAW_MA).trim() + " mA");
+    setAdvText("advBus", busBits.join(" / "));
+    var impBits = [];
+    if (String(kv.INPUT_R_MOHM || "").trim())
+      impBits.push("输入 " + String(kv.INPUT_R_MOHM).trim() + " mΩ");
+    if (String(kv.MOS_R_MOHM || "").trim())
+      impBits.push("MOS " + String(kv.MOS_R_MOHM).trim() + " mΩ");
+    setAdvText("advImpedance", impBits.join(" · "));
+  }
+  async function loadAdvInfo(refresh) {
+    var res = await execAsync(sh(refresh ? "adv_info refresh" : "adv_info"));
+    var kv = parseKV(res.out);
+    if (!isCmdOk(res, kv)) {
+      if (hasKsu() && refresh)
+        toast(formatCmdError(res, kv, "读取握手信息失败"));
+      renderAdvInfo({});
+      return false;
+    }
+    renderAdvInfo(kv);
     return true;
   }
   function triggerLoadDiag(includeCsvChart) {
@@ -8555,6 +9043,10 @@
         toast("解锁电压 FAILSAFE_RECOVER_MV (" + vals.FAILSAFE_RECOVER_MV + "mV) 不能大于慢升区 WARN_ZONE (" + vals.WARN_ZONE + "mV)");
         return;
       }
+      if (vals.NIGHT_CAP_MAX !== undefined && vals.NIGHT_CAP_MAX !== 0 && (vals.NIGHT_CAP_MAX < 1000 || vals.NIGHT_CAP_MAX > 9100)) {
+        toast("夜间电流封顶 NIGHT_CAP_MAX 仅允许 0（不限）或 1000–9100 mA");
+        return;
+      }
       if (state.status.CFG_LADDER_HOOK_ENABLE === "0" && vals.PPS_SETPOINT > 4490) {
         toast("阶梯钩子关闭时 PPS_SETPOINT (" + vals.PPS_SETPOINT + "mV) 不能大于 4490mV");
         return;
@@ -8860,6 +9352,306 @@
     });
     onEl("otaToolBtn", "click", openDtboToolbox);
     onEl("otaAckBtn", "click", ackOta);
+    onEl("protoPresetTrigger", "click", function() {
+      if (!state.status)
+        return;
+      var cur = String(state.status.PROTO_PRESET_ACTIVE || "auto");
+      openOptionSheet({
+        title: "本次协议互斥预设",
+        subtitle: "仅本次生效 · 拔线 4s 自动还原 · 不写入配置",
+        current: cur,
+        triggerId: "protoPresetTrigger",
+        options: [
+          { value: "auto", label: "自动", desc: "按已启用协议正常协商" },
+          { value: "ufcs", label: "仅 UFCS", desc: "本次仅允许 UFCS 握手" },
+          { value: "pps", label: "仅 PPS", desc: "本次仅允许 PPS 握手" },
+          { value: "svooc", label: "仅 SuperVOOC", desc: "本次仅允许 SuperVOOC 握手" }
+        ],
+        onSelect: function(v) {
+          enqueueMutation(async function() {
+            var res = await execAsync(sh("proto_preset set " + v));
+            var kv = parseKV(res.out);
+            if (!isCmdOk(res, kv)) {
+              toast(formatCmdError(res, kv, "设置协议预设失败"));
+              return;
+            }
+            if (kv.DEFERRED_HIGH_TEMP === "1")
+              toast("已记录；高温退回原厂期间暂不同步硬件节点");
+            else if (kv.ONLINE === "1")
+              toast("已生效，请重新插拔充电线触发新协议握手");
+            else
+              toast("已记录，插入充电线后生效；拔线 4s 自动还原");
+            loadStatus(true);
+          });
+        }
+      });
+    });
+    onEl("chargeLimitSwitch", "click", function() {
+      enqueueMutation(async function() {
+        if (!state.status)
+          return;
+        var prev = state.status.CFG_CHARGE_LIMIT_ENABLE === "1" ? "1" : "0";
+        var next = prev === "1" ? "0" : "1";
+        setSwitch("chargeLimitSwitch", next === "1");
+        state.status.CFG_CHARGE_LIMIT_ENABLE = next;
+        await applyConfPairs(["CHARGE_LIMIT_ENABLE=" + next], {
+          quiet: true,
+          revertOnFail: true,
+          keepDirty: true,
+          onRollback: function() {
+            if (state.status)
+              state.status.CFG_CHARGE_LIMIT_ENABLE = prev;
+            setSwitch("chargeLimitSwitch", prev === "1");
+          }
+        });
+      });
+    });
+    onEl("chargeLimitModeTrigger", "click", function() {
+      if (!state.status)
+        return;
+      var cur = state.status.CFG_CHARGE_LIMIT_MODE === "suspend" ? "suspend" : "plc_or_suspend";
+      openOptionSheet({
+        title: "停充模式",
+        subtitle: "到达阈值后的处理方式",
+        current: cur,
+        triggerId: "chargeLimitModeTrigger",
+        options: [
+          { value: "plc_or_suspend", label: "优先 PLC 旁路", desc: "系统旁路供电可用时让渡，否则安全停充" },
+          { value: "suspend", label: "直接安全停充", desc: "写入 mmi_charging_enable=0" }
+        ],
+        onSelect: function(v) {
+          enqueueMutation(async function() {
+            if (!state.status)
+              return;
+            var prev = state.status.CFG_CHARGE_LIMIT_MODE === "suspend" ? "suspend" : "plc_or_suspend";
+            state.status.CFG_CHARGE_LIMIT_MODE = v;
+            await applyConfPairs(["CHARGE_LIMIT_MODE=" + v], {
+              quiet: true,
+              revertOnFail: true,
+              keepDirty: true,
+              onRollback: function() {
+                if (state.status)
+                  state.status.CFG_CHARGE_LIMIT_MODE = prev;
+              }
+            });
+          });
+        }
+      });
+    });
+    onEl("tempFullBtn", "click", function() {
+      enqueueMutation(async function() {
+        if (!state.status)
+          return;
+        var cur = state.status.TEMP_FULL_ONCE_ACTIVE === "1";
+        var res = await execAsync(sh("charge_limit_temp_full " + (cur ? "0" : "1")));
+        var kv = parseKV(res.out);
+        if (!isCmdOk(res, kv)) {
+          toast(formatCmdError(res, kv, "切换临时充满失败"));
+          return;
+        }
+        toast(cur ? "已取消本次临时充满" : "本次临时充满已开启，拔线自动还原");
+        loadStatus(true);
+      });
+    });
+    onEl("nightModeSwitch", "click", function() {
+      enqueueMutation(async function() {
+        if (!state.status)
+          return;
+        var prev = state.status.CFG_NIGHT_MODE_ENABLE === "1" ? "1" : "0";
+        var next = prev === "1" ? "0" : "1";
+        setSwitch("nightModeSwitch", next === "1");
+        state.status.CFG_NIGHT_MODE_ENABLE = next;
+        await applyConfPairs(["NIGHT_MODE_ENABLE=" + next], {
+          quiet: true,
+          revertOnFail: true,
+          keepDirty: true,
+          onRollback: function() {
+            if (state.status)
+              state.status.CFG_NIGHT_MODE_ENABLE = prev;
+            setSwitch("nightModeSwitch", prev === "1");
+          }
+        });
+      });
+    });
+    function bindNightTime(inputId, confKey) {
+      onEl(inputId, "change", function() {
+        if (!state.status)
+          return;
+        var s = $("inNightStart") ? $("inNightStart").value : "";
+        var e = $("inNightEnd") ? $("inNightEnd").value : "";
+        var vr = validateNightWindow(s, e);
+        if (!vr.ok) {
+          toast(vr.error);
+          this.value = confKey === "NIGHT_START_HM" ? state.status.CFG_NIGHT_START_HM || "23:00" : state.status.CFG_NIGHT_END_HM || "07:00";
+          return;
+        }
+        var val = confKey === "NIGHT_START_HM" ? String(s).trim() : String(e).trim();
+        enqueueMutation(async function() {
+          await applyConfPairs([confKey + "=" + val], {
+            quiet: true,
+            revertOnFail: true,
+            keepDirty: true,
+            onRollback: function() {
+              loadStatus(true);
+            }
+          });
+        });
+      });
+    }
+    bindNightTime("inNightStart", "NIGHT_START_HM");
+    bindNightTime("inNightEnd", "NIGHT_END_HM");
+    onEl("appChargeSwitch", "click", function() {
+      enqueueMutation(async function() {
+        if (!state.status)
+          return;
+        var prev = state.status.CFG_APP_CHARGE_ENABLE === "1" ? "1" : "0";
+        var next = prev === "1" ? "0" : "1";
+        setSwitch("appChargeSwitch", next === "1");
+        state.status.CFG_APP_CHARGE_ENABLE = next;
+        await applyConfPairs(["APP_CHARGE_ENABLE=" + next], {
+          quiet: true,
+          revertOnFail: true,
+          keepDirty: true,
+          onRollback: function() {
+            if (state.status)
+              state.status.CFG_APP_CHARGE_ENABLE = prev;
+            setSwitch("appChargeSwitch", prev === "1");
+          }
+        });
+      });
+    });
+    onEl("appChargeRulePickBtn", "click", function() {
+      openAppPicker("inAppChargeRulePkg");
+    });
+    onEl("appChargeProfileTrigger", "click", function() {
+      var cur = state.appChargeProfile || "gentle";
+      openOptionSheet({
+        title: "前台应用充电档位",
+        subtitle: "命中后仅在前台且亮屏时生效",
+        current: cur,
+        triggerId: "appChargeProfileTrigger",
+        options: [
+          { value: "default", label: "原样", desc: "不改动充电策略" },
+          { value: "gentle", label: "温和控温", desc: "降低温控目标" },
+          { value: "cap", label: "亮屏限流", desc: "限制充电电流上限" },
+          { value: "bypass", label: "优先旁路", desc: "电量达标时优先旁路供电" }
+        ],
+        onSelect: function(v) {
+          state.appChargeProfile = v;
+          if ($("appChargeProfileValue"))
+            $("appChargeProfileValue").textContent = appChargeProfileLabel(v);
+        }
+      });
+    });
+    onEl("appChargeRuleAddBtn", "click", function() {
+      enqueueMutation(async function() {
+        var inp = $("inAppChargeRulePkg");
+        var pkg = inp ? String(inp.value || "").trim() : "";
+        if (!/^[A-Za-z0-9_.]{1,128}$/.test(pkg)) {
+          toast("请输入合法包名（字母/数字/_/.)");
+          return;
+        }
+        var prof = state.appChargeProfile || "gentle";
+        var res = await execAsync(sh("app_charge_rules add " + pkg + " " + prof));
+        var kv = parseKV(res.out);
+        if (!isCmdOk(res, kv)) {
+          toast(formatCmdError(res, kv, "保存规则失败"));
+          return;
+        }
+        toast("规则已保存：" + pkg + " · " + appChargeProfileLabel(prof));
+        if (inp)
+          inp.value = "";
+        loadAppChargeRules().catch(function() {});
+        loadStatus(true);
+      });
+    });
+    onEl("appChargeRuleClearBtn", "click", function() {
+      openModal("清空应用规则", "将删除全部前台应用充电规则，确定继续？", function() {
+        enqueueMutation(async function() {
+          var res = await execAsync(sh("app_charge_rules clear"));
+          var kv = parseKV(res.out);
+          if (!isCmdOk(res, kv)) {
+            toast(formatCmdError(res, kv, "清空规则失败"));
+            return;
+          }
+          toast("已清空应用规则");
+          loadAppChargeRules().catch(function() {});
+          loadStatus(true);
+        });
+      });
+    });
+    onEl("appChargeRulesList", "click", function(e) {
+      var btn = e.target && e.target.closest ? e.target.closest("[data-del-pkg]") : null;
+      if (!btn)
+        return;
+      var pkg = btn.getAttribute("data-del-pkg");
+      if (!pkg)
+        return;
+      enqueueMutation(async function() {
+        var res = await execAsync(sh("app_charge_rules del " + pkg));
+        var kv = parseKV(res.out);
+        if (!isCmdOk(res, kv)) {
+          toast(formatCmdError(res, kv, "删除规则失败"));
+          return;
+        }
+        toast("已删除规则：" + pkg);
+        loadAppChargeRules().catch(function() {});
+        loadStatus(true);
+      });
+    });
+    onEl("zramBuiltinSwitch", "click", function() {
+      if (!state.status)
+        return;
+      var curOn = state.status.ZRAM_LZ4KDS_BUILTIN_ENABLED === "1";
+      if (!curOn) {
+        openModal("启用 LZ4KDS 内核侧载", "将写入模块 preinit/ 并在重启后生效（不修改原厂 zram 模块）。确定继续？", function() {
+          enqueueMutation(async function() {
+            if (!state.status)
+              return;
+            var cmd = "zram_lz4kds_enable algo=lz4kds";
+            var cfgOn = state.status.CFG_ZRAM_ENABLE === "1";
+            var sz = Math.round(num(state.status.CFG_ZRAM_SIZE_MB, 0));
+            if (cfgOn && sz >= 256 && sz <= 32768)
+              cmd += " size_mb=" + sz;
+            var res = await execAsync(sh(cmd));
+            var kv = parseKV(res.out);
+            if (!isCmdOk(res, kv)) {
+              toast(formatCmdError(res, kv, "启用内置 LZ4KDS 失败"));
+              return;
+            }
+            toast("已写入内置 LZ4KDS 侧载，重启后生效");
+            loadStatus(true);
+          });
+        });
+      } else {
+        openModal("关闭 LZ4KDS 内核侧载", "将移除 preinit 配置，重启后还原原厂 zram 模块。确定继续？", function() {
+          enqueueMutation(async function() {
+            var res = await execAsync(sh("zram_lz4kds_disable"));
+            var kv = parseKV(res.out);
+            if (!isCmdOk(res, kv)) {
+              toast(formatCmdError(res, kv, "关闭内置 LZ4KDS 失败"));
+              return;
+            }
+            toast("已关闭内置 LZ4KDS 侧载，重启后还原");
+            loadStatus(true);
+          });
+        });
+      }
+    });
+    onEl("zramDisableToolBtn", "click", function() {
+      enqueueMutation(async function() {
+        await applyConfPairs(["ZRAM_ENABLE=0"], {
+          quiet: true,
+          revertOnFail: true,
+          keepDirty: true,
+          successMsg: "已关闭工具箱 ZRAM 接管"
+        });
+        loadStatus(true);
+      });
+    });
+    onEl("advRefreshBtn", "click", function() {
+      loadAdvInfo(true).catch(function() {});
+    });
   }
   document.addEventListener("pointerdown", function once() {
     document.removeEventListener("pointerdown", once);
@@ -8904,6 +9696,7 @@
   loadStatus(true).catch(function() {});
   maybeStartWizard();
   loadTouchRules().catch(function() {});
+  loadAppChargeRules().catch(function() {});
   loadAppNames().then(function() {
     loadTouchRules().catch(function() {});
   }).catch(function() {});

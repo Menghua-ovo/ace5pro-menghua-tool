@@ -115,6 +115,9 @@
         </div>
       </section>
 
+      <!-- 当前充电策略归因条（Reason Pill） -->
+      <section class="reason-bar" id="strategyReasonBar" aria-label="当前充电策略" hidden></section>
+
       <!-- 模块生效状态 -->
       <section class="miuix-card">
         <div class="card-head">
@@ -410,6 +413,28 @@
         </div>
       </section>
 
+      <section class="miuix-card" id="protoPresetCard">
+        <div class="card-head">
+          <div>
+            <h2>本次协议互斥预设</h2>
+            <p>仅本次生效 · 拔线 4s 自动还原 · 不写入配置</p>
+          </div>
+          <span class="node-pill" id="protoPresetPill">—</span>
+        </div>
+        <button type="button" class="mx-row" id="protoPresetTrigger" aria-haspopup="dialog" aria-expanded="false">
+          <span class="mx-row__center">
+            <span class="mx-row__title">限制本次协商协议</span>
+            <span class="mx-row__summary" id="protoPresetHint">自动协商全部已启用协议</span>
+          </span>
+          <span class="mx-row__end">
+            <span class="mx-row__value" id="protoPresetValue">自动</span>
+            <svg class="mx-chevron" width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true">
+              <path fill-rule="evenodd" clip-rule="evenodd" d="M1.65 1.469C1.929 1.19 2.381 1.19 2.66 1.469L8.721 7.53C9 7.809 9 8.261 8.721 8.54L2.66 14.601C2.381 14.88 1.929 14.88 1.65 14.601C1.371 14.322 1.371 13.87 1.65 13.591L7.205 8.035L1.65 2.479C1.371 2.2 1.371 1.748 1.65 1.469Z"/>
+            </svg>
+          </span>
+        </button>
+      </section>
+
       <section class="miuix-card" id="pps55wCard">
         <div class="card-head">
           <div>
@@ -434,6 +459,145 @@
           <div class="kv-cell"><span>目标电芯 OCP</span><b id="pps55wTarget">—</b></div>
           <div class="kv-cell wide"><span>PPS_UNLOCK_STAT</span><b id="pps55wStat">—</b></div>
         </div>
+      </section>
+
+      <section class="miuix-card" id="chargeLimitCard">
+        <div class="card-head">
+          <div>
+            <h2>自定义停充</h2>
+            <p>按电量阈值安全停充或让渡 PLC 旁路；临时充满不改配置</p>
+          </div>
+          <span class="node-pill" id="tempFullState">未启用</span>
+        </div>
+        <div class="miuix-row">
+          <div class="row-text">
+            <div class="row-title-line">
+              <b>启用停充阈值 (CHARGE_LIMIT_ENABLE)</b>
+            </div>
+            <span>到达阈值后按所选模式停充；回差用于避免阈值附近反复抖动。</span>
+          </div>
+          <button class="miuix-switch" id="chargeLimitSwitch" type="button" role="switch" aria-checked="false"><span></span></button>
+        </div>
+        <div class="form-grid">
+          <label class="field">
+            <span>停充阈值 CHARGE_LIMIT_SOC (%)</span>
+            <input id="inChargeLimitSoc" type="number" inputmode="numeric" min="70" max="95" step="1">
+          </label>
+          <label class="field">
+            <span>回差 CHARGE_LIMIT_HYST (%)</span>
+            <input id="inChargeLimitHyst" type="number" inputmode="numeric" min="1" max="10" step="1">
+          </label>
+        </div>
+        <button type="button" class="mx-row" id="chargeLimitModeTrigger" aria-haspopup="dialog" aria-expanded="false">
+          <span class="mx-row__center">
+            <span class="mx-row__title">停充模式 (CHARGE_LIMIT_MODE)</span>
+            <span class="mx-row__summary">优先 PLC 旁路供电，受限时平滑退化安全停充</span>
+          </span>
+          <span class="mx-row__end">
+            <span class="mx-row__value" id="chargeLimitModeValue">优先 PLC 旁路</span>
+            <svg class="mx-chevron" width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true">
+              <path fill-rule="evenodd" clip-rule="evenodd" d="M1.65 1.469C1.929 1.19 2.381 1.19 2.66 1.469L8.721 7.53C9 7.809 9 8.261 8.721 8.54L2.66 14.601C2.381 14.88 1.929 14.88 1.65 14.601C1.371 14.322 1.371 13.87 1.65 13.591L7.205 8.035L1.65 2.479C1.371 2.2 1.371 1.748 1.65 1.469Z"/>
+            </svg>
+          </span>
+        </button>
+        <div class="card-actions">
+          <button class="miuix-btn primary small" id="tempFullBtn" type="button">本次临时充满 100%</button>
+        </div>
+        <p class="touch-tip" id="chargeLimitHint">—</p>
+      </section>
+
+      <section class="miuix-card" id="nightModeCard">
+        <div class="card-head">
+          <div>
+            <h2>分时段 / 夜间慢充</h2>
+            <p>设定时段内降低温控目标与电流上限；支持跨午夜，默认关闭</p>
+          </div>
+        </div>
+        <div class="miuix-row">
+          <div class="row-text">
+            <div class="row-title-line">
+              <b>启用夜间慢充 (NIGHT_MODE_ENABLE)</b>
+            </div>
+            <span>仅在设定时段内生效，时段外自动恢复常规策略。</span>
+          </div>
+          <button class="miuix-switch" id="nightModeSwitch" type="button" role="switch" aria-checked="false"><span></span></button>
+        </div>
+        <div class="form-grid">
+          <label class="field">
+            <span>开始时间 NIGHT_START_HM</span>
+            <input id="inNightStart" type="text" inputmode="numeric" maxlength="5" placeholder="23:00" autocomplete="off">
+          </label>
+          <label class="field">
+            <span>结束时间 NIGHT_END_HM</span>
+            <input id="inNightEnd" type="text" inputmode="numeric" maxlength="5" placeholder="07:00" autocomplete="off">
+          </label>
+          <label class="field">
+            <span>夜间温控目标 NIGHT_THERMAL_TARGET (°C)</span>
+            <input id="inNightThermal" type="number" inputmode="decimal" min="30" max="50" step="0.1">
+          </label>
+          <label class="field">
+            <span>夜间电流封顶 NIGHT_CAP_MAX (mA，0 不限)</span>
+            <input id="inNightCap" type="number" inputmode="numeric" min="0" max="9100" step="100">
+          </label>
+        </div>
+        <p class="touch-tip" id="nightModeHint">—</p>
+      </section>
+
+      <section class="miuix-card" id="appChargeCard">
+        <div class="card-head">
+          <div>
+            <h2>前台应用联动充电策略</h2>
+            <p>按前台应用套用充电档位；切出、息屏或停服自动恢复默认，默认关闭</p>
+          </div>
+          <span class="node-pill" id="appChargeRuleCount">共 0 条规则</span>
+        </div>
+        <div class="miuix-row">
+          <div class="row-text">
+            <div class="row-title-line">
+              <b>启用前台应用联动 (APP_CHARGE_ENABLE)</b>
+            </div>
+            <span>复用触控通道识别前台包名，不新增常驻轮询进程。</span>
+          </div>
+          <button class="miuix-switch" id="appChargeSwitch" type="button" role="switch" aria-checked="false"><span></span></button>
+        </div>
+        <div class="form-grid">
+          <label class="field">
+            <span>温和控温目标 APP_CHARGE_GENTLE_THERMAL (°C)</span>
+            <input id="inAppChargeThermal" type="number" inputmode="decimal" min="30" max="50" step="0.1">
+          </label>
+          <label class="field">
+            <span>限流上限 APP_CHARGE_CAP_MA (mA)</span>
+            <input id="inAppChargeCap" type="number" inputmode="numeric" min="1000" max="9100" step="100">
+          </label>
+          <label class="field">
+            <span>旁路最低电量 APP_CHARGE_BYPASS_MIN_SOC (%)</span>
+            <input id="inAppChargeBypassSoc" type="number" inputmode="numeric" min="10" max="90" step="1">
+          </label>
+        </div>
+        <div class="app-rule-editor">
+          <div class="touch-custom-row">
+            <input id="inAppChargeRulePkg" type="text" placeholder="包名，例如 com.tencent.tmgp.sgame" autocomplete="off">
+            <button class="miuix-btn neutral small" id="appChargeRulePickBtn" type="button">选择应用</button>
+          </div>
+          <button type="button" class="mx-row" id="appChargeProfileTrigger" aria-haspopup="dialog" aria-expanded="false">
+            <span class="mx-row__center">
+              <span class="mx-row__title">档位</span>
+              <span class="mx-row__summary">原样 / 温和控温 / 亮屏限流 / 优先旁路</span>
+            </span>
+            <span class="mx-row__end">
+              <span class="mx-row__value" id="appChargeProfileValue">温和控温</span>
+              <svg class="mx-chevron" width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true">
+                <path fill-rule="evenodd" clip-rule="evenodd" d="M1.65 1.469C1.929 1.19 2.381 1.19 2.66 1.469L8.721 7.53C9 7.809 9 8.261 8.721 8.54L2.66 14.601C2.381 14.88 1.929 14.88 1.65 14.601C1.371 14.322 1.371 13.87 1.65 13.591L7.205 8.035L1.65 2.479C1.371 2.2 1.371 1.748 1.65 1.469Z"/>
+              </svg>
+            </span>
+          </button>
+          <div class="card-actions">
+            <button class="miuix-btn primary small" id="appChargeRuleAddBtn" type="button">新增 / 覆盖规则</button>
+            <button class="miuix-btn neutral small" id="appChargeRuleClearBtn" type="button">一键清空</button>
+          </div>
+        </div>
+        <div class="app-rule-list" id="appChargeRulesList"></div>
+        <p class="touch-tip" id="appChargeHint">—</p>
       </section>
 
       <section class="miuix-card" id="touchCard">
@@ -573,12 +737,15 @@
             <h2>ZRAM 内存压缩</h2>
             <p>开机时按配置重建 zram0；压缩算法自动读取本机内核支持列表，默认关闭</p>
           </div>
-          <span class="badge" id="zramPill">—</span>
+          <div class="card-head-badges">
+            <span class="badge" id="zramLz4kdsBadge" hidden>lz4kds 已检测</span>
+            <span class="badge" id="zramPill">—</span>
+          </div>
         </div>
-        <div class="card-flags">
-          <span class="badge" id="zramLz4kdsBadge" hidden>已检测到独立 lz4kds 内存压缩模块</span>
+        <div class="notice warn zram-alert" id="zramLz4kdsWarn" hidden>
+          <div class="zram-alert__text" id="zramLz4kdsWarnText">检测到外部独立模块正在接管 ZRAM，工具箱已自动让渡。</div>
+          <button class="miuix-btn neutral small" id="zramDisableToolBtn" type="button" hidden>一键关闭工具箱 ZRAM</button>
         </div>
-        <div class="notice warn" id="zramLz4kdsWarn" hidden>当前工具箱 ZRAM 与独立 lz4kds 模块同时开启，开机已自动让渡跳过双重建，建议仅在单侧接管</div>
 
         <div class="miuix-row">
           <div class="row-text">
@@ -625,6 +792,45 @@
           </button>
           <p class="touch-tip" id="zramAlgoTip">切换算法会立即重建 zram；若配置算法在本机不可用，会自动回退到受支持的压缩方式。</p>
         </div>
+
+        <div class="miuix-row">
+          <div class="row-text">
+            <div class="row-title-line">
+              <b>启用 LZ4KDS 内核侧载（需重启）</b>
+              <small class="node-pill" id="zramBuiltinState">—</small>
+            </div>
+            <span id="zramBuiltinHint">开启后写入 preinit 并需重启生效；不修改原厂 zram 模块。</span>
+          </div>
+          <button class="miuix-switch" id="zramBuiltinSwitch" type="button" role="switch" aria-checked="false"><span></span></button>
+        </div>
+
+        <div class="zram-metrics" id="zramMetrics" hidden>
+          <div class="zram-metric">
+            <span>mm_stat 压缩比</span>
+            <b id="zramRatio">—</b>
+          </div>
+          <div class="zram-metric">
+            <span>已用内存</span>
+            <b id="zramUsed">—</b>
+          </div>
+          <div class="zram-metric">
+            <span>sddc_stat 实时省内存</span>
+            <b id="zramSddcSaved">—</b>
+          </div>
+          <div class="zram-metric">
+            <span>sddc 明细</span>
+            <b id="zramSddcDetail">—</b>
+          </div>
+          <div class="zram-metric">
+            <span>自检码健康态</span>
+            <b id="zramSelftest">—</b>
+          </div>
+          <div class="zram-metric">
+            <span>下游模块</span>
+            <b id="zramDownstream">—</b>
+          </div>
+        </div>
+        <p class="touch-tip" id="zramNodegradeTip" hidden>当前 LZ4KDS 已启用不可降级保护（NODEGRADE），压缩异常时不会回退到其它算法。</p>
       </section>
 
       <section class="miuix-card" id="displayOcCard">
@@ -1168,6 +1374,23 @@
             <path fill-rule="evenodd" clip-rule="evenodd" d="M1.65 1.469C1.929 1.19 2.381 1.19 2.66 1.469L8.721 7.53C9 7.809 9 8.261 8.721 8.54L2.66 14.601C2.381 14.88 1.929 14.88 1.65 14.601C1.371 14.322 1.371 13.87 1.65 13.591L7.205 8.035L1.65 2.479C1.371 2.2 1.371 1.748 1.65 1.469Z"/>
           </svg>
         </button>
+      </section>
+
+      <section class="miuix-card" id="advInfoCard">
+        <div class="card-head">
+          <div>
+            <h2>多协议握手与链路阻抗</h2>
+            <p>adv_info 只读采集；进入本页或手动刷新时读取，不参与 2s 轮询</p>
+          </div>
+          <button class="miuix-btn neutral small" id="advRefreshBtn" type="button">刷新</button>
+        </div>
+        <div class="kv-grid">
+          <div class="kv-cell"><span>握手协议</span><b id="advProto">—</b></div>
+          <div class="kv-cell"><span>适配器 / 线材</span><b id="advAdapter">—</b></div>
+          <div class="kv-cell wide"><span>PDO / APDO 摘要</span><b id="advPdSummary">—</b></div>
+          <div class="kv-cell"><span>总线电压 / 电流</span><b id="advBus">—</b></div>
+          <div class="kv-cell"><span>链路阻抗估算</span><b id="advImpedance">—</b></div>
+        </div>
       </section>
 
       <section class="miuix-card" id="diagHookCard">

@@ -3,8 +3,9 @@ import { DTBO_REPO_URL, DTBO_TOOL_PKG, HOOK_FAIL_SHORT, HOOK_FAIL_TEXT, KMI_STAT
 import { $, execAsync, hasKsu, isCmdOk, num, openExternal, parseKV, sh, shQuote } from "./bridge.js";
 import { runtime, setBusy, state } from "./state.js";
 import { layerBackPush, layerBackRequestClose, setSwitch, syncScrollLock, toast } from "./ui-core.js";
-import { fillTuningForm, fmtZramSize, jierongAdviceText, ppsUnlockStatText, renderBrightCap, renderBypassBuckControls, renderDisplayOc, renderPresets, renderPps55w, renderShellInjectControls, renderVolumeControls, renderZramControls } from "./tuning.js";
+import { fillTuningForm, fmtZramSize, jierongAdviceText, ppsUnlockStatText, renderAppChargeControls, renderBrightCap, renderBypassBuckControls, renderChargeLimitControls, renderDisplayOc, renderNightModeControls, renderPresets, renderPps55w, renderProtoPreset, renderShellInjectControls, renderVolumeControls, renderZramControls } from "./tuning.js";
 import { renderTouchAuto, renderTouchRate } from "./touch.js";
+import { buildReasonItems } from "./strategy.js";
 
 var polling = false;
 var statusGen = 0;
@@ -403,6 +404,10 @@ function renderNotices(d) {
     d.ZRAM_ALGO_ACTIVE || "",
     d.ZRAM_LZ4KDS_DETECTED || "",
     d.ZRAM_LZ4KDS_CONFLICT || "",
+    d.ZRAM_LZ4KDS_EXT_ID || "",
+    d.ZRAM_LZ4KDS_BUILTIN_ENABLED || "",
+    d.ZRAM_LZ4KDS_BUILTIN_ACTIVE || "",
+    d.ZRAM_LZ4KDS_BUILTIN_REBOOT_PENDING || "",
     d.RUN_MODE || "",
     d.WATCHDOG_ACTIVE || "",
     d.TFG_TEMP || "",
@@ -480,8 +485,11 @@ function renderNotices(d) {
   } else if (d.CFG_ZRAM_ENABLE === "1" && d.ZRAM_SUPPORTED === "1" && d.ZRAM_ACTIVE !== "1") {
     addNotice("warn", "ZRAM 已启用但 swap 未挂载，请重启设备或重新应用配置。");
   }
-  if (d.CFG_ZRAM_ENABLE === "1" && d.ZRAM_LZ4KDS_CONFLICT === "1") {
-    addNotice("warn", "已检测到独立 lz4kds 内存压缩模块接管中，工具箱已自动让渡跳过双重建，建议仅在单侧接管");
+  if (d.ZRAM_LZ4KDS_CONFLICT === "1") {
+    var extId = String(d.ZRAM_LZ4KDS_EXT_ID || "").trim();
+    addNotice("warn", "检测到外部独立模块 " + (extId || "lz4kds") + " 正在接管 ZRAM，工具箱已自动让渡（不双加载）；如需改由工具箱管理，请先关闭该模块。");
+  } else if (d.ZRAM_LZ4KDS_BUILTIN_ENABLED === "1" && d.ZRAM_LZ4KDS_BUILTIN_REBOOT_PENDING === "1") {
+    addNotice("info", "内置 LZ4KDS 侧载已写入，重启后生效。");
   } else if (d.CFG_ZRAM_ENABLE === "1" && d.ZRAM_MANAGED !== "1" && d.ZRAM_ACTIVE === "1") {
     addNotice("warn", "ZRAM 当前运行参数与配置不一致（配置 " + fmtZramSize(num(d.CFG_ZRAM_SIZE_MB, 0)) + " / " + (d.CFG_ZRAM_ALGO || "—") + "），重新应用后会重建。");
   }
@@ -666,6 +674,34 @@ function renderChargeLimit(d) {
     bar.removeAttribute("role");
     bar.removeAttribute("tabindex");
   }
+}
+
+/* V3.1.0 2E-2：当前充电策略统一归因条（无任何策略激活时完全隐藏） */
+function renderStrategyReason(d) {
+  var bar = $("strategyReasonBar");
+  if (!bar) return;
+  bar.textContent = "";
+  var items = buildReasonItems(d);
+  if (!items.length) {
+    bar.hidden = true;
+    return;
+  }
+  for (var i = 0; i < items.length; i++) {
+    var it = items[i];
+    var pill = document.createElement("span");
+    pill.className = "reason-pill reason-pill--" + (it.tone || "info");
+    pill.setAttribute("data-reason", it.key || "");
+    var label = document.createElement("span");
+    label.className = "reason-pill__label";
+    label.textContent = it.label || "";
+    var detail = document.createElement("span");
+    detail.className = "reason-pill__detail";
+    detail.textContent = it.detail || "";
+    pill.appendChild(label);
+    pill.appendChild(detail);
+    bar.appendChild(pill);
+  }
+  bar.hidden = false;
 }
 
 function renderJierongDiag(d) {
@@ -858,6 +894,7 @@ export function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "
 
   renderNotices(d);
   renderChargeLimit(d);
+  renderStrategyReason(d);
   renderDtboCaps(d);
   renderOtaAlert(d);
 
@@ -1221,6 +1258,10 @@ export function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "
   renderDiagHookStates(d, hookLoaded);
 
   renderModuleStatus(d);
+  renderProtoPreset(d);
+  renderChargeLimitControls(d);
+  renderNightModeControls(d);
+  renderAppChargeControls(d);
   renderVolumeControls(d);
   renderZramControls(d);
   renderPps55w(d);

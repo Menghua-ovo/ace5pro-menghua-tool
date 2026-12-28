@@ -16,6 +16,7 @@ mod low_batt;
 mod netlink;
 mod night_mode;
 mod power;
+mod proto_preset;
 mod service;
 mod sys;
 mod touch;

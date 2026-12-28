@@ -146,7 +146,7 @@ export async function loadTouchRules() {
   return kv;
 }
 
-function appLabel(pkg) {
+export function appLabel(pkg) {
   if (!pkg) return "";
   /* 优先级：用户映射 app_names.conf > 内置别名表 */
   if (state.appNames && state.appNames[pkg]) return state.appNames[pkg];
@@ -218,6 +218,8 @@ function aliasMatch(kw) {
   return out;
 }
 
+var APP_PICK_TARGET = "inTouchRulePkg";
+
 function renderAppRows(list, keyword) {
   var box = $("appPickerList");
   if (!box) return;
@@ -271,7 +273,7 @@ function renderAppRows(list, keyword) {
     row.appendChild(pg);
     row.addEventListener("click", function () {
       var pkg = this.getAttribute("data-pkg");
-      var inp = $("inTouchRulePkg");
+      var inp = $(APP_PICK_TARGET);
       if (inp) inp.value = pkg;
       var known = appLabel(pkg);
       if (known) rememberAppName(pkg, known);
@@ -293,7 +295,8 @@ export function doAppSearch(kw) {
   });
 }
 
-export function openAppPicker() {
+export function openAppPicker(targetId) {
+  APP_PICK_TARGET = targetId ? String(targetId) : "inTouchRulePkg";
   var layer = $("appPickerSheet");
   if (!layer) return;
   var sheet = layer.querySelector(".mx-sheet");

@@ -2,6 +2,7 @@
 import { ACCENT_DEFAULT, ACCENT_KEY, UI_STYLE_KEY, UI_STYLE_LABELS, UI_STYLE_ORDER, UI_THEME_KEY } from "./constants.js";
 import { $, onEl, setBridgeToast } from "./bridge.js";
 import { readUiPref, runtime, state, writeUiPref } from "./state.js";
+import { rectsIntersect } from "./strategy.js";
 
 var toastTimer = null;
 
@@ -627,11 +628,30 @@ export function initAccent() {
 export function bindBackTop() {
   var btn = $("backTopBtn");
   if (!btn) return;
-  var THRESHOLD = 320;
+  var THRESHOLD = 360;
   var ticking = false;
 
   function currentPanel() {
     return $("tab-" + state.tab);
+  }
+
+  function badgeShift(p) {
+    var vw = window.innerWidth || 0;
+    var vh = window.innerHeight || 0;
+    if (!vw || !vh || !p) return 0;
+    // 按钮固定于右下（right 12 + 宽 36；bottom 78 + 高 36），命中徽章时左移避让
+    var btnRect = { left: vw - 12 - 36, right: vw - 12, top: vh - 78 - 36, bottom: vh - 78 };
+    var badges = p.querySelectorAll(".badge");
+    for (var i = 0; i < badges.length; i++) {
+      var el = badges[i];
+      if (el.hidden) continue;
+      var r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      if (rectsIntersect(btnRect, { left: r.left, right: r.right, top: r.top, bottom: r.bottom }, 6)) {
+        return 52;
+      }
+    }
+    return 0;
   }
 
   function sync() {
@@ -640,6 +660,7 @@ export function bindBackTop() {
     var show = !!(p && p.scrollTop > THRESHOLD);
     btn.hidden = false; // 先解除 hidden，交给 class 控制可见性
     btn.classList.toggle("is-visible", show);
+    btn.style.setProperty("--back-top-shift", (show ? badgeShift(p) : 0) + "px");
   }
 
   function onScroll() {

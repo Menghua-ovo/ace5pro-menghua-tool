@@ -1375,6 +1375,10 @@ pub fn cmd_status(env: &SysEnv) -> String {
         app_profile,
         app_rules.len(),
     ));
+    out.push_str(&format!(
+        "PROTO_PRESET_ACTIVE={}\n",
+        crate::proto_preset::proto_preset_read(env).as_str()
+    ));
     out
 }
 
@@ -1587,12 +1591,11 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
         if ht_hold {
             deferred_ht = 1;
         } else if pids.ctl_pid == 0 {
-            let _ = sync_protocol_disables_unlocked(
-                env,
-                cfg.ufcs_enable,
-                cfg.vooc_enable,
-                cfg.pps_enable,
+            let (eu, ev, ep) = crate::proto_preset::resolve_effective_proto_switches(
+                &cfg,
+                crate::proto_preset::proto_preset_read(env),
             );
+            let _ = sync_protocol_disables_unlocked(env, eu, ev, ep);
         }
         if read_trimmed(&env.usb_online_file).as_deref() == Some("1") {
             replug = 1;
@@ -1811,6 +1814,7 @@ pub fn cmd_stop_and_clear(env: &SysEnv) -> String {
     let _ = fs::remove_file(env.wait_pid_file());
     crate::adv_info::clear_session_adv_info(env);
     let _ = crate::charge_limit::temp_full_set(env, false);
+    let _ = crate::proto_preset::proto_preset_set(env, crate::proto_preset::ProtoPreset::Auto);
     let _ = crate::sys::mmi_set_enable(env, true);
     if env.log_file().is_file() {
         if let Ok(mut f) = OpenOptions::new().append(true).open(env.log_file()) {
@@ -1827,6 +1831,7 @@ pub fn cmd_clear_forces(env: &SysEnv) -> (i32, String) {
     }
     clear_all_forces(env, false);
     let _ = sync_plc_force_buck(env, false);
+    let _ = crate::proto_preset::proto_preset_set(env, crate::proto_preset::ProtoPreset::Auto);
     (0, "RESULT=ok\nCODE=ok\n".to_string())
 }
 
@@ -3353,6 +3358,51 @@ fn cmd_app_charge_rules(env: &SysEnv, args: &[String]) -> (i32, String) {
     }
 }
 
+fn cmd_proto_preset(env: &SysEnv, args: &[String]) -> (i32, String) {
+    let act = args.first().map(|s| s.as_str()).unwrap_or("get");
+    let preset = match act {
+        "get" => {
+            return (
+                0,
+                format!(
+                    "RESULT=ok\nPROTO_PRESET={}\n",
+                    crate::proto_preset::proto_preset_read(env).as_str()
+                ),
+            );
+        }
+        "set" => {
+            let v = args.get(1).map(|s| s.as_str()).unwrap_or("");
+            match crate::proto_preset::ProtoPreset::parse(v) {
+                Some(p) => p,
+                None => return (1, err_out("invalid_arg", Some(v))),
+            }
+        }
+        "clear" => crate::proto_preset::ProtoPreset::Auto,
+        _ => return (1, err_out("invalid_arg", Some(act))),
+    };
+    if !crate::proto_preset::proto_preset_set(env, preset) {
+        return (1, err_out("write_failed", None));
+    }
+    let (cfg, _) = load_config_and_policy(env);
+    let (u, v, p) = crate::proto_preset::resolve_effective_proto_switches(&cfg, preset);
+    let deferred = if crate::sys::ht_hold_exists(env) {
+        1u8
+    } else {
+        let _ = crate::sys::sync_protocol_disables(env, u, v, p);
+        0u8
+    };
+    let online = u8::from(read_trimmed(&env.usb_online_file).as_deref() == Some("1"));
+    (
+        0,
+        format!(
+            "RESULT=ok\nCODE=ok\nPROTO_PRESET={}\nONLINE={}\nDEFERRED_HIGH_TEMP={}\n",
+            preset.as_str(),
+            online,
+            deferred
+        ),
+    )
+}
+
 pub fn dispatch_webui(env: &SysEnv, args: &[String]) -> (i32, String) {
     let sub = args.first().map(|s| s.as_str()).unwrap_or("");
     let rest = if args.len() > 1 { &args[1..] } else { &[] };
@@ -3398,6 +3448,7 @@ pub fn dispatch_webui(env: &SysEnv, args: &[String]) -> (i32, String) {
         }
         "charge_limit_temp_full" => cmd_charge_limit_temp_full(env, rest),
         "app_charge_rules" => cmd_app_charge_rules(env, rest),
+        "proto_preset" => cmd_proto_preset(env, rest),
         "diag_bundle" => cmd_diag_bundle(env, rest),
         "display_oc_kick" => cmd_display_oc_kick(env),
         "display_oc_probe" => cmd_display_oc_probe(env),

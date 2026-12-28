@@ -543,10 +543,15 @@ impl HwReconciler {
             ht_hold_clear(env);
         }
 
+        // 运行态协议互斥预设只覆写硬件协议禁用节点；高温交还原厂路径（apply_proto_switches=false）不受影响。
+        let (eff_u, eff_v, eff_p) = crate::proto_preset::resolve_effective_proto_switches(
+            &engine.cfg,
+            crate::proto_preset::proto_preset_read(env),
+        );
         let want_switches = (
-            engine.cfg.ufcs_enable,
-            engine.cfg.vooc_enable,
-            engine.cfg.pps_enable,
+            eff_u,
+            eff_v,
+            eff_p,
             engine.cfg.bypass_force_buck,
         );
 
@@ -1081,12 +1086,11 @@ impl Controller {
         }
         let nodes = std::mem::take(&mut self.temp_disabled_nodes);
         if !self.engine.is_high_temp_hold() {
-            if sync_protocol_disables(
-                &self.env,
-                self.engine.cfg.ufcs_enable,
-                self.engine.cfg.vooc_enable,
-                self.engine.cfg.pps_enable,
-            ) {
+            let (u, v, p) = crate::proto_preset::resolve_effective_proto_switches(
+                &self.engine.cfg,
+                crate::proto_preset::proto_preset_read(&self.env),
+            );
+            if sync_protocol_disables(&self.env, u, v, p) {
                 true
             } else {
                 // Retain tracked nodes so subsequent retries / cleanup / Drop keep trying.

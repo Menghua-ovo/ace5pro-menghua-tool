@@ -23,6 +23,21 @@ import {
   matchPreset,
   validatePreset
 } from "./presets.js";
+import {
+  APP_CHARGE_PROFILE_LABELS,
+  PROTO_PRESET_LABELS,
+  appChargeProfileLabel,
+  buildReasonItems,
+  formatMiB,
+  formatZramRatio,
+  lz4kdsBlockReasonText,
+  parseHmStrict,
+  protoPresetLabel,
+  rectsIntersect,
+  validateNightWindow,
+  zramLz4kdsState,
+  zramSelftestOk
+} from "./strategy.js";
 
 var passed = 0;
 var failed = 0;
@@ -271,6 +286,100 @@ check("restricted 1D code not in pairs", !(restrictedCode.pairs || []).some(func
   return x.indexOf("PPS_55W_KO_ENABLE") === 0 || x.indexOf("DISPLAY_OC_") === 0;
 }));
 
+/* ---- V3.1.0 2E-2：电源策略受限字段隔离（13 个） ---- */
+var policyRestrictedKeys = [
+  "CHARGE_LIMIT_ENABLE", "CHARGE_LIMIT_SOC", "CHARGE_LIMIT_HYST", "CHARGE_LIMIT_MODE",
+  "NIGHT_MODE_ENABLE", "NIGHT_START_HM", "NIGHT_END_HM", "NIGHT_THERMAL_TARGET", "NIGHT_CAP_MAX",
+  "APP_CHARGE_ENABLE", "APP_CHARGE_GENTLE_THERMAL", "APP_CHARGE_CAP_MA", "APP_CHARGE_BYPASS_MIN_SOC"
+];
+for (var pri = 0; pri < policyRestrictedKeys.length; pri++) {
+  var prk = policyRestrictedKeys[pri];
+  check("share rules exclude " + prk, !Object.prototype.hasOwnProperty.call(SHARE_FIELD_RULES, prk));
+  check("share order excludes " + prk, SHARE_ORDER.indexOf(prk) < 0);
+  check("share defaults exclude " + prk, !Object.prototype.hasOwnProperty.call(SHARE_DEFAULTS, prk));
+  check("share restricted includes " + prk, !!SHARE_RESTRICTED_FIELDS[prk]);
+  check("presets exclude " + prk, PRESET_FIELDS.indexOf(prk) < 0 && PRESETS.every(function (p) {
+    return !Object.prototype.hasOwnProperty.call(p.values, prk);
+  }));
+}
+var policyCode = parseShareCode(
+  "MHT1:T45,CHARGE_LIMIT_ENABLE=1,CHARGE_LIMIT_SOC=80,NIGHT_MODE_ENABLE=1,APP_CHARGE_ENABLE=1,APP_CHARGE_CAP_MA=3000",
+  baseCfg
+);
+check("restricted policy code keeps valid part", policyCode.ok, policyCode.error);
+checkEq("restricted policy code keeps T45", policyCode.values && policyCode.values.THERMAL_TARGET, 450);
+checkEq("restricted policy code ignored 5", policyCode.ignored && policyCode.ignored.length, 5);
+check("restricted policy code not in pairs", !(policyCode.pairs || []).some(function (x) {
+  return x.indexOf("CHARGE_LIMIT_") === 0 || x.indexOf("NIGHT_") === 0 || x.indexOf("APP_CHARGE_") === 0;
+}));
+
+/* ---- V3.1.0 2E-2：strategy.js 纯函数 ---- */
+checkEq("protoPresetLabel auto", protoPresetLabel("auto"), "自动");
+checkEq("protoPresetLabel pps", protoPresetLabel("pps"), "仅 PPS");
+checkEq("protoPresetLabel svooc", protoPresetLabel("svooc"), "仅 SuperVOOC");
+checkEq("protoPresetLabel unknown fallback", protoPresetLabel("bogus"), "自动");
+check("PROTO_PRESET_LABELS has 4 entries", Object.keys(PROTO_PRESET_LABELS).length === 4);
+checkEq("appChargeProfileLabel gentle", appChargeProfileLabel("gentle"), "温和控温");
+checkEq("appChargeProfileLabel bypass", appChargeProfileLabel("bypass"), "优先旁路");
+check("APP_CHARGE_PROFILE_LABELS has bypass_low_soc", !!APP_CHARGE_PROFILE_LABELS.bypass_low_soc);
+
+checkEq("parseHmStrict 00:00", parseHmStrict("00:00"), 0);
+checkEq("parseHmStrict 23:59", parseHmStrict("23:59"), 23 * 60 + 59);
+check("parseHmStrict rejects 24:00", parseHmStrict("24:00") === null);
+check("parseHmStrict rejects 7:00", parseHmStrict("7:00") === null);
+check("parseHmStrict rejects 12:60", parseHmStrict("12:60") === null);
+check("parseHmStrict rejects empty", parseHmStrict("") === null);
+check("validateNightWindow cross-midnight ok", validateNightWindow("23:00", "07:00").ok);
+check("validateNightWindow same rejected", !validateNightWindow("08:00", "08:00").ok);
+check("validateNightWindow bad format rejected", !validateNightWindow("23:00", "7:00").ok);
+
+checkEq("formatZramRatio normal", formatZramRatio(100, 32), "3.13x");
+checkEq("formatZramRatio invalid", formatZramRatio(0, 32), "—");
+checkEq("formatZramRatio compr zero", formatZramRatio(100, 0), "—");
+checkEq("formatMiB normal", formatMiB(1572864), "1.5 MiB");
+checkEq("formatMiB zero", formatMiB(0), "—");
+check("zramSelftestOk zero/zero", zramSelftestOk("0", "0"));
+check("zramSelftestOk non-zero bad", !zramSelftestOk("1", "0"));
+check("zramSelftestOk empty unknown", !zramSelftestOk("", ""));
+
+checkEq("zramLz4kdsState active", zramLz4kdsState({
+  ZRAM_LZ4KDS_BUILTIN_SUPPORTED: "1", ZRAM_LZ4KDS_BUILTIN_ACTIVE: "1", ZRAM_LZ4KDS_BUILTIN_ENABLED: "1"
+}).key, "active");
+checkEq("zramLz4kdsState pending", zramLz4kdsState({
+  ZRAM_LZ4KDS_BUILTIN_SUPPORTED: "1", ZRAM_LZ4KDS_BUILTIN_ACTIVE: "0", ZRAM_LZ4KDS_BUILTIN_ENABLED: "1"
+}).key, "pending");
+checkEq("zramLz4kdsState disabled", zramLz4kdsState({
+  ZRAM_LZ4KDS_BUILTIN_SUPPORTED: "1", ZRAM_LZ4KDS_BUILTIN_ACTIVE: "0", ZRAM_LZ4KDS_BUILTIN_ENABLED: "0"
+}).key, "disabled");
+var zst = zramLz4kdsState({ ZRAM_LZ4KDS_BUILTIN_SUPPORTED: "0", ZRAM_LZ4KDS_BUILTIN_BLOCK_REASON: "external_conflict:lz4kds" });
+checkEq("zramLz4kdsState unsupported", zst.key, "unsupported");
+check("zramLz4kdsState reason mentions ext id", zst.reason.indexOf("lz4kds") >= 0);
+check("lz4kdsBlockReasonText maps not_ksu", lz4kdsBlockReasonText("not_ksu").indexOf("KernelSU") >= 0);
+
+var emptyReason = buildReasonItems({});
+check("buildReasonItems empty when no strategy", Array.isArray(emptyReason) && emptyReason.length === 0);
+var rTemp = buildReasonItems({ TEMP_FULL_ONCE_ACTIVE: "1" });
+check("buildReasonItems temp_full", rTemp.length === 1 && rTemp[0].key === "temp_full");
+var rSuspend = buildReasonItems({ CHARGE_LIMIT_ACT_MODE: "suspend_mmi", CFG_CHARGE_LIMIT_SOC: "85" });
+check("buildReasonItems suspend_mmi", rSuspend.length === 1 && rSuspend[0].label === "停充中");
+var rPlc = buildReasonItems({ CHARGE_LIMIT_ACT_MODE: "plc_passthrough", CFG_CHARGE_LIMIT_SOC: "80" });
+check("buildReasonItems plc_passthrough", rPlc.length === 1 && rPlc[0].label === "PLC 旁路让渡");
+var rNight = buildReasonItems({ NIGHT_MODE_ACTIVE: "1", NIGHT_EFF_THERMAL_TARGET: "380", NIGHT_EFF_CAP_MAX: "0" });
+check("buildReasonItems night", rNight.length === 1 && rNight[0].key === "night" && rNight[0].detail.indexOf("38.0°C") >= 0);
+var rApp = buildReasonItems({ APP_CHARGE_ACTIVE: "1", APP_CHARGE_FG_PKG: "com.foo", APP_CHARGE_PROFILE: "gentle" });
+check("buildReasonItems app", rApp.length === 1 && rApp[0].detail.indexOf("com.foo") >= 0 && rApp[0].detail.indexOf("温和控温") >= 0);
+var rProto = buildReasonItems({ PROTO_PRESET_ACTIVE: "pps" });
+check("buildReasonItems proto", rProto.length === 1 && rProto[0].key === "proto" && rProto[0].label === "仅 PPS");
+var rAll = buildReasonItems({
+  TEMP_FULL_ONCE_ACTIVE: "1", CHARGE_LIMIT_ACT_MODE: "plc_passthrough", NIGHT_MODE_ACTIVE: "1",
+  APP_CHARGE_ACTIVE: "1", APP_CHARGE_FG_PKG: "p", APP_CHARGE_PROFILE: "cap", PROTO_PRESET_ACTIVE: "ufcs"
+});
+checkEq("buildReasonItems multi count", rAll.length, 5);
+
+check("rectsIntersect overlap", rectsIntersect({ left: 0, right: 10, top: 0, bottom: 10 }, { left: 5, right: 15, top: 5, bottom: 15 }, 0));
+check("rectsIntersect disjoint", !rectsIntersect({ left: 0, right: 10, top: 0, bottom: 10 }, { left: 20, right: 30, top: 0, bottom: 10 }, 0));
+check("rectsIntersect pad hits", rectsIntersect({ left: 0, right: 10, top: 0, bottom: 10 }, { left: 13, right: 20, top: 0, bottom: 10 }, 5));
+
 var pst = parsePpsUnlockStat("1 1 1 4400 6400 6400 0 1");
 check("parsePpsUnlockStat valid", !!pst && pst.scanOk && pst.captured && pst.active && !pst.canary &&
   pst.origMa === 4400 && pst.curMa === 6400 && pst.targetMa === 6400 && pst.patched === 1);
@@ -344,6 +453,41 @@ check("tuning FORM_LIMITS display oc",
   tuningText.indexOf("DISPLAY_OC_DELAY_MS: { min: 200, max: 3000 }") >= 0 &&
   tuningText.indexOf("DISPLAY_OC_STEP_GAP_MS: { min: 50, max: 1000 }") >= 0);
 check("tuning FORM_LIMITS SVOOC", tuningText.indexOf("SVOOC_CAP_MAX: { min: 500, max: 12700 }") >= 0);
+
+/* ---- V3.1.0 2E-2：新增 DOM ID / FORM_FIELDS / FORM_LIMITS 断言 ---- */
+var requiredIds2e2 = [
+  "strategyReasonBar", "protoPresetCard", "protoPresetTrigger", "protoPresetValue", "protoPresetPill",
+  "chargeLimitCard", "chargeLimitSwitch", "inChargeLimitSoc", "inChargeLimitHyst",
+  "chargeLimitModeTrigger", "chargeLimitModeValue", "tempFullBtn", "tempFullState",
+  "nightModeCard", "nightModeSwitch", "inNightStart", "inNightEnd", "inNightThermal", "inNightCap",
+  "appChargeCard", "appChargeSwitch", "inAppChargeThermal", "inAppChargeCap", "inAppChargeBypassSoc",
+  "inAppChargeRulePkg", "appChargeRulePickBtn", "appChargeProfileTrigger", "appChargeProfileValue",
+  "appChargeRuleAddBtn", "appChargeRuleClearBtn", "appChargeRulesList", "appChargeRuleCount",
+  "zramBuiltinSwitch", "zramBuiltinState", "zramBuiltinHint", "zramMetrics", "zramRatio", "zramUsed",
+  "zramSddcSaved", "zramSddcDetail", "zramSelftest", "zramDownstream", "zramNodegradeTip",
+  "zramDisableToolBtn", "zramLz4kdsWarnText", "advInfoCard", "advProto", "advAdapter",
+  "advPdSummary", "advBus", "advImpedance", "advRefreshBtn"
+];
+for (var ri2 = 0; ri2 < requiredIds2e2.length; ri2++) {
+  check("index.html has id " + requiredIds2e2[ri2], htmlText.indexOf('id="' + requiredIds2e2[ri2] + '"') >= 0);
+}
+check("FORM_FIELDS CHARGE_LIMIT_SOC default 85", !!formMap.CHARGE_LIMIT_SOC && formMap.CHARGE_LIMIT_SOC[4] === 85);
+check("FORM_FIELDS CHARGE_LIMIT_HYST default 3", !!formMap.CHARGE_LIMIT_HYST && formMap.CHARGE_LIMIT_HYST[4] === 3);
+check("FORM_FIELDS NIGHT_THERMAL_TARGET default 380", !!formMap.NIGHT_THERMAL_TARGET && formMap.NIGHT_THERMAL_TARGET[4] === 380);
+check("FORM_FIELDS NIGHT_CAP_MAX default 0", !!formMap.NIGHT_CAP_MAX && formMap.NIGHT_CAP_MAX[4] === 0);
+check("FORM_FIELDS APP_CHARGE_GENTLE_THERMAL default 390", !!formMap.APP_CHARGE_GENTLE_THERMAL && formMap.APP_CHARGE_GENTLE_THERMAL[4] === 390);
+check("FORM_FIELDS APP_CHARGE_CAP_MA default 3000", !!formMap.APP_CHARGE_CAP_MA && formMap.APP_CHARGE_CAP_MA[4] === 3000);
+check("FORM_FIELDS APP_CHARGE_BYPASS_MIN_SOC default 20", !!formMap.APP_CHARGE_BYPASS_MIN_SOC && formMap.APP_CHARGE_BYPASS_MIN_SOC[4] === 20);
+check("tuning FORM_LIMITS 2B/2C/2D",
+  tuningText.indexOf("CHARGE_LIMIT_SOC: { min: 70, max: 95 }") >= 0 &&
+  tuningText.indexOf("CHARGE_LIMIT_HYST: { min: 1, max: 10 }") >= 0 &&
+  tuningText.indexOf("NIGHT_THERMAL_TARGET: { min: 300, max: 500 }") >= 0 &&
+  tuningText.indexOf("NIGHT_CAP_MAX: { min: 0, max: 9100 }") >= 0 &&
+  tuningText.indexOf("APP_CHARGE_GENTLE_THERMAL: { min: 300, max: 500 }") >= 0 &&
+  tuningText.indexOf("APP_CHARGE_CAP_MA: { min: 1000, max: 9100 }") >= 0 &&
+  tuningText.indexOf("APP_CHARGE_BYPASS_MIN_SOC: { min: 10, max: 90 }") >= 0);
+check("overview renders strategy reason bar", readFileSync(join(jsDir, "overview.js"), "utf8").indexOf("renderStrategyReason") >= 0);
+check("app.js has no innerHTML", appText.indexOf("inner" + "HTML") < 0);
 
 if (failed > 0) {
   console.error("selftest: " + passed + " passed, " + failed + " failed");

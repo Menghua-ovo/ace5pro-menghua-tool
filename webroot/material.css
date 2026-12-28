@@ -165,6 +165,7 @@ html[data-ui-style="material"] .topbar-left {
 
 html[data-ui-style="material"] .back-top {
   border: 0;
+  border-radius: 12px;
   background: var(--md-surface-container-high);
   color: var(--md-on-surface-variant);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
@@ -236,11 +237,12 @@ html[data-ui-style="material"] .status-pill.offline {
 
 /* ---------- 通知条 ---------- */
 html[data-ui-style="material"] .notice {
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--md-surface-container-high);
   color: var(--md-on-surface);
-  padding: 12px 14px;
-  font-size: 13px;
+  padding: 8px 12px;
+  font-size: 12px;
+  line-height: 1.4;
 }
 
 html[data-ui-style="material"] .notice.warn {
@@ -260,6 +262,33 @@ html[data-ui-style="material"] .notice.ok {
 
 html[data-ui-style="material"] .notice-ico span {
   color: var(--md-surface);
+}
+
+html[data-ui-style="material"] .reason-pill {
+  border-radius: 8px;
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+  font-size: 12px;
+}
+html[data-ui-style="material"] .reason-pill--warn {
+  background: var(--md-warning-container);
+  color: var(--md-warning);
+}
+html[data-ui-style="material"] .reason-pill--ok {
+  background: var(--md-success-container);
+  color: var(--md-success);
+}
+html[data-ui-style="material"] .reason-pill--danger {
+  background: var(--md-error-container);
+  color: var(--md-error);
+}
+html[data-ui-style="material"] .zram-metric,
+html[data-ui-style="material"] .app-rule-row {
+  border-radius: 12px;
+  background: var(--md-surface-container-high);
+}
+html[data-ui-style="material"] .zram-metric > span {
+  color: var(--md-on-surface-variant);
 }
 
 /* ---------- 卡片 ---------- */
