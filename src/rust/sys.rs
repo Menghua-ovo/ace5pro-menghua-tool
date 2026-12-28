@@ -448,6 +448,11 @@ impl SysEnv {
         self.mod_dir.join("logs/.state")
     }
 
+    /// 当前插线会话的握手/阻抗缓存（`logs/.session_adv`）。
+    pub fn session_adv_file(&self) -> PathBuf {
+        self.log_dir.join(".session_adv")
+    }
+
     pub fn thermal_file(&self) -> PathBuf {
         self.mod_dir.join("logs/.thermal")
     }
@@ -592,6 +597,9 @@ pub struct BatteryLog {
     pub batt_fcc: i64,
     pub batt_soh: i64,
     pub chg_cycle: Option<i64>,
+    /// VOOC 专属列：切换 PPS/UFCS/PD 或拔线后可能保留陈旧值，仅 live VOOC/SVOOC 才可展示。
+    pub vooc_sid: Option<u64>,
+    pub adapter_id: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -678,6 +686,36 @@ pub fn now_ms() -> u64 {
 /// 单调时钟整数秒（`/proc/uptime`），供看门狗/低电驻留/触控缓存使用。
 pub fn mono_secs() -> i64 {
     (now_ms() / 1000) as i64
+}
+
+/// `CLOCK_MONOTONIC` 秒（与 dmesg 打印时间戳同源），供握手采集锚点使用。
+#[cfg(target_os = "linux")]
+pub fn uptime_secs() -> Option<f64> {
+    #[repr(C)]
+    struct Timespec {
+        tv_sec: i64,
+        tv_nsec: i64,
+    }
+    extern "C" {
+        fn clock_gettime(clk_id: i32, tp: *mut Timespec) -> i32;
+    }
+    const CLOCK_MONOTONIC: i32 = 1;
+    let mut ts = Timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: 传入的 Timespec 为本函数栈上有效内存，clock_gettime 仅写入该结构。
+    let rc = unsafe { clock_gettime(CLOCK_MONOTONIC, &mut ts) };
+    if rc != 0 {
+        return None;
+    }
+    let secs = ts.tv_sec as f64 + ts.tv_nsec as f64 / 1_000_000_000.0;
+    (secs.is_finite() && secs >= 0.0).then_some(secs)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn uptime_secs() -> Option<f64> {
+    None
 }
 
 pub fn epoch_secs() -> u64 {
@@ -1688,6 +1726,15 @@ pub fn read_battery_log(env: &SysEnv) -> Option<BatteryLog> {
 
     let batt_rm = parse_i64_strict(get("batt_rm")).filter(|&v| v >= 0).unwrap_or(0);
 
+    let opt_hex_or_dec = |name: &str| -> Option<u64> {
+        let v = get(name);
+        v.strip_prefix("0x")
+            .or_else(|| v.strip_prefix("0X"))
+            .and_then(|h| u64::from_str_radix(h, 16).ok())
+            .or_else(|| parse_u64_strict(v))
+            .filter(|&n| n != 0)
+    };
+
     Some(BatteryLog {
         vbat_mv,
         ibat_raw,
@@ -1706,6 +1753,8 @@ pub fn read_battery_log(env: &SysEnv) -> Option<BatteryLog> {
         batt_fcc: parse_i64_strict(get("batt_fcc")).unwrap_or(0),
         batt_soh: parse_i64_strict(get("batt_soh")).unwrap_or(0),
         chg_cycle: parse_i64_strict(get("chg_cycle")),
+        vooc_sid: opt_hex_or_dec("vooc_sid"),
+        adapter_id: opt_hex_or_dec("adapter_id"),
     })
 }
 

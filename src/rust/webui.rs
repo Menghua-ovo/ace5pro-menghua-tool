@@ -1298,6 +1298,10 @@ pub fn cmd_status(env: &SysEnv) -> String {
         u8::from(!uv_guard.is_empty())
     ));
     out.push_str(&format!("UV_GUARD_REASON={}\n", uv_guard));
+    out.push_str(&format!(
+        "ADV_SIG={}\n",
+        crate::adv_info::session_adv_sig(env)
+    ));
     out
 }
 
@@ -1732,6 +1736,7 @@ pub fn cmd_stop_and_clear(env: &SysEnv) -> String {
     let _ = fs::remove_file(env.thermal_file());
     let _ = fs::remove_file(env.state_file());
     let _ = fs::remove_file(env.wait_pid_file());
+    crate::adv_info::clear_session_adv_info(env);
     if env.log_file().is_file() {
         if let Ok(mut f) = OpenOptions::new().append(true).open(env.log_file()) {
             let _ = writeln!(f, "[{}] STOP_AND_CLEAR", format_ymd_hms());
@@ -1763,6 +1768,10 @@ pub fn cmd_restart_service(env: &SysEnv) -> (i32, String) {
     let _ = fs::remove_file(env.thermal_file());
     let _ = fs::remove_file(env.state_file());
     let _ = fs::remove_file(env.wait_pid_file());
+    // Preserve `.session_adv` when restarting while still plugged in (dmesg may have rotated).
+    if read_trimmed(&env.usb_online_file).as_deref() != Some("1") {
+        crate::adv_info::clear_session_adv_info(env);
+    }
     let _ = fs::remove_dir_all(env.service_lock_dir());
 
     let self_exe = std::env::current_exe().unwrap_or_else(|_| env.mod_dir.join("bin/cvchg"));
@@ -3228,6 +3237,10 @@ pub fn dispatch_webui(env: &SysEnv, args: &[String]) -> (i32, String) {
         "ota_ack" => cmd_ota_ack(env),
         "zram_lz4kds_enable" => cmd_zram_lz4kds_enable(env, rest),
         "zram_lz4kds_disable" => cmd_zram_lz4kds_disable(env),
+        "adv_info" => {
+            let refresh = rest.first().map(|s| s.as_str()) == Some("refresh");
+            (0, crate::adv_info::cmd_adv_info(env, refresh))
+        }
         "diag_bundle" => cmd_diag_bundle(env, rest),
         "display_oc_kick" => cmd_display_oc_kick(env),
         "display_oc_probe" => cmd_display_oc_probe(env),

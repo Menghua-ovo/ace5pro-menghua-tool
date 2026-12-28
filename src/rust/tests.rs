@@ -11909,3 +11909,499 @@ fn test_2e1_set_conf_preinit_sync() {
     assert_eq!(fs::read_to_string(&conf_path).unwrap(), before);
     let _ = fs::remove_dir_all(&base);
 }
+
+// ==================== V3.1.0 2A：adv_info 多协议握手与链路阻抗单测 ====================
+
+fn adv_log_4proto() -> &'static str {
+    concat!(
+        "[   0.0] Kernel command line: androidboot.serialno=SECRET123 OPLUS_CHG=1\n",
+        "[10275.045575] [INFO]: OPLUS_CHG[TRACK]([oplus_chg_track_stats_emit_adapter][5092]): chg_stats_info adapter_stat type:general_record flag:AdapterInfo session:1798200964344 ts:1798200964794 stat[battery_type:silicon_p_770 power_mode:wired adapter_t:dcp last_adapter_t:unknow adapter_id:0x0 power:10000 emark_power:0 match_power:0 dock_type: ufcs_emark:oplus=0,id=0x0,adapter_power=0,emark_power=0 pps_adapter_info:]\n",
+        "[10275.123902] [INFO]: OPLUS_CHG[UFCS]([oplus_ufcs_set_adapter_id][665]): set adapter_id=17986\n",
+        "[10275.336210] [ERROR]: OPLUS_CHG[UFCS]([oplus_chg_ufcs_get_emark_info][1293]): emark_info=0x2aa07d004b0\n",
+        "[10275.336215] [INFO]: OPLUS_CHG[UFCS]([oplus_ufcs_deal_emark_info][2456]): emark: cable_type=oplus, hw_ver=170, curr_max=12000 mA, vol_max=20000mV,\n",
+        "[10275.433895] [INFO]: OPLUS_CHG[UFCS]([oplus_ufcs_switch_get_pdo_and_powerbank_info][2929]): pdo[0]: voltage[3600-5000mV, step:20mV], current[500-6000mA, step:50mA]\n",
+        "[10275.433898] [INFO]: OPLUS_CHG[UFCS]([oplus_ufcs_switch_get_pdo_and_powerbank_info][2929]): pdo[1]: voltage[5000-11000mV, step:20mV], current[500-9100mA, step:50mA]\n",
+        "[10275.434171] [INFO]: OPLUS_CHG[TRACK]([oplus_chg_track_stats_emit_adapter][5092]): chg_stats_info adapter_stat type:general_record flag:AdapterInfo session:1798200964344 ts:1798200965183 stat[battery_type:silicon_p_770 power_mode:wired adapter_t:ufcs_oplus last_adapter_t:unknow adapter_id:0x4642 power:100000 emark_power:132000 match_power:1 dock_type: ufcs_emark:oplus=1,id=0x4642,adapter_power=100000,emark_power=132000 pps_adapter_info:]\n",
+        "[10277.041807] [ERROR]: OPLUS_CHG[UFCS]([oplus_ufcs_get_mos_node_impedance][8591]): r_mohm = 176, vchg = 8530, vbatt = 4155, batt_num = 2, iin = 1250\n",
+        "[10277.630979] [ERROR]: OPLUS_CHG[UFCS]([oplus_ufcs_get_mos_node_impedance][8591]): r_mohm = 25, vchg = 8330, vbatt = 4154, batt_num = 2, iin = 850\n",
+        "[10278.730311] [ERROR]: OPLUS_CHG[UFCS]([oplus_ufcs_get_mos_node_impedance][8591]): r_mohm = 100, vchg = 8620, vbatt = 4216, batt_num = 2, iin = 1880\n",
+        "[10280.354009] [ERROR]: OPLUS_CHG[UFCS]([oplus_ufcs_get_mos_node_impedance][8591]): r_mohm = 109, vchg = 8690, vbatt = 4240, batt_num = 2, iin = 1920\n",
+        "[10281.445363] [ERROR]: OPLUS_CHG[UFCS]([oplus_ufcs_get_mos_node_impedance][8591]): r_mohm = 95, vchg = 8690, vbatt = 4254, batt_num = 2, iin = 1910\n",
+        "[10295.125368] [INFO]: OPLUS_CHG[ADSP]([handle_notification][3752]): PD_SOURCECAP_DONE\n",
+        "[10295.125739] [INFO]: OPLUS_CHG[ADSP]([oplus_get_max_current_from_fixed_pdo][1522]): SourceCap[0]: 0801912C, FixedSupply PDO V=5000 mV, I=3000 mA,UsbCommCapable=0, USBSuspendSupported:0\n",
+        "[10295.600413] [INFO]: OPLUS_CHG[UFCS]([oplus_ufcs_set_adapter_id][665]): set adapter_id=1\n",
+        "[10295.706111] [INFO]: OPLUS_CHG[UFCS]([oplus_ufcs_switch_get_pdo_and_powerbank_info][2929]): pdo[0]: voltage[5000-11000mV, step:10mV], current[500-3000mA, step:20mA]\n",
+        "[10295.706121] [INFO]: OPLUS_CHG[UFCS]([oplus_ufcs_switch_get_pdo_and_powerbank_info][2929]): pdo[1]: voltage[11000-20000mV, step:10mV], current[500-1650mA, step:20mA]\n",
+        "[10295.712693] [INFO]: OPLUS_CHG[TRACK]([oplus_chg_track_stats_emit_adapter][5092]): chg_stats_info adapter_stat type:general_record flag:AdapterInfo session:1798200984944 ts:1798200985461 stat[battery_type:silicon_p_770 power_mode:wired adapter_t:ufcs_vivo last_adapter_t:unknow adapter_id:0x1 power:33000 emark_power:0 match_power:0 dock_type: ufcs_emark:oplus=0,id=0x1,adapter_power=33000,emark_power=0 pps_adapter_info:]\n",
+        "[10299.544690] [ERROR]: OPLUS_CHG[UFCS]([oplus_ufcs_get_mos_node_impedance][8591]): r_mohm = 132, vchg = 8800, vbatt = 4268, batt_num = 2, iin = 2000\n",
+        "[10300.090132] [ERROR]: OPLUS_CHG[UFCS]([oplus_ufcs_get_mos_node_impedance][8591]): r_mohm = 136, vchg = 8800, vbatt = 4261, batt_num = 2, iin = 2030\n",
+        "[10301.724451] [ERROR]: OPLUS_CHG[UFCS]([oplus_ufcs_get_mos_node_impedance][8591]): r_mohm = 137, vchg = 8830, vbatt = 4275, batt_num = 2, iin = 2030\n",
+        "[10330.418748] [INFO]: OPLUS_CHG[ADSP]([handle_notification][3752]): PD_SOURCECAP_DONE\n",
+        "[10330.419027] [INFO]: OPLUS_CHG[ADSP]([oplus_get_max_current_from_fixed_pdo][1522]): SourceCap[0]: 0801912C, FixedSupply PDO V=5000 mV, I=3000 mA,UsbCommCapable=0, USBSuspendSupported:0\n",
+        "[10331.009007] [INFO]: OPLUS_CHG[TRACK]([oplus_chg_track_stats_emit_adapter][5092]): chg_stats_info adapter_stat type:general_record flag:AdapterInfo session:1798201020226 ts:1798201020758 stat[battery_type:silicon_p_770 power_mode:wired adapter_t:pps last_adapter_t:unknow adapter_id:0x0 power:30000 emark_power:0 match_power:0 dock_type: ufcs_emark:oplus=0,id=0x0,adapter_power=0,emark_power=0 pps_adapter_info:]\n",
+        "[10331.591875] [ERROR]: OPLUS_CHG[PPS]([oplus_pps_switch_check_work][2158]): pdo[5]: voltage[5000-20000mV,  max current[5000mA]\n",
+        "[10355.417452] [INFO]: OPLUS_CHG[TRACK]([oplus_chg_track_stats_emit_adapter][5092]): chg_stats_info adapter_stat type:general_record flag:AdapterInfo session:1798201044708 ts:1798201045166 stat[battery_type:silicon_p_770 power_mode:wired adapter_t:dcp last_adapter_t:unknow adapter_id:0x0 power:10000 emark_power:0 match_power:0 dock_type: ufcs_emark:oplus=0,id=0x0,adapter_power=0,emark_power=0 pps_adapter_info:(0 5000mV 3000mA)(0 9000mV 3000mA)(0 12000mV 3000mA)(0 15000mV 3000mA)(0 20000mV 5000mA)(3 5000-20000mV 5000mA)]\n",
+        "[10356.959221] [INFO]: OPLUS_CHG[CPA]([oplus_cpa_get_adapter_power][2667]): cur_sid = 0x69006413\n",
+        "[10356.960076] [INFO]: OPLUS_CHG[TRACK]([oplus_chg_track_stats_emit_adapter][5092]): chg_stats_info adapter_stat type:general_record flag:AdapterInfo session:1798201044708 ts:1798201046709 stat[battery_type:silicon_p_770 power_mode:wired adapter_t:svooc last_adapter_t:unknow adapter_id:0x69 power:100000 emark_power:0 match_power:1 dock_type: ufcs_emark:oplus=0,id=0x0,adapter_power=0,emark_power=0 pps_adapter_info:(0 5000mV 3000mA)(0 9000mV 3000mA)(0 12000mV 3000mA)(0 15000mV 3000mA)(0 20000mV 5000mA)(3 5000-20000mV 5000mA)]\n",
+    )
+}
+
+#[test]
+fn test_2a_adv_info_real_4proto_parse_and_impedance() {
+    use crate::adv_info::parse_dmesg_adv_info;
+    let log = adv_log_4proto();
+
+    // 1. 100W UFCS：E-Mark + PDOs + 高电流 MOS 阻抗中位数
+    let s1_raw: String = log.lines().take(13).map(|l| format!("{}\n", l)).collect();
+    let s1 = parse_dmesg_adv_info(&s1_raw, Some(10275.0));
+    assert!(s1.captured);
+    assert_eq!(s1.adapter_t, "ufcs_oplus");
+    assert_eq!(s1.adapter_id, "0x4642");
+    assert_eq!(s1.adapter_power_mw, 100_000);
+    assert_eq!(s1.match_power, Some(true));
+    assert_eq!(s1.emark_cable_type, "oplus");
+    assert_eq!(s1.emark_hw_ver, "170");
+    assert_eq!(s1.emark_curr_max_ma, 12_000);
+    assert_eq!(s1.emark_vol_max_mv, 20_000);
+    assert_eq!(s1.emark_power_mw, 132_000);
+    assert_eq!(s1.emark_raw, "0x2aa07d004b0");
+    assert_eq!(s1.ufcs_pdos.len(), 2);
+    // 低 iin 样本（25@850mA、176@1250mA）被过滤；[95,100,109] 中位数 100
+    assert_eq!(s1.mos_r_mohm, Some(100));
+    assert_eq!(s1.mos_r_samples, 3);
+    assert!(!s1.serialize_kv().contains("SECRET123"));
+
+    // 2. 33W UFCS：不继承 100W E-Mark/PDO
+    let s2_raw: String = log.lines().take(22).map(|l| format!("{}\n", l)).collect();
+    let s2 = parse_dmesg_adv_info(&s2_raw, Some(10295.0));
+    assert_eq!(s2.adapter_t, "ufcs_vivo");
+    assert_eq!(s2.adapter_id, "0x1");
+    assert_eq!(s2.adapter_power_mw, 33_000);
+    assert_eq!(s2.match_power, Some(false));
+    assert_eq!(s2.emark_cable_type, "");
+    assert_eq!(s2.emark_power_mw, 0);
+    assert_eq!(s2.ufcs_pdos.len(), 2);
+    assert!(s2.ufcs_pdos[1].contains("11000-20000mV"));
+    assert_eq!(s2.pd_source_caps.len(), 1);
+    assert_eq!(s2.mos_r_mohm, Some(136));
+
+    // 3. 55W PPS：缺失 `]` 归一化 + 无 MOS 样本
+    let s3_raw: String = log.lines().take(26).map(|l| format!("{}\n", l)).collect();
+    let s3 = parse_dmesg_adv_info(&s3_raw, Some(10330.0));
+    assert_eq!(s3.adapter_t, "pps");
+    assert_eq!(
+        s3.pps_pdo_active,
+        "pdo[5]: voltage[5000-20000mV], max current[5000mA]"
+    );
+    assert_eq!(s3.mos_r_mohm, None);
+
+    // 4. 100W SVOOC：陈旧 pps_adapter_info 绝不泄漏
+    let s4 = parse_dmesg_adv_info(log, None);
+    assert_eq!(s4.adapter_t, "svooc");
+    assert_eq!(s4.adapter_id, "0x69");
+    assert_eq!(s4.cur_sid, "0x69006413");
+    assert_eq!(s4.adapter_power_mw, 100_000);
+    assert_eq!(s4.match_power, Some(true));
+    assert!(s4.pps_pdos.is_empty());
+    assert!(s4.ufcs_pdos.is_empty());
+    assert!(s4.emark_cable_type.is_empty());
+
+    // 5. input_node 阻抗采样与 <1800mA 过滤
+    let input_raw = concat!(
+        "[65000.0] OPLUS_CHG[PPS]([pps_input_node_impedance][1]): r_mohm = 88, iin = 2000\n",
+        "[65001.0] OPLUS_CHG[PPS]([pps_input_node_impedance][1]): r_mohm = 300, iin = 1000\n",
+        "[65002.0] OPLUS_CHG[PPS]([pps_input_node_impedance][1]): r_mohm = 92, iin = 2500\n",
+    );
+    let in_info = parse_dmesg_adv_info(input_raw, Some(64999.0));
+    assert_eq!(in_info.input_r_mohm, Some(90));
+    assert_eq!(in_info.input_r_samples, 2);
+    assert_eq!(in_info.input_r_last_iin_ma, 2500);
+}
+
+#[test]
+fn test_2a_adv_info_session_isolation_and_merge() {
+    use crate::adv_info::parse_dmesg_adv_info;
+    let log = adv_log_4proto();
+    let s1_raw: String = log.lines().take(13).map(|l| format!("{}\n", l)).collect();
+    let s1 = parse_dmesg_adv_info(&s1_raw, Some(10275.0));
+
+    // 同会话（同 plug_ktime_ms、同 adapter_t）仅含 adapter_stat 的后续快照 → 补全缺失 E-Mark/PDO
+    let stat_only = "[10275.434171] [INFO]: OPLUS_CHG[TRACK]([oplus_chg_track_stats_emit_adapter][5092]): chg_stats_info adapter_stat type:general_record flag:AdapterInfo session:1798200964344 ts:1798200965183 stat[battery_type:silicon_p_770 power_mode:wired adapter_t:ufcs_oplus last_adapter_t:unknow adapter_id:0x4642 power:100000 emark_power:132000 match_power:1 dock_type: ufcs_emark:oplus=1,id=0x4642,adapter_power=100000,emark_power=132000 pps_adapter_info:]\n";
+    let mut same = parse_dmesg_adv_info(stat_only, Some(10275.0));
+    assert!(same.captured);
+    assert!(same.emark_cable_type.is_empty());
+    same.merge_missing_from(&s1);
+    assert_eq!(same.emark_cable_type, "oplus");
+    assert_eq!(same.ufcs_pdos.len(), 2);
+    assert_eq!(same.mos_r_mohm, Some(100));
+
+    // 不同 plug_ktime_s 绝不串会话
+    let stat_only_late = stat_only.replace("[10275.434171]", "[10300.000000]");
+    let mut other = parse_dmesg_adv_info(&stat_only_late, Some(10295.0));
+    assert!(other.captured);
+    other.merge_missing_from(&s1);
+    assert!(other.emark_cable_type.is_empty());
+    assert!(other.ufcs_pdos.is_empty());
+
+    // 协议切换（UFCS → PPS）：PPS 会话不继承 UFCS E-Mark/PDO
+    let pps_raw = concat!(
+        "[10330.418748] [INFO]: OPLUS_CHG[ADSP]([handle_notification][3752]): PD_SOURCECAP_DONE\n",
+        "[10331.009007] [INFO]: OPLUS_CHG[TRACK]([oplus_chg_track_stats_emit_adapter][5092]): chg_stats_info adapter_stat type:general_record flag:AdapterInfo session:1798201020226 ts:1798201020758 stat[battery_type:silicon_p_770 power_mode:wired adapter_t:pps last_adapter_t:unknow adapter_id:0x0 power:30000 emark_power:0 match_power:0 dock_type: ufcs_emark:oplus=0,id=0x0,adapter_power=0,emark_power=0 pps_adapter_info:]\n",
+    );
+    let mut pps = parse_dmesg_adv_info(pps_raw, Some(10330.0));
+    assert_eq!(pps.adapter_t, "pps");
+    pps.merge_missing_from(&s1);
+    assert!(pps.emark_cable_type.is_empty());
+    assert!(pps.ufcs_pdos.is_empty());
+
+    // adapter_id=0 仅在 UFCS/空会话时重置；PPS 会话不被抹掉
+    let ufcs_zero = concat!(
+        "[100.0] OPLUS_CHG[TRACK]([oplus_chg_track_stats_emit_adapter][5092]): chg_stats_info adapter_stat session:1 adapter_t:ufcs_oplus adapter_id:0x4642 power:100000 match_power:1\n",
+        "[101.0] OPLUS_CHG[UFCS]([oplus_ufcs_set_adapter_id][665]): set adapter_id=0\n",
+    );
+    let z = parse_dmesg_adv_info(ufcs_zero, None);
+    assert!(!z.captured);
+    assert!(z.adapter_t.is_empty());
+    let pps_zero = concat!(
+        "[100.0] OPLUS_CHG[TRACK]([oplus_chg_track_stats_emit_adapter][5092]): chg_stats_info adapter_stat session:2 adapter_t:pps adapter_id:0x0 power:30000 match_power:0 pps_adapter_info:(0 5000mV 3000mA)\n",
+        "[101.0] OPLUS_CHG[UFCS]([oplus_ufcs_set_adapter_id][665]): set adapter_id=0\n",
+    );
+    let pz = parse_dmesg_adv_info(pps_zero, None);
+    assert_eq!(pz.adapter_t, "pps");
+    assert_eq!(pz.pps_pdos.len(), 1);
+}
+
+#[test]
+fn test_2a_adv_info_kv_roundtrip_and_sanitize() {
+    use crate::adv_info::{parse_dmesg_adv_info, AdvSessionInfo};
+    let log = adv_log_4proto();
+    let s1_raw: String = log.lines().take(13).map(|l| format!("{}\n", l)).collect();
+    let s1 = parse_dmesg_adv_info(&s1_raw, Some(10275.0));
+    let rt = AdvSessionInfo::parse_kv(&s1.serialize_kv());
+    assert_eq!(rt, s1);
+
+    let dirty = AdvSessionInfo {
+        captured: true,
+        session_id: "sid\nINJECT=1\r\t".to_string(),
+        adapter_t: "ufcs\u{0007}oplus".to_string(),
+        emark_raw: "0x1\nX".to_string(),
+        ..Default::default()
+    };
+    let kv = dirty.serialize_kv();
+    assert!(!kv.contains("sid\nINJECT"));
+    assert!(!kv.contains('\u{0007}'));
+    let parsed = AdvSessionInfo::parse_kv(&kv);
+    assert!(!parsed.session_id.contains('\n'));
+    assert!(!parsed.adapter_t.contains('\u{0007}'));
+    assert!(parsed.captured);
+
+    let mp = AdvSessionInfo::parse_kv("MATCH_POWER=\nUNKNOWN_KEY=1\n");
+    assert_eq!(mp.match_power, None);
+    assert_eq!(AdvSessionInfo::parse_kv("MATCH_POWER=1\n").match_power, Some(true));
+    assert_eq!(
+        AdvSessionInfo::parse_kv("MATCH_POWER=0\n").match_power,
+        Some(false)
+    );
+}
+
+#[test]
+fn test_2a_adv_info_tracker_state_machine() {
+    use crate::adv_info::{AdvCaptureAction, AdvCaptureTracker, AdvSessionInfo};
+    let mut tr = AdvCaptureTracker::default();
+    assert_eq!(
+        tr.observe(Some(false), 0, 1000, Some(10.0)),
+        AdvCaptureAction::Clear
+    );
+    assert_eq!(
+        tr.observe(Some(false), 0, 1200, Some(10.2)),
+        AdvCaptureAction::None
+    );
+    assert_eq!(
+        tr.observe(Some(true), 4, 2000, Some(11.0)),
+        AdvCaptureAction::Clear
+    );
+    assert_eq!(
+        tr.observe(Some(true), 15, 2500, Some(11.5)),
+        AdvCaptureAction::None
+    );
+    assert_eq!(
+        tr.observe(Some(true), 15, 5500, Some(14.5)),
+        AdvCaptureAction::Capture {
+            plug_ktime_s: Some(11.0),
+            is_retry: false
+        }
+    );
+    tr.note_capture_result(15, 5500, &AdvSessionInfo::default());
+    assert_eq!(
+        tr.observe(Some(true), 15, 15_500, Some(24.5)),
+        AdvCaptureAction::Capture {
+            plug_ktime_s: Some(11.0),
+            is_retry: true
+        }
+    );
+    assert_eq!(
+        tr.observe(Some(false), 0, 16_000, Some(25.0)),
+        AdvCaptureAction::Clear
+    );
+
+    // ct=14（SVOOC）缺 adapter_t/cur_sid 时 10s 重试
+    let mut tr2 = AdvCaptureTracker::default();
+    assert_eq!(
+        tr2.observe(Some(true), 14, 1000, Some(1.0)),
+        AdvCaptureAction::None
+    );
+    assert_eq!(
+        tr2.observe(Some(true), 14, 4000, Some(4.0)),
+        AdvCaptureAction::Capture {
+            plug_ktime_s: None,
+            is_retry: false
+        }
+    );
+    tr2.note_capture_result(14, 4000, &AdvSessionInfo::default());
+    assert_eq!(
+        tr2.observe(Some(true), 14, 14_000, Some(14.0)),
+        AdvCaptureAction::Capture {
+            plug_ktime_s: None,
+            is_retry: true
+        }
+    );
+
+    // 交接 plug ktime + TIMER_RESET 重排期保留原始插线锚点
+    let mut tr3 = AdvCaptureTracker::with_initial_plug_ktime(Some(500.0));
+    assert_eq!(
+        tr3.observe(Some(true), 15, 1000, Some(501.0)),
+        AdvCaptureAction::Clear
+    );
+    assert_eq!(
+        tr3.observe(Some(true), 15, 4000, Some(504.0)),
+        AdvCaptureAction::Capture {
+            plug_ktime_s: Some(500.0),
+            is_retry: false
+        }
+    );
+    tr3.schedule_renegotiation(10_000, Some(600.0), 15);
+    assert_eq!(
+        tr3.observe(Some(true), 15, 13_000, Some(603.0)),
+        AdvCaptureAction::Capture {
+            plug_ktime_s: Some(500.0),
+            is_retry: false
+        }
+    );
+}
+
+#[test]
+fn test_2a_battery_log_vooc_sid_adapter_id_hex_dec_missing() {
+    let (base, env) = make_temp_env("2a_blog");
+    let head = ",batt_temp,shell_temp,vbat_mv,ibat_ma,batt_soc,ui_soc,wired_online,charge_type,wired_vbus_mv,led_on,fv_mv,batt_rm,batt_fcc,batt_soh,vooc_sid,adapter_id\n";
+    fs::write(&env.head_file, head).unwrap();
+    fs::write(
+        &env.content_file,
+        ",350,340,4400,-2000,60,62,1,14,9000,0,4500,3900,4400,95,0x69006413,0x69\n",
+    )
+    .unwrap();
+    let b = crate::sys::read_battery_log(&env).unwrap();
+    assert_eq!(b.vooc_sid, Some(0x69006413));
+    assert_eq!(b.adapter_id, Some(0x69));
+
+    fs::write(
+        &env.content_file,
+        ",350,340,4400,-2000,60,62,1,14,9000,0,4500,3900,4400,95,12345,4660\n",
+    )
+    .unwrap();
+    let b = crate::sys::read_battery_log(&env).unwrap();
+    assert_eq!(b.vooc_sid, Some(12345));
+    assert_eq!(b.adapter_id, Some(4660));
+
+    fs::write(
+        &env.content_file,
+        ",350,340,4400,-2000,60,62,1,14,9000,0,4500,3900,4400,95,0x0,0\n",
+    )
+    .unwrap();
+    let b = crate::sys::read_battery_log(&env).unwrap();
+    assert_eq!(b.vooc_sid, None);
+    assert_eq!(b.adapter_id, None);
+
+    // 列缺失 → None
+    fs::write(
+        &env.head_file,
+        ",batt_temp,shell_temp,vbat_mv,ibat_ma,batt_soc,ui_soc,wired_online,charge_type,wired_vbus_mv\n",
+    )
+    .unwrap();
+    fs::write(
+        &env.content_file,
+        ",350,340,4400,-2000,60,62,1,14,9000\n",
+    )
+    .unwrap();
+    let b = crate::sys::read_battery_log(&env).unwrap();
+    assert_eq!(b.vooc_sid, None);
+    assert_eq!(b.adapter_id, None);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_2a_webui_adv_info_and_status_contract() {
+    use crate::adv_info::parse_dmesg_adv_info;
+    let (base, mut env) = make_temp_env("2a_webui");
+    let log = adv_log_4proto();
+    let s1_raw: String = log.lines().take(13).map(|l| format!("{}\n", l)).collect();
+    let s1 = parse_dmesg_adv_info(&s1_raw, Some(10275.0));
+    fs::write(env.session_adv_file(), s1.serialize_kv()).unwrap();
+
+    // 离线 Fail-Closed：不返回旧 .session_adv
+    fs::write(&env.usb_online_file, "0\n").unwrap();
+    let (rc, out) = dispatch_webui(&env, &["adv_info".into()]);
+    assert_eq!(rc, 0);
+    assert!(out.contains("RESULT=ok\n"), "{}", out);
+    assert!(out.contains("ONLINE=0\n"), "{}", out);
+    assert!(out.contains("CAPTURED=0\n"), "{}", out);
+    assert!(!out.contains("ADAPTER_T=ufcs_oplus"), "{}", out);
+
+    // 在线态：会话缓存 + mock sysfs + UFCS voters
+    fs::write(&env.usb_online_file, "1\n").unwrap();
+    fs::write(env.ps_batt_dir.join("resistance"), "85000\n").unwrap();
+    fs::write(
+        env.vot_dir.join("UFCS_CURR/status"),
+        "UFCS_CURR: MAX_VOTER: en=1 v=9100\nUFCS_CURR: BASE_MAX_VOTER: en=1 v=9100\nUFCS_CURR: CABLE_MAX_VOTER: en=1 v=12000\n",
+    )
+    .unwrap();
+    fs::write(
+        env.vot_dir.join("PPS_CURR/status"),
+        "PPS_CURR: MAX_VOTER: en=1 v=5000\nPPS_CURR: CABLE_MAX_VOTER: en=1 v=6000\n",
+    )
+    .unwrap();
+    let (_, out) = dispatch_webui(&env, &["adv_info".into()]);
+    assert!(out.contains("ONLINE=1\n"), "{}", out);
+    assert!(out.contains("ADAPTER_T=ufcs_oplus\n"), "{}", out);
+    assert!(out.contains("EMARK_CURR_MAX_MA=12000\n"), "{}", out);
+    assert!(out.contains("BATT_RESISTANCE_RAW=85000\n"), "{}", out);
+    assert!(out.contains("UFCS_VOTERS="), "{}", out);
+    assert!(out.contains("MAX_VOTER=en=1 v=9100"), "{}", out);
+    assert!(out.contains("PPS_VOTERS=\n"), "{}", out);
+    assert!(out.contains("BLOG_VOOC_SID=\n"), "{}", out);
+    assert!(out.contains("ADV_REFRESH_MISS=0\n"), "{}", out);
+
+    // 切 PPS：PPS_VOTERS 生效、UFCS_VOTERS 清空
+    let pps_head = ",batt_temp,shell_temp,vbat_mv,ibat_ma,batt_soc,ui_soc,wired_online,charge_type,wired_vbus_mv\n";
+    fs::write(&env.head_file, pps_head).unwrap();
+    fs::write(&env.content_file, ",350,340,4400,-2000,60,62,1,8,9000\n").unwrap();
+    let (_, out) = dispatch_webui(&env, &["adv_info".into()]);
+    assert!(out.contains("UFCS_VOTERS=\n"), "{}", out);
+    assert!(out.contains("PPS_VOTERS=MAX_VOTER=en=1 v=5000|CABLE_MAX_VOTER=en=1 v=6000\n"), "{}", out);
+
+    // 切 SVOOC：BLOG_VOOC_SID/ADAPTER_ID 仅在 live VOOC/SVOOC 输出
+    let vooc_head = ",batt_temp,shell_temp,vbat_mv,ibat_ma,batt_soc,ui_soc,wired_online,charge_type,wired_vbus_mv,vooc_sid,adapter_id\n";
+    fs::write(&env.head_file, vooc_head).unwrap();
+    fs::write(
+        &env.content_file,
+        ",350,340,4400,-2000,60,62,1,14,9000,0x69006413,0x69\n",
+    )
+    .unwrap();
+    let (_, out) = dispatch_webui(&env, &["adv_info".into()]);
+    assert!(out.contains("BLOG_VOOC_SID=0x69006413\n"), "{}", out);
+    assert!(out.contains("BLOG_ADAPTER_ID=0x69\n"), "{}", out);
+    assert!(out.contains("UFCS_VOTERS=\n"), "{}", out);
+    assert!(out.contains("PPS_VOTERS=\n"), "{}", out);
+
+    // refresh（dry_run 下不执行 dmesg）走缓存
+    env.dry_run = true;
+    let (rc, out) = dispatch_webui(&env, &["adv_info".into(), "refresh".into()]);
+    assert_eq!(rc, 0);
+    assert!(out.contains("RESULT=ok\n"), "{}", out);
+
+    // status 含 ADV_SIG 且无重复键
+    let (_, status) = dispatch_webui(&env, &["status".into()]);
+    let mut seen = std::collections::HashSet::new();
+    let mut dup = Vec::new();
+    let mut kv = std::collections::HashMap::new();
+    for line in status.lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            if !seen.insert(k.to_string()) {
+                dup.push(k.to_string());
+            }
+            kv.insert(k, v);
+        }
+    }
+    assert!(dup.is_empty(), "duplicate keys: {:?}", dup);
+    let sig = kv.get("ADV_SIG").copied().unwrap_or("");
+    assert!(sig.starts_with(&format!("{}:", fs::metadata(env.session_adv_file()).unwrap().len())), "ADV_SIG={:?}", sig);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_2a_bundle_includes_adv_info_and_redaction() {
+    let (base, env) = make_temp_env("2a_bundle");
+    fs::write(
+        env.session_adv_file(),
+        "CAPTURED=1\nADAPTER_T=ufcs_oplus\nandroidboot.serialno=SECRET123\n",
+    )
+    .unwrap();
+    let (rc, out) = dispatch_webui(&env, &["export".into(), "bundle".into()]);
+    assert_eq!(rc, 0, "export failed: {}", out);
+    let path = out
+        .lines()
+        .find_map(|l| l.strip_prefix("PATH="))
+        .expect("PATH missing");
+    let listing = std::process::Command::new("tar")
+        .args(["-tzf", path])
+        .output()
+        .expect("tar must be available");
+    assert!(listing.status.success());
+    let names = String::from_utf8_lossy(&listing.stdout);
+    assert!(names.contains("02_state/adv_info.txt"), "names: {}", names);
+    assert!(names.contains("02_state/session_adv"), "names: {}", names);
+    let adv = std::process::Command::new("tar")
+        .args(["-xzOf", path, "./02_state/adv_info.txt"])
+        .output()
+        .expect("tar must be available");
+    let adv_txt = String::from_utf8_lossy(&adv.stdout);
+    assert!(adv_txt.contains("ADAPTER_T=ufcs_oplus"), "{}", adv_txt);
+    let sess = std::process::Command::new("tar")
+        .args(["-xzOf", path, "./02_state/session_adv"])
+        .output()
+        .expect("tar must be available");
+    let sess_txt = String::from_utf8_lossy(&sess.stdout);
+    assert!(!sess_txt.contains("SECRET123"), "{}", sess_txt);
+    assert!(sess_txt.contains("[REDACTED]"), "{}", sess_txt);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_2a_adv_info_worker_cancel_only_and_clear_and_sig() {
+    use crate::adv_info::{
+        collect_oplus_dmesg_tail_from_reader, session_adv_sig, AdvAsyncWorker,
+    };
+    let (base, env) = make_temp_env("2a_worker");
+    assert_eq!(session_adv_sig(&env), "");
+    fs::write(env.session_adv_file(), "CAPTURED=1\nADAPTER_T=ufcs_oplus\n").unwrap();
+    let sig = session_adv_sig(&env);
+    assert!(sig.starts_with(&format!("{}:", fs::metadata(env.session_adv_file()).unwrap().len())));
+
+    let w = AdvAsyncWorker::default();
+    w.cancel_only();
+    assert!(env.session_adv_file().is_file(), "cancel_only must preserve .session_adv");
+    assert_eq!(session_adv_sig(&env), sig);
+    w.cancel_and_clear(&env);
+    assert!(!env.session_adv_file().exists(), "cancel_and_clear must delete .session_adv");
+    assert_eq!(session_adv_sig(&env), "");
+
+    let mut dry = env.clone();
+    dry.dry_run = true;
+    assert!(!w.spawn_capture(dry, 15, Some(1.0), false));
+    assert!(!w.is_in_flight());
+    assert!(w.poll_outcome().is_none());
+
+    // 流式 dmesg 尾部采集：>6000 行 + 非 UTF-8 + 敏感行过滤
+    let mut stream: Vec<u8> = Vec::new();
+    for i in 0..6500u32 {
+        stream.extend_from_slice(format!("[{}.0] unrelated line\n", i).as_bytes());
+    }
+    stream.extend_from_slice(b"[65001.0] binary \xff\xfe line\n");
+    stream.extend_from_slice(
+        b"[65002.100] [INFO]: OPLUS_CHG[TRACK]([x]): adapter_t:ufcs_oplus adapter_id:0x4642 power:100000\n",
+    );
+    stream.extend_from_slice(b"[65003.0] OPLUS_CHG androidboot.serialno=SECRET123\n");
+    let tail = collect_oplus_dmesg_tail_from_reader(std::io::Cursor::new(stream));
+    assert!(tail.contains("ufcs_oplus"), "{}", tail);
+    assert!(!tail.contains("SECRET123"));
+    let _ = fs::remove_dir_all(&base);
+}

@@ -31,7 +31,7 @@ use crate::sys::{
     plc_bypass_status, read_battery_log, read_num_val, read_proc_argv, read_trimmed,
     read_ufcs_cap_voters, screen_is_on, set_disable_node, shell_temp_inject_active,
     shell_temp_inject_clear, shell_temp_inject_set, sync_plc_force_buck, sync_protocol_disables,
-    vset, write_atomic,
+    uptime_secs, vset, write_atomic,
     BatteryLog, SysEnv,
 };
 use crate::units::BusMa;
@@ -777,6 +777,8 @@ pub(crate) struct Controller {
     pub(crate) temp_disabled_nodes: Vec<&'static str>,
     last_thermal_line: String,
     last_state_line: String,
+    adv_tracker: crate::adv_info::AdvCaptureTracker,
+    adv_worker: crate::adv_info::AdvAsyncWorker,
     cleanup_done: bool,
 }
 
@@ -793,6 +795,10 @@ impl Controller {
         for line in init_logs {
             log_line(&line);
         }
+        let initial_plug_ktime_s = std::env::var("CVCHG_PLUG_KTIME_S")
+            .ok()
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v >= 0.0);
         Self {
             env,
             engine,
@@ -803,6 +809,10 @@ impl Controller {
             temp_disabled_nodes: Vec::new(),
             last_thermal_line: String::new(),
             last_state_line: String::new(),
+            adv_tracker: crate::adv_info::AdvCaptureTracker::with_initial_plug_ktime(
+                initial_plug_ktime_s,
+            ),
+            adv_worker: crate::adv_info::AdvAsyncWorker::default(),
             cleanup_done: false,
         }
     }
@@ -1109,6 +1119,13 @@ impl Controller {
             TrStrategy::MmiPulse => self.run_ufcs_mmi_timer_reset_io(tr_proto, reason),
             TrStrategy::VoocDisableCycle => self.run_svooc_disable_timer_reset_io(tr_proto, reason),
             TrStrategy::None => {}
+        }
+        if !matches!(tr_proto.timer_reset_strategy(), TrStrategy::None) {
+            self.adv_tracker.schedule_renegotiation(
+                now_ms(),
+                uptime_secs(),
+                self.engine.batt.charge_type,
+            );
         }
     }
 
@@ -1426,6 +1443,13 @@ impl Controller {
         }
         let _ = fs::remove_file(self.env.thermal_file());
         let _ = fs::remove_file(self.env.state_file());
+        let unplugged = self.engine.clean_unplug_exit
+            || read_trimmed(&self.env.usb_online_file).as_deref() != Some("1");
+        if unplugged {
+            self.adv_worker.cancel_and_clear(&self.env);
+        } else {
+            self.adv_worker.cancel_only();
+        }
         self.last_thermal_line.clear();
         self.last_state_line.clear();
     }
@@ -1436,6 +1460,56 @@ impl Controller {
         self.reload_conf_if_changed();
         if !self.temp_disabled_nodes.is_empty() {
             let _ = self.restore_temp_proto_disable();
+        }
+    }
+
+    fn observe_adv_capture(&mut self, obs: &TickObs) {
+        if let Some(done) = self.adv_worker.poll_outcome() {
+            log_line(&format!(
+                "ADV_CAPTURE retry={} captured={} sid={} adp={} id={} emark={} pdo={} r_mos={} ktime={}",
+                u8::from(done.is_retry),
+                u8::from(done.info.captured),
+                if done.info.session_id.is_empty() { "-" } else { &done.info.session_id },
+                if done.info.adapter_t.is_empty() { "-" } else { &done.info.adapter_t },
+                if done.info.adapter_id.is_empty() { "-" } else { &done.info.adapter_id },
+                if done.info.emark_cable_type.is_empty() { "-" } else { &done.info.emark_cable_type },
+                u8::from(done.info.has_any_pdo()),
+                done.info
+                    .mos_r_mohm
+                    .map_or_else(|| "-".to_string(), |v| v.to_string()),
+                done.plug_ktime_s
+                    .map_or_else(|| "none".to_string(), |v| format!("{:.1}", v)),
+            ));
+            self.adv_tracker
+                .note_capture_result(done.charge_type, obs.now_ms, &done.info);
+        }
+
+        let ct = obs.batt.as_ref().map_or(0, |b| b.charge_type);
+        match self
+            .adv_tracker
+            .observe(obs.usb_online, ct, obs.now_ms, uptime_secs())
+        {
+            crate::adv_info::AdvCaptureAction::None => {}
+            crate::adv_info::AdvCaptureAction::Clear => {
+                self.adv_worker.cancel_and_clear(&self.env);
+            }
+            crate::adv_info::AdvCaptureAction::Capture {
+                plug_ktime_s,
+                is_retry,
+            } => {
+                if self.env.dry_run {
+                    return;
+                }
+                if !self
+                    .adv_worker
+                    .spawn_capture(self.env.clone(), ct, plug_ktime_s, is_retry)
+                    && self.adv_worker.is_in_flight()
+                {
+                    // Avoid silently dropping a due capture while a previous worker is still busy.
+                    self.adv_tracker
+                        .schedule_renegotiation(obs.now_ms, plug_ktime_s, ct);
+                }
+            }
         }
     }
 
@@ -1472,6 +1546,7 @@ impl Controller {
         while !STOP_REQUESTED.load(Ordering::Relaxed) {
             self.run_tick_housekeeping();
             let obs = self.sample_tick_obs();
+            self.observe_adv_capture(&obs);
             let out = self.engine.step_tick(&obs);
             let (exit_code, sleep_ms) = (out.exit_code, out.sleep_ms);
             self.apply_tick_output(out);

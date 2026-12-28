@@ -224,6 +224,7 @@ if [ -n "$_modpath_norm" ] && [ "$_modpath_norm" != "/data/adb/modules/menghua_a
               "$MODPATH/logs/.shell_inject" \
               "$MODPATH/logs/.watchdog" \
               "$MODPATH/logs/.ko_insmod_pending" \
+              "$MODPATH/logs/.session_adv" \
               "$MODPATH/logs/.thermal.tmp."* \
               "$MODPATH/logs/.state.tmp."* 2>/dev/null
     fi

@@ -413,6 +413,10 @@ pub fn export_diag_bundle(
     if write_redacted(&tmp, "02_state/zram_lz4kds.txt", &zram_txt) {
         files += 1;
     }
+    let adv_txt = crate::adv_info::cmd_adv_info(env, false);
+    if write_redacted(&tmp, "02_state/adv_info.txt", &adv_txt) {
+        files += 1;
+    }
 
     for name in [
         ".state",
@@ -424,6 +428,7 @@ pub fn export_diag_bundle(
         ".watchdog",
         ".touch_state",
         ".first_run_done",
+        ".session_adv",
     ] {
         if let Some(txt) = read_full(&env.log_dir.join(name)) {
             let dst = format!("02_state/{}", name.trim_start_matches('.'));
