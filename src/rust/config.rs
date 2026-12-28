@@ -122,6 +122,11 @@ pub struct Config {
     pub night_end_hm: String,
     pub night_thermal_target: i64,
     pub night_cap_max: i64,
+    // ---- V3.1.0 2D：前台应用联动充电策略（默认关闭）----
+    pub app_charge_enable: u8,
+    pub app_charge_gentle_thermal: i64,
+    pub app_charge_cap_ma: i64,
+    pub app_charge_bypass_min_soc: i64,
 }
 
 #[derive(Default)]
@@ -232,6 +237,10 @@ impl Config {
             night_end_hm: "07:00".to_string(),
             night_thermal_target: 380,
             night_cap_max: 0,
+            app_charge_enable: 0,
+            app_charge_gentle_thermal: 390,
+            app_charge_cap_ma: 3000,
+            app_charge_bypass_min_soc: 20,
         }
     }
 
@@ -429,6 +438,10 @@ impl Config {
             }
             "NIGHT_THERMAL_TARGET" => self.night_thermal_target = parse_num(val)?,
             "NIGHT_CAP_MAX" => self.night_cap_max = parse_num(val)?,
+            "APP_CHARGE_ENABLE" => self.app_charge_enable = parse_bool(val)?,
+            "APP_CHARGE_GENTLE_THERMAL" => self.app_charge_gentle_thermal = parse_num(val)?,
+            "APP_CHARGE_CAP_MA" => self.app_charge_cap_ma = parse_num(val)?,
+            "APP_CHARGE_BYPASS_MIN_SOC" => self.app_charge_bypass_min_soc = parse_num(val)?,
             _ => {
                 return Err(ConfError {
                     code: "unknown_key",
@@ -807,6 +820,18 @@ impl Config {
         if self.night_cap_max != 0 && !(1000..=9100).contains(&self.night_cap_max) {
             self.night_cap_max = 0;
         }
+        if self.app_charge_enable > 1 {
+            self.app_charge_enable = 0;
+        }
+        if !(300..=500).contains(&self.app_charge_gentle_thermal) {
+            self.app_charge_gentle_thermal = 390;
+        }
+        if !(1000..=9100).contains(&self.app_charge_cap_ma) {
+            self.app_charge_cap_ma = 3000;
+        }
+        if !(10..=90).contains(&self.app_charge_bypass_min_soc) {
+            self.app_charge_bypass_min_soc = 20;
+        }
     }
 
     #[cfg(test)]
@@ -1101,6 +1126,18 @@ impl Config {
         if self.night_cap_max != 0 && !(1000..=9100).contains(&self.night_cap_max) {
             return err("invalid_value", "NIGHT_CAP_MAX");
         }
+        if self.app_charge_enable > 1 {
+            return err("invalid_value", "APP_CHARGE_ENABLE");
+        }
+        if !(300..=500).contains(&self.app_charge_gentle_thermal) {
+            return err("invalid_value", "APP_CHARGE_GENTLE_THERMAL");
+        }
+        if !(1000..=9100).contains(&self.app_charge_cap_ma) {
+            return err("invalid_value", "APP_CHARGE_CAP_MA");
+        }
+        if !(10..=90).contains(&self.app_charge_bypass_min_soc) {
+            return err("invalid_value", "APP_CHARGE_BYPASS_MIN_SOC");
+        }
         Ok(())
     }
 
@@ -1111,7 +1148,7 @@ impl Config {
 
     pub fn emit_cfg_kv(&self) -> String {
         let mut s = String::with_capacity(1152);
-        let pairs: [(&str, i64); 77] = [
+        let pairs: [(&str, i64); 81] = [
             ("CFG_THERMAL_TARGET", self.thermal_target),
             ("CFG_DERATE_FLOOR_MA", self.derate_floor_ma),
             ("CFG_SHELL_TEMP_INJECT", self.shell_temp_inject as i64),
@@ -1189,6 +1226,16 @@ impl Config {
             ("CFG_NIGHT_MODE_ENABLE", self.night_mode_enable as i64),
             ("CFG_NIGHT_THERMAL_TARGET", self.night_thermal_target),
             ("CFG_NIGHT_CAP_MAX", self.night_cap_max),
+            ("CFG_APP_CHARGE_ENABLE", self.app_charge_enable as i64),
+            (
+                "CFG_APP_CHARGE_GENTLE_THERMAL",
+                self.app_charge_gentle_thermal,
+            ),
+            ("CFG_APP_CHARGE_CAP_MA", self.app_charge_cap_ma),
+            (
+                "CFG_APP_CHARGE_BYPASS_MIN_SOC",
+                self.app_charge_bypass_min_soc,
+            ),
         ];
         for (k, v) in pairs {
             s.push_str(k);
@@ -1700,7 +1747,17 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
          # 夜间温控目标（0.1°C，300..500；与 THERMAL_TARGET 取 min）\n\
          NIGHT_THERMAL_TARGET={night_thermal_target}\n\
          # 夜间附加电流封顶 mA（0 = 不额外限流；1000..9100）\n\
-         NIGHT_CAP_MAX={night_cap_max}\n",
+         NIGHT_CAP_MAX={night_cap_max}\n\
+         \n\
+         # ---- 前台应用联动充电策略（默认关闭）----\n\
+         # 1 = 启用；0 = 关闭（默认）\n\
+         APP_CHARGE_ENABLE={app_charge_enable}\n\
+         # gentle 档温控目标（0.1°C，300..500；单向取 min）\n\
+         APP_CHARGE_GENTLE_THERMAL={app_charge_gentle_thermal}\n\
+         # cap 档及 bypass 退化时的电流上限（mA，1000..9100；单向取 min）\n\
+         APP_CHARGE_CAP_MA={app_charge_cap_ma}\n\
+         # bypass 档防低电量关机底线（%，10..90）\n\
+         APP_CHARGE_BYPASS_MIN_SOC={app_charge_bypass_min_soc}\n",
         pps_5a_enable = cfg.pps_5a_enable,
         pps_55w_ko_enable = cfg.pps_55w_ko_enable,
         bright_screen_cap_enable = cfg.bright_screen_cap_enable,
@@ -1735,6 +1792,10 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
         night_end_hm = cfg.night_end_hm,
         night_thermal_target = cfg.night_thermal_target,
         night_cap_max = cfg.night_cap_max,
+        app_charge_enable = cfg.app_charge_enable,
+        app_charge_gentle_thermal = cfg.app_charge_gentle_thermal,
+        app_charge_cap_ma = cfg.app_charge_cap_ma,
+        app_charge_bypass_min_soc = cfg.app_charge_bypass_min_soc,
     ));
     out
 }

@@ -584,6 +584,8 @@ fn replay_csv_records(
             temp_full_once: false,
             mmi_supported: true,
             local_hhmm: None,
+            app_charge_fg_pkg: None,
+            app_charge_rule: None,
         };
 
         let pre_eff_cap = engine.effective_cap_ma();
@@ -907,6 +909,8 @@ fn replay_csv_counterfactual(
             temp_full_once: false,
             mmi_supported: true,
             local_hhmm: None,
+            app_charge_fg_pkg: None,
+            app_charge_rule: None,
         };
 
         let pre_eff_cap = engine.effective_cap_ma();

@@ -202,6 +202,11 @@ if [ -n "$_modpath_norm" ] && [ "$_modpath_norm" != "/data/adb/modules/menghua_a
         ui_print "- 保留触控按应用规则: touch_rules.conf"
         cp -af "$_cur/touch_rules.conf" "$MODPATH/touch_rules.conf"
     fi
+    # 前台应用联动充电规则（用户数据，必须跨升级保留）
+    if [ -f "$_cur/app_charge_rules.conf" ]; then
+        ui_print "- 保留前台应用联动规则: app_charge_rules.conf"
+        cp -af "$_cur/app_charge_rules.conf" "$MODPATH/app_charge_rules.conf"
+    fi
     if [ -f "$_cur/app_names.conf" ]; then
         ui_print "- 保留应用名称映射: app_names.conf"
         cp -af "$_cur/app_names.conf" "$MODPATH/app_names.conf"
@@ -548,6 +553,19 @@ if [ -f "$_new_conf" ]; then
     }
     grep -q '^NIGHT_CAP_MAX=' "$_new_conf" 2>/dev/null || {
         printf '# 夜间附加电流封顶 mA（0 = 不额外限流；1000..9100）\nNIGHT_CAP_MAX=0\n' >> "$_new_conf"
+    }
+    # V3.1.0 2D 新增：前台应用联动充电策略（默认关闭；逐个补齐缺失键，保留用户已有值）
+    grep -q '^APP_CHARGE_ENABLE=' "$_new_conf" 2>/dev/null || {
+        printf '\n# ---- 前台应用联动充电策略（默认关闭）----\n# 1 = 启用；0 = 关闭（默认）\nAPP_CHARGE_ENABLE=0\n' >> "$_new_conf"
+    }
+    grep -q '^APP_CHARGE_GENTLE_THERMAL=' "$_new_conf" 2>/dev/null || {
+        printf '# gentle 档温控目标（0.1°C，300..500；单向取 min）\nAPP_CHARGE_GENTLE_THERMAL=390\n' >> "$_new_conf"
+    }
+    grep -q '^APP_CHARGE_CAP_MA=' "$_new_conf" 2>/dev/null || {
+        printf '# cap 档及 bypass 退化时的电流上限（mA，1000..9100；单向取 min）\nAPP_CHARGE_CAP_MA=3000\n' >> "$_new_conf"
+    }
+    grep -q '^APP_CHARGE_BYPASS_MIN_SOC=' "$_new_conf" 2>/dev/null || {
+        printf '# bypass 档防低电量关机底线（%，10..90）\nAPP_CHARGE_BYPASS_MIN_SOC=20\n' >> "$_new_conf"
     }
 fi
 

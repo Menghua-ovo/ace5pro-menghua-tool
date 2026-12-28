@@ -1971,6 +1971,10 @@ fn test_op13_pjz110_snapshot_zero_regression() {
             "CFG_NIGHT_MODE_ENABLE=0\n",
             "CFG_NIGHT_THERMAL_TARGET=380\n",
             "CFG_NIGHT_CAP_MAX=0\n",
+            "CFG_APP_CHARGE_ENABLE=0\n",
+            "CFG_APP_CHARGE_GENTLE_THERMAL=390\n",
+            "CFG_APP_CHARGE_CAP_MA=3000\n",
+            "CFG_APP_CHARGE_BYPASS_MIN_SOC=20\n",
             "CFG_LOW_BATT_HOLD_MODE=native\n",
             "CFG_ZRAM_ALGO=zstd\n",
             "CFG_DISPLAY_OC_TRIGGER=unlock\n",
@@ -13182,6 +13186,664 @@ fn test_2c_webui_status_night_contract() {
         out2.lines().filter_map(|l| l.split_once('=')).collect();
     assert_eq!(kv2.get("NIGHT_MODE_ACTIVE").copied(), Some("0"));
     assert_eq!(kv2.get("NIGHT_EFF_CAP_MAX").copied(), Some("0"));
+    let _ = fs::remove_dir_all(&base);
+}
+
+// ==================== V3.1.0 2D：前台应用联动充电策略单测 ====================
+
+fn app_charge_obs(
+    now_ms: u64,
+    ct: i64,
+    soc: i64,
+    temp: i64,
+    pkg: &str,
+    rule: crate::app_charge::AppChargeProfile,
+    screen_on: bool,
+) -> TickObs {
+    let mut o = charge_limit_obs(now_ms, ct, soc, temp);
+    o.screen_on = screen_on;
+    o.app_charge_fg_pkg = Some(pkg.to_string());
+    o.app_charge_rule = Some(rule);
+    o
+}
+
+#[test]
+fn test_2d_config_app_charge_defaults_bounds_sanitize_template() {
+    use crate::config::{render_default_conf_for_policy, Config};
+    use crate::device::DevicePolicy;
+    let policy = DevicePolicy::op13_baseline();
+    let cfg = Config::default_for(&policy);
+    assert_eq!(cfg.app_charge_enable, 0);
+    assert_eq!(cfg.app_charge_gentle_thermal, 390);
+    assert_eq!(cfg.app_charge_cap_ma, 3000);
+    assert_eq!(cfg.app_charge_bypass_min_soc, 20);
+
+    let mut c = Config::default();
+    assert!(c.set_var("APP_CHARGE_ENABLE", "1").is_ok());
+    assert!(c.set_var("APP_CHARGE_GENTLE_THERMAL", "300").is_ok());
+    assert!(c.set_var("APP_CHARGE_GENTLE_THERMAL", "500").is_ok());
+    assert!(c.set_var("APP_CHARGE_CAP_MA", "1000").is_ok());
+    assert!(c.set_var("APP_CHARGE_CAP_MA", "9100").is_ok());
+    assert!(c.set_var("APP_CHARGE_BYPASS_MIN_SOC", "10").is_ok());
+    assert!(c.set_var("APP_CHARGE_BYPASS_MIN_SOC", "90").is_ok());
+    assert!(c.validate_for(&policy).is_ok());
+    assert!(c.set_var("APP_CHARGE_ENABLE", "2").is_err());
+
+    let bad = Config {
+        app_charge_enable: 2,
+        ..Config::default()
+    };
+    assert!(bad.validate_for(&policy).is_err());
+    let bad = Config {
+        app_charge_gentle_thermal: 299,
+        ..Config::default()
+    };
+    assert!(bad.validate_for(&policy).is_err());
+    let bad = Config {
+        app_charge_gentle_thermal: 501,
+        ..Config::default()
+    };
+    assert!(bad.validate_for(&policy).is_err());
+    let bad = Config {
+        app_charge_cap_ma: 999,
+        ..Config::default()
+    };
+    assert!(bad.validate_for(&policy).is_err());
+    let bad = Config {
+        app_charge_cap_ma: 9101,
+        ..Config::default()
+    };
+    assert!(bad.validate_for(&policy).is_err());
+    let bad = Config {
+        app_charge_bypass_min_soc: 9,
+        ..Config::default()
+    };
+    assert!(bad.validate_for(&policy).is_err());
+    let bad = Config {
+        app_charge_bypass_min_soc: 91,
+        ..Config::default()
+    };
+    assert!(bad.validate_for(&policy).is_err());
+
+    let mut san = Config {
+        app_charge_enable: 9,
+        app_charge_gentle_thermal: 999,
+        app_charge_cap_ma: 1,
+        app_charge_bypass_min_soc: 100,
+        ..Config::default()
+    };
+    san.sanitize_for(&policy);
+    assert_eq!(san.app_charge_enable, 0);
+    assert_eq!(san.app_charge_gentle_thermal, 390);
+    assert_eq!(san.app_charge_cap_ma, 3000);
+    assert_eq!(san.app_charge_bypass_min_soc, 20);
+
+    let kv = cfg.emit_cfg_kv();
+    for k in [
+        "CFG_APP_CHARGE_ENABLE=0",
+        "CFG_APP_CHARGE_GENTLE_THERMAL=390",
+        "CFG_APP_CHARGE_CAP_MA=3000",
+        "CFG_APP_CHARGE_BYPASS_MIN_SOC=20",
+    ] {
+        assert!(kv.contains(k), "missing {} in {}", k, kv);
+    }
+    let tpl = render_default_conf_for_policy(&policy);
+    for k in [
+        "APP_CHARGE_ENABLE=0",
+        "APP_CHARGE_GENTLE_THERMAL=390",
+        "APP_CHARGE_CAP_MA=3000",
+        "APP_CHARGE_BYPASS_MIN_SOC=20",
+    ] {
+        assert!(tpl.contains(k), "missing {} in template", k);
+    }
+}
+
+#[test]
+fn test_2d_app_charge_rules_parse_and_validate() {
+    use crate::app_charge::{lookup_rule, parse_rules, valid_pkg, AppChargeProfile};
+    let txt = "# comment\n\ncom.foo=gentle\ncom.bar.apk=cap\nbad pkg=gentle\ncom.x=weird\ncom.y=bypass # inline\n=gentle\ncom.foo=bypass\n";
+    let rules = parse_rules(txt);
+    assert_eq!(rules.len(), 3);
+    assert_eq!(
+        lookup_rule(&rules, "com.foo"),
+        Some(AppChargeProfile::Bypass)
+    );
+    assert_eq!(lookup_rule(&rules, "com.bar"), Some(AppChargeProfile::Cap));
+    assert_eq!(lookup_rule(&rules, "com.y"), Some(AppChargeProfile::Bypass));
+    assert_eq!(lookup_rule(&rules, "bad pkg"), None);
+    assert_eq!(lookup_rule(&rules, "com.x"), None);
+    assert!(!valid_pkg("bad pkg"));
+    assert!(!valid_pkg("a;rm"));
+    assert!(!valid_pkg(""));
+    assert!(valid_pkg("com.example_app.v2"));
+}
+
+#[test]
+fn test_2d_evaluate_app_charge_matrix() {
+    use crate::app_charge::{evaluate_app_charge, AppChargeInput, AppChargeProfile};
+    let base = |rule: Option<AppChargeProfile>,
+                screen_on: bool,
+                plc_on: bool,
+                ui_soc: i64,
+                mmi: bool| AppChargeInput {
+        enable: true,
+        screen_on,
+        fg_pkg: Some("com.game"),
+        rule,
+        gentle_thermal: 390,
+        cap_ma: 3000,
+        bypass_min_soc: 20,
+        plc_on,
+        ui_soc,
+        mmi_supported: mmi,
+    };
+    let off = evaluate_app_charge(AppChargeInput {
+        enable: false,
+        ..base(Some(AppChargeProfile::Gentle), true, false, 50, true)
+    });
+    assert!(!off.active);
+    assert_eq!(off.tag, "off");
+    let off = evaluate_app_charge(base(Some(AppChargeProfile::Gentle), false, false, 50, true));
+    assert!(!off.active);
+    assert_eq!(off.tag, "off");
+    let off = evaluate_app_charge(base(None, true, false, 50, true));
+    assert!(!off.active);
+    assert_eq!(off.tag, "off");
+    let def = evaluate_app_charge(base(Some(AppChargeProfile::Default), true, false, 50, true));
+    assert!(!def.active);
+    assert_eq!(def.tag, "default");
+
+    let g = evaluate_app_charge(base(Some(AppChargeProfile::Gentle), true, false, 50, true));
+    assert!(g.active);
+    assert_eq!(g.tag, "gentle");
+    assert_eq!(g.thermal_cap, Some(390));
+    assert_eq!(g.curr_cap, None);
+    assert!(!g.mmi_suspend);
+
+    let c = evaluate_app_charge(base(Some(AppChargeProfile::Cap), true, false, 50, true));
+    assert!(c.active);
+    assert_eq!(c.tag, "cap");
+    assert_eq!(c.curr_cap, Some(3000));
+    assert_eq!(c.thermal_cap, None);
+    assert!(!c.mmi_suspend);
+
+    let b = evaluate_app_charge(base(Some(AppChargeProfile::Bypass), true, true, 50, true));
+    assert!(b.active);
+    assert_eq!(b.tag, "bypass");
+    assert!(b.hold_plc);
+    assert!(!b.mmi_suspend);
+    assert_eq!(b.curr_cap, None);
+
+    let b = evaluate_app_charge(base(Some(AppChargeProfile::Bypass), true, false, 19, true));
+    assert_eq!(b.tag, "bypass_low_soc");
+    assert_eq!(b.curr_cap, Some(3000));
+    assert!(!b.mmi_suspend);
+    assert!(b.want_bypass);
+
+    let b = evaluate_app_charge(base(Some(AppChargeProfile::Bypass), true, false, 50, false));
+    assert_eq!(b.tag, "bypass_unavail");
+    assert_eq!(b.curr_cap, Some(3000));
+    assert!(!b.mmi_suspend);
+
+    let b = evaluate_app_charge(base(Some(AppChargeProfile::Bypass), true, false, 50, true));
+    assert_eq!(b.tag, "bypass");
+    assert!(b.mmi_suspend);
+    assert!(!b.hold_plc);
+}
+
+#[test]
+fn test_2d_touch_fg_plan_matrix_and_clear() {
+    use crate::touch::{
+        clear_fg_cache, fg_refresh_due, plan_app_charge_fg, refresh_fg_if_due, AppChargeFgAction,
+    };
+    assert_eq!(
+        plan_app_charge_fg(1, 1, 0, true, true),
+        AppChargeFgAction::None
+    );
+    assert_eq!(
+        plan_app_charge_fg(0, 0, 0, false, false),
+        AppChargeFgAction::None
+    );
+    assert_eq!(
+        plan_app_charge_fg(0, 0, 1, false, true),
+        AppChargeFgAction::Clear
+    );
+    assert_eq!(
+        plan_app_charge_fg(1, 1, 1, false, true),
+        AppChargeFgAction::Clear
+    );
+    assert_eq!(
+        plan_app_charge_fg(1, 0, 1, false, false),
+        AppChargeFgAction::Clear
+    );
+    assert_eq!(
+        plan_app_charge_fg(1, 1, 1, true, true),
+        AppChargeFgAction::None
+    );
+    assert_eq!(
+        plan_app_charge_fg(0, 1, 1, true, true),
+        AppChargeFgAction::Refresh
+    );
+    assert_eq!(
+        plan_app_charge_fg(0, 0, 1, true, false),
+        AppChargeFgAction::Refresh
+    );
+    assert_eq!(
+        plan_app_charge_fg(1, 0, 1, true, true),
+        AppChargeFgAction::Refresh
+    );
+    assert_eq!(
+        plan_app_charge_fg(1, 1, 1, true, false),
+        AppChargeFgAction::Refresh
+    );
+
+    assert!(!fg_refresh_due(0, 0, 6));
+    assert!(fg_refresh_due(100, 0, 6));
+    assert!(fg_refresh_due(100, 94, 6));
+    assert!(!fg_refresh_due(100, 95, 6));
+    assert!(fg_refresh_due(100, 200, 6));
+
+    let (base, env) = make_temp_env("2d_touch_fg");
+    let fg = env.log_dir.join(".touch_fg");
+    let ts = env.log_dir.join(".touch_fg.ts");
+    fs::write(&fg, "com.foo\n").unwrap();
+    fs::write(&ts, "100\n").unwrap();
+    assert!(!refresh_fg_if_due(&env, 101));
+    assert!(fg.exists());
+    clear_fg_cache(&env);
+    assert!(!fg.exists());
+    assert!(!ts.exists());
+    clear_fg_cache(&env);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_2d_app_charge_rules_cache_refresh() {
+    use crate::app_charge::{AppChargeProfile, AppChargeRulesCache};
+    let (base, env) = make_temp_env("2d_rules_cache");
+    let path = env.mod_dir.join("app_charge_rules.conf");
+    let mut cache = AppChargeRulesCache::default();
+    cache.refresh_from_file(&path);
+    assert_eq!(cache.lookup("com.foo"), None);
+    fs::write(&path, "com.foo=gentle\n").unwrap();
+    cache.refresh_from_file(&path);
+    assert_eq!(cache.lookup("com.foo"), Some(AppChargeProfile::Gentle));
+    fs::write(&path, "com.foo=bypass\ncom.bar=cap\n").unwrap();
+    cache.refresh_from_file(&path);
+    assert_eq!(cache.lookup("com.foo"), Some(AppChargeProfile::Bypass));
+    assert_eq!(cache.lookup("com.bar"), Some(AppChargeProfile::Cap));
+    fs::remove_file(&path).unwrap();
+    cache.refresh_from_file(&path);
+    assert_eq!(cache.lookup("com.foo"), None);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_2d_engine_app_charge_all_profiles_and_recovery() {
+    use crate::app_charge::AppChargeProfile;
+    let (base, env) = make_temp_env("2d_engine");
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    ctl.engine.cfg.thermal_target = 450;
+    ctl.engine.cfg.app_charge_enable = 1;
+    ctl.engine.cfg.app_charge_gentle_thermal = 390;
+    ctl.engine.cfg.app_charge_cap_ma = 3000;
+    ctl.engine.cfg.app_charge_bypass_min_soc = 20;
+
+    // gentle：压低有效温控目标
+    let out = ctl.engine.step_tick(&app_charge_obs(
+        1000,
+        15,
+        50,
+        350,
+        "com.game",
+        AppChargeProfile::Gentle,
+        true,
+    ));
+    assert!(ctl.engine.state_snapshot().app_charge_active);
+    assert_eq!(ctl.engine.state_snapshot().app_charge_profile, "gentle");
+    assert_eq!(ctl.engine.effective_thermal_target(), 390);
+    assert!(!out.hw.mmi_suspend);
+    assert!(ctl.engine.session.thermal.init);
+
+    // cap：压低电流上限
+    let out = ctl.engine.step_tick(&app_charge_obs(
+        3000,
+        15,
+        50,
+        350,
+        "com.game",
+        AppChargeProfile::Cap,
+        true,
+    ));
+    assert_eq!(ctl.engine.state_snapshot().app_charge_profile, "cap");
+    assert!(ctl.engine.cap_current <= 3000, "cap={}", ctl.engine.cap_current);
+    assert!(!out.hw.mmi_suspend);
+
+    // cap -> gentle 热切档：释放电流封顶并抬升 ith_cur（无滞留）
+    ctl.engine.session.thermal.ith_cur = 1500;
+    ctl.engine.session.thermal.ceil = 1500;
+    let _ = ctl.engine.step_tick(&app_charge_obs(
+        5000,
+        15,
+        50,
+        350,
+        "com.game",
+        AppChargeProfile::Gentle,
+        true,
+    ));
+    assert!(
+        ctl.engine.cap_current > 3000,
+        "cap must be released: {}",
+        ctl.engine.cap_current
+    );
+    assert_eq!(
+        ctl.engine.session.thermal.ith_cur, ctl.engine.cap_current,
+        "cap->gentle must lift ith_cur"
+    );
+    assert_eq!(ctl.engine.effective_thermal_target(), 390);
+
+    // 切出应用（未命中规则）→ 恢复日间目标
+    let mut obs = app_charge_obs(
+        7000,
+        15,
+        50,
+        350,
+        "com.other",
+        AppChargeProfile::Gentle,
+        true,
+    );
+    obs.app_charge_rule = None;
+    let _ = ctl.engine.step_tick(&obs);
+    assert!(!ctl.engine.state_snapshot().app_charge_active);
+    assert_eq!(ctl.engine.effective_thermal_target(), 450);
+
+    // bypass：mmi_suspend=true，绝不碰 CHG_DISABLE
+    let out = ctl.engine.step_tick(&app_charge_obs(
+        9000,
+        15,
+        50,
+        350,
+        "com.game",
+        AppChargeProfile::Bypass,
+        true,
+    ));
+    assert!(out.hw.mmi_suspend);
+    assert!(!out.hw.chg_disable);
+    assert_eq!(ctl.engine.phase_name(), "app_bypass");
+    assert_eq!(ctl.engine.state_snapshot().app_charge_profile, "bypass");
+    ctl.apply_tick_output(out);
+    assert_eq!(fs::read_to_string(&env.mmi_file).unwrap().trim(), "0");
+    assert_eq!(
+        fs::read_to_string(env.vot_dir.join("CHG_DISABLE/force_active"))
+            .unwrap()
+            .trim(),
+        "0"
+    );
+
+    // 息屏 → Off，恢复 mmi 并抬升 ith_cur/ceil
+    ctl.engine.session.thermal.ith_cur = 1200;
+    ctl.engine.session.thermal.ceil = 1200;
+    let out = ctl.engine.step_tick(&app_charge_obs(
+        11000,
+        15,
+        50,
+        350,
+        "com.game",
+        AppChargeProfile::Bypass,
+        false,
+    ));
+    assert!(!out.hw.mmi_suspend);
+    assert_ne!(ctl.engine.phase_name(), "app_bypass");
+    assert!(!ctl.engine.state_snapshot().app_charge_active);
+    assert_eq!(ctl.engine.session.thermal.ith_cur, ctl.engine.cap_current);
+    ctl.apply_tick_output(out);
+    assert_eq!(fs::read_to_string(&env.mmi_file).unwrap().trim(), "1");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_2d_engine_app_bypass_unplug_clears_mmi_suspend() {
+    use crate::app_charge::AppChargeProfile;
+    let (base, env) = make_temp_env("2d_unplug");
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    ctl.engine.cfg.app_charge_enable = 1;
+    ctl.engine.cfg.app_charge_bypass_min_soc = 20;
+    let out = ctl.engine.step_tick(&app_charge_obs(
+        1000,
+        15,
+        50,
+        350,
+        "com.game",
+        AppChargeProfile::Bypass,
+        true,
+    ));
+    assert!(out.hw.mmi_suspend);
+    assert_eq!(ctl.engine.phase_name(), "app_bypass");
+
+    let mut obs = app_charge_obs(
+        3000,
+        15,
+        50,
+        350,
+        "com.game",
+        AppChargeProfile::Bypass,
+        true,
+    );
+    obs.usb_online = Some(false);
+    if let Some(b) = obs.batt.as_mut() {
+        b.wired_online = 0;
+    }
+    let out = ctl.engine.step_tick(&obs);
+    assert!(!out.hw.mmi_suspend);
+    assert_ne!(ctl.engine.phase_name(), "app_bypass");
+    assert!(!ctl.engine.state_snapshot().app_charge_active);
+    assert_eq!(ctl.engine.state_snapshot().app_charge_profile, "off");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_2d_engine_priority_with_charge_limit_and_failsafe() {
+    use crate::app_charge::AppChargeProfile;
+    use crate::control::engine::{ChargePhase, HoldState};
+    let (base, env) = make_temp_env("2d_prio");
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    ctl.engine.cfg.thermal_target = 450;
+    ctl.engine.cfg.app_charge_enable = 1;
+    ctl.engine.cfg.charge_limit_enable = 1;
+    ctl.engine.cfg.charge_limit_soc = 85;
+    // soc 90：ChargeLimit 先于 AppCharge bypass
+    let out = ctl.engine.step_tick(&app_charge_obs(
+        1000,
+        15,
+        90,
+        350,
+        "com.game",
+        AppChargeProfile::Bypass,
+        true,
+    ));
+    assert_eq!(ctl.engine.phase_name(), "charge_limit");
+    assert!(out.hw.mmi_suspend);
+    // FAILSAFE 压过一切
+    ctl.engine.phase = ChargePhase::Hold(HoldState::FailsafeLatch {
+        calm_since_ms: 0,
+        rest_since_ms: 0,
+    });
+    let out = ctl.engine.step_tick(&app_charge_obs(
+        3000,
+        15,
+        90,
+        350,
+        "com.game",
+        AppChargeProfile::Bypass,
+        true,
+    ));
+    assert_eq!(ctl.engine.phase_name(), "failsafe");
+    assert!(out.hw.chg_disable);
+    assert!(!out.hw.mmi_suspend);
+    // 关闭 ChargeLimit 后 AppCharge bypass 接管
+    ctl.engine.phase = ChargePhase::Idle;
+    ctl.engine.cfg.charge_limit_enable = 0;
+    let out = ctl.engine.step_tick(&app_charge_obs(
+        5000,
+        15,
+        90,
+        350,
+        "com.game",
+        AppChargeProfile::Bypass,
+        true,
+    ));
+    assert_eq!(ctl.engine.phase_name(), "app_bypass");
+    assert!(out.hw.mmi_suspend);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_2d_limit_attribution_app_charge_not_dtbo_3a() {
+    use crate::app_charge::AppChargeDecision;
+    let (base, env) = make_temp_env("2d_attr");
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    ctl.engine.batt.wired_online = 1;
+    ctl.engine.batt.charge_type = 8;
+    ctl.engine.batt.ui_soc = 50;
+    ctl.engine.dtbo_pps_5a = false;
+    ctl.engine.cfg.pps_5a_enable = 1;
+    ctl.engine.cap_current = 3000;
+    ctl.engine.session.app_charge = AppChargeDecision {
+        active: true,
+        curr_cap: Some(3000),
+        tag: "cap",
+        ..Default::default()
+    };
+    assert_eq!(ctl.engine.limit_attribution().code, "app_charge");
+    ctl.engine.session.night_active = true;
+    assert_eq!(ctl.engine.limit_attribution().code, "app_charge");
+    ctl.engine.session.app_charge = AppChargeDecision::default();
+    assert_eq!(ctl.engine.limit_attribution().code, "night_mode");
+    ctl.engine.session.night_active = false;
+    assert_eq!(ctl.engine.limit_attribution().code, "dtbo_3a");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_2d_webui_app_charge_rules_crud_and_status_contract() {
+    let (base, env) = make_temp_env("2d_webui");
+    let (rc, out) = dispatch_webui(
+        &env,
+        &[
+            "app_charge_rules".into(),
+            "add".into(),
+            "com.foo".into(),
+            "gentle".into(),
+        ],
+    );
+    assert_eq!(rc, 0, "{}", out);
+    assert!(out.contains("RESULT=ok\n"));
+    assert_eq!(
+        fs::read_to_string(env.mod_dir.join("app_charge_rules.conf")).unwrap(),
+        "com.foo=gentle\n"
+    );
+    let (rc, _) = dispatch_webui(
+        &env,
+        &[
+            "app_charge_rules".into(),
+            "add".into(),
+            "com.foo".into(),
+            "cap".into(),
+        ],
+    );
+    assert_eq!(rc, 0);
+    let (_, list) = dispatch_webui(&env, &["app_charge_rules".into(), "list".into()]);
+    assert!(list.contains("RULE_1_PKG=com.foo\n"), "{}", list);
+    assert!(list.contains("RULE_1_PROFILE=cap\n"), "{}", list);
+    assert!(list.contains("RULE_COUNT=1\n"), "{}", list);
+    let (rc, out) = dispatch_webui(
+        &env,
+        &[
+            "app_charge_rules".into(),
+            "add".into(),
+            "bad pkg".into(),
+            "gentle".into(),
+        ],
+    );
+    assert_ne!(rc, 0);
+    assert!(out.contains("CODE=bad_pkg\n"), "{}", out);
+    let (rc, out) = dispatch_webui(
+        &env,
+        &[
+            "app_charge_rules".into(),
+            "add".into(),
+            "com.bar".into(),
+            "bogus".into(),
+        ],
+    );
+    assert_ne!(rc, 0);
+    assert!(out.contains("CODE=bad_profile\n"), "{}", out);
+    let (rc, _) = dispatch_webui(
+        &env,
+        &["app_charge_rules".into(), "del".into(), "com.foo".into()],
+    );
+    assert_eq!(rc, 0);
+    assert_eq!(
+        fs::read_to_string(env.mod_dir.join("app_charge_rules.conf")).unwrap(),
+        ""
+    );
+    let (rc, _) = dispatch_webui(&env, &["app_charge_rules".into(), "clear".into()]);
+    assert_eq!(rc, 0);
+    let (rc, out) = dispatch_webui(&env, &["app_charge_rules".into(), "bogus".into()]);
+    assert_ne!(rc, 0);
+    assert!(out.contains("CODE=unknown_action\n"));
+
+    assert!(conf_update_keys(
+        &env,
+        &[
+            "APP_CHARGE_ENABLE=1".to_string(),
+            "APP_CHARGE_GENTLE_THERMAL=390".to_string(),
+            "APP_CHARGE_CAP_MA=3000".to_string(),
+            "APP_CHARGE_BYPASS_MIN_SOC=20".to_string(),
+        ],
+        false
+    ));
+    fs::write(env.mod_dir.join("app_charge_rules.conf"), "com.foo=gentle\n").unwrap();
+    fs::write(env.log_dir.join(".touch_fg"), "com.foo\n").unwrap();
+    let (rc, status) = dispatch_webui(&env, &["status".into()]);
+    assert_eq!(rc, 0);
+    let mut seen = std::collections::HashSet::new();
+    let mut dup = Vec::new();
+    let mut kv = std::collections::HashMap::new();
+    for line in status.lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            if !seen.insert(k.to_string()) {
+                dup.push(k.to_string());
+            }
+            kv.insert(k, v);
+        }
+    }
+    assert!(dup.is_empty(), "duplicate keys: {:?}", dup);
+    for k in [
+        "CFG_APP_CHARGE_ENABLE",
+        "CFG_APP_CHARGE_GENTLE_THERMAL",
+        "CFG_APP_CHARGE_CAP_MA",
+        "CFG_APP_CHARGE_BYPASS_MIN_SOC",
+        "APP_CHARGE_ACTIVE",
+        "APP_CHARGE_FG_PKG",
+        "APP_CHARGE_PROFILE",
+        "APP_CHARGE_RULE_COUNT",
+    ] {
+        assert!(kv.contains_key(k), "missing status key {}", k);
+    }
+    if crate::sys::screen_is_on(&env) {
+        assert_eq!(kv.get("APP_CHARGE_ACTIVE").copied(), Some("1"));
+        assert_eq!(kv.get("APP_CHARGE_FG_PKG").copied(), Some("com.foo"));
+        assert_eq!(kv.get("APP_CHARGE_PROFILE").copied(), Some("gentle"));
+    } else {
+        assert_eq!(kv.get("APP_CHARGE_ACTIVE").copied(), Some("0"));
+        assert_eq!(kv.get("APP_CHARGE_PROFILE").copied(), Some("off"));
+    }
+    assert_eq!(kv.get("APP_CHARGE_RULE_COUNT").copied(), Some("1"));
     let _ = fs::remove_dir_all(&base);
 }
 

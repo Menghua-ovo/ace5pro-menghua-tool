@@ -3,6 +3,7 @@
 // Architecture inspired by mingzun09/op13-cvchg (GPL-2.0-only).
 
 mod adv_info;
+mod app_charge;
 mod bundle;
 mod charge_limit;
 mod config;

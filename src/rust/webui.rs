@@ -355,6 +355,9 @@ pub fn cmd_status(env: &SysEnv) -> String {
     let mut st_phase = String::new();
     let mut st_charge_limit_mode = String::new();
     let mut st_night_active: Option<bool> = None;
+    let mut st_app_charge_active: Option<bool> = None;
+    let mut st_app_charge_profile = String::new();
+    let mut st_app_charge_fg_pkg: Option<String> = None;
     let mut st_engaged = false;
     let mut st_cv_only = false;
     let mut st_drop_count: i64 = 0;
@@ -379,6 +382,9 @@ pub fn cmd_status(env: &SysEnv) -> String {
                         "PHASE" => st_phase = v.to_string(),
                         "CHARGE_LIMIT_MODE" => st_charge_limit_mode = v.to_string(),
                         "NIGHT_ACTIVE" => st_night_active = Some(v == "1"),
+                        "APP_CHARGE_ACTIVE" => st_app_charge_active = Some(v == "1"),
+                        "APP_CHARGE_PROFILE" => st_app_charge_profile = v.to_string(),
+                        "APP_CHARGE_FG_PKG" => st_app_charge_fg_pkg = Some(v.to_string()),
                         "ENGAGED" => st_engaged = v == "1",
                         "CV_ONLY" => st_cv_only = v == "1",
                         "TARGET_MA" => {
@@ -528,6 +534,7 @@ pub fn cmd_status(env: &SysEnv) -> String {
                 "done_full" => "terminated".into(),
                 "drop_latched" => "drop_latched".into(),
                 "charge_limit" => "charge_limit".into(),
+                "app_bypass" => "app_bypass".into(),
                 "cv_only" => "cv_only".into(),
                 "adsp_assist" => "adsp_assist".into(),
                 "engaged" => {
@@ -1333,6 +1340,40 @@ pub fn cmd_status(env: &SysEnv) -> String {
         u8::from(night_active),
         night_eff_thermal_target,
         night_eff_cap_max,
+    ));
+    let app_rules =
+        crate::app_charge::read_rules_file(&env.mod_dir.join("app_charge_rules.conf"));
+    let app_fg = crate::touch::fg_pkg(env);
+    let app_rule = app_fg
+        .as_deref()
+        .and_then(|p| crate::app_charge::lookup_rule(&app_rules, p));
+    let app_live = crate::app_charge::evaluate_app_charge(crate::app_charge::AppChargeInput {
+        enable: cfg.app_charge_enable == 1,
+        screen_on: crate::sys::screen_is_on(env),
+        fg_pkg: app_fg.as_deref(),
+        rule: app_rule,
+        gentle_thermal: cfg.app_charge_gentle_thermal,
+        cap_ma: cfg.app_charge_cap_ma,
+        bypass_min_soc: cfg.app_charge_bypass_min_soc,
+        plc_on: plc_active,
+        ui_soc,
+        mmi_supported: env.mmi_file.exists(),
+    });
+    let app_active = st_app_charge_active.unwrap_or(app_live.active);
+    let app_profile = if st_app_charge_profile.is_empty() {
+        app_live.tag
+    } else {
+        st_app_charge_profile.as_str()
+    };
+    let app_fg_out = st_app_charge_fg_pkg
+        .clone()
+        .unwrap_or_else(|| app_fg.clone().unwrap_or_default());
+    out.push_str(&format!(
+        "APP_CHARGE_ACTIVE={}\nAPP_CHARGE_FG_PKG={}\nAPP_CHARGE_PROFILE={}\nAPP_CHARGE_RULE_COUNT={}\n",
+        u8::from(app_active),
+        app_fg_out,
+        app_profile,
+        app_rules.len(),
     ));
     out
 }
@@ -3254,6 +3295,64 @@ fn cmd_charge_limit_temp_full(env: &SysEnv, args: &[String]) -> (i32, String) {
     )
 }
 
+fn cmd_app_charge_rules(env: &SysEnv, args: &[String]) -> (i32, String) {
+    let act = args.first().map(|s| s.as_str()).unwrap_or("");
+    let path = env.mod_dir.join("app_charge_rules.conf");
+    match act {
+        "list" => {
+            let rules = crate::app_charge::read_rules_file(&path);
+            let mut out = String::from("RESULT=ok\n");
+            for (i, (pkg, prof)) in rules.iter().enumerate() {
+                out.push_str(&format!(
+                    "RULE_{}_PKG={}\nRULE_{}_PROFILE={}\n",
+                    i + 1,
+                    pkg,
+                    i + 1,
+                    prof.as_str()
+                ));
+            }
+            out.push_str(&format!("RULE_COUNT={}\n", rules.len()));
+            (0, out)
+        }
+        "add" => {
+            let pkg = args.get(1).map(|s| s.as_str()).unwrap_or("").trim();
+            let prof_s = args.get(2).map(|s| s.as_str()).unwrap_or("").trim();
+            if !crate::app_charge::valid_pkg(pkg) {
+                return (1, "RESULT=err\nCODE=bad_pkg\n".into());
+            }
+            let Some(profile) = crate::app_charge::AppChargeProfile::from_str(prof_s) else {
+                return (1, "RESULT=err\nCODE=bad_profile\n".into());
+            };
+            let mut rules = read_kv_file(&path);
+            rules.retain(|(k, _)| k != pkg);
+            rules.push((pkg.to_string(), profile.as_str().to_string()));
+            if write_kv_file(&path, &rules) {
+                (0, "RESULT=ok\n".into())
+            } else {
+                (1, "RESULT=err\nCODE=write_failed\n".into())
+            }
+        }
+        "del" => {
+            let pkg = args.get(1).map(|s| s.as_str()).unwrap_or("").trim();
+            if !crate::app_charge::valid_pkg(pkg) {
+                return (1, "RESULT=err\nCODE=bad_pkg\n".into());
+            }
+            let mut rules = read_kv_file(&path);
+            rules.retain(|(k, _)| k != pkg);
+            if write_kv_file(&path, &rules) {
+                (0, "RESULT=ok\n".into())
+            } else {
+                (1, "RESULT=err\nCODE=write_failed\n".into())
+            }
+        }
+        "clear" => {
+            let _ = fs::write(&path, "");
+            (0, "RESULT=ok\n".into())
+        }
+        _ => (1, "RESULT=err\nCODE=unknown_action\n".into()),
+    }
+}
+
 pub fn dispatch_webui(env: &SysEnv, args: &[String]) -> (i32, String) {
     let sub = args.first().map(|s| s.as_str()).unwrap_or("");
     let rest = if args.len() > 1 { &args[1..] } else { &[] };
@@ -3298,6 +3397,7 @@ pub fn dispatch_webui(env: &SysEnv, args: &[String]) -> (i32, String) {
             (0, crate::adv_info::cmd_adv_info(env, refresh))
         }
         "charge_limit_temp_full" => cmd_charge_limit_temp_full(env, rest),
+        "app_charge_rules" => cmd_app_charge_rules(env, rest),
         "diag_bundle" => cmd_diag_bundle(env, rest),
         "display_oc_kick" => cmd_display_oc_kick(env),
         "display_oc_probe" => cmd_display_oc_probe(env),

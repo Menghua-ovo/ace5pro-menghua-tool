@@ -798,6 +798,7 @@ pub(crate) struct Controller {
     last_state_line: String,
     adv_tracker: crate::adv_info::AdvCaptureTracker,
     adv_worker: crate::adv_info::AdvAsyncWorker,
+    app_rules: crate::app_charge::AppChargeRulesCache,
     cleanup_done: bool,
 }
 
@@ -832,6 +833,7 @@ impl Controller {
                 initial_plug_ktime_s,
             ),
             adv_worker: crate::adv_info::AdvAsyncWorker::default(),
+            app_rules: crate::app_charge::AppChargeRulesCache::default(),
             cleanup_done: false,
         }
     }
@@ -891,8 +893,8 @@ impl Controller {
             ""
         };
         let body = format!(
-            "PHASE={}\nCHARGE_LIMIT_MODE={}\nNIGHT_ACTIVE={}\nENGAGED={}\nCV_ONLY={}\nTARGET_MA={}\nCEILING_MA={}\nTHERMAL_PRED={}\nTIMER_COUNT={}\nDROP_COUNT={}\nPROTO_REPLUG_MASK={}\nCSV_FILE={}\nLIMIT_CODE={}\nLIMIT_LEVEL={}\nLIMIT_TEXT={}\nLIMIT_VOTER={}\nLIMIT_VAL_MA={}\n",
-            st.phase, st.charge_limit_mode, u8::from(st.night_active), u8::from(st.engaged), u8::from(st.cv_only), st.target_ma,
+            "PHASE={}\nCHARGE_LIMIT_MODE={}\nNIGHT_ACTIVE={}\nAPP_CHARGE_ACTIVE={}\nAPP_CHARGE_FG_PKG={}\nAPP_CHARGE_PROFILE={}\nENGAGED={}\nCV_ONLY={}\nTARGET_MA={}\nCEILING_MA={}\nTHERMAL_PRED={}\nTIMER_COUNT={}\nDROP_COUNT={}\nPROTO_REPLUG_MASK={}\nCSV_FILE={}\nLIMIT_CODE={}\nLIMIT_LEVEL={}\nLIMIT_TEXT={}\nLIMIT_VOTER={}\nLIMIT_VAL_MA={}\n",
+            st.phase, st.charge_limit_mode, u8::from(st.night_active), u8::from(st.app_charge_active), st.app_charge_fg_pkg, st.app_charge_profile, u8::from(st.engaged), u8::from(st.cv_only), st.target_ma,
             st.ceiling_ma, st.thermal_pred, st.timer_count, st.drop_count, st.proto_replug_mask, csv_base,
             st.limit_code, st.limit_level, st.limit_text, st.limit_voter, st.limit_val_ma
         );
@@ -953,7 +955,7 @@ impl Controller {
             .then_some(b)
     }
 
-    fn sample_tick_obs(&self) -> TickObs {
+    fn sample_tick_obs(&mut self) -> TickObs {
         let usb_online = match read_trimmed(&self.env.usb_online_file).as_deref() {
             Some("1") => Some(true),
             Some("0") => Some(false),
@@ -981,6 +983,15 @@ impl Controller {
             )
         });
         let (plc_on, plc_status) = plc_bypass_status(&self.env);
+        let (app_charge_fg_pkg, app_charge_rule) = if self.engine.cfg.app_charge_enable == 1 {
+            let fg = crate::touch::fg_pkg(&self.env);
+            self.app_rules
+                .refresh_from_file(&self.env.mod_dir.join("app_charge_rules.conf"));
+            let rule = fg.as_deref().and_then(|p| self.app_rules.lookup(p));
+            (fg, rule)
+        } else {
+            (None, None)
+        };
         let health = self.engine.needs_health_check(now).then(|| HealthSample {
             puc_stat: read_trimmed(&self.env.cvchg_param_dir.join("puc_stat")),
             warm_stat_raw: read_trimmed(&self.env.cvchg_param_dir.join("warm_stat")),
@@ -1019,6 +1030,8 @@ impl Controller {
             temp_full_once: crate::charge_limit::temp_full_active(&self.env),
             mmi_supported: self.env.mmi_file.exists(),
             local_hhmm: local_hhmm_if_locked(),
+            app_charge_fg_pkg,
+            app_charge_rule,
             screen_on,
         }
     }

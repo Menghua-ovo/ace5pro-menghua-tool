@@ -24,6 +24,8 @@ pub struct TouchConfig {
     pub rate: i64,
     pub auto_switch: u8,
     pub rate_global: i64,
+    /// 前台应用联动充电策略是否启用（仅用于驱动 `.touch_fg` 刷新，不影响触控寄存器写入策略）。
+    pub app_charge_enable: u8,
 }
 
 impl Default for TouchConfig {
@@ -33,6 +35,7 @@ impl Default for TouchConfig {
             rate: TOUCH_RATE_DEFAULT,
             auto_switch: 0,
             rate_global: TOUCH_RATE_DEFAULT,
+            app_charge_enable: 0,
         }
     }
 }
@@ -67,6 +70,9 @@ pub fn read_touch_conf(env: &SysEnv) -> TouchConfig {
                     if let Ok(n) = v.parse::<i64>() {
                         rate_global = Some(n);
                     }
+                }
+                "APP_CHARGE_ENABLE" if v == "0" || v == "1" => {
+                    cfg.app_charge_enable = v.parse().unwrap_or(0);
                 }
                 _ => {}
             }
@@ -194,6 +200,71 @@ fn valid_pkg(pkg: &str) -> bool {
         && pkg
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppChargeFgAction {
+    None,
+    Clear,
+    Refresh,
+}
+
+/// 纯函数：决定本轮 `touch --loop` 是否/如何为前台应用联动维护 `.touch_fg`。
+/// - 联动关闭 → None（保持既有触控行为）
+/// - 息屏 → Clear（不查询 dumpsys，清空缓存避免陈旧包名）
+/// - 亮屏且既有 `eff_touch_rate` 路径会查询（TOUCH_ENABLE=1 && AUTO_SWITCH=1 && touchHidlTest 存在）→ None（避免重复 dumpsys）
+/// - 其余亮屏场景（TOUCH_ENABLE=0 / AUTO_SWITCH=0 / touchHidlTest 缺失）→ Refresh（≥6s 节流，仅写 `.touch_fg`，绝不写触控寄存器）
+pub fn plan_app_charge_fg(
+    touch_enable: u8,
+    touch_auto_switch: u8,
+    app_charge_enable: u8,
+    screen_on: bool,
+    touch_bin_present: bool,
+) -> AppChargeFgAction {
+    if app_charge_enable != 1 {
+        return AppChargeFgAction::None;
+    }
+    if !screen_on {
+        return AppChargeFgAction::Clear;
+    }
+    if touch_enable == 1 && touch_auto_switch == 1 && touch_bin_present {
+        AppChargeFgAction::None
+    } else {
+        AppChargeFgAction::Refresh
+    }
+}
+
+/// 纯函数：`.touch_fg` 查询节流（≥ `min_interval_secs` 秒）。
+pub fn fg_refresh_due(now_secs: i64, last_secs: i64, min_interval_secs: i64) -> bool {
+    if now_secs <= 0 {
+        return false;
+    }
+    last_secs <= 0 || now_secs < last_secs || now_secs - last_secs >= min_interval_secs
+}
+
+/// 清空 `.touch_fg` / `.touch_fg.ts`（仅在文件存在时删除，避免息屏期间每 2s 冗余 unlink）。
+pub fn clear_fg_cache(env: &SysEnv) {
+    let fg = env.log_dir.join(".touch_fg");
+    if fg.exists() {
+        let _ = fs::remove_file(&fg);
+    }
+    let ts = env.log_dir.join(".touch_fg.ts");
+    if ts.exists() {
+        let _ = fs::remove_file(&ts);
+    }
+}
+
+/// 按 ≥6s 节流刷新 `.touch_fg`；只调用 `fg_pkg_query`（dumpsys），绝不写触控寄存器。
+/// 返回是否执行了查询。
+pub fn refresh_fg_if_due(env: &SysEnv, now_secs: i64) -> bool {
+    let last = read_trimmed(&env.log_dir.join(".touch_fg.ts"))
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(0);
+    if !fg_refresh_due(now_secs, last, 6) {
+        return false;
+    }
+    let _ = fg_pkg_query(env);
+    true
 }
 
 /// 查询一次前台应用并写缓存（对齐 `fg_pkg_query`）。
@@ -423,6 +494,21 @@ pub fn run_loop(env: &SysEnv, parent_pid: u32) -> i32 {
         if !touch_bin.as_deref().is_some_and(is_exec) {
             touch_bin = find_touch_bin();
         }
+        // 前台应用联动：复用本循环维护 .touch_fg（零新增进程；绝不写触控寄存器）
+        let on = screen_is_on(env);
+        match plan_app_charge_fg(
+            cfg.enable,
+            cfg.auto_switch,
+            cfg.app_charge_enable,
+            on,
+            touch_bin.is_some(),
+        ) {
+            AppChargeFgAction::Clear => clear_fg_cache(env),
+            AppChargeFgAction::Refresh => {
+                let _ = refresh_fg_if_due(env, mono_secs());
+            }
+            AppChargeFgAction::None => {}
+        }
         let Some(bin) = touch_bin.clone() else {
             if last_avail != 0 {
                 log_touch(env, "touchHidlTest not found; waiting");
@@ -434,7 +520,6 @@ pub fn run_loop(env: &SysEnv, parent_pid: u32) -> i32 {
         };
         last_avail = 1;
         let (sig, rate, applied, note) = if cfg.enable == 1 {
-            let on = screen_is_on(env);
             let (rate, _fg) = eff_touch_rate(env, &cfg, on);
             if !on {
                 (

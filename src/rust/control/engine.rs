@@ -4,6 +4,7 @@
 // and outputs a declarative `DesiredHw` snapshot reconciled idempotently by the thin I/O shell.
 
 use crate::config::Config;
+use crate::app_charge::{evaluate_app_charge, AppChargeDecision, AppChargeInput, AppChargeProfile};
 use crate::charge_limit::{
     evaluate_charge_limit, ChargeLimitDecision, ChargeLimitInput, ChargeLimitMode,
 };
@@ -161,6 +162,10 @@ pub struct TickObs {
     pub mmi_supported: bool,
     /// 本地墙钟 `HH:MM`（仅时区已锁定或合法覆盖时由 shell 注入，否则 None Fail-Safe）。
     pub local_hhmm: Option<u16>,
+    /// 前台应用包名（只读 `logs/.touch_fg` 缓存，由 shell 注入；None = 未知/关闭）。
+    pub app_charge_fg_pkg: Option<String>,
+    /// 命中的前台联动档位（由 shell 按 mtime 缓存规则文件后注入）。
+    pub app_charge_rule: Option<AppChargeProfile>,
     /// 梦华独占：屏幕是否点亮（未知时按亮屏处理，与 Shell `screen_is_on` 兜底一致）。
     pub screen_on: bool,
 }
@@ -188,6 +193,8 @@ impl Default for TickObs {
             temp_full_once: false,
             mmi_supported: true,
             local_hhmm: None,
+            app_charge_fg_pkg: None,
+            app_charge_rule: None,
             screen_on: true,
         }
     }
@@ -329,6 +336,12 @@ pub struct StateSnapshot {
     pub charge_limit_mode: &'static str,
     /// 夜间慢充调度当前是否生效（供 `NIGHT_ACTIVE` 透出）。
     pub night_active: bool,
+    /// 前台应用联动当前是否生效。
+    pub app_charge_active: bool,
+    /// 前台应用联动命中的包名（空串表示无）。
+    pub app_charge_fg_pkg: String,
+    /// 前台应用联动档位 tag（off/default/gentle/cap/bypass/bypass_low_soc/bypass_unavail）。
+    pub app_charge_profile: &'static str,
     pub engaged: bool,
     pub cv_only: bool,
     pub target_ma: i64,
@@ -396,6 +409,7 @@ pub enum HoldState {
     DoneFull,
     DropLatched,
     ChargeLimit { mode_tag: &'static str },
+    AppChargeBypass,
 }
 
 /// State that exists ONLY during active fast-charge control (dropped automatically on exit).
@@ -627,6 +641,10 @@ pub struct SessionMemory {
     pub charge_limit_unavail_logged: bool,
     /// 夜间慢充调度当前是否生效（由每拍 `local_hhmm` 推导，不残留脏状态）。
     pub night_active: bool,
+    /// 前台应用联动决策（每拍由 `evaluate_app_charge` 推导）。
+    pub app_charge: AppChargeDecision,
+    /// 前台应用联动命中的包名（用于状态透出）。
+    pub app_charge_fg_pkg: String,
 }
 
 impl SessionMemory {
@@ -780,6 +798,7 @@ impl ControlEngine {
             ChargePhase::Hold(HoldState::DoneFull) => "done_full",
             ChargePhase::Hold(HoldState::DropLatched) => "drop_latched",
             ChargePhase::Hold(HoldState::ChargeLimit { .. }) => "charge_limit",
+            ChargePhase::Hold(HoldState::AppChargeBypass) => "app_bypass",
             ChargePhase::Active(a) if a.cv_stage.is_cv_only() => "cv_only",
             ChargePhase::Active(_) => "engaged",
             ChargePhase::AdspVoocAssist(_) => "adsp_assist",
@@ -829,6 +848,9 @@ impl ControlEngine {
                 _ => "",
             },
             night_active: self.session.night_active,
+            app_charge_active: self.session.app_charge.active,
+            app_charge_fg_pkg: self.session.app_charge_fg_pkg.clone(),
+            app_charge_profile: self.session.app_charge.tag,
             engaged,
             cv_only,
             target_ma,
@@ -952,6 +974,18 @@ impl ControlEngine {
                 0,
             );
         }
+        if self.session.app_charge.active {
+            return mk(
+                "app_charge",
+                "info",
+                &format!(
+                    "前台应用联动（{} · {}）生效中",
+                    self.session.app_charge.tag, self.session.app_charge_fg_pkg
+                ),
+                "",
+                0,
+            );
+        }
         if self.session.night_active {
             return mk(
                 "night_mode",
@@ -968,6 +1002,8 @@ impl ControlEngine {
             && !(self.session.night_active
                 && self.cfg.night_cap_max > 0
                 && self.cfg.night_cap_max <= 3000)
+            && !(self.session.app_charge.active
+                && self.session.app_charge.curr_cap.is_some_and(|c| c <= 3000))
         {
             return mk(
                 "dtbo_3a",
@@ -1085,13 +1121,14 @@ impl ControlEngine {
 
     /// 当前有效温控目标：夜间生效时单向取 `min(thermal_target, night_thermal_target)`，绝不抬高。
     pub(crate) fn effective_thermal_target(&self) -> i64 {
+        let mut t = self.cfg.thermal_target;
         if self.session.night_active {
-            self.cfg
-                .thermal_target
-                .min(self.cfg.night_thermal_target)
-        } else {
-            self.cfg.thermal_target
+            t = t.min(self.cfg.night_thermal_target);
         }
+        if let Some(c) = self.session.app_charge.thermal_cap {
+            t = t.min(c);
+        }
+        t
     }
 
     /// 梦华独占：亮屏/息屏软上限（独立软约束，优先级低于 KernelSafety/TfgProtect/Thermal）。
@@ -1406,7 +1443,7 @@ impl ControlEngine {
         let mmi_suspend = matches!(
             self.phase,
             ChargePhase::Hold(HoldState::ChargeLimit { mode_tag }) if mode_tag == "suspend_mmi"
-        );
+        ) || matches!(self.phase, ChargePhase::Hold(HoldState::AppChargeBypass));
         DesiredHw {
             control,
             chg_disable: fs,
@@ -1653,6 +1690,11 @@ impl ControlEngine {
                 };
                 let cap_ma = if self.session.night_active {
                     apply_night_cap(cap_ma, self.cfg.night_cap_max)
+                } else {
+                    cap_ma
+                };
+                let cap_ma = if let Some(app_cap) = self.session.app_charge.curr_cap {
+                    cap_ma.min(app_cap)
                 } else {
                     cap_ma
                 };
@@ -2166,8 +2208,15 @@ impl ControlEngine {
             );
         }
 
-        // 夜间慢充调度：先更新状态与边沿日志，再刷新协议 cap（使用更新后的 night_active）
+        // 记录夜间/前台切换前的有效目标与封顶状态，用于 update_cap 之后的统一恢复
+        let prev_eff_thermal = self.effective_thermal_target();
         let prev_night = self.session.night_active;
+        let prev_app_active = self.session.app_charge.active;
+        let prev_app_tag = self.session.app_charge.tag;
+        let prev_cap_capped = (self.session.night_active && self.cfg.night_cap_max > 0)
+            || self.session.app_charge.curr_cap.is_some();
+
+        // 夜间慢充调度：先更新状态与边沿日志，再刷新协议 cap（使用更新后的 night_active）
         let night = evaluate_night_mode(&self.cfg, obs.local_hhmm);
         self.session.night_active = night.active;
         if night.active != prev_night {
@@ -2188,10 +2237,55 @@ impl ControlEngine {
                 ),
             );
         }
+
+        // 前台应用联动：评估决策并写边沿日志
+        let app = evaluate_app_charge(AppChargeInput {
+            enable: self.cfg.app_charge_enable == 1,
+            screen_on: obs.screen_on,
+            fg_pkg: obs.app_charge_fg_pkg.as_deref(),
+            rule: obs.app_charge_rule,
+            gentle_thermal: self.cfg.app_charge_gentle_thermal,
+            cap_ma: self.cfg.app_charge_cap_ma,
+            bypass_min_soc: self.cfg.app_charge_bypass_min_soc,
+            plc_on: obs.plc_on,
+            ui_soc: self.batt.ui_soc,
+            mmi_supported: obs.mmi_supported,
+        });
+        self.session.app_charge = app;
+        self.session.app_charge_fg_pkg = obs.app_charge_fg_pkg.clone().unwrap_or_default();
+        if app.active != prev_app_active || app.tag != prev_app_tag {
+            let kind = if app.active && !prev_app_active {
+                "APP_CHARGE_ENTER"
+            } else if !app.active && prev_app_active {
+                "APP_CHARGE_EXIT"
+            } else {
+                "APP_CHARGE_SWITCH"
+            };
+            Self::log(
+                ev,
+                format!(
+                    "{} active={} profile={} fg={}",
+                    kind,
+                    u8::from(app.active),
+                    app.tag,
+                    if self.session.app_charge_fg_pkg.is_empty() {
+                        "-"
+                    } else {
+                        self.session.app_charge_fg_pkg.as_str()
+                    },
+                ),
+            );
+        }
+
         self.update_cap(ev, obs);
-        // 夜间退出恢复必须在 update_cap 之后：此时 cap_current 已恢复为日间协议 cap
-        if prev_night
-            && !self.session.night_active
+        // 夜间/前台退出或热切档恢复必须在 update_cap 之后：此时 cap_current 已刷新
+        let cur_cap_capped = (self.session.night_active && self.cfg.night_cap_max > 0)
+            || self.session.app_charge.curr_cap.is_some();
+        let need_recover = (prev_night && !self.session.night_active)
+            || (prev_app_active && !self.session.app_charge.active)
+            || self.effective_thermal_target() > prev_eff_thermal
+            || (prev_cap_capped && !cur_cap_capped);
+        if need_recover
             && self.cap_current > 0
             && self.session.thermal.init
             && self.batt.batt_temp < self.effective_thermal_target() - 5
@@ -2296,6 +2390,15 @@ impl ControlEngine {
         if obs.usb_online != Some(true) {
             self.clean_unplug_exit = true;
             self.session.shell_gate_active = false;
+            if matches!(
+                self.phase,
+                ChargePhase::Hold(HoldState::AppChargeBypass)
+                    | ChargePhase::Hold(HoldState::ChargeLimit { .. })
+            ) {
+                self.enter_phase(ChargePhase::Idle, false);
+            }
+            self.session.app_charge = AppChargeDecision::default();
+            self.session.app_charge_fg_pkg.clear();
             if self.is_engaged() || self.is_adsp_assist() {
                 self.enter_phase(ChargePhase::Idle, false);
             }
@@ -2629,6 +2732,32 @@ impl ControlEngine {
             self.phase = ChargePhase::Idle;
             Self::log(ev, msg);
             self.csv(ev, "PLC_RESUME");
+        }
+        if let Some(early) = self.step_app_charge(obs, ev) {
+            return Some(early);
+        }
+        None
+    }
+
+    fn step_app_charge(&mut self, obs: &TickObs, ev: &mut Vec<TickEvent>) -> Option<TickOutput> {
+        let in_bypass = matches!(self.phase, ChargePhase::Hold(HoldState::AppChargeBypass));
+        if self.session.app_charge.mmi_suspend {
+            if !in_bypass {
+                self.enter_phase(ChargePhase::Hold(HoldState::AppChargeBypass), false);
+                Self::log(
+                    ev,
+                    format!(
+                        "APP_CHARGE_HOLD profile={} fg={}",
+                        self.session.app_charge.tag, self.session.app_charge_fg_pkg
+                    ),
+                );
+                self.csv(ev, "APP_CHARGE_HOLD");
+            }
+            return Some(self.finish_tick(obs, std::mem::take(ev), 2000, false));
+        }
+        if in_bypass {
+            self.enter_phase(ChargePhase::Idle, false);
+            Self::log(ev, "APP_CHARGE_HOLD_RELEASE -> resume charging".to_string());
         }
         None
     }
