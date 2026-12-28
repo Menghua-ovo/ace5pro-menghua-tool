@@ -846,7 +846,7 @@ export function renderPps55w(d) {
   } else if (!unlockable) {
     hintText = "当前设备或 DTBO 暂不满足免 DTBO 55W 准入条件";
   } else if (on) {
-    hintText = "已开启；仅在原厂 3A DTBO 且 PPS 接管时由内核补丁生效，不满足条件自动降级 33W";
+    hintText = "已开启；仅在原厂 3A DTBO 且 PPS 接管时由内核补丁生效（系统通知可能仍显示 33W，以实际功率为准），不满足条件自动降级 33W";
   } else {
     hintText = "默认关闭；开启后仅在原厂 3A DTBO 且满足准入条件时生效";
   }
@@ -920,14 +920,14 @@ export function renderDisplayOc(d) {
     badge.className = "badge";
     if (over) {
       badge.classList.add("ok");
-      badge.textContent = "已检测到 " + maxHz + "Hz 超频档位（兼容 DTBO OC / KO OC）";
+      badge.textContent = "已检测 " + maxHz + "Hz";
     } else {
-      badge.textContent = "未检测到超频档位";
+      badge.textContent = "未检测到超频";
     }
   }
   if ($("displayOcHint")) {
     $("displayOcHint").textContent = over
-      ? ("当前支持档位：" + (supported.length ? (supported.join(" / ") + " Hz") : (maxHz + " Hz")) + "；解锁/亮屏后自动恢复超频档位")
+      ? ("已检测到 " + maxHz + "Hz 超频档位（兼容 DTBO OC / KO OC），支持：" + (supported.length ? (supported.join(" / ") + " Hz") : (maxHz + " Hz")) + "；解锁/亮屏后自动逐级跳板恢复")
       : "当前未检测到 >120Hz 档位，可先点刷新档位";
   }
   var targetCfg = num(d.CFG_DISPLAY_OC_TARGET_HZ, 0);

@@ -10696,6 +10696,36 @@ fn test_1c_resolve_kick_plan_tolerance_and_degrade() {
 }
 
 #[test]
+fn test_1e_resolve_kick_sequence_staircase() {
+    let t = table_1264();
+    // 130 -> 144 自动补入中间档 141：130 -> 141 -> 144
+    let p_auto = crate::display_oc::resolve_kick_plan(&t, 0, 130);
+    assert_eq!(
+        crate::display_oc::resolve_kick_sequence(&t, &p_auto),
+        vec![(2, 130), (3, 141), (4, 144)]
+    );
+    // 130 -> 141 中间无档，保持两步
+    let p_141 = crate::display_oc::resolve_kick_plan(&t, 141, 130);
+    assert_eq!(
+        crate::display_oc::resolve_kick_sequence(&t, &p_141),
+        vec![(2, 130), (3, 141)]
+    );
+    // 120 -> 144 逐级爬升 120 -> 124 -> 130 -> 141 -> 144
+    let p_120 = crate::display_oc::resolve_kick_plan(&t, 144, 120);
+    assert_eq!(
+        crate::display_oc::resolve_kick_sequence(&t, &p_120),
+        vec![(0, 120), (1, 124), (2, 130), (3, 141), (4, 144)]
+    );
+    // Single / Skip 保持原行为
+    let p_single = crate::display_oc::resolve_kick_plan(&t, 0, 0);
+    assert_eq!(
+        crate::display_oc::resolve_kick_sequence(&t, &p_single),
+        vec![(4, 144)]
+    );
+    assert!(crate::display_oc::resolve_kick_sequence(&t, &crate::display_oc::KickPlan::Skip("no_oc_mode")).is_empty());
+}
+
+#[test]
 fn test_1c_parse_sf_latency_hz() {
     use crate::display_oc::parse_sf_latency_hz;
     assert_eq!(parse_sf_latency_hz("8333333\n"), Some(120));

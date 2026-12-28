@@ -556,6 +556,40 @@ pub fn resolve_kick_plan(table: &DisplayModeTable, target_hz_cfg: i64, step_hz_c
     }
 }
 
+/// 将 `KickPlan` 展开为有序 `(sf_index, hz)` 执行序列。
+/// 跳板模式下若 `step_hz < target_hz`，自动把支持表中介于 `(step_hz, target_hz)` 的中间超频档纳入逐级爬升
+/// （如 `130 -> 141 -> 144`），避免单次大跨度切频在部分面板体质下回退停留在低档。
+pub fn resolve_kick_sequence(table: &DisplayModeTable, plan: &KickPlan) -> Vec<(u32, u32)> {
+    match *plan {
+        KickPlan::Skip(_) => Vec::new(),
+        KickPlan::Single {
+            target_idx,
+            target_hz,
+        } => vec![(target_idx, target_hz)],
+        KickPlan::Jump {
+            step_idx,
+            step_hz,
+            target_idx,
+            target_hz,
+        } => {
+            let mut seq = vec![(step_idx, step_hz)];
+            if step_hz < target_hz {
+                for m in &table.modes {
+                    if m.hz > step_hz
+                        && m.hz < target_hz
+                        && m.sf_index != step_idx
+                        && m.sf_index != target_idx
+                    {
+                        seq.push((m.sf_index, m.hz));
+                    }
+                }
+            }
+            seq.push((target_idx, target_hz));
+            seq
+        }
+    }
+}
+
 /// 回读分类纯函数：匹配 → ok；偏差 > 1.5（或回读失败 0）→ warn:verify_mismatch（RESULT 仍为 ok）。
 pub fn classify_kick_verify(target_hz: u32, readback_hz: u32) -> &'static str {
     if readback_hz > 0
@@ -835,12 +869,9 @@ pub fn kick_once(env: &SysEnv, cfg: &Config) -> KickOutcome {
                 };
             }
         }
-        KickPlan::Jump {
-            step_idx,
-            target_idx,
-            ..
-        } => {
-            if !valid_index(&table, step_idx) || !valid_index(&table, target_idx) {
+        KickPlan::Jump { .. } => {
+            let seq = resolve_kick_sequence(&table, &plan);
+            if seq.is_empty() || seq.iter().any(|(idx, _)| !valid_index(&table, *idx)) {
                 return finish_skip(
                     env,
                     &mut st,
@@ -850,15 +881,15 @@ pub fn kick_once(env: &SysEnv, cfg: &Config) -> KickOutcome {
                 );
             }
             st.kick_count += 1;
+            let gap = cfg.display_oc_step_gap_ms.clamp(0, 5000) as u64;
             let mut exec_err: Option<&'static str> = None;
-            if let Err(e) = sf_set_mode(step_idx) {
-                exec_err = Some(e);
-            }
-            if exec_err.is_none() {
-                let gap = cfg.display_oc_step_gap_ms.clamp(0, 5000) as u64;
-                thread::sleep(Duration::from_millis(gap));
-                if let Err(e) = sf_set_mode(target_idx) {
+            for (i, (idx, _)) in seq.iter().enumerate() {
+                if i > 0 && gap > 0 {
+                    thread::sleep(Duration::from_millis(gap));
+                }
+                if let Err(e) = sf_set_mode(*idx) {
                     exec_err = Some(e);
+                    break;
                 }
             }
             if let Some(err) = exec_err {

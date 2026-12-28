@@ -423,8 +423,13 @@ html, body {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
   margin-bottom: 14px;
+}
+.card-head > :first-child {
+  flex: 1 1 160px;
+  min-width: 0;
 }
 .card-head h2 {
   margin: 0;
