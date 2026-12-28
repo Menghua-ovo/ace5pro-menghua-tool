@@ -41,38 +41,252 @@ export function toast(msg) {
   toastTimer = setTimeout(function () { el.classList.remove("show"); }, 2800);
 }
 
+/* V3.0.1 1D：统一弹层清单（滚动锁 + touchmove 防穿透共用，含通用选项弹层） */
+var OVERLAY_SHEETS = {
+  csvModalBackdrop: ".csv-modal-sheet",
+  modalBackdrop: ".miuix-dialog",
+  csvSheet: ".mx-sheet",
+  healthSheet: ".mx-sheet",
+  appPickerSheet: ".mx-sheet",
+  ruleEditSheet: ".mx-sheet",
+  wizardLayer: ".wizard-card",
+  shareSheet: ".mx-sheet",
+  optionSheet: ".mx-sheet"
+};
+
+function overlayIsOpen(id) {
+  var el = $(id);
+  return !!(el && !el.hidden);
+}
+
+function overlayAnyOpen() {
+  var ids = Object.keys(OVERLAY_SHEETS);
+  for (var i = 0; i < ids.length; i++) {
+    if (overlayIsOpen(ids[i])) return true;
+  }
+  return false;
+}
+
 export function syncScrollLock() {
-  var bd = $("csvModalBackdrop");
-  var mb = $("modalBackdrop");
-  var shLayer = $("csvSheet");
-  var hs = $("healthSheet");
-  var ap = $("appPickerSheet");
-  var re = $("ruleEditSheet");
-  var wz = $("wizardLayer");
-  var ss = $("shareSheet");
-  var anyOpen = (bd && !bd.hidden) || (mb && !mb.hidden) || (shLayer && !shLayer.hidden) ||
-    (hs && !hs.hidden) || (ap && !ap.hidden) || (re && !re.hidden) || (wz && !wz.hidden) ||
-    (ss && !ss.hidden);
+  var anyOpen = overlayAnyOpen();
   document.documentElement.classList.toggle("modal-open", !!anyOpen);
   document.body.classList.toggle("modal-open", !!anyOpen);
 }
 
 // touchmove guard：任一弹层打开时，起点落在弹层内容区外的拖动直接拦截，防止穿透滚动底层面板
 document.addEventListener("touchmove", function (e) {
-  var bd = $("csvModalBackdrop");
-  var mb = $("modalBackdrop");
-  var shLayer = $("csvSheet");
-  var open = (bd && !bd.hidden) || (mb && !mb.hidden) || (shLayer && !shLayer.hidden);
-  if (!open) return;
-  var csvSheetEl = bd && !bd.hidden ? bd.querySelector(".csv-modal-sheet") : null;
-  var dlgEl = mb && !mb.hidden ? mb.querySelector(".miuix-dialog") : null;
-  var pickSheetEl = shLayer && !shLayer.hidden ? shLayer.querySelector(".mx-sheet") : null;
+  if (!overlayAnyOpen()) return;
   var t = e.target;
-  var inside = (csvSheetEl && csvSheetEl.contains(t)) ||
-    (dlgEl && dlgEl.contains(t)) ||
-    (pickSheetEl && pickSheetEl.contains(t));
-  if (!inside && e.cancelable) e.preventDefault();
+  var ids = Object.keys(OVERLAY_SHEETS);
+  for (var i = 0; i < ids.length; i++) {
+    var el = $(ids[i]);
+    if (!el || el.hidden) continue;
+    var sheet = el.querySelector(OVERLAY_SHEETS[ids[i]]);
+    if (sheet && sheet.contains(t)) return;
+  }
+  if (e.cancelable) e.preventDefault();
 }, { passive: false });
+
+/* ================= V3.0.1 1D：通用底部单选弹层 openOptionSheet ================= */
+var optionSheet = {
+  layer: null,
+  sheet: null,
+  title: null,
+  subtitle: null,
+  options: null,
+  busy: false,
+  timer: 0,
+  onSelect: null,
+  triggerId: ""
+};
+
+function optionCheckIcon() {
+  var span = document.createElement("span");
+  span.className = "mx-opt__check";
+  var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 26 26");
+  svg.setAttribute("aria-hidden", "true");
+  var path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", "M5.061 13.464 L10.725 18.943 L20.429 7.429");
+  path.setAttribute("fill", "none");
+  path.setAttribute("stroke", "currentColor");
+  path.setAttribute("stroke-width", "3.25");
+  path.setAttribute("stroke-linecap", "round");
+  path.setAttribute("stroke-linejoin", "round");
+  path.setAttribute("pathLength", "1");
+  svg.appendChild(path);
+  span.appendChild(svg);
+  return span;
+}
+
+function ensureOptionSheetLayer() {
+  if (optionSheet.layer) return optionSheet.layer;
+  var layer = document.createElement("div");
+  layer.className = "mx-sheet-layer";
+  layer.id = "optionSheet";
+  layer.hidden = true;
+
+  var dim = document.createElement("div");
+  dim.className = "mx-sheet-dim";
+  dim.setAttribute("data-close", "");
+  layer.appendChild(dim);
+
+  var sheet = document.createElement("div");
+  sheet.className = "mx-sheet";
+  sheet.setAttribute("role", "dialog");
+  sheet.setAttribute("aria-modal", "true");
+  sheet.setAttribute("aria-labelledby", "optionSheetTitle");
+  layer.appendChild(sheet);
+
+  var title = document.createElement("h2");
+  title.className = "mx-sheet__title";
+  title.id = "optionSheetTitle";
+  sheet.appendChild(title);
+
+  var subtitle = document.createElement("p");
+  subtitle.className = "mx-sheet__sub";
+  subtitle.id = "optionSheetSubtitle";
+  subtitle.hidden = true;
+  sheet.appendChild(subtitle);
+
+  var options = document.createElement("div");
+  options.className = "mx-sheet__options";
+  options.id = "optionSheetOptions";
+  options.setAttribute("role", "listbox");
+  sheet.appendChild(options);
+
+  var actions = document.createElement("div");
+  actions.className = "mx-sheet__actions";
+  var cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "mx-btn";
+  cancel.setAttribute("data-close", "");
+  cancel.textContent = "取消";
+  actions.appendChild(cancel);
+  sheet.appendChild(actions);
+
+  layer.addEventListener("click", function (e) {
+    if (e.target && e.target.hasAttribute && e.target.hasAttribute("data-close")) closeOptionSheet();
+  });
+
+  document.body.appendChild(layer);
+  optionSheet.layer = layer;
+  optionSheet.sheet = sheet;
+  optionSheet.title = title;
+  optionSheet.subtitle = subtitle;
+  optionSheet.options = options;
+  return layer;
+}
+
+export function isOptionSheetOpen() {
+  return !!(optionSheet.layer && !optionSheet.layer.hidden);
+}
+
+export function openOptionSheet(opts) {
+  opts = opts || {};
+  if (optionSheet.busy) return;
+  var layer = ensureOptionSheetLayer();
+  var sheet = optionSheet.sheet;
+  optionSheet.onSelect = typeof opts.onSelect === "function" ? opts.onSelect : null;
+  optionSheet.triggerId = opts.triggerId ? String(opts.triggerId) : "";
+
+  optionSheet.title.textContent = String(opts.title == null ? "" : opts.title);
+  var subText = String(opts.subtitle == null ? "" : opts.subtitle);
+  optionSheet.subtitle.textContent = subText;
+  optionSheet.subtitle.hidden = !subText;
+
+  var list = optionSheet.options;
+  list.textContent = "";
+  var items = Array.isArray(opts.options) ? opts.options : [];
+  var cur = String(opts.current == null ? "" : opts.current);
+  for (var i = 0; i < items.length; i++) {
+    (function (item) {
+      var value = String(item && item.value != null ? item.value : "");
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "mx-opt";
+      btn.setAttribute("role", "option");
+      btn.setAttribute("data-v", value);
+      btn.setAttribute("aria-selected", value === cur ? "true" : "false");
+      if (item && item.disabled) {
+        btn.disabled = true;
+        btn.setAttribute("aria-disabled", "true");
+      }
+      btn.appendChild(optionCheckIcon());
+      var text = document.createElement("span");
+      text.className = "mx-opt__text";
+      var titleEl = document.createElement("span");
+      titleEl.className = "mx-opt__title";
+      titleEl.textContent = String(item && item.label != null ? item.label : value);
+      text.appendChild(titleEl);
+      var desc = String(item && item.desc != null ? item.desc : "");
+      if (desc) {
+        var summary = document.createElement("span");
+        summary.className = "mx-opt__summary";
+        summary.textContent = desc;
+        text.appendChild(summary);
+      }
+      btn.appendChild(text);
+      var badge = String(item && item.badge != null ? item.badge : "");
+      if (badge) {
+        var b = document.createElement("span");
+        b.className = "mx-opt__badge";
+        b.textContent = badge;
+        btn.appendChild(b);
+      }
+      btn.addEventListener("click", function () {
+        if (btn.disabled) return;
+        var chosen = value;
+        closeOptionSheet();
+        if (optionSheet.onSelect) {
+          try { optionSheet.onSelect(chosen); } catch (e) {}
+        }
+      });
+      list.appendChild(btn);
+    })(items[i]);
+  }
+
+  if (optionSheet.timer) { clearTimeout(optionSheet.timer); optionSheet.timer = 0; }
+  layer.classList.remove("is-open");
+  sheet.classList.remove("is-in", "is-out");
+  var wasHidden = layer.hidden;
+  layer.hidden = false;
+  if (wasHidden) layerBackPush("optionSheet");
+  var trig = optionSheet.triggerId ? $(optionSheet.triggerId) : null;
+  if (trig) trig.setAttribute("aria-expanded", "true");
+  syncScrollLock();
+  var started = false;
+  function startAnim() {
+    if (started) return;
+    started = true;
+    layer.classList.add("is-open");
+    sheet.classList.add("is-in");
+    var sel = list.querySelector('[aria-selected="true"]');
+    if (sel && sel.scrollIntoView) sel.scrollIntoView({ block: "center" });
+  }
+  requestAnimationFrame(function () { requestAnimationFrame(startAnim); });
+  optionSheet.timer = setTimeout(startAnim, 32);
+}
+
+export function closeOptionSheet() {
+  var layer = optionSheet.layer;
+  if (!layer || layer.hidden || optionSheet.busy) return;
+  if (layerBackRequestClose("optionSheet")) return;
+  optionSheet.busy = true;
+  if (optionSheet.timer) { clearTimeout(optionSheet.timer); optionSheet.timer = 0; }
+  var sheet = optionSheet.sheet;
+  sheet.classList.remove("is-in");
+  sheet.classList.add("is-out");
+  layer.classList.remove("is-open");
+  var trig = optionSheet.triggerId ? $(optionSheet.triggerId) : null;
+  if (trig) trig.setAttribute("aria-expanded", "false");
+  setTimeout(function () {
+    layer.hidden = true;
+    sheet.classList.remove("is-out");
+    optionSheet.busy = false;
+    syncScrollLock();
+  }, 270);
+}
 
 export function openModal(title, body, onConfirm) {
   $("modalTitle").textContent = title;

@@ -5,7 +5,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { CSV_NAME_RE, FORM_FIELDS, NOTE_EVENT_MAP } from "./constants.js";
+import { CSV_NAME_RE, FORM_FIELDS, NOTE_EVENT_MAP, PHASE_MAP, PROTO_MAP, ZRAM_ALGO_DESC, parseHzCsv, parsePpsUnlockStat } from "./constants.js";
 import {
   SHARE_DEFAULTS,
   SHARE_FIELD_RULES,
@@ -232,6 +232,118 @@ var appText = appBytes.toString("utf8");
 check("webroot/app.js has no CR", !hasCr);
 check("webroot/app.js has no BOM", !hasBom);
 check("webroot/app.js has no selftest feature", appText.indexOf("selftest") < 0 && appText.indexOf("checks passed") < 0);
+
+/* ---- V3.0.1 1D 增量精修回归 ---- */
+checkEq("PROTO_MAP 14 is SVOOC", PROTO_MAP["14"], "SVOOC");
+check("PHASE_MAP has waiting_hv", !!PHASE_MAP.waiting_hv && PHASE_MAP.waiting_hv.text === "5V 原厂涓流 · 未升压");
+
+var formMap = {};
+for (var ffi = 0; ffi < FORM_FIELDS.length; ffi++) formMap[FORM_FIELDS[ffi][0]] = FORM_FIELDS[ffi];
+check("FORM_FIELDS has DISPLAY_OC_DELAY_MS default 800", !!formMap.DISPLAY_OC_DELAY_MS && formMap.DISPLAY_OC_DELAY_MS[4] === 800);
+check("FORM_FIELDS has DISPLAY_OC_STEP_GAP_MS default 200", !!formMap.DISPLAY_OC_STEP_GAP_MS && formMap.DISPLAY_OC_STEP_GAP_MS[4] === 200);
+check("FORM_FIELDS SVOOC_CAP_MAX default 9100", !!formMap.SVOOC_CAP_MAX && formMap.SVOOC_CAP_MAX[4] === 9100);
+check("FORM_FIELDS PPS_CAP_MAX default 5000", !!formMap.PPS_CAP_MAX && formMap.PPS_CAP_MAX[4] === 5000);
+checkEq("SHARE_DEFAULTS SVOOC 9100", SHARE_DEFAULTS.SVOOC_CAP_MAX, 9100);
+checkEq("SHARE_FIELD_RULES SVOOC max 12700", SHARE_FIELD_RULES.SVOOC_CAP_MAX.max, 12700);
+checkEq("SHARE_FIELD_RULES PPS max 6000", SHARE_FIELD_RULES.PPS_CAP_MAX.max, 6000);
+checkEq("SHARE_FIELD_RULES UFCS max 13700", SHARE_FIELD_RULES.UFCS_CAP_MAX.max, 13700);
+
+var restrictedKeys = [
+  "PPS_55W_KO_ENABLE", "PPS_55W_UNLOCK",
+  "DISPLAY_OC_RESTORE_ENABLE", "DISPLAY_OC_TARGET_HZ", "DISPLAY_OC_STEP_HZ",
+  "DISPLAY_OC_TRIGGER", "DISPLAY_OC_DELAY_MS", "DISPLAY_OC_STEP_GAP_MS"
+];
+for (var rki = 0; rki < restrictedKeys.length; rki++) {
+  var rk = restrictedKeys[rki];
+  check("share rules exclude " + rk, !Object.prototype.hasOwnProperty.call(SHARE_FIELD_RULES, rk));
+  check("share order excludes " + rk, SHARE_ORDER.indexOf(rk) < 0);
+  check("share defaults exclude " + rk, !Object.prototype.hasOwnProperty.call(SHARE_DEFAULTS, rk));
+  check("share restricted includes " + rk, !!SHARE_RESTRICTED_FIELDS[rk]);
+  check("presets exclude " + rk, PRESET_FIELDS.indexOf(rk) < 0 && PRESETS.every(function (p) {
+    return !Object.prototype.hasOwnProperty.call(p.values, rk);
+  }));
+}
+var restrictedCode = parseShareCode("MHT1:T45,PPS_55W_KO_ENABLE=1,DISPLAY_OC_RESTORE_ENABLE=1", baseCfg);
+check("restricted 1D code keeps valid part", restrictedCode.ok, restrictedCode.error);
+checkEq("restricted 1D code keeps T45", restrictedCode.values && restrictedCode.values.THERMAL_TARGET, 450);
+checkEq("restricted 1D code ignored 2", restrictedCode.ignored && restrictedCode.ignored.length, 2);
+check("restricted 1D code not in pairs", !(restrictedCode.pairs || []).some(function (x) {
+  return x.indexOf("PPS_55W_KO_ENABLE") === 0 || x.indexOf("DISPLAY_OC_") === 0;
+}));
+
+var pst = parsePpsUnlockStat("1 1 1 4400 6400 6400 0 1");
+check("parsePpsUnlockStat valid", !!pst && pst.scanOk && pst.captured && pst.active && !pst.canary &&
+  pst.origMa === 4400 && pst.curMa === 6400 && pst.targetMa === 6400 && pst.patched === 1);
+check("parsePpsUnlockStat rejects short", parsePpsUnlockStat("1 1 1") === null);
+check("parsePpsUnlockStat rejects non-numeric", parsePpsUnlockStat("1 1 1 a 6400 6400 0 1") === null);
+checkEq("parseHzCsv sorts unique", parseHzCsv("144, 60,120,60,abc,-1,130").join(","), "60,120,130,144");
+checkEq("parseHzCsv empty", parseHzCsv("").length, 0);
+
+var algoKeys = ["lz4kds", "lz4kd", "zstd", "lz4", "lzo-rle", "lzo", "deflate"];
+for (var aki = 0; aki < algoKeys.length; aki++) check("ZRAM_ALGO_DESC has " + algoKeys[aki], !!ZRAM_ALGO_DESC[algoKeys[aki]]);
+check("ZRAM_ALGO_DESC lz4kds mentions LZ4KD+SDDC",
+  String(ZRAM_ALGO_DESC.lz4kds).indexOf("LZ4KD") >= 0 && String(ZRAM_ALGO_DESC.lz4kds).indexOf("SDDC") >= 0);
+
+/* 静态红线：零可见原生 <select> / 零危险 DOM / 零旧文案 */
+var htmlText = readFileSync(join(rootDir, "webroot", "index.html"), "utf8");
+var selectRe = /<select\b[^>]*>/gi;
+var selectM = null, selectCount = 0, visibleSelect = 0;
+while ((selectM = selectRe.exec(htmlText)) !== null) {
+  selectCount++;
+  if (!/\bhidden\b/.test(selectM[0])) visibleSelect++;
+}
+check("index.html has csvSelect hidden container", selectCount >= 1);
+check("index.html has zero visible native select", visibleSelect === 0);
+check("index.html has no <option tags", htmlText.indexOf("<option") < 0);
+for (var fhi = 0; fhi < forbidden.length; fhi++) {
+  check("index.html no " + forbidden[fhi], htmlText.indexOf(forbidden[fhi]) < 0);
+}
+for (var sfi = 0; sfi < files.length; sfi++) {
+  var stext = readFileSync(join(jsDir, files[sfi]), "utf8");
+  check("no dynamic select in " + files[sfi],
+    stext.indexOf("createElement(\"select\")") < 0 && stext.indexOf("createElement('select')") < 0 && stext.indexOf("<select") < 0);
+}
+check("app.js has no dynamic select",
+  appText.indexOf("createElement(\"select\")") < 0 && appText.indexOf("createElement('select')") < 0);
+
+var staleSnippets = [
+  "SVOOC (不接管)", "menghua_ace5pro_power_policy", "menghua_ace5pro_common.sh", "ko_abi=7", "目标 ABI 7",
+  "WARM 50°C", "生效中 (50.0°C)", "已升至 50.0°C", "44→50°C", "44.0°C 抬至 50.0°C",
+  "切 SVOOC 自动恢复", "不做主动封顶", "目前只放开 PPS", "仍交还原厂控制",
+  "menghua_ace5pro_charger_wait", "启用阶梯钩子后（默认关闭）",
+  "缺少公共库 lib/menhua_ace5pro_common.sh", "无可用 menghua_ace5pro_power_policy.ko"
+];
+var staleTargets = [{ name: "index.html", text: htmlText }, { name: "app.js", text: appText }];
+for (var sfi2 = 0; sfi2 < files.length; sfi2++) {
+  staleTargets.push({ name: files[sfi2], text: readFileSync(join(jsDir, files[sfi2]), "utf8") });
+}
+for (var sti = 0; sti < staleTargets.length; sti++) {
+  for (var snj = 0; snj < staleSnippets.length; snj++) {
+    check("no stale copy '" + staleSnippets[snj] + "' in " + staleTargets[sti].name,
+      staleTargets[sti].text.indexOf(staleSnippets[snj]) < 0);
+  }
+}
+
+/* 新卡片/元素与关键接口静态检查 */
+var requiredIds = [
+  "pps55wCard", "displayOcCard", "displayOcKickBtn", "displayOcProbeBtn",
+  "zramAlgoTrigger", "tileBindingTrigger", "zramLz4kdsBadge", "zramLz4kdsWarn",
+  "svoocCanaryAlert", "koLastErrState", "jierongGuard", "healthRealFcc",
+  "inDisplayOcDelay", "inDisplayOcGap"
+];
+for (var ri = 0; ri < requiredIds.length; ri++) {
+  check("index.html has id " + requiredIds[ri], htmlText.indexOf('id="' + requiredIds[ri] + '"') >= 0);
+}
+var uiCoreText = readFileSync(join(jsDir, "ui-core.js"), "utf8");
+check("ui-core exports openOptionSheet", uiCoreText.indexOf("export function openOptionSheet") >= 0);
+check("ui-core exports closeOptionSheet", uiCoreText.indexOf("export function closeOptionSheet") >= 0);
+var tuningText = readFileSync(join(jsDir, "tuning.js"), "utf8");
+check("tuning handles ZRAM_APPLY_RC 7", tuningText.indexOf('ZRAM_APPLY_RC === "7"') >= 0);
+check("tuning lz4kds toast text", tuningText.indexOf("检测到独立 lz4kds 模块活跃，已安全跳过工具箱重建") >= 0);
+check("tuning FORM_LIMITS display oc",
+  tuningText.indexOf("DISPLAY_OC_DELAY_MS: { min: 200, max: 3000 }") >= 0 &&
+  tuningText.indexOf("DISPLAY_OC_STEP_GAP_MS: { min: 50, max: 1000 }") >= 0);
+check("tuning FORM_LIMITS SVOOC", tuningText.indexOf("SVOOC_CAP_MAX: { min: 500, max: 12700 }") >= 0);
 
 if (failed > 0) {
   console.error("selftest: " + passed + " passed, " + failed + " failed");

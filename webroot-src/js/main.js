@@ -1,9 +1,9 @@
 /* 梦华 Ace 5 Pro 工具箱 WebUI —— main 模块（由 webroot-src 构建为 webroot/app.js） */
-import { CSV_SERIES_META, FORM_FIELDS, POLL_MS } from "./constants.js";
+import { CSV_SERIES_META, DISPLAY_OC_SKIP_TEXT, FORM_FIELDS, POLL_MS, ZRAM_ALGO_DESC, parseHzCsv } from "./constants.js";
 import { $, enqueueMutation, execAsync, formatCmdError, isCmdOk, isValidCsvName, num, onEl, openExternal, parseKV, sh } from "./bridge.js";
 import { hooks, runtime, setBusy, state } from "./state.js";
-import { afterSlide, bindBackTop, bindLayerBack, bindSwipe, closeModal, dSvgRect, initAccent, initTheme, initUiStyle, openModal, setDiagActivate, setSwitch, switchTab, toast, tryFullscreen } from "./ui-core.js";
-import { applyConfPairs, closeShareSheet, confirmShareImport, copyShareCode, fmtZramSize, invalidateShareParse, isFormDirty, openShareSheet, parseShareInput, readNumInput, readShareFromClipboard, renderBrightCap, renderPresets, renderVolumeControls, renderZramControls, requestApplyPreset, restoreAllFieldsFromBaseline, restoreHvFieldsFromBaseline, setDirty, syncFsRecoverMax } from "./tuning.js";
+import { afterSlide, bindBackTop, bindLayerBack, bindSwipe, closeModal, closeOptionSheet, dSvgRect, initAccent, initTheme, initUiStyle, isOptionSheetOpen, openModal, openOptionSheet, setDiagActivate, setSwitch, switchTab, toast, tryFullscreen } from "./ui-core.js";
+import { applyConfPairs, closeShareSheet, confirmShareImport, copyShareCode, fmtZramSize, invalidateShareParse, isFormDirty, openShareSheet, parseShareInput, readNumInput, readShareFromClipboard, renderBrightCap, renderDisplayOc, renderPresets, renderVolumeControls, renderZramControls, requestApplyPreset, restoreAllFieldsFromBaseline, restoreHvFieldsFromBaseline, setDirty, syncFsRecoverMax } from "./tuning.js";
 import { RULE_EDIT, closeAppPicker, closeRuleEdit, doAppSearch, loadAppNames, loadTouchRules, openAppPicker, renderTouchAuto, renderTouchRate } from "./touch.js";
 import { closeCsvModal, closeCsvSheet, loadCsvData, openCsvModal, openCsvSheet, renderCsvChart, renderCsvDetailChart, requestDeleteCsv, scrubCsvAtClientX, syncSeriesChipsUi, updateCsvScrubVisual } from "./sessions.js";
 import { ackOta, closeHealthSheet, loadStatus, openDtboToolbox, openHealthSheet, renderStatus } from "./overview.js";
@@ -661,11 +661,14 @@ function bindEvents() {
       setSwitch("zramSwitch", next === "1");
       state.status.CFG_ZRAM_ENABLE = next;
       renderZramControls(state.status);
+      var lzDetected = state.status.ZRAM_LZ4KDS_DETECTED === "1";
       var ok = await applyConfPairs(["ZRAM_ENABLE=" + next], {
         quiet: true,
         revertOnFail: true,
         keepDirty: true,
-        successMsg: next === "1" ? undefined : "ZRAM 已关闭，重启后恢复系统默认"
+        successMsg: next === "1"
+          ? (lzDetected ? "已检测到独立 lz4kds 内存压缩模块，建议仅在单侧接管，避免开机双重建" : undefined)
+          : "ZRAM 已关闭，重启后恢复系统默认"
       });
       if (!ok && state.status) {
         state.status.CFG_ZRAM_ENABLE = prev;
@@ -738,8 +741,8 @@ function bindEvents() {
     }
   });
 
-  onEl("zramAlgoSelect", "change", function () {
-    var val = String(this.value || "");
+  function applyZramAlgo(val) {
+    val = String(val || "");
     if (!/^[A-Za-z0-9_-]{1,24}$/.test(val)) {
       toast("无效的压缩算法名称");
       return;
@@ -761,9 +764,236 @@ function bindEvents() {
         renderZramControls(state.status);
       }
     });
+  }
+
+  onEl("zramAlgoTrigger", "click", function () {
+    if (!state.status) return;
+    var raw = String(state.status.ZRAM_AVAILABLE_ALGOS || "").trim();
+    var algos = raw ? raw.split(/\s+/).filter(Boolean) : [];
+    var seen = {};
+    var list = [];
+    for (var i = 0; i < algos.length; i++) {
+      if (!algos[i] || seen[algos[i]]) continue;
+      seen[algos[i]] = 1;
+      list.push(algos[i]);
+    }
+    var cur = String(state.status.CFG_ZRAM_ALGO || "zstd");
+    var active = String(state.status.ZRAM_ALGO_ACTIVE || "");
+    var options = [];
+    for (var j = 0; j < list.length; j++) {
+      options.push({
+        value: list[j],
+        label: list[j],
+        desc: ZRAM_ALGO_DESC[list[j]] || "",
+        badge: list[j] === active ? "当前" : ""
+      });
+    }
+    if (!seen[cur]) {
+      options.push({
+        value: cur,
+        label: cur,
+        desc: "配置值 · 本机不支持时自动回退",
+        badge: cur === active ? "当前" : ""
+      });
+    }
+    if (!options.length) {
+      options.push({ value: cur, label: cur, desc: ZRAM_ALGO_DESC[cur] || "" });
+    }
+    openOptionSheet({
+      title: "ZRAM 压缩算法",
+      subtitle: "来自本机内核支持列表；切换后会立即尝试重建 zram0",
+      options: options,
+      current: cur,
+      triggerId: "zramAlgoTrigger",
+      onSelect: function (v) { applyZramAlgo(v); }
+    });
   });
 
-  // Tab 2 内核钩子配置开关：写 menghua_ace5pro.conf，由运行中的 menghua_ace5pro_power_policy.sh 热同步，不直接裸写内核节点
+  // V3.0.1 1D：免改 DTBO 5A PPS（Hook G）开关
+  onEl("pps55wSwitch", "click", function () {
+    if (!state.status) return;
+    var dtbo5a = state.status.DTBO_PPS_5A === "1";
+    var unlockable = state.status.POLICY_PPS_55W_UNLOCKABLE === "1";
+    if (dtbo5a || !unlockable) return;
+    enqueueMutation(async function () {
+      if (!state.status) return;
+      var prev = state.status.CFG_PPS_55W_KO_ENABLE === "1" ? "1" : "0";
+      var next = prev === "1" ? "0" : "1";
+      setSwitch("pps55wSwitch", next === "1");
+      state.status.CFG_PPS_55W_KO_ENABLE = next;
+      var ok = await applyConfPairs(["PPS_55W_KO_ENABLE=" + next], {
+        quiet: true,
+        revertOnFail: true,
+        keepDirty: true
+      });
+      if (!ok && state.status) {
+        state.status.CFG_PPS_55W_KO_ENABLE = prev;
+        setSwitch("pps55wSwitch", prev === "1");
+      }
+    });
+  });
+
+  // V3.0.1 1D：亮屏/解锁自动恢复超频刷新率
+  function setDisplayOcPair(key, val) {
+    if (!state.status) return;
+    enqueueMutation(async function () {
+      if (!state.status) return;
+      var prev = String(state.status["CFG_" + key] || "");
+      state.status["CFG_" + key] = String(val);
+      renderDisplayOc(state.status);
+      var ok = await applyConfPairs([key + "=" + val], {
+        quiet: true,
+        revertOnFail: true,
+        keepDirty: true
+      });
+      if (!ok && state.status) {
+        state.status["CFG_" + key] = prev;
+        renderDisplayOc(state.status);
+      }
+    });
+  }
+
+  onEl("displayOcSwitch", "click", function () {
+    if (!state.status) return;
+    var next = state.status.CFG_DISPLAY_OC_RESTORE_ENABLE === "1" ? "0" : "1";
+    setDisplayOcPair("DISPLAY_OC_RESTORE_ENABLE", next);
+  });
+
+  onEl("displayOcTargetTrigger", "click", function () {
+    if (!state.status) return;
+    var cur = num(state.status.CFG_DISPLAY_OC_TARGET_HZ, 0);
+    var supported = parseHzCsv(state.status.DISPLAY_SUPPORTED_HZ);
+    var maxHz = num(state.status.DISPLAY_MAX_HZ, 0);
+    var options = [{
+      value: "0",
+      label: "自动最高档",
+      desc: maxHz > 120 ? ("使用当前检测到的最高档 " + maxHz + "Hz") : "当前未检测到 >120Hz 档位"
+    }];
+    var seen = { "0": 1 };
+    for (var i = 0; i < supported.length; i++) {
+      if (supported[i] <= 0 || seen[String(supported[i])]) continue;
+      seen[String(supported[i])] = 1;
+      options.push({ value: String(supported[i]), label: supported[i] + " Hz" });
+    }
+    if (!seen[String(cur)]) {
+      options.push({
+        value: String(cur),
+        label: cur + " Hz",
+        desc: supported.length > 0 ? "当前配置值（本机未检测到该档位）" : "当前配置值",
+        disabled: supported.length > 0
+      });
+    }
+    openOptionSheet({
+      title: "目标刷新率",
+      subtitle: "0 = 自动最高档；可选本机已探测到的档位",
+      options: options,
+      current: cur,
+      triggerId: "displayOcTargetTrigger",
+      onSelect: function (v) { setDisplayOcPair("DISPLAY_OC_TARGET_HZ", v); }
+    });
+  });
+
+  onEl("displayOcStepTrigger", "click", function () {
+    if (!state.status) return;
+    var cur = num(state.status.CFG_DISPLAY_OC_STEP_HZ, 130);
+    var supported = parseHzCsv(state.status.DISPLAY_SUPPORTED_HZ);
+    var hasTable = supported.length > 0;
+    var cand = {};
+    cand[120] = 1;
+    cand[130] = 1;
+    for (var i = 0; i < supported.length; i++) {
+      if (supported[i] > 120) cand[supported[i]] = 1;
+    }
+    if (cur > 0) cand[cur] = 1;
+    var keys = Object.keys(cand).map(Number).sort(function (a, b) { return a - b; });
+    var options = [{ value: "0", label: "单发目标档（不跳板）" }];
+    for (var j = 0; j < keys.length; j++) {
+      var hz = keys[j];
+      var isSupported = supported.indexOf(hz) >= 0;
+      var opt = {
+        value: String(hz),
+        label: hz + " Hz" + (hz === 130 ? " (推荐)" : ""),
+        desc: hz === 130 ? "推荐跳板档" : ""
+      };
+      if (hasTable && !isSupported) {
+        opt.disabled = true;
+        opt.desc = "本机当前未检测到该档位";
+      }
+      options.push(opt);
+    }
+    openOptionSheet({
+      title: "跳板档位",
+      subtitle: "先跳到中间档再切目标档；0 = 单发目标档",
+      options: options,
+      current: cur,
+      triggerId: "displayOcStepTrigger",
+      onSelect: function (v) { setDisplayOcPair("DISPLAY_OC_STEP_HZ", v); }
+    });
+  });
+
+  onEl("displayOcTriggerTrigger", "click", function () {
+    if (!state.status) return;
+    var cur = state.status.CFG_DISPLAY_OC_TRIGGER === "wake" ? "wake" : "unlock";
+    openOptionSheet({
+      title: "触发时机",
+      subtitle: "轻量边缘触发，不轮询",
+      options: [
+        { value: "unlock", label: "解锁后（推荐）", desc: "keyguard true→false 边沿触发" },
+        { value: "wake", label: "亮屏即触发", desc: "screen_state=2 亮屏边沿触发" }
+      ],
+      current: cur,
+      triggerId: "displayOcTriggerTrigger",
+      onSelect: function (v) { setDisplayOcPair("DISPLAY_OC_TRIGGER", v); }
+    });
+  });
+
+  onEl("displayOcKickBtn", "click", async function () {
+    if (state.busy) return;
+    setBusy(true);
+    try {
+      var res = await execAsync(sh("display_oc_kick"));
+      var kv = parseKV(res.out);
+      var code = String(kv.CODE || "");
+      var msg = "";
+      var cls = "";
+      if (kv.RESULT === "ok" && code === "ok") {
+        msg = "已发送刷新率重踢：目标 " + (kv.TARGET_HZ || "—") + "Hz（实际 " + (kv.ACTIVE_HZ || "—") + "Hz）";
+        cls = "ok";
+      } else if (code === "warn:verify_mismatch") {
+        msg = "已发送重踢，但实测档位与目标不一致：" + (kv.DETAIL || ("active=" + (kv.ACTIVE_HZ || "—") + " target=" + (kv.TARGET_HZ || "—")));
+        cls = "warn";
+      } else if (kv.RESULT === "skip" || code.indexOf("skip:") === 0) {
+        msg = "已跳过：" + (DISPLAY_OC_SKIP_TEXT[code] || code || "未知原因");
+      } else {
+        msg = "重踢失败：" + (code || kv.ERR || res.err || "unknown") + (kv.DETAIL ? ("（" + kv.DETAIL + "）") : "");
+        cls = "danger";
+      }
+      toast(msg);
+      if ($("displayOcKickResult")) {
+        $("displayOcKickResult").textContent = msg;
+        $("displayOcKickResult").className = "touch-tip" + (cls ? " " + cls : "");
+      }
+    } finally {
+      setBusy(false);
+      await loadStatus(true);
+    }
+  });
+
+  onEl("displayOcProbeBtn", "click", async function () {
+    if (state.busy) return;
+    setBusy(true);
+    try {
+      var res = await execAsync(sh("display_oc_probe"));
+      var kv = parseKV(res.out);
+      if (kv.RESULT === "ok") toast("档位已刷新");
+      else toast(DISPLAY_OC_SKIP_TEXT[kv.CODE] || "当前环境不支持档位探测");
+    } finally {
+      setBusy(false);
+      await loadStatus(true);
+    }
+  });
+
+  // Tab 2 内核钩子配置开关：写 menghua_ace5pro.conf，由运行中的 menghua_core service 热同步，不直接裸写内核节点
   function enqueueHookToggle(switchId, cfgKey, confKey, extraPairs) {
     return enqueueMutation(async function () {
       if (!state.status || state.status.HOOK_LOADED !== "1") return;
@@ -910,7 +1140,7 @@ function bindEvents() {
 
   onEl("resetConfBtn", "click", function () {
     if (state.busy) return;
-    openModal("恢复默认配置", "将把 menghua_ace5pro.conf 重置为默认参数（一加 Ace 5 Pro 性能档：UFCS 4560mV / PPS 4550mV / 5A PPS 开关开启 / 2.8V 关机 / 50.0°C 温控 / 触控 360Hz / 媒体音量 30 阶 / ZRAM 关闭；55W 的硬前提是已刷入配套 DTBO；无可用 ko 时自动降级为 PPS 4480mV、PPS 封顶 3A、温控 43.0°C；触控 XML 与音量档位变更需重启生效）。确认重置？", function () {
+    openModal("恢复默认配置", "将把 menghua_ace5pro.conf 重置为默认参数（一加 Ace 5 Pro 性能档：UFCS 4560mV / PPS 4550mV / 5A PPS 开关开启 / 2.8V 关机 / 温控目标 50.0°C（THERMAL_TARGET）/ 触控 360Hz / 媒体音量 30 阶 / ZRAM 关闭；55W 可由修改版 DTBO 或免 DTBO 内核 55W 补丁实现（后者默认关闭）；无可用 cvchg.ko（ko_abi=10）内核钩子时自动降级为 PPS 4480mV、PPS 封顶 3A、温控 43.0°C；触控 XML 与音量档位变更需重启生效）。确认重置？", function () {
       enqueueMutation(async function () {
         setBusy(true);
         runtime.mutationGen++;
@@ -975,7 +1205,7 @@ function bindEvents() {
       }
     }
 
-    // 完整跨键预校验（与 menghua_ace5pro_common.sh:conf_validate_vars 一致）
+    // 完整跨键预校验（与 src/rust/config.rs validate_for 一致）
     if (vals.ENGAGE_RESUME_TEMP >= vals.ENGAGE_MAX_TEMP) {
       toast("恢复阈值 RESUME_TEMP 必须小于退回阈值 MAX_TEMP");
       return;
@@ -1164,6 +1394,7 @@ function bindEvents() {
     if (e.key === "Escape") {
       // 按 z-index 从顶到底依次关闭：确认弹窗 -> 电池详情 -> 会话选择器 -> CSV 详情弹窗
       if (!$("modalBackdrop").hidden) { closeModal(); return; }
+      if (isOptionSheetOpen()) { closeOptionSheet(); return; }
       if ($("shareSheet") && !$("shareSheet").hidden) { closeShareSheet(); return; }
       if ($("healthSheet") && !$("healthSheet").hidden) { closeHealthSheet(); return; }
       if ($("csvSheet") && !$("csvSheet").hidden) { closeCsvSheet(); return; }
@@ -1300,7 +1531,8 @@ bindLayerBack({
   modal: closeModal,
   appPicker: closeAppPicker,
   ruleEdit: closeRuleEdit,
-  shareSheet: closeShareSheet
+  shareSheet: closeShareSheet,
+  optionSheet: closeOptionSheet
 });
 bindWizard();
 bindShellIntegration();

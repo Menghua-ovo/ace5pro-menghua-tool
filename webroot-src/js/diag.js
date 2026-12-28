@@ -841,7 +841,7 @@ function wizRender() {
     var it5 = wizItem(body, "触控采样率", "120Hz 为系统默认；提高采样率更跟手但更耗电，部分屏幕可能不支持。");
     wizOpts(it5, [{ label: "120（默认）", value: "120" }, { label: "240", value: "240" }, { label: "360", value: "360" }, { label: "自定义", value: "skip" }], "touch");
   } else if (page === 3) {
-    var it6 = wizItem(body, "5A PPS", "需要修改版 dtbo；未刷 dtbo 时开启无效。" + (p.PROBE_DTBO_5A === "1" ? "检测到 dtbo 已解锁。" : (p.PROBE_DTBO_5A === "0" ? "检测到 dtbo 未解锁。" : "无法确认 dtbo 状态，默认关闭。")));
+    var it6 = wizItem(body, "5A PPS", "可刷修改版 DTBO，或使用免 DTBO 内核 55W 补丁（默认关闭）。" + (p.PROBE_DTBO_5A === "1" ? "检测到 dtbo 已解锁。" : (p.PROBE_DTBO_5A === "0" ? "检测到 dtbo 未解锁。" : "无法确认 dtbo 状态，默认关闭。")));
     wizOpts(it6, [{ label: "开", value: "1" }, { label: "关", value: "0" }], "pps5a");
     var it7 = wizItem(body, "防超级省电", "防止系统在低电量时进入超级省电；native 会修改系统策略并自动备份/恢复，dumpsys 仅在 ≤2% 时伪装电量。");
     wizOpts(it7, [{ label: "关", value: "0" }, { label: "native", value: "native" }, { label: "dumpsys", value: "dumpsys" }], "lowbatt");

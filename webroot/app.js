@@ -21,7 +21,7 @@
     "4": "DCP 5V",
     "6": "PD (不接管)",
     "8": "PPS",
-    "14": "SVOOC (不接管)",
+    "14": "SVOOC",
     "15": "UFCS"
   };
   var PHASE_MAP = {
@@ -30,6 +30,7 @@
     terminated: { text: "满充待拔线", cls: "ok" },
     done_full: { text: "满充待拔线", cls: "ok" },
     waiting_plug: { text: "等待插电", cls: "" },
+    waiting_hv: { text: "5V 原厂涓流 · 未升压", cls: "" },
     boot_delay: { text: "启动缓冲", cls: "warn" },
     hard_red: { text: "红线降流", cls: "warn" },
     emerg: { text: "急降保护", cls: "warn" },
@@ -45,7 +46,7 @@
   };
   var ERR_MAP = {
     menghua_ace5pro_not_loaded: "PKR110 内核模块未加载",
-    invalid_temp_bounds: "高温退回阈值无效：需满足 30°C ≤ 恢复 < 退回 ≤ 50°C",
+    invalid_temp_bounds: "高温退回阈值无效：需满足 30°C ≤ 恢复 < 退回 ≤ 49.5°C",
     invalid_value: "参数超出安全校验范围，请检查输入",
     fv_lt_setpoint: "FV 节点上限 FV_TARGET 不能小于恒压目标 SETPOINT",
     pps_sp_needs_ladder: "关闭阶梯钩子前，请先将 PPS_SETPOINT 降至 ≤4490mV",
@@ -61,7 +62,7 @@
     unknown_key: "未知配置键名",
     invalid_arg: "命令参数无效",
     unknown_cmd: "未知后端命令",
-    missing_common_sh: "缺少公共库 lib/menghua_ace5pro_common.sh，模块文件可能不完整",
+    missing_common_sh: "缺少核心组件 bin/menghua_core，模块文件可能不完整",
     timeout: "命令执行超时，请稍后重试",
     all_protocols_disabled: "至少保留一种快充协议，不能同时关闭 UFCS / VOOC / PPS",
     use_set_conf: "请通过配置开关修改内核钩子，禁止直接启用内核节点",
@@ -111,7 +112,9 @@
     ["SCREEN_OFF_CAP_MAX", "inScreenOffCap", "息屏上限", 1, 13700, false],
     ["GAUGE_SHUTDOWN_VOLTAGE", "inShutdownVolt", "软件关机电压", 1, 2800, false],
     ["GAUGE_TERM_VOLTAGE", "inTermVolt", "电量计截止电压", 1, 2800, false],
-    ["SHELL_TEMP_INJECT_VAL", "inShellInjectVal", "注入壳温", 10, 360, false]
+    ["SHELL_TEMP_INJECT_VAL", "inShellInjectVal", "注入壳温", 10, 360, false],
+    ["DISPLAY_OC_DELAY_MS", "inDisplayOcDelay", "超频恢复延迟", 1, 800, false],
+    ["DISPLAY_OC_STEP_GAP_MS", "inDisplayOcGap", "跳板间隔", 1, 200, false]
   ];
   var NOTE_EVENT_MAP = {
     BUS_DROP: "掉 5V 释放",
@@ -351,6 +354,67 @@
     "com.tencent.tmgp.pubgm": "和平精英",
     "com.tencent.tmgp.sgame.lite": "王者荣耀"
   };
+  var ZRAM_ALGO_DESC = {
+    lz4kds: "第三方 LZ4KD + SDDC 内存压缩模块",
+    lz4kd: "原厂低开销高速压缩",
+    zstd: "高压缩比",
+    lz4: "极速均衡",
+    "lzo-rle": "兼容模式",
+    lzo: "兼容模式",
+    deflate: "经典压缩"
+  };
+  var DISPLAY_OC_SKIP_TEXT = {
+    "skip:dry_run": "当前为测试/预览模式，未实际下发",
+    "skip:no_oc_mode": "当前未检测到 >120Hz 超频档位",
+    "skip:target_not_found": "目标刷新率在当前分辨率档位表中不存在",
+    "skip:parse_failed": "档位表解析失败",
+    "skip:invalid_index": "模式索引无效",
+    "skip:probe_unavailable": "当前环境不支持档位探测"
+  };
+  function parsePpsUnlockStat(raw) {
+    var parts = String(raw == null ? "" : raw).trim().split(/\s+/).filter(Boolean);
+    if (parts.length < 8)
+      return null;
+    var nums = [];
+    for (var i = 0;i < 8; i++) {
+      if (!/^-?[0-9]+$/.test(parts[i]))
+        return null;
+      var n = Number(parts[i]);
+      if (!isFinite(n))
+        return null;
+      nums.push(n);
+    }
+    return {
+      valid: true,
+      scanOk: nums[0] !== 0,
+      captured: nums[1] !== 0,
+      active: nums[2] !== 0,
+      origMa: nums[3],
+      curMa: nums[4],
+      targetMa: nums[5],
+      canary: nums[6] !== 0,
+      patched: nums[7]
+    };
+  }
+  function parseHzCsv(raw) {
+    var seen = {};
+    var out = [];
+    var parts = String(raw == null ? "" : raw).split(",");
+    for (var i = 0;i < parts.length; i++) {
+      var t = String(parts[i]).trim();
+      if (!/^[0-9]+$/.test(t))
+        continue;
+      var n = Number(t);
+      if (!isFinite(n) || n <= 0 || seen[n])
+        continue;
+      seen[n] = 1;
+      out.push(n);
+    }
+    out.sort(function(a, b) {
+      return a - b;
+    });
+    return out;
+  }
 
   // webroot-src/js/bridge.js
   var notifyToast = function() {};
@@ -740,34 +804,254 @@
       el.classList.remove("show");
     }, 2800);
   }
+  var OVERLAY_SHEETS = {
+    csvModalBackdrop: ".csv-modal-sheet",
+    modalBackdrop: ".miuix-dialog",
+    csvSheet: ".mx-sheet",
+    healthSheet: ".mx-sheet",
+    appPickerSheet: ".mx-sheet",
+    ruleEditSheet: ".mx-sheet",
+    wizardLayer: ".wizard-card",
+    shareSheet: ".mx-sheet",
+    optionSheet: ".mx-sheet"
+  };
+  function overlayIsOpen(id) {
+    var el = $(id);
+    return !!(el && !el.hidden);
+  }
+  function overlayAnyOpen() {
+    var ids = Object.keys(OVERLAY_SHEETS);
+    for (var i = 0;i < ids.length; i++) {
+      if (overlayIsOpen(ids[i]))
+        return true;
+    }
+    return false;
+  }
   function syncScrollLock() {
-    var bd = $("csvModalBackdrop");
-    var mb = $("modalBackdrop");
-    var shLayer = $("csvSheet");
-    var hs = $("healthSheet");
-    var ap = $("appPickerSheet");
-    var re = $("ruleEditSheet");
-    var wz = $("wizardLayer");
-    var ss = $("shareSheet");
-    var anyOpen = bd && !bd.hidden || mb && !mb.hidden || shLayer && !shLayer.hidden || hs && !hs.hidden || ap && !ap.hidden || re && !re.hidden || wz && !wz.hidden || ss && !ss.hidden;
+    var anyOpen = overlayAnyOpen();
     document.documentElement.classList.toggle("modal-open", !!anyOpen);
     document.body.classList.toggle("modal-open", !!anyOpen);
   }
   document.addEventListener("touchmove", function(e) {
-    var bd = $("csvModalBackdrop");
-    var mb = $("modalBackdrop");
-    var shLayer = $("csvSheet");
-    var open = bd && !bd.hidden || mb && !mb.hidden || shLayer && !shLayer.hidden;
-    if (!open)
+    if (!overlayAnyOpen())
       return;
-    var csvSheetEl = bd && !bd.hidden ? bd.querySelector(".csv-modal-sheet") : null;
-    var dlgEl = mb && !mb.hidden ? mb.querySelector(".miuix-dialog") : null;
-    var pickSheetEl = shLayer && !shLayer.hidden ? shLayer.querySelector(".mx-sheet") : null;
     var t = e.target;
-    var inside = csvSheetEl && csvSheetEl.contains(t) || dlgEl && dlgEl.contains(t) || pickSheetEl && pickSheetEl.contains(t);
-    if (!inside && e.cancelable)
+    var ids = Object.keys(OVERLAY_SHEETS);
+    for (var i = 0;i < ids.length; i++) {
+      var el = $(ids[i]);
+      if (!el || el.hidden)
+        continue;
+      var sheet = el.querySelector(OVERLAY_SHEETS[ids[i]]);
+      if (sheet && sheet.contains(t))
+        return;
+    }
+    if (e.cancelable)
       e.preventDefault();
   }, { passive: false });
+  var optionSheet = {
+    layer: null,
+    sheet: null,
+    title: null,
+    subtitle: null,
+    options: null,
+    busy: false,
+    timer: 0,
+    onSelect: null,
+    triggerId: ""
+  };
+  function optionCheckIcon() {
+    var span = document.createElement("span");
+    span.className = "mx-opt__check";
+    var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 26 26");
+    svg.setAttribute("aria-hidden", "true");
+    var path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", "M5.061 13.464 L10.725 18.943 L20.429 7.429");
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke", "currentColor");
+    path.setAttribute("stroke-width", "3.25");
+    path.setAttribute("stroke-linecap", "round");
+    path.setAttribute("stroke-linejoin", "round");
+    path.setAttribute("pathLength", "1");
+    svg.appendChild(path);
+    span.appendChild(svg);
+    return span;
+  }
+  function ensureOptionSheetLayer() {
+    if (optionSheet.layer)
+      return optionSheet.layer;
+    var layer = document.createElement("div");
+    layer.className = "mx-sheet-layer";
+    layer.id = "optionSheet";
+    layer.hidden = true;
+    var dim = document.createElement("div");
+    dim.className = "mx-sheet-dim";
+    dim.setAttribute("data-close", "");
+    layer.appendChild(dim);
+    var sheet = document.createElement("div");
+    sheet.className = "mx-sheet";
+    sheet.setAttribute("role", "dialog");
+    sheet.setAttribute("aria-modal", "true");
+    sheet.setAttribute("aria-labelledby", "optionSheetTitle");
+    layer.appendChild(sheet);
+    var title = document.createElement("h2");
+    title.className = "mx-sheet__title";
+    title.id = "optionSheetTitle";
+    sheet.appendChild(title);
+    var subtitle = document.createElement("p");
+    subtitle.className = "mx-sheet__sub";
+    subtitle.id = "optionSheetSubtitle";
+    subtitle.hidden = true;
+    sheet.appendChild(subtitle);
+    var options = document.createElement("div");
+    options.className = "mx-sheet__options";
+    options.id = "optionSheetOptions";
+    options.setAttribute("role", "listbox");
+    sheet.appendChild(options);
+    var actions = document.createElement("div");
+    actions.className = "mx-sheet__actions";
+    var cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "mx-btn";
+    cancel.setAttribute("data-close", "");
+    cancel.textContent = "取消";
+    actions.appendChild(cancel);
+    sheet.appendChild(actions);
+    layer.addEventListener("click", function(e) {
+      if (e.target && e.target.hasAttribute && e.target.hasAttribute("data-close"))
+        closeOptionSheet();
+    });
+    document.body.appendChild(layer);
+    optionSheet.layer = layer;
+    optionSheet.sheet = sheet;
+    optionSheet.title = title;
+    optionSheet.subtitle = subtitle;
+    optionSheet.options = options;
+    return layer;
+  }
+  function isOptionSheetOpen() {
+    return !!(optionSheet.layer && !optionSheet.layer.hidden);
+  }
+  function openOptionSheet(opts) {
+    opts = opts || {};
+    if (optionSheet.busy)
+      return;
+    var layer = ensureOptionSheetLayer();
+    var sheet = optionSheet.sheet;
+    optionSheet.onSelect = typeof opts.onSelect === "function" ? opts.onSelect : null;
+    optionSheet.triggerId = opts.triggerId ? String(opts.triggerId) : "";
+    optionSheet.title.textContent = String(opts.title == null ? "" : opts.title);
+    var subText = String(opts.subtitle == null ? "" : opts.subtitle);
+    optionSheet.subtitle.textContent = subText;
+    optionSheet.subtitle.hidden = !subText;
+    var list = optionSheet.options;
+    list.textContent = "";
+    var items = Array.isArray(opts.options) ? opts.options : [];
+    var cur = String(opts.current == null ? "" : opts.current);
+    for (var i = 0;i < items.length; i++) {
+      (function(item) {
+        var value = String(item && item.value != null ? item.value : "");
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "mx-opt";
+        btn.setAttribute("role", "option");
+        btn.setAttribute("data-v", value);
+        btn.setAttribute("aria-selected", value === cur ? "true" : "false");
+        if (item && item.disabled) {
+          btn.disabled = true;
+          btn.setAttribute("aria-disabled", "true");
+        }
+        btn.appendChild(optionCheckIcon());
+        var text = document.createElement("span");
+        text.className = "mx-opt__text";
+        var titleEl = document.createElement("span");
+        titleEl.className = "mx-opt__title";
+        titleEl.textContent = String(item && item.label != null ? item.label : value);
+        text.appendChild(titleEl);
+        var desc = String(item && item.desc != null ? item.desc : "");
+        if (desc) {
+          var summary = document.createElement("span");
+          summary.className = "mx-opt__summary";
+          summary.textContent = desc;
+          text.appendChild(summary);
+        }
+        btn.appendChild(text);
+        var badge = String(item && item.badge != null ? item.badge : "");
+        if (badge) {
+          var b = document.createElement("span");
+          b.className = "mx-opt__badge";
+          b.textContent = badge;
+          btn.appendChild(b);
+        }
+        btn.addEventListener("click", function() {
+          if (btn.disabled)
+            return;
+          var chosen = value;
+          closeOptionSheet();
+          if (optionSheet.onSelect) {
+            try {
+              optionSheet.onSelect(chosen);
+            } catch (e) {}
+          }
+        });
+        list.appendChild(btn);
+      })(items[i]);
+    }
+    if (optionSheet.timer) {
+      clearTimeout(optionSheet.timer);
+      optionSheet.timer = 0;
+    }
+    layer.classList.remove("is-open");
+    sheet.classList.remove("is-in", "is-out");
+    var wasHidden = layer.hidden;
+    layer.hidden = false;
+    if (wasHidden)
+      layerBackPush("optionSheet");
+    var trig = optionSheet.triggerId ? $(optionSheet.triggerId) : null;
+    if (trig)
+      trig.setAttribute("aria-expanded", "true");
+    syncScrollLock();
+    var started = false;
+    function startAnim() {
+      if (started)
+        return;
+      started = true;
+      layer.classList.add("is-open");
+      sheet.classList.add("is-in");
+      var sel = list.querySelector('[aria-selected="true"]');
+      if (sel && sel.scrollIntoView)
+        sel.scrollIntoView({ block: "center" });
+    }
+    requestAnimationFrame(function() {
+      requestAnimationFrame(startAnim);
+    });
+    optionSheet.timer = setTimeout(startAnim, 32);
+  }
+  function closeOptionSheet() {
+    var layer = optionSheet.layer;
+    if (!layer || layer.hidden || optionSheet.busy)
+      return;
+    if (layerBackRequestClose("optionSheet"))
+      return;
+    optionSheet.busy = true;
+    if (optionSheet.timer) {
+      clearTimeout(optionSheet.timer);
+      optionSheet.timer = 0;
+    }
+    var sheet = optionSheet.sheet;
+    sheet.classList.remove("is-in");
+    sheet.classList.add("is-out");
+    layer.classList.remove("is-open");
+    var trig = optionSheet.triggerId ? $(optionSheet.triggerId) : null;
+    if (trig)
+      trig.setAttribute("aria-expanded", "false");
+    setTimeout(function() {
+      layer.hidden = true;
+      sheet.classList.remove("is-out");
+      optionSheet.busy = false;
+      syncScrollLock();
+    }, 270);
+  }
   function openModal(title, body, onConfirm) {
     $("modalTitle").textContent = title;
     $("modalBody").textContent = body;
@@ -1336,7 +1620,15 @@
     TIMER_RESET_SOC: 1,
     TIMER_RESET_MAX: 1,
     TIMER_RESET_PULSE_MS: 1,
-    TIMER_RESET_VBAT_MARGIN: 1
+    TIMER_RESET_VBAT_MARGIN: 1,
+    PPS_55W_KO_ENABLE: 1,
+    PPS_55W_UNLOCK: 1,
+    DISPLAY_OC_RESTORE_ENABLE: 1,
+    DISPLAY_OC_TARGET_HZ: 1,
+    DISPLAY_OC_STEP_HZ: 1,
+    DISPLAY_OC_TRIGGER: 1,
+    DISPLAY_OC_DELAY_MS: 1,
+    DISPLAY_OC_STEP_GAP_MS: 1
   };
   var SHARE_KEY_ALIASES = {
     CAP_MAX: "UFCS_CAP_MAX"
@@ -1856,7 +2148,9 @@
     UFCS_CAP_MAX: { min: 500, max: 13700 },
     PPS_CAP_MAX: { min: 500, max: 6000 },
     SVOOC_CAP_MAX: { min: 500, max: 12700 },
-    SHELL_TEMP_INJECT_VAL: { min: 350, max: 450 }
+    SHELL_TEMP_INJECT_VAL: { min: 350, max: 450 },
+    DISPLAY_OC_DELAY_MS: { min: 200, max: 3000 },
+    DISPLAY_OC_STEP_GAP_MS: { min: 50, max: 1000 }
   };
   function readNumInput(id, label, scale, confKey) {
     var el = $(id);
@@ -2032,38 +2326,24 @@
       }
     }
     var algos = String(d.ZRAM_AVAILABLE_ALGOS || "").trim().split(/\s+/).filter(Boolean);
-    var sig = algos.join(",") + "|" + cfgAlgo;
-    var sel = $("zramAlgoSelect");
-    if (sel && sig !== state.zramAlgoSig) {
-      state.zramAlgoSig = sig;
-      sel.textContent = "";
-      var seen = {};
-      for (var ai = 0;ai < algos.length; ai++) {
-        if (seen[algos[ai]])
-          continue;
-        seen[algos[ai]] = 1;
-        var opt = document.createElement("option");
-        opt.value = algos[ai];
-        opt.textContent = algos[ai] + (algos[ai] === activeAlgo ? "（当前）" : "");
-        sel.appendChild(opt);
-      }
-      if (!seen[cfgAlgo]) {
-        var opt2 = document.createElement("option");
-        opt2.value = cfgAlgo;
-        opt2.textContent = cfgAlgo + "（配置值 · 本机不支持时自动回退）";
-        sel.appendChild(opt2);
-        seen[cfgAlgo] = 1;
-      }
-      if (!sel.options.length) {
-        var opt3 = document.createElement("option");
-        opt3.value = cfgAlgo;
-        opt3.textContent = cfgAlgo;
-        sel.appendChild(opt3);
-      }
-      sel.value = cfgAlgo;
-    } else if (sel && sel.value !== cfgAlgo) {
-      sel.value = cfgAlgo;
+    var uniqAlgos = [];
+    var seenAlgo = {};
+    for (var ai = 0;ai < algos.length; ai++) {
+      if (!algos[ai] || seenAlgo[algos[ai]])
+        continue;
+      seenAlgo[algos[ai]] = 1;
+      uniqAlgos.push(algos[ai]);
     }
+    if ($("zramAlgoValue"))
+      $("zramAlgoValue").textContent = cfgAlgo || "—";
+    if ($("zramAlgoSummary")) {
+      var algoSummary = uniqAlgos.length ? "支持 " + uniqAlgos.length + " 种" + (activeAlgo ? " · 当前运行 " + activeAlgo : "") : "来自本机内核支持列表";
+      $("zramAlgoSummary").textContent = algoSummary;
+    }
+    if ($("zramLz4kdsBadge"))
+      $("zramLz4kdsBadge").hidden = d.ZRAM_LZ4KDS_DETECTED !== "1";
+    if ($("zramLz4kdsWarn"))
+      $("zramLz4kdsWarn").hidden = d.ZRAM_LZ4KDS_CONFLICT !== "1";
     if ($("zramAlgoTip")) {
       if (!supported) {
         $("zramAlgoTip").textContent = "未检测到 zram0 或内核未启用 ZRAM，无法读取压缩算法列表。";
@@ -2340,7 +2620,9 @@
           var okMsg = opts.successMsg;
           if (kv.VOLUME_REBOOT_REQUIRED === "1")
             okMsg += "；音量阶数需重启生效";
-          if (kv.ZRAM_CHANGED === "1")
+          if (kv.ZRAM_APPLY_RC === "7")
+            okMsg += "；检测到独立 lz4kds 模块活跃，已安全跳过工具箱重建";
+          else if (kv.ZRAM_CHANGED === "1")
             okMsg += "；ZRAM 已按新参数重建";
           toast(okMsg);
         } else if (kv.VOLUME_REBOOT_REQUIRED === "1" || kv.ZRAM_CHANGED === "1") {
@@ -2349,7 +2631,9 @@
             msgs.push("媒体音量档位已保存，重启后生效");
           }
           if (kv.ZRAM_CHANGED === "1") {
-            if (kv.ZRAM_APPLY_RC === "0") {
+            if (kv.ZRAM_APPLY_RC === "7") {
+              msgs.push("检测到独立 lz4kds 模块活跃，已安全跳过工具箱重建");
+            } else if (kv.ZRAM_APPLY_RC === "0") {
               var zmsg = "ZRAM 已立即应用：" + fmtZramSize(kv.ZRAM_APPLIED_MB) + " · " + (kv.ZRAM_APPLIED_ALGO || "—");
               if (kv.ZRAM_FALLBACK === "1")
                 zmsg += "（配置算法不可用，已自动回退）";
@@ -2750,6 +3034,147 @@
         throw err;
       });
     });
+  }
+  function ppsUnlockStatText(raw) {
+    var st = parsePpsUnlockStat(raw);
+    if (!st)
+      return String(raw || "").trim() || "—";
+    return "scan " + (st.scanOk ? "✓" : "✗") + " / captured " + (st.captured ? "✓" : "✗") + " / active " + (st.active ? "✓" : "✗") + " / canary " + (st.canary ? "✗" : "✓") + " · 原 " + st.origMa + " → 当前 " + st.curMa + " / 目标 " + st.targetMa + " mA · 改写 " + st.patched;
+  }
+  function renderPps55w(d) {
+    var dtbo5a = d.DTBO_PPS_5A === "1";
+    var unlockable = d.POLICY_PPS_55W_UNLOCKABLE === "1";
+    var on = d.CFG_PPS_55W_KO_ENABLE === "1";
+    var disabled = dtbo5a || !unlockable;
+    var sw = $("pps55wSwitch");
+    setSwitch("pps55wSwitch", on);
+    if (sw)
+      sw.disabled = disabled;
+    if ($("pps55wCard"))
+      $("pps55wCard").classList.toggle("is-disabled", disabled);
+    var hintText = "";
+    if (dtbo5a) {
+      hintText = "已刷 5A DTBO，无需开启内核免刷补丁";
+    } else if (!unlockable) {
+      hintText = "当前设备或 DTBO 暂不满足免 DTBO 55W 准入条件";
+    } else if (on) {
+      hintText = "已开启；仅在原厂 3A DTBO 且 PPS 接管时由内核补丁生效，不满足条件自动降级 33W";
+    } else {
+      hintText = "默认关闭；开启后仅在原厂 3A DTBO 且满足准入条件时生效";
+    }
+    if ($("pps55wHint"))
+      $("pps55wHint").textContent = hintText;
+    if ($("pps55wPill")) {
+      var pill = $("pps55wPill");
+      pill.className = "badge";
+      if (dtbo5a) {
+        pill.textContent = "已刷 5A DTBO";
+      } else if (!unlockable) {
+        pill.textContent = "准入未满足";
+      } else if (d.PPS_55W_KO_ACTIVE === "1") {
+        pill.classList.add("ok");
+        pill.textContent = "55W 激活";
+      } else if (on) {
+        pill.classList.add("warn");
+        pill.textContent = "已开启 · 待激活";
+      } else {
+        pill.textContent = "已关闭";
+      }
+    }
+    if ($("pps55wNodePill")) {
+      var node = $("pps55wNodePill");
+      node.className = "node-pill";
+      if (dtbo5a) {
+        node.classList.add("offline");
+        node.textContent = "无需补丁";
+      } else if (!unlockable) {
+        node.classList.add("offline");
+        node.textContent = "不可用";
+      } else if (d.PPS_55W_KO_ACTIVE === "1") {
+        node.classList.add("ok");
+        node.textContent = "激活中";
+      } else if (on) {
+        node.classList.add("warn");
+        node.textContent = "等待生效";
+      } else {
+        node.classList.add("offline");
+        node.textContent = "已关闭";
+      }
+    }
+    if ($("pps55wBackend"))
+      $("pps55wBackend").textContent = d.PPS_55W_KO_BACKEND || "—";
+    if ($("pps55wActive"))
+      $("pps55wActive").textContent = d.PPS_55W_KO_ACTIVE === "1" ? "1 · 已激活" : "0 · 未激活";
+    if ($("pps55wTarget")) {
+      var tgt = num(d.POLICY_PPS_IBAT_TARGET_MA, 0);
+      $("pps55wTarget").textContent = tgt > 0 ? tgt + " mA" : "—";
+    }
+    if ($("pps55wStat"))
+      $("pps55wStat").textContent = ppsUnlockStatText(d.PPS_UNLOCK_STAT);
+  }
+  function displayOcResultText(code) {
+    var c = String(code || "").trim();
+    if (!c)
+      return "—";
+    if (c === "ok")
+      return "成功";
+    if (c === "warn:verify_mismatch")
+      return "已发送（实测档位与目标不一致）";
+    if (c.indexOf("skip:") === 0)
+      return "已跳过：" + (DISPLAY_OC_SKIP_TEXT[c] || c);
+    if (c.indexOf("err:") === 0)
+      return "失败：" + c;
+    return c;
+  }
+  function renderDisplayOc(d) {
+    var maxHz = num(d.DISPLAY_MAX_HZ, 0);
+    var activeHz = num(d.DISPLAY_ACTIVE_HZ, 0);
+    var supported = parseHzCsv(d.DISPLAY_SUPPORTED_HZ);
+    var over = maxHz > 120;
+    if ($("displayOcBadge")) {
+      var badge = $("displayOcBadge");
+      badge.className = "badge";
+      if (over) {
+        badge.classList.add("ok");
+        badge.textContent = "已检测到 " + maxHz + "Hz 超频档位（兼容 DTBO OC / KO OC）";
+      } else {
+        badge.textContent = "未检测到超频档位";
+      }
+    }
+    if ($("displayOcHint")) {
+      $("displayOcHint").textContent = over ? "当前支持档位：" + (supported.length ? supported.join(" / ") + " Hz" : maxHz + " Hz") + "；解锁/亮屏后自动恢复超频档位" : "当前未检测到 >120Hz 档位，可先点刷新档位";
+    }
+    var targetCfg = num(d.CFG_DISPLAY_OC_TARGET_HZ, 0);
+    var stepCfg = num(d.CFG_DISPLAY_OC_STEP_HZ, 130);
+    var trigCfg = d.CFG_DISPLAY_OC_TRIGGER === "wake" ? "wake" : "unlock";
+    if ($("displayOcTargetValue")) {
+      $("displayOcTargetValue").textContent = targetCfg > 0 ? targetCfg + " Hz" : "自动最高档" + (over ? " (" + maxHz + "Hz)" : "");
+    }
+    if ($("displayOcStepValue")) {
+      $("displayOcStepValue").textContent = stepCfg > 0 ? stepCfg + " Hz" + (stepCfg === 130 ? "（推荐）" : "") : "单发目标档（不跳板）";
+    }
+    if ($("displayOcTriggerValue"))
+      $("displayOcTriggerValue").textContent = trigCfg === "wake" ? "亮屏即触发" : "解锁后（推荐）";
+    setSwitch("displayOcSwitch", d.CFG_DISPLAY_OC_RESTORE_ENABLE === "1");
+    if ($("displayOcMax"))
+      $("displayOcMax").textContent = maxHz > 0 ? maxHz + " Hz" : "—";
+    if ($("displayOcActive"))
+      $("displayOcActive").textContent = activeHz > 0 ? activeHz + " Hz" : "—";
+    if ($("displayOcSupported"))
+      $("displayOcSupported").textContent = supported.length ? supported.join(", ") + " Hz" : "—";
+    if ($("displayOcRunning")) {
+      var running = d.DISPLAY_OC_RUNNING === "1";
+      var pid = num(d.DISPLAY_OC_PID, 0);
+      $("displayOcRunning").textContent = running ? "运行中 (PID " + pid + ")" : "未运行";
+    }
+    if ($("displayOcPid"))
+      $("displayOcPid").textContent = num(d.DISPLAY_OC_PID, 0) > 0 ? String(d.DISPLAY_OC_PID) : "—";
+    if ($("displayOcLastResult"))
+      $("displayOcLastResult").textContent = displayOcResultText(d.DISPLAY_OC_LAST_RESULT);
+    if ($("displayOcLastTs"))
+      $("displayOcLastTs").textContent = d.DISPLAY_OC_LAST_TS || "—";
+    if ($("displayOcKickCount"))
+      $("displayOcKickCount").textContent = String(num(d.DISPLAY_OC_KICK_COUNT, 0));
   }
 
   // webroot-src/js/touch.js
@@ -4340,7 +4765,7 @@
       el.textContent = "探针未注册";
     } else if (d.WARM_HOOK === "1") {
       el.classList.add("ok");
-      el.textContent = ws.uAct || ws.pAct ? "已升至 50.0°C" : "已开启待捕获";
+      el.textContent = ws.uAct || ws.pAct ? "已升至 49.5°C" : "已开启待捕获";
     } else if (isHt) {
       el.classList.add("warn");
       el.textContent = "高温已恢复";
@@ -4399,7 +4824,7 @@
     var reasonShort = reason === "none" ? "未发现钩子失败" : HOOK_FAIL_SHORT[reason] || HOOK_FAIL_SHORT.unknown;
     var reasonLong = reason === "none" ? "HOOK_FAIL_REASON=none" : (HOOK_FAIL_TEXT[reason] || HOOK_FAIL_TEXT.unknown) + " (" + reason + ")";
     renderKvTwoLine($("hookFailState"), reasonShort, reasonLong);
-    renderKvTwoLine($("hookAbiState"), hookLoaded ? "ko_abi=7" : "未加载", hookLoaded ? "KMI " + (d.KMI_KEY || "—") : "目标 ABI 7 · 等待加载");
+    renderKvTwoLine($("hookAbiState"), hookLoaded ? "ko_abi=10" : "未加载", hookLoaded ? "KMI " + (d.KMI_KEY || "—") : "目标 ABI 10 · 等待加载");
     var tfgT = num(d.TFG_TEMP, -1);
     renderKvTwoLine($("tfgState"), tfgT >= 0 ? (tfgT / 10).toFixed(1) + "°C" : "不可用", String(d.TFG_STAT || "").trim() || "TFG_STAT 为空");
     var svs = parseSvoocStat(d);
@@ -4413,6 +4838,13 @@
     var bbActive = d.BYPASS_FORCE_BUCK === "1";
     var bbNode = d.PLC_FORCE_BUCK_NODE_OK === "1";
     renderKvTwoLine($("diagBypassBuckState"), bbOn ? bbActive ? "已开启 · 生效中" : "已开启 · 待触发" : "已关闭", "NODE " + (bbNode ? "可用" : "不可用") + " · ACTIVE " + (bbActive ? "1" : "0"));
+    var koErr = String(d.KO_LAST_ERR || "").trim();
+    renderKvTwoLine($("koLastErrState"), koErr || "无", koErr ? "最近一次 KO 加载/解析错误" : "KO_LAST_ERR 为空");
+    var canaryTripped = d.SVOOC_CANARY === "1";
+    renderKvTwoLine($("svoocCanaryState"), canaryTripped ? "已熔断" : "正常", canaryTripped ? "SVOOC 内核金丝雀已熔断，已自动回退保护" : "SVOOC_CANARY=0");
+    if ($("svoocCanaryAlert"))
+      $("svoocCanaryAlert").hidden = !canaryTripped;
+    renderKvTwoLine($("ppsUnlockStatState"), ppsUnlockStatText(d.PPS_UNLOCK_STAT), "");
   }
   function setStatusTile(id, cls, mainText, subText) {
     var el = $(id);
@@ -4527,6 +4959,10 @@
       zCls = "ok";
       zMain = fmtZramSize(zramMb) + " · " + (zramAlgo || "—");
       zSub = "swap 已挂载";
+    } else if (zramActive && d.ZRAM_LZ4KDS_CONFLICT === "1") {
+      zCls = "warn";
+      zMain = "已让渡给 lz4kds";
+      zSub = "独立模块接管 · 工具箱跳过重建";
     } else if (zramActive) {
       zCls = "warn";
       zMain = "待应用";
@@ -4626,6 +5062,8 @@
       d.ZRAM_ACTIVE || "",
       d.ZRAM_MANAGED || "",
       d.ZRAM_ALGO_ACTIVE || "",
+      d.ZRAM_LZ4KDS_DETECTED || "",
+      d.ZRAM_LZ4KDS_CONFLICT || "",
       d.RUN_MODE || "",
       d.WATCHDOG_ACTIVE || "",
       d.TFG_TEMP || "",
@@ -4704,7 +5142,9 @@
     } else if (d.CFG_ZRAM_ENABLE === "1" && d.ZRAM_SUPPORTED === "1" && d.ZRAM_ACTIVE !== "1") {
       addNotice("warn", "ZRAM 已启用但 swap 未挂载，请重启设备或重新应用配置。");
     }
-    if (d.CFG_ZRAM_ENABLE === "1" && d.ZRAM_MANAGED !== "1" && d.ZRAM_ACTIVE === "1") {
+    if (d.CFG_ZRAM_ENABLE === "1" && d.ZRAM_LZ4KDS_CONFLICT === "1") {
+      addNotice("warn", "已检测到独立 lz4kds 内存压缩模块接管中，工具箱已自动让渡跳过双重建，建议仅在单侧接管");
+    } else if (d.CFG_ZRAM_ENABLE === "1" && d.ZRAM_MANAGED !== "1" && d.ZRAM_ACTIVE === "1") {
       addNotice("warn", "ZRAM 当前运行参数与配置不一致（配置 " + fmtZramSize(num(d.CFG_ZRAM_SIZE_MB, 0)) + " / " + (d.CFG_ZRAM_ALGO || "—") + "），重新应用后会重建。");
     }
     if (d.CTL_PHASE === "failsafe") {
@@ -4823,8 +5263,20 @@
     var soh = d.BATT_SOH;
     if ($("healthSoh"))
       $("healthSoh").textContent = soh && soh !== "0" ? soh : "—";
+    var cycleVal = String(d.BATT_CYCLE || d.HEALTH_CYCLE || "").trim();
     if ($("healthCycle"))
-      $("healthCycle").textContent = d.HEALTH_CYCLE || "—";
+      $("healthCycle").textContent = cycleVal || "—";
+    var deepVal = String(d.DEEP_DISCHG_COUNTS || "").trim();
+    if ($("healthDeep"))
+      $("healthDeep").textContent = deepVal || "—";
+    var realFccVal = String(d.BATT_REAL_FCC || "").trim();
+    if ($("healthRealFcc")) {
+      $("healthRealFcc").textContent = realFccVal || "—";
+      var fccSrc = String(d.BATT_REAL_FCC_SRC || "").trim();
+      var fccItem = $("healthRealFcc").closest ? $("healthRealFcc").closest(".tele-item") : null;
+      if (fccItem)
+        fccItem.title = fccSrc ? "真实满充容量来源：" + fccSrc : "电量计上报的真实满充容量";
+    }
     var rm = num(d.BATT_RM, 0);
     var fcc = num(d.BATT_FCC, 0);
     if ($("healthCap")) {
@@ -4869,6 +5321,22 @@
     } else {
       bar.removeAttribute("role");
       bar.removeAttribute("tabindex");
+    }
+  }
+  function renderJierongDiag(d) {
+    var v0 = num(d.UV_ORIG_VBAT0_MV, 0);
+    var v1 = num(d.UV_ORIG_VBAT1_MV, 0);
+    if ($("jierongOrig")) {
+      $("jierongOrig").textContent = v0 > 0 || v1 > 0 ? (v0 > 0 ? v0 : "—") + " / " + (v1 > 0 ? v1 : "—") + " mV" : "—";
+    }
+    var conflict = String(d.UV_CONFLICT || "none");
+    if ($("jierongConflict")) {
+      $("jierongConflict").textContent = conflict === "none" ? "无" : "检测到 " + conflict + " 同时启用，建议仅保留一侧";
+    }
+    var guardOn = d.UV_LOW_VBAT_GUARD === "1";
+    if ($("jierongGuard")) {
+      var reason = String(d.UV_GUARD_REASON || "").trim();
+      $("jierongGuard").textContent = guardOn ? "生效中" + (reason ? "：" + reason : "") : "未触发";
     }
   }
   function renderDtboCaps(d) {
@@ -5091,7 +5559,7 @@
       if (tfgT >= 720)
         activeHooks.push("T_FG降流");
       if (activeHooks.length === 1 && d.WARM_HOOK === "1") {
-        $("hookChip").textContent = "WARM 50°C";
+        $("hookChip").textContent = "WARM 49.5°C";
       } else if (activeHooks.length > 0) {
         $("hookChip").textContent = "钩子 " + activeHooks.join("·");
       } else if (d.CFG_FULL_HOOK_ENABLE === "1" || d.CFG_LADDER_HOOK_ENABLE === "1") {
@@ -5204,6 +5672,7 @@
     }
     if ($("jierongAdvice"))
       $("jierongAdvice").textContent = jierongAdviceText(d);
+    renderJierongDiag(d);
     var lowBattOn = d.CFG_LOW_BATT_HOLD_ENABLE === "1";
     var lowBattPid = num(d.LOW_BATT_PID, 0);
     var superMode = d.CFG_LOW_BATT_HOLD_MODE === "dumpsys" ? "dumpsys" : "native";
@@ -5363,7 +5832,7 @@
     } else if (ws.valid && !ws.uOk && !ws.pOk) {
       renderKvTwoLine($("warmState"), "探针未注册", "见 dmesg");
     } else if (d.WARM_HOOK === "1") {
-      var wMain = ws.uAct || ws.pAct ? "生效中 (50.0°C)" : "已开启 · 待捕获";
+      var wMain = ws.uAct || ws.pAct ? "生效中 (49.5°C)" : "已开启 · 待捕获";
       var wSub = "";
       if (ws.uAct && ws.pAct) {
         wSub = "UFCS/PPS · 改写 " + ws.patched;
@@ -5401,6 +5870,8 @@
     renderModuleStatus(d);
     renderVolumeControls(d);
     renderZramControls(d);
+    renderPps55w(d);
+    renderDisplayOc(d);
     livePush(d);
     liveRender();
     renderHealth(d);
@@ -5450,10 +5921,14 @@
     setv("hsTemp", bt + " / " + st + " °C");
     setv("hsPower", (num(d.PACK_MW, 0) / 1000).toFixed(1) + " W");
     setv("hsSoh", d.HEALTH_SOH && d.HEALTH_SOH !== "0" ? d.HEALTH_SOH + " %" : d.BATT_SOH && d.BATT_SOH !== "0" ? d.BATT_SOH + " %" : "—");
-    setv("hsCycle", d.HEALTH_CYCLE ? d.HEALTH_CYCLE + " 次" : "—");
+    var hsCycle = String(d.BATT_CYCLE || d.HEALTH_CYCLE || "").trim();
+    setv("hsCycle", hsCycle ? hsCycle + " 次" : "—");
     setv("hsRm", d.HEALTH_RM ? d.HEALTH_RM + " mAh" : d.BATT_RM ? d.BATT_RM + " mAh" : "—");
     setv("hsFcc", d.HEALTH_FCC ? d.HEALTH_FCC + " mAh" : d.BATT_FCC ? d.BATT_FCC + " mAh" : "—");
     setv("hsVdiff", d.HEALTH_VDIFF ? d.HEALTH_VDIFF + " mV" : "—");
+    setv("hsRealFcc", d.BATT_REAL_FCC ? d.BATT_REAL_FCC + " mAh" : "—");
+    setv("hsRealFccSrc", d.BATT_REAL_FCC_SRC || "—");
+    setv("hsDeep", d.DEEP_DISCHG_COUNTS !== undefined && d.DEEP_DISCHG_COUNTS !== "" ? d.DEEP_DISCHG_COUNTS + " 次" : "—");
     setv("hsManu", d.HEALTH_MANU || "—");
     setv("hsNotify", d.HEALTH_NOTIFY !== undefined && d.HEALTH_NOTIFY !== "" ? d.HEALTH_NOTIFY : "—");
     var ttf = num(d.HEALTH_TTF, 0);
@@ -5466,6 +5941,12 @@
     setv("hsCutoff", cutEn ? cutS + " mV" : "原厂 3100 mV");
     setv("hsTerm", cutEn && cutTermEn ? cutT + " mV" : "原厂 3100 mV（未强制）");
     setv("hsJierong", cutEn ? "已启用 · 门限 " + cutS + " mV" : "未启用");
+    var uvc = String(d.UV_CONFLICT || "none");
+    setv("hsUvConflict", uvc === "none" ? "无" : uvc);
+    var uv0 = num(d.UV_ORIG_VBAT0_MV, 0);
+    var uv1 = num(d.UV_ORIG_VBAT1_MV, 0);
+    setv("hsUvOrig", uv0 > 0 || uv1 > 0 ? (uv0 > 0 ? uv0 : "—") + " / " + (uv1 > 0 ? uv1 : "—") + " mV" : "—");
+    setv("hsUvGuard", d.UV_LOW_VBAT_GUARD === "1" ? "生效中" + (d.UV_GUARD_REASON ? "：" + d.UV_GUARD_REASON : "") : "未触发");
     setv("hsAdvice", jierongAdviceText(d) || "—");
   }
   function openHealthSheet() {
@@ -6450,7 +6931,7 @@
       var it5 = wizItem(body, "触控采样率", "120Hz 为系统默认；提高采样率更跟手但更耗电，部分屏幕可能不支持。");
       wizOpts(it5, [{ label: "120（默认）", value: "120" }, { label: "240", value: "240" }, { label: "360", value: "360" }, { label: "自定义", value: "skip" }], "touch");
     } else if (page === 3) {
-      var it6 = wizItem(body, "5A PPS", "需要修改版 dtbo；未刷 dtbo 时开启无效。" + (p.PROBE_DTBO_5A === "1" ? "检测到 dtbo 已解锁。" : p.PROBE_DTBO_5A === "0" ? "检测到 dtbo 未解锁。" : "无法确认 dtbo 状态，默认关闭。"));
+      var it6 = wizItem(body, "5A PPS", "可刷修改版 DTBO，或使用免 DTBO 内核 55W 补丁（默认关闭）。" + (p.PROBE_DTBO_5A === "1" ? "检测到 dtbo 已解锁。" : p.PROBE_DTBO_5A === "0" ? "检测到 dtbo 未解锁。" : "无法确认 dtbo 状态，默认关闭。"));
       wizOpts(it6, [{ label: "开", value: "1" }, { label: "关", value: "0" }], "pps5a");
       var it7 = wizItem(body, "防超级省电", "防止系统在低电量时进入超级省电；native 会修改系统策略并自动备份/恢复，dumpsys 仅在 ≤2% 时伪装电量。");
       wizOpts(it7, [{ label: "关", value: "0" }, { label: "native", value: "native" }, { label: "dumpsys", value: "dumpsys" }], "lowbatt");
@@ -6632,12 +7113,12 @@
       tip.hidden = supported;
     if (!supported)
       return f;
-    var sel = $("tileBindingSelect");
-    if (sel) {
-      var want = TILE_BINDINGS[f.tileBinding] ? f.tileBinding : "bright_cap";
-      sel.value = want;
-      sel.disabled = !f.tile;
-    }
+    var want = TILE_BINDINGS[f.tileBinding] ? f.tileBinding : "bright_cap";
+    if ($("tileBindingValue"))
+      $("tileBindingValue").textContent = TILE_BINDINGS[want];
+    var trig = $("tileBindingTrigger");
+    if (trig)
+      trig.disabled = !f.tile;
     var sw = $("liveNotifySwitch");
     if (sw) {
       setSwitch("liveNotifySwitch", !!f.liveNotifyEnabled);
@@ -6650,36 +7131,61 @@
     return f && TILE_BINDINGS[f.tileBinding] ? f.tileBinding : "bright_cap";
   }
   function bindTileSelect() {
-    var sel = $("tileBindingSelect");
-    if (!sel)
+    var trig = $("tileBindingTrigger");
+    if (!trig)
       return;
-    sel.addEventListener("change", function() {
+    trig.addEventListener("click", function() {
       if (shellState.tileBusy)
         return;
-      var mode = String(sel.value || "");
-      var prev = currentBinding();
-      if (!TILE_BINDINGS[mode]) {
-        sel.value = prev;
-        toast("无效的磁贴绑定");
+      var f = shellState.features;
+      if (!f || !f.tile) {
+        toast("当前壳不支持快捷磁贴绑定");
         return;
       }
-      shellState.tileBusy = true;
-      var r = "";
-      try {
-        r = setShellTileBinding(mode);
-      } catch (e) {
-        r = "error:exception";
+      var keys = Object.keys(TILE_BINDINGS);
+      var options = [];
+      for (var i = 0;i < keys.length; i++) {
+        options.push({ value: keys[i], label: TILE_BINDINGS[keys[i]] });
       }
-      shellState.tileBusy = false;
-      if (r === "ok") {
-        if (shellState.features)
-          shellState.features.tileBinding = mode;
-        toast("磁贴绑定已更新");
-      } else {
-        sel.value = prev;
-        toast("磁贴绑定更新失败：" + (r || "error:unknown"));
-      }
+      openOptionSheet({
+        title: "快捷磁贴绑定",
+        subtitle: "下拉通知栏快捷磁贴短按执行的动作",
+        options,
+        current: currentBinding(),
+        triggerId: "tileBindingTrigger",
+        onSelect: function(mode) {
+          applyTileBinding(mode);
+        }
+      });
     });
+  }
+  function applyTileBinding(mode) {
+    if (shellState.tileBusy)
+      return;
+    var prev = currentBinding();
+    if (!TILE_BINDINGS[mode]) {
+      toast("无效的磁贴绑定");
+      return;
+    }
+    if (mode === prev)
+      return;
+    shellState.tileBusy = true;
+    var r = "";
+    try {
+      r = setShellTileBinding(mode);
+    } catch (e) {
+      r = "error:exception";
+    }
+    shellState.tileBusy = false;
+    if (r === "ok") {
+      if (shellState.features)
+        shellState.features.tileBinding = mode;
+      if ($("tileBindingValue"))
+        $("tileBindingValue").textContent = TILE_BINDINGS[mode];
+      toast("磁贴绑定已更新");
+    } else {
+      toast("磁贴绑定更新失败：" + (r || "error:unknown"));
+    }
   }
   function bindLiveNotifySwitch() {
     var sw = $("liveNotifySwitch");
@@ -7443,11 +7949,12 @@
         setSwitch("zramSwitch", next === "1");
         state.status.CFG_ZRAM_ENABLE = next;
         renderZramControls(state.status);
+        var lzDetected = state.status.ZRAM_LZ4KDS_DETECTED === "1";
         var ok = await applyConfPairs(["ZRAM_ENABLE=" + next], {
           quiet: true,
           revertOnFail: true,
           keepDirty: true,
-          successMsg: next === "1" ? undefined : "ZRAM 已关闭，重启后恢复系统默认"
+          successMsg: next === "1" ? lzDetected ? "已检测到独立 lz4kds 内存压缩模块，建议仅在单侧接管，避免开机双重建" : undefined : "ZRAM 已关闭，重启后恢复系统默认"
         });
         if (!ok && state.status) {
           state.status.CFG_ZRAM_ENABLE = prev;
@@ -7526,8 +8033,8 @@
           $("zramSizeApplyBtn").click();
       }
     });
-    onEl("zramAlgoSelect", "change", function() {
-      var val = String(this.value || "");
+    function applyZramAlgo(val) {
+      val = String(val || "");
       if (!/^[A-Za-z0-9_-]{1,24}$/.test(val)) {
         toast("无效的压缩算法名称");
         return;
@@ -7550,6 +8057,250 @@
           renderZramControls(state.status);
         }
       });
+    }
+    onEl("zramAlgoTrigger", "click", function() {
+      if (!state.status)
+        return;
+      var raw = String(state.status.ZRAM_AVAILABLE_ALGOS || "").trim();
+      var algos = raw ? raw.split(/\s+/).filter(Boolean) : [];
+      var seen = {};
+      var list = [];
+      for (var i = 0;i < algos.length; i++) {
+        if (!algos[i] || seen[algos[i]])
+          continue;
+        seen[algos[i]] = 1;
+        list.push(algos[i]);
+      }
+      var cur = String(state.status.CFG_ZRAM_ALGO || "zstd");
+      var active = String(state.status.ZRAM_ALGO_ACTIVE || "");
+      var options = [];
+      for (var j = 0;j < list.length; j++) {
+        options.push({
+          value: list[j],
+          label: list[j],
+          desc: ZRAM_ALGO_DESC[list[j]] || "",
+          badge: list[j] === active ? "当前" : ""
+        });
+      }
+      if (!seen[cur]) {
+        options.push({
+          value: cur,
+          label: cur,
+          desc: "配置值 · 本机不支持时自动回退",
+          badge: cur === active ? "当前" : ""
+        });
+      }
+      if (!options.length) {
+        options.push({ value: cur, label: cur, desc: ZRAM_ALGO_DESC[cur] || "" });
+      }
+      openOptionSheet({
+        title: "ZRAM 压缩算法",
+        subtitle: "来自本机内核支持列表；切换后会立即尝试重建 zram0",
+        options,
+        current: cur,
+        triggerId: "zramAlgoTrigger",
+        onSelect: function(v) {
+          applyZramAlgo(v);
+        }
+      });
+    });
+    onEl("pps55wSwitch", "click", function() {
+      if (!state.status)
+        return;
+      var dtbo5a = state.status.DTBO_PPS_5A === "1";
+      var unlockable = state.status.POLICY_PPS_55W_UNLOCKABLE === "1";
+      if (dtbo5a || !unlockable)
+        return;
+      enqueueMutation(async function() {
+        if (!state.status)
+          return;
+        var prev = state.status.CFG_PPS_55W_KO_ENABLE === "1" ? "1" : "0";
+        var next = prev === "1" ? "0" : "1";
+        setSwitch("pps55wSwitch", next === "1");
+        state.status.CFG_PPS_55W_KO_ENABLE = next;
+        var ok = await applyConfPairs(["PPS_55W_KO_ENABLE=" + next], {
+          quiet: true,
+          revertOnFail: true,
+          keepDirty: true
+        });
+        if (!ok && state.status) {
+          state.status.CFG_PPS_55W_KO_ENABLE = prev;
+          setSwitch("pps55wSwitch", prev === "1");
+        }
+      });
+    });
+    function setDisplayOcPair(key, val) {
+      if (!state.status)
+        return;
+      enqueueMutation(async function() {
+        if (!state.status)
+          return;
+        var prev = String(state.status["CFG_" + key] || "");
+        state.status["CFG_" + key] = String(val);
+        renderDisplayOc(state.status);
+        var ok = await applyConfPairs([key + "=" + val], {
+          quiet: true,
+          revertOnFail: true,
+          keepDirty: true
+        });
+        if (!ok && state.status) {
+          state.status["CFG_" + key] = prev;
+          renderDisplayOc(state.status);
+        }
+      });
+    }
+    onEl("displayOcSwitch", "click", function() {
+      if (!state.status)
+        return;
+      var next = state.status.CFG_DISPLAY_OC_RESTORE_ENABLE === "1" ? "0" : "1";
+      setDisplayOcPair("DISPLAY_OC_RESTORE_ENABLE", next);
+    });
+    onEl("displayOcTargetTrigger", "click", function() {
+      if (!state.status)
+        return;
+      var cur = num(state.status.CFG_DISPLAY_OC_TARGET_HZ, 0);
+      var supported = parseHzCsv(state.status.DISPLAY_SUPPORTED_HZ);
+      var maxHz = num(state.status.DISPLAY_MAX_HZ, 0);
+      var options = [{
+        value: "0",
+        label: "自动最高档",
+        desc: maxHz > 120 ? "使用当前检测到的最高档 " + maxHz + "Hz" : "当前未检测到 >120Hz 档位"
+      }];
+      var seen = { "0": 1 };
+      for (var i = 0;i < supported.length; i++) {
+        if (supported[i] <= 0 || seen[String(supported[i])])
+          continue;
+        seen[String(supported[i])] = 1;
+        options.push({ value: String(supported[i]), label: supported[i] + " Hz" });
+      }
+      if (!seen[String(cur)]) {
+        options.push({
+          value: String(cur),
+          label: cur + " Hz",
+          desc: supported.length > 0 ? "当前配置值（本机未检测到该档位）" : "当前配置值",
+          disabled: supported.length > 0
+        });
+      }
+      openOptionSheet({
+        title: "目标刷新率",
+        subtitle: "0 = 自动最高档；可选本机已探测到的档位",
+        options,
+        current: cur,
+        triggerId: "displayOcTargetTrigger",
+        onSelect: function(v) {
+          setDisplayOcPair("DISPLAY_OC_TARGET_HZ", v);
+        }
+      });
+    });
+    onEl("displayOcStepTrigger", "click", function() {
+      if (!state.status)
+        return;
+      var cur = num(state.status.CFG_DISPLAY_OC_STEP_HZ, 130);
+      var supported = parseHzCsv(state.status.DISPLAY_SUPPORTED_HZ);
+      var hasTable = supported.length > 0;
+      var cand = {};
+      cand[120] = 1;
+      cand[130] = 1;
+      for (var i = 0;i < supported.length; i++) {
+        if (supported[i] > 120)
+          cand[supported[i]] = 1;
+      }
+      if (cur > 0)
+        cand[cur] = 1;
+      var keys = Object.keys(cand).map(Number).sort(function(a, b) {
+        return a - b;
+      });
+      var options = [{ value: "0", label: "单发目标档（不跳板）" }];
+      for (var j = 0;j < keys.length; j++) {
+        var hz = keys[j];
+        var isSupported = supported.indexOf(hz) >= 0;
+        var opt = {
+          value: String(hz),
+          label: hz + " Hz" + (hz === 130 ? " (推荐)" : ""),
+          desc: hz === 130 ? "推荐跳板档" : ""
+        };
+        if (hasTable && !isSupported) {
+          opt.disabled = true;
+          opt.desc = "本机当前未检测到该档位";
+        }
+        options.push(opt);
+      }
+      openOptionSheet({
+        title: "跳板档位",
+        subtitle: "先跳到中间档再切目标档；0 = 单发目标档",
+        options,
+        current: cur,
+        triggerId: "displayOcStepTrigger",
+        onSelect: function(v) {
+          setDisplayOcPair("DISPLAY_OC_STEP_HZ", v);
+        }
+      });
+    });
+    onEl("displayOcTriggerTrigger", "click", function() {
+      if (!state.status)
+        return;
+      var cur = state.status.CFG_DISPLAY_OC_TRIGGER === "wake" ? "wake" : "unlock";
+      openOptionSheet({
+        title: "触发时机",
+        subtitle: "轻量边缘触发，不轮询",
+        options: [
+          { value: "unlock", label: "解锁后（推荐）", desc: "keyguard true→false 边沿触发" },
+          { value: "wake", label: "亮屏即触发", desc: "screen_state=2 亮屏边沿触发" }
+        ],
+        current: cur,
+        triggerId: "displayOcTriggerTrigger",
+        onSelect: function(v) {
+          setDisplayOcPair("DISPLAY_OC_TRIGGER", v);
+        }
+      });
+    });
+    onEl("displayOcKickBtn", "click", async function() {
+      if (state.busy)
+        return;
+      setBusy(true);
+      try {
+        var res = await execAsync(sh("display_oc_kick"));
+        var kv = parseKV(res.out);
+        var code = String(kv.CODE || "");
+        var msg = "";
+        var cls = "";
+        if (kv.RESULT === "ok" && code === "ok") {
+          msg = "已发送刷新率重踢：目标 " + (kv.TARGET_HZ || "—") + "Hz（实际 " + (kv.ACTIVE_HZ || "—") + "Hz）";
+          cls = "ok";
+        } else if (code === "warn:verify_mismatch") {
+          msg = "已发送重踢，但实测档位与目标不一致：" + (kv.DETAIL || "active=" + (kv.ACTIVE_HZ || "—") + " target=" + (kv.TARGET_HZ || "—"));
+          cls = "warn";
+        } else if (kv.RESULT === "skip" || code.indexOf("skip:") === 0) {
+          msg = "已跳过：" + (DISPLAY_OC_SKIP_TEXT[code] || code || "未知原因");
+        } else {
+          msg = "重踢失败：" + (code || kv.ERR || res.err || "unknown") + (kv.DETAIL ? "（" + kv.DETAIL + "）" : "");
+          cls = "danger";
+        }
+        toast(msg);
+        if ($("displayOcKickResult")) {
+          $("displayOcKickResult").textContent = msg;
+          $("displayOcKickResult").className = "touch-tip" + (cls ? " " + cls : "");
+        }
+      } finally {
+        setBusy(false);
+        await loadStatus(true);
+      }
+    });
+    onEl("displayOcProbeBtn", "click", async function() {
+      if (state.busy)
+        return;
+      setBusy(true);
+      try {
+        var res = await execAsync(sh("display_oc_probe"));
+        var kv = parseKV(res.out);
+        if (kv.RESULT === "ok")
+          toast("档位已刷新");
+        else
+          toast(DISPLAY_OC_SKIP_TEXT[kv.CODE] || "当前环境不支持档位探测");
+      } finally {
+        setBusy(false);
+        await loadStatus(true);
+      }
     });
     function enqueueHookToggle(switchId, cfgKey, confKey, extraPairs) {
       return enqueueMutation(async function() {
@@ -7710,7 +8461,7 @@
     onEl("resetConfBtn", "click", function() {
       if (state.busy)
         return;
-      openModal("恢复默认配置", "将把 menghua_ace5pro.conf 重置为默认参数（一加 Ace 5 Pro 性能档：UFCS 4560mV / PPS 4550mV / 5A PPS 开关开启 / 2.8V 关机 / 50.0°C 温控 / 触控 360Hz / 媒体音量 30 阶 / ZRAM 关闭；55W 的硬前提是已刷入配套 DTBO；无可用 ko 时自动降级为 PPS 4480mV、PPS 封顶 3A、温控 43.0°C；触控 XML 与音量档位变更需重启生效）。确认重置？", function() {
+      openModal("恢复默认配置", "将把 menghua_ace5pro.conf 重置为默认参数（一加 Ace 5 Pro 性能档：UFCS 4560mV / PPS 4550mV / 5A PPS 开关开启 / 2.8V 关机 / 温控目标 50.0°C（THERMAL_TARGET）/ 触控 360Hz / 媒体音量 30 阶 / ZRAM 关闭；55W 可由修改版 DTBO 或免 DTBO 内核 55W 补丁实现（后者默认关闭）；无可用 cvchg.ko（ko_abi=10）内核钩子时自动降级为 PPS 4480mV、PPS 封顶 3A、温控 43.0°C；触控 XML 与音量档位变更需重启生效）。确认重置？", function() {
         enqueueMutation(async function() {
           setBusy(true);
           runtime.mutationGen++;
@@ -7983,6 +8734,10 @@
           closeModal();
           return;
         }
+        if (isOptionSheetOpen()) {
+          closeOptionSheet();
+          return;
+        }
         if ($("shareSheet") && !$("shareSheet").hidden) {
           closeShareSheet();
           return;
@@ -8141,7 +8896,8 @@
     modal: closeModal,
     appPicker: closeAppPicker,
     ruleEdit: closeRuleEdit,
-    shareSheet: closeShareSheet
+    shareSheet: closeShareSheet,
+    optionSheet: closeOptionSheet
   });
   bindWizard();
   bindShellIntegration();

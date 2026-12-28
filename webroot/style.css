@@ -2672,3 +2672,35 @@ html[data-ui-style="material"] .bright-preset-group .chip-btn.bright-preset {
   color: var(--mx-text-sec);
 }
 .shell-fallback-tip[hidden] { display: none; }
+
+/* ---- V3.0.1 1D：通用选项弹层与刷新率/55W 卡片增量样式 ---- */
+.mx-sheet__sub {
+  margin: -4px 0 10px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--mx-text-sec);
+  text-align: center;
+  flex: none;
+}
+.mx-opt__badge {
+  flex: none;
+  margin-left: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  background: var(--mx-primary-tint);
+  color: var(--mx-primary);
+  white-space: nowrap;
+}
+.mx-opt[disabled] { opacity: .45; cursor: not-allowed; }
+.mx-opt[disabled]::after { display: none; }
+.card-flags { margin: 0 0 10px; }
+.card-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.touch-tip.ok { color: var(--mx-green); }
+.touch-tip.warn { color: var(--mx-amber); }
+.touch-tip.danger { color: var(--mx-red); }
+.miuix-card.is-disabled .miuix-row { opacity: .7; }
+.miuix-card > .mx-row { margin-top: 8px; }
+.miuix-card > .mx-row + .mx-row { margin-top: 8px; }
+.touch-rate-block > .mx-row { margin-top: 8px; }

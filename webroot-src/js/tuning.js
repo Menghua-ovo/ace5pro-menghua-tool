@@ -1,5 +1,5 @@
 /* 梦华 Ace 5 Pro 工具箱 WebUI —— tuning 模块（由 webroot-src 构建为 webroot/app.js） */
-import { FORM_FIELDS, SHELL_INJECT_STATE_TEXT } from "./constants.js";
+import { DISPLAY_OC_SKIP_TEXT, FORM_FIELDS, SHELL_INJECT_STATE_TEXT, parseHzCsv, parsePpsUnlockStat } from "./constants.js";
 import { $, enqueueMutation, execAsync, formatCmdError, isCmdOk, num, parseKV, readShellClipboard, sh } from "./bridge.js";
 import { hooks, runtime, setBusy, state } from "./state.js";
 import { layerBackPush, layerBackRequestClose, openModal, setSwitch, syncScrollLock, toast } from "./ui-core.js";
@@ -11,7 +11,9 @@ export var FORM_LIMITS = {
   UFCS_CAP_MAX: { min: 500, max: 13700 },
   PPS_CAP_MAX: { min: 500, max: 6000 },
   SVOOC_CAP_MAX: { min: 500, max: 12700 },
-  SHELL_TEMP_INJECT_VAL: { min: 350, max: 450 }
+  SHELL_TEMP_INJECT_VAL: { min: 350, max: 450 },
+  DISPLAY_OC_DELAY_MS: { min: 200, max: 3000 },
+  DISPLAY_OC_STEP_GAP_MS: { min: 50, max: 1000 }
 };
 
 export function readNumInput(id, label, scale, confKey) {
@@ -173,39 +175,24 @@ export function renderZramControls(d) {
     }
   }
 
-  // 算法下拉：仅在列表变化时重建，避免轮询打断展开
+  // 算法选择器：触发行为自绘 openOptionSheet；此处仅更新当前值与摘要
   var algos = String(d.ZRAM_AVAILABLE_ALGOS || "").trim().split(/\s+/).filter(Boolean);
-  var sig = algos.join(",") + "|" + cfgAlgo;
-  var sel = $("zramAlgoSelect");
-  if (sel && sig !== state.zramAlgoSig) {
-    state.zramAlgoSig = sig;
-    sel.textContent = "";
-    var seen = {};
-    for (var ai = 0; ai < algos.length; ai++) {
-      if (seen[algos[ai]]) continue;
-      seen[algos[ai]] = 1;
-      var opt = document.createElement("option");
-      opt.value = algos[ai];
-      opt.textContent = algos[ai] + (algos[ai] === activeAlgo ? "（当前）" : "");
-      sel.appendChild(opt);
-    }
-    if (!seen[cfgAlgo]) {
-      var opt2 = document.createElement("option");
-      opt2.value = cfgAlgo;
-      opt2.textContent = cfgAlgo + "（配置值 · 本机不支持时自动回退）";
-      sel.appendChild(opt2);
-      seen[cfgAlgo] = 1;
-    }
-    if (!sel.options.length) {
-      var opt3 = document.createElement("option");
-      opt3.value = cfgAlgo;
-      opt3.textContent = cfgAlgo;
-      sel.appendChild(opt3);
-    }
-    sel.value = cfgAlgo;
-  } else if (sel && sel.value !== cfgAlgo) {
-    sel.value = cfgAlgo;
+  var uniqAlgos = [];
+  var seenAlgo = {};
+  for (var ai = 0; ai < algos.length; ai++) {
+    if (!algos[ai] || seenAlgo[algos[ai]]) continue;
+    seenAlgo[algos[ai]] = 1;
+    uniqAlgos.push(algos[ai]);
   }
+  if ($("zramAlgoValue")) $("zramAlgoValue").textContent = cfgAlgo || "—";
+  if ($("zramAlgoSummary")) {
+    var algoSummary = uniqAlgos.length
+      ? ("支持 " + uniqAlgos.length + " 种" + (activeAlgo ? (" · 当前运行 " + activeAlgo) : ""))
+      : "来自本机内核支持列表";
+    $("zramAlgoSummary").textContent = algoSummary;
+  }
+  if ($("zramLz4kdsBadge")) $("zramLz4kdsBadge").hidden = d.ZRAM_LZ4KDS_DETECTED !== "1";
+  if ($("zramLz4kdsWarn")) $("zramLz4kdsWarn").hidden = d.ZRAM_LZ4KDS_CONFLICT !== "1";
   if ($("zramAlgoTip")) {
     if (!supported) {
       $("zramAlgoTip").textContent = "未检测到 zram0 或内核未启用 ZRAM，无法读取压缩算法列表。";
@@ -469,7 +456,8 @@ export async function applyConfPairs(pairs, opts) {
       if (opts.successMsg) {
         var okMsg = opts.successMsg;
         if (kv.VOLUME_REBOOT_REQUIRED === "1") okMsg += "；音量阶数需重启生效";
-        if (kv.ZRAM_CHANGED === "1") okMsg += "；ZRAM 已按新参数重建";
+        if (kv.ZRAM_APPLY_RC === "7") okMsg += "；检测到独立 lz4kds 模块活跃，已安全跳过工具箱重建";
+        else if (kv.ZRAM_CHANGED === "1") okMsg += "；ZRAM 已按新参数重建";
         toast(okMsg);
       } else if (kv.VOLUME_REBOOT_REQUIRED === "1" || kv.ZRAM_CHANGED === "1") {
         var msgs = [];
@@ -477,7 +465,9 @@ export async function applyConfPairs(pairs, opts) {
           msgs.push("媒体音量档位已保存，重启后生效");
         }
         if (kv.ZRAM_CHANGED === "1") {
-          if (kv.ZRAM_APPLY_RC === "0") {
+          if (kv.ZRAM_APPLY_RC === "7") {
+            msgs.push("检测到独立 lz4kds 模块活跃，已安全跳过工具箱重建");
+          } else if (kv.ZRAM_APPLY_RC === "0") {
             var zmsg = "ZRAM 已立即应用：" + fmtZramSize(kv.ZRAM_APPLIED_MB) + " · " + (kv.ZRAM_APPLIED_ALGO || "—");
             if (kv.ZRAM_FALLBACK === "1") zmsg += "（配置算法不可用，已自动回退）";
             msgs.push(zmsg);
@@ -826,4 +816,145 @@ export function confirmShareImport() {
       throw err;
     });
   });
+}
+
+/* ================= V3.0.1 1D：免改 DTBO 5A PPS（Hook G）卡片 ================= */
+
+export function ppsUnlockStatText(raw) {
+  var st = parsePpsUnlockStat(raw);
+  if (!st) return String(raw || "").trim() || "—";
+  return "scan " + (st.scanOk ? "✓" : "✗") +
+    " / captured " + (st.captured ? "✓" : "✗") +
+    " / active " + (st.active ? "✓" : "✗") +
+    " / canary " + (st.canary ? "✗" : "✓") +
+    " · 原 " + st.origMa + " → 当前 " + st.curMa + " / 目标 " + st.targetMa + " mA · 改写 " + st.patched;
+}
+
+export function renderPps55w(d) {
+  var dtbo5a = d.DTBO_PPS_5A === "1";
+  var unlockable = d.POLICY_PPS_55W_UNLOCKABLE === "1";
+  var on = d.CFG_PPS_55W_KO_ENABLE === "1";
+  var disabled = dtbo5a || !unlockable;
+  var sw = $("pps55wSwitch");
+  setSwitch("pps55wSwitch", on);
+  if (sw) sw.disabled = disabled;
+  if ($("pps55wCard")) $("pps55wCard").classList.toggle("is-disabled", disabled);
+
+  var hintText = "";
+  if (dtbo5a) {
+    hintText = "已刷 5A DTBO，无需开启内核免刷补丁";
+  } else if (!unlockable) {
+    hintText = "当前设备或 DTBO 暂不满足免 DTBO 55W 准入条件";
+  } else if (on) {
+    hintText = "已开启；仅在原厂 3A DTBO 且 PPS 接管时由内核补丁生效，不满足条件自动降级 33W";
+  } else {
+    hintText = "默认关闭；开启后仅在原厂 3A DTBO 且满足准入条件时生效";
+  }
+  if ($("pps55wHint")) $("pps55wHint").textContent = hintText;
+
+  if ($("pps55wPill")) {
+    var pill = $("pps55wPill");
+    pill.className = "badge";
+    if (dtbo5a) {
+      pill.textContent = "已刷 5A DTBO";
+    } else if (!unlockable) {
+      pill.textContent = "准入未满足";
+    } else if (d.PPS_55W_KO_ACTIVE === "1") {
+      pill.classList.add("ok");
+      pill.textContent = "55W 激活";
+    } else if (on) {
+      pill.classList.add("warn");
+      pill.textContent = "已开启 · 待激活";
+    } else {
+      pill.textContent = "已关闭";
+    }
+  }
+  if ($("pps55wNodePill")) {
+    var node = $("pps55wNodePill");
+    node.className = "node-pill";
+    if (dtbo5a) {
+      node.classList.add("offline");
+      node.textContent = "无需补丁";
+    } else if (!unlockable) {
+      node.classList.add("offline");
+      node.textContent = "不可用";
+    } else if (d.PPS_55W_KO_ACTIVE === "1") {
+      node.classList.add("ok");
+      node.textContent = "激活中";
+    } else if (on) {
+      node.classList.add("warn");
+      node.textContent = "等待生效";
+    } else {
+      node.classList.add("offline");
+      node.textContent = "已关闭";
+    }
+  }
+  if ($("pps55wBackend")) $("pps55wBackend").textContent = d.PPS_55W_KO_BACKEND || "—";
+  if ($("pps55wActive")) $("pps55wActive").textContent = d.PPS_55W_KO_ACTIVE === "1" ? "1 · 已激活" : "0 · 未激活";
+  if ($("pps55wTarget")) {
+    var tgt = num(d.POLICY_PPS_IBAT_TARGET_MA, 0);
+    $("pps55wTarget").textContent = tgt > 0 ? (tgt + " mA") : "—";
+  }
+  if ($("pps55wStat")) $("pps55wStat").textContent = ppsUnlockStatText(d.PPS_UNLOCK_STAT);
+}
+
+/* ================= V3.0.1 1D：亮屏/解锁自动恢复超频刷新率卡片 ================= */
+
+export function displayOcResultText(code) {
+  var c = String(code || "").trim();
+  if (!c) return "—";
+  if (c === "ok") return "成功";
+  if (c === "warn:verify_mismatch") return "已发送（实测档位与目标不一致）";
+  if (c.indexOf("skip:") === 0) return "已跳过：" + (DISPLAY_OC_SKIP_TEXT[c] || c);
+  if (c.indexOf("err:") === 0) return "失败：" + c;
+  return c;
+}
+
+export function renderDisplayOc(d) {
+  var maxHz = num(d.DISPLAY_MAX_HZ, 0);
+  var activeHz = num(d.DISPLAY_ACTIVE_HZ, 0);
+  var supported = parseHzCsv(d.DISPLAY_SUPPORTED_HZ);
+  var over = maxHz > 120;
+  if ($("displayOcBadge")) {
+    var badge = $("displayOcBadge");
+    badge.className = "badge";
+    if (over) {
+      badge.classList.add("ok");
+      badge.textContent = "已检测到 " + maxHz + "Hz 超频档位（兼容 DTBO OC / KO OC）";
+    } else {
+      badge.textContent = "未检测到超频档位";
+    }
+  }
+  if ($("displayOcHint")) {
+    $("displayOcHint").textContent = over
+      ? ("当前支持档位：" + (supported.length ? (supported.join(" / ") + " Hz") : (maxHz + " Hz")) + "；解锁/亮屏后自动恢复超频档位")
+      : "当前未检测到 >120Hz 档位，可先点刷新档位";
+  }
+  var targetCfg = num(d.CFG_DISPLAY_OC_TARGET_HZ, 0);
+  var stepCfg = num(d.CFG_DISPLAY_OC_STEP_HZ, 130);
+  var trigCfg = d.CFG_DISPLAY_OC_TRIGGER === "wake" ? "wake" : "unlock";
+  if ($("displayOcTargetValue")) {
+    $("displayOcTargetValue").textContent = targetCfg > 0
+      ? (targetCfg + " Hz")
+      : ("自动最高档" + (over ? (" (" + maxHz + "Hz)") : ""));
+  }
+  if ($("displayOcStepValue")) {
+    $("displayOcStepValue").textContent = stepCfg > 0
+      ? (stepCfg + " Hz" + (stepCfg === 130 ? "（推荐）" : ""))
+      : "单发目标档（不跳板）";
+  }
+  if ($("displayOcTriggerValue")) $("displayOcTriggerValue").textContent = trigCfg === "wake" ? "亮屏即触发" : "解锁后（推荐）";
+  setSwitch("displayOcSwitch", d.CFG_DISPLAY_OC_RESTORE_ENABLE === "1");
+  if ($("displayOcMax")) $("displayOcMax").textContent = maxHz > 0 ? (maxHz + " Hz") : "—";
+  if ($("displayOcActive")) $("displayOcActive").textContent = activeHz > 0 ? (activeHz + " Hz") : "—";
+  if ($("displayOcSupported")) $("displayOcSupported").textContent = supported.length ? (supported.join(", ") + " Hz") : "—";
+  if ($("displayOcRunning")) {
+    var running = d.DISPLAY_OC_RUNNING === "1";
+    var pid = num(d.DISPLAY_OC_PID, 0);
+    $("displayOcRunning").textContent = running ? ("运行中 (PID " + pid + ")") : "未运行";
+  }
+  if ($("displayOcPid")) $("displayOcPid").textContent = num(d.DISPLAY_OC_PID, 0) > 0 ? String(d.DISPLAY_OC_PID) : "—";
+  if ($("displayOcLastResult")) $("displayOcLastResult").textContent = displayOcResultText(d.DISPLAY_OC_LAST_RESULT);
+  if ($("displayOcLastTs")) $("displayOcLastTs").textContent = d.DISPLAY_OC_LAST_TS || "—";
+  if ($("displayOcKickCount")) $("displayOcKickCount").textContent = String(num(d.DISPLAY_OC_KICK_COUNT, 0));
 }

@@ -20,7 +20,7 @@ export var PROTO_MAP = {
   "4": "DCP 5V",
   "6": "PD (不接管)",
   "8": "PPS",
-  "14": "SVOOC (不接管)",
+  "14": "SVOOC",
   "15": "UFCS"
 };
 
@@ -30,6 +30,7 @@ export var PHASE_MAP = {
   terminated:   { text: "满充待拔线", cls: "ok" },
   done_full:    { text: "满充待拔线", cls: "ok" },
   waiting_plug: { text: "等待插电", cls: "" },
+  waiting_hv:   { text: "5V 原厂涓流 · 未升压", cls: "" },
   boot_delay:   { text: "启动缓冲", cls: "warn" },
   hard_red:     { text: "红线降流", cls: "warn" },
   emerg:        { text: "急降保护", cls: "warn" },
@@ -46,7 +47,7 @@ export var PHASE_MAP = {
 
 export var ERR_MAP = {
   menghua_ace5pro_not_loaded: "PKR110 内核模块未加载",
-  invalid_temp_bounds: "高温退回阈值无效：需满足 30°C ≤ 恢复 < 退回 ≤ 50°C",
+  invalid_temp_bounds: "高温退回阈值无效：需满足 30°C ≤ 恢复 < 退回 ≤ 49.5°C",
   invalid_value: "参数超出安全校验范围，请检查输入",
   fv_lt_setpoint: "FV 节点上限 FV_TARGET 不能小于恒压目标 SETPOINT",
   pps_sp_needs_ladder: "关闭阶梯钩子前，请先将 PPS_SETPOINT 降至 ≤4490mV",
@@ -62,7 +63,7 @@ export var ERR_MAP = {
   unknown_key: "未知配置键名",
   invalid_arg: "命令参数无效",
   unknown_cmd: "未知后端命令",
-  missing_common_sh: "缺少公共库 lib/menghua_ace5pro_common.sh，模块文件可能不完整",
+  missing_common_sh: "缺少核心组件 bin/menghua_core，模块文件可能不完整",
   timeout: "命令执行超时，请稍后重试",
   all_protocols_disabled: "至少保留一种快充协议，不能同时关闭 UFCS / VOOC / PPS",
   use_set_conf: "请通过配置开关修改内核钩子，禁止直接启用内核节点",
@@ -115,7 +116,9 @@ export var FORM_FIELDS = [
   ["SCREEN_OFF_CAP_MAX",      "inScreenOffCap",     "息屏上限",                1,  13700, false],
   ["GAUGE_SHUTDOWN_VOLTAGE",  "inShutdownVolt",     "软件关机电压",            1,  2800, false],
   ["GAUGE_TERM_VOLTAGE",      "inTermVolt",         "电量计截止电压",          1,  2800, false],
-  ["SHELL_TEMP_INJECT_VAL",   "inShellInjectVal",   "注入壳温",                10, 360,   false]
+  ["SHELL_TEMP_INJECT_VAL",   "inShellInjectVal",   "注入壳温",                10, 360,   false],
+  ["DISPLAY_OC_DELAY_MS",     "inDisplayOcDelay",   "超频恢复延迟",            1,  800,   false],
+  ["DISPLAY_OC_STEP_GAP_MS",  "inDisplayOcGap",     "跳板间隔",                1,  200,   false]
 ];
 
 export var NOTE_EVENT_MAP = {
@@ -387,3 +390,65 @@ export var APP_ALIAS = {
   "com.tencent.tmgp.pubgm": "和平精英",
   "com.tencent.tmgp.sgame.lite": "王者荣耀"
 };
+
+/* ================= V3.0.1 1D：ZRAM 算法说明 / 刷新率超频映射 ================= */
+
+export var ZRAM_ALGO_DESC = {
+  "lz4kds": "第三方 LZ4KD + SDDC 内存压缩模块",
+  "lz4kd": "原厂低开销高速压缩",
+  "zstd": "高压缩比",
+  "lz4": "极速均衡",
+  "lzo-rle": "兼容模式",
+  "lzo": "兼容模式",
+  "deflate": "经典压缩"
+};
+
+export var DISPLAY_OC_SKIP_TEXT = {
+  "skip:dry_run": "当前为测试/预览模式，未实际下发",
+  "skip:no_oc_mode": "当前未检测到 >120Hz 超频档位",
+  "skip:target_not_found": "目标刷新率在当前分辨率档位表中不存在",
+  "skip:parse_failed": "档位表解析失败",
+  "skip:invalid_index": "模式索引无效",
+  "skip:probe_unavailable": "当前环境不支持档位探测"
+};
+
+/* pps_unlock_stat 8 列：scan_ok captured active orig_ma cur_ma target_ma canary patched */
+export function parsePpsUnlockStat(raw) {
+  var parts = String(raw == null ? "" : raw).trim().split(/\s+/).filter(Boolean);
+  if (parts.length < 8) return null;
+  var nums = [];
+  for (var i = 0; i < 8; i++) {
+    if (!/^-?[0-9]+$/.test(parts[i])) return null;
+    var n = Number(parts[i]);
+    if (!isFinite(n)) return null;
+    nums.push(n);
+  }
+  return {
+    valid: true,
+    scanOk: nums[0] !== 0,
+    captured: nums[1] !== 0,
+    active: nums[2] !== 0,
+    origMa: nums[3],
+    curMa: nums[4],
+    targetMa: nums[5],
+    canary: nums[6] !== 0,
+    patched: nums[7]
+  };
+}
+
+/* DISPLAY_SUPPORTED_HZ 逗号分隔 -> 升序去重整数数组 */
+export function parseHzCsv(raw) {
+  var seen = {};
+  var out = [];
+  var parts = String(raw == null ? "" : raw).split(",");
+  for (var i = 0; i < parts.length; i++) {
+    var t = String(parts[i]).trim();
+    if (!/^[0-9]+$/.test(t)) continue;
+    var n = Number(t);
+    if (!isFinite(n) || n <= 0 || seen[n]) continue;
+    seen[n] = 1;
+    out.push(n);
+  }
+  out.sort(function (a, b) { return a - b; });
+  return out;
+}

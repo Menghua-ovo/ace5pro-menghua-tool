@@ -2,7 +2,7 @@
  * 仅当 APK 壳暴露 getShellFeaturesJson 且支持磁贴 / 实时通知时展示原生控制项；
  * KSU WebUI 或旧版 20306 壳下优雅降级为单行只读提示，零控制台报错。 */
 import { $, getShellFeatures, setShellLiveNotify, setShellTileBinding } from "./bridge.js";
-import { setSwitch, toast } from "./ui-core.js";
+import { openOptionSheet, setSwitch, toast } from "./ui-core.js";
 
 var TILE_BINDINGS = {
   "bright_cap": "亮屏快充开关",
@@ -28,12 +28,10 @@ export function renderShellIntegration(features) {
   if (tip) tip.hidden = supported;
   if (!supported) return f;
 
-  var sel = $("tileBindingSelect");
-  if (sel) {
-    var want = TILE_BINDINGS[f.tileBinding] ? f.tileBinding : "bright_cap";
-    sel.value = want;
-    sel.disabled = !f.tile;
-  }
+  var want = TILE_BINDINGS[f.tileBinding] ? f.tileBinding : "bright_cap";
+  if ($("tileBindingValue")) $("tileBindingValue").textContent = TILE_BINDINGS[want];
+  var trig = $("tileBindingTrigger");
+  if (trig) trig.disabled = !f.tile;
   var sw = $("liveNotifySwitch");
   if (sw) {
     setSwitch("liveNotifySwitch", !!f.liveNotifyEnabled);
@@ -48,29 +46,47 @@ function currentBinding() {
 }
 
 function bindTileSelect() {
-  var sel = $("tileBindingSelect");
-  if (!sel) return;
-  sel.addEventListener("change", function () {
+  var trig = $("tileBindingTrigger");
+  if (!trig) return;
+  trig.addEventListener("click", function () {
     if (shellState.tileBusy) return;
-    var mode = String(sel.value || "");
-    var prev = currentBinding();
-    if (!TILE_BINDINGS[mode]) {
-      sel.value = prev;
-      toast("无效的磁贴绑定");
-      return;
+    var f = shellState.features;
+    if (!f || !f.tile) { toast("当前壳不支持快捷磁贴绑定"); return; }
+    var keys = Object.keys(TILE_BINDINGS);
+    var options = [];
+    for (var i = 0; i < keys.length; i++) {
+      options.push({ value: keys[i], label: TILE_BINDINGS[keys[i]] });
     }
-    shellState.tileBusy = true;
-    var r = "";
-    try { r = setShellTileBinding(mode); } catch (e) { r = "error:exception"; }
-    shellState.tileBusy = false;
-    if (r === "ok") {
-      if (shellState.features) shellState.features.tileBinding = mode;
-      toast("磁贴绑定已更新");
-    } else {
-      sel.value = prev;
-      toast("磁贴绑定更新失败：" + (r || "error:unknown"));
-    }
+    openOptionSheet({
+      title: "快捷磁贴绑定",
+      subtitle: "下拉通知栏快捷磁贴短按执行的动作",
+      options: options,
+      current: currentBinding(),
+      triggerId: "tileBindingTrigger",
+      onSelect: function (mode) { applyTileBinding(mode); }
+    });
   });
+}
+
+function applyTileBinding(mode) {
+  if (shellState.tileBusy) return;
+  var prev = currentBinding();
+  if (!TILE_BINDINGS[mode]) {
+    toast("无效的磁贴绑定");
+    return;
+  }
+  if (mode === prev) return;
+  shellState.tileBusy = true;
+  var r = "";
+  try { r = setShellTileBinding(mode); } catch (e) { r = "error:exception"; }
+  shellState.tileBusy = false;
+  if (r === "ok") {
+    if (shellState.features) shellState.features.tileBinding = mode;
+    if ($("tileBindingValue")) $("tileBindingValue").textContent = TILE_BINDINGS[mode];
+    toast("磁贴绑定已更新");
+  } else {
+    toast("磁贴绑定更新失败：" + (r || "error:unknown"));
+  }
 }
 
 function bindLiveNotifySwitch() {

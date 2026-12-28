@@ -203,6 +203,14 @@
             <span title="左侧为软件关机电压，右侧为电量计截止电压（解容）；原厂均为 3100mV">电压 截止/关机</span>
             <b class="tele-val"><span id="healthCutoff">—</span> <small>mV</small></b>
           </div>
+          <div class="tele-item">
+            <span title="电量计上报的真实满充容量（来源见全部数据弹层）">实际满充容量</span>
+            <b class="tele-val"><span id="healthRealFcc">—</span> <small>mAh</small></b>
+          </div>
+          <div class="tele-item">
+            <span title="深度放电（关机电压触发）累计次数">深度放电次数</span>
+            <b class="tele-val"><span id="healthDeep">—</span> <small>次</small></b>
+          </div>
         </div>
       </section>
 
@@ -353,7 +361,7 @@
         <div class="card-head">
           <div>
             <h2>协议与 5A PPS</h2>
-            <p>power_policy · 协议开关变更需重新拔插生效；PPS 5A 需先刷入修改版 dtbo</p>
+            <p>协议开关变更需重新拔插生效；5A PPS 可选修改版 DTBO 或免 DTBO 内核 55W 补丁（默认关闭）</p>
           </div>
         </div>
 
@@ -363,7 +371,7 @@
               <b>UFCS 协议 (UFCS_ENABLE)</b>
               <small class="node-pill" id="ufcsNodePill">—</small>
             </div>
-            <span id="ufcsHint">开启：允许协商 UFCS（由本模块控流，不做主动封顶）。官方原装 100W 头走私有 UFCS（约 11V/9.1A），模块照常接管；公版 UFCS 受原厂 DT 限制，按原机水平运行（修改版 dtbo 目前只放开 PPS）。关闭：禁止协商 UFCS，多协议头将按优先级尝试 SVOOC 或 PPS</span>
+            <span id="ufcsHint">开启：允许协商 UFCS（由本模块控流，并受 UFCS_CAP_MAX 独立封顶，范围 500–13700 mA）。官方原装 100W 头走私有 UFCS（约 11V/9.1A），模块照常接管；公版 UFCS 按本机策略运行，配套修改版 DTBO 同步支持 5A PPS 与 7A 公版 UFCS。关闭：禁止协商 UFCS，多协议头将按优先级尝试 SVOOC 或 PPS</span>
           </div>
           <button class="miuix-switch" id="ufcsSwitch" type="button" role="switch" aria-checked="true"><span></span></button>
         </div>
@@ -374,7 +382,7 @@
               <b>SVOOC / VOOC 协议 (VOOC_ENABLE)</b>
               <small class="node-pill" id="voocNodePill">—</small>
             </div>
-            <span id="voocHint">关闭可禁止协商 SVOOC，与 UFCS 同时关闭可让多协议充电头走 PPS；开启时 SVOOC 仍交还原厂控制</span>
+            <span id="voocHint">关闭可禁止协商 SVOOC，与 UFCS 同时关闭可让多协议充电头走 PPS；开启：V3.0+ 由 menghua_core 与 cvchg 内核钩子协同控流与温控加速</span>
           </div>
           <button class="miuix-switch" id="voocSwitch" type="button" role="switch" aria-checked="true"><span></span></button>
         </div>
@@ -399,6 +407,32 @@
             <span id="pps5awHint">原机 PPS 上限 3A（约 33W）。开启后模块允许请求 5000mA（5A，约 55W），并按原厂温度档限流：&lt;41°C 5A / 41–42.9°C 3A / ≥43°C 2A</span>
           </div>
           <button class="miuix-switch" id="pps5aSwitch" type="button" role="switch" aria-checked="true"><span></span></button>
+        </div>
+      </section>
+
+      <section class="miuix-card" id="pps55wCard">
+        <div class="card-head">
+          <div>
+            <h2>免改 DTBO 5A PPS（内核 55W 补丁）</h2>
+            <p>上游 Hook G · 仅原厂 3A DTBO 且满足准入条件时生效，默认关闭</p>
+          </div>
+          <span class="badge" id="pps55wPill">—</span>
+        </div>
+        <div class="miuix-row compact">
+          <div class="row-text">
+            <div class="row-title-line">
+              <b>启用免 DTBO 55W (PPS_55W_KO_ENABLE)</b>
+              <small class="node-pill" id="pps55wNodePill">—</small>
+            </div>
+            <span id="pps55wHint">—</span>
+          </div>
+          <button class="miuix-switch" id="pps55wSwitch" type="button" role="switch" aria-checked="false"><span></span></button>
+        </div>
+        <div class="kv-grid" id="pps55wDetail">
+          <div class="kv-cell"><span>后端 PPS_55W_KO_BACKEND</span><b id="pps55wBackend">—</b></div>
+          <div class="kv-cell"><span>当前激活 PPS_55W_KO_ACTIVE</span><b id="pps55wActive">—</b></div>
+          <div class="kv-cell"><span>目标电芯 OCP</span><b id="pps55wTarget">—</b></div>
+          <div class="kv-cell wide"><span>PPS_UNLOCK_STAT</span><b id="pps55wStat">—</b></div>
         </div>
       </section>
 
@@ -541,6 +575,10 @@
           </div>
           <span class="badge" id="zramPill">—</span>
         </div>
+        <div class="card-flags">
+          <span class="badge" id="zramLz4kdsBadge" hidden>已检测到独立 lz4kds 内存压缩模块</span>
+        </div>
+        <div class="notice warn" id="zramLz4kdsWarn" hidden>当前工具箱 ZRAM 与独立 lz4kds 模块同时开启，开机已自动让渡跳过双重建，建议仅在单侧接管</div>
 
         <div class="miuix-row">
           <div class="row-text">
@@ -573,12 +611,99 @@
         </div>
 
         <div class="touch-rate-block">
-          <div class="touch-rate-label">
-            <span>压缩算法</span>
-            <small>来自本机内核支持列表</small>
-          </div>
-          <select id="zramAlgoSelect" class="mx-select" aria-label="ZRAM 压缩算法"></select>
+          <button type="button" class="mx-row" id="zramAlgoTrigger" aria-haspopup="dialog" aria-expanded="false">
+            <span class="mx-row__center">
+              <span class="mx-row__title">压缩算法</span>
+              <span class="mx-row__summary" id="zramAlgoSummary">来自本机内核支持列表</span>
+            </span>
+            <span class="mx-row__end">
+              <span class="mx-row__value" id="zramAlgoValue">—</span>
+              <svg class="mx-chevron" width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true">
+                <path fill-rule="evenodd" clip-rule="evenodd" d="M1.65 1.469C1.929 1.19 2.381 1.19 2.66 1.469L8.721 7.53C9 7.809 9 8.261 8.721 8.54L2.66 14.601C2.381 14.88 1.929 14.88 1.65 14.601C1.371 14.322 1.371 13.87 1.65 13.591L7.205 8.035L1.65 2.479C1.371 2.2 1.371 1.748 1.65 1.469Z"/>
+              </svg>
+            </span>
+          </button>
           <p class="touch-tip" id="zramAlgoTip">切换算法会立即重建 zram；若配置算法在本机不可用，会自动回退到受支持的压缩方式。</p>
+        </div>
+      </section>
+
+      <section class="miuix-card" id="displayOcCard">
+        <div class="card-head">
+          <div>
+            <h2>亮屏/解锁自动恢复超频刷新率</h2>
+            <p>轻量边缘触发 + 跳板重踢；兼容 DTBO OC 与 KO OC，默认关闭</p>
+          </div>
+          <span class="badge" id="displayOcBadge">—</span>
+        </div>
+        <p class="touch-tip" id="displayOcHint">当前未检测到 &gt;120Hz 档位，可先点刷新档位</p>
+        <div class="miuix-row compact">
+          <div class="row-text">
+            <b>启用自动恢复 (DISPLAY_OC_RESTORE_ENABLE)</b>
+            <span>开启后仅在检测到 &gt;120Hz 档位时生效；默认解锁后延迟 800ms 触发</span>
+          </div>
+          <button class="miuix-switch" id="displayOcSwitch" type="button" role="switch" aria-checked="false"><span></span></button>
+        </div>
+        <button type="button" class="mx-row" id="displayOcTargetTrigger" aria-haspopup="dialog" aria-expanded="false">
+          <span class="mx-row__center">
+            <span class="mx-row__title">目标刷新率 (DISPLAY_OC_TARGET_HZ)</span>
+            <span class="mx-row__summary">0 = 自动最高档</span>
+          </span>
+          <span class="mx-row__end">
+            <span class="mx-row__value" id="displayOcTargetValue">—</span>
+            <svg class="mx-chevron" width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true">
+              <path fill-rule="evenodd" clip-rule="evenodd" d="M1.65 1.469C1.929 1.19 2.381 1.19 2.66 1.469L8.721 7.53C9 7.809 9 8.261 8.721 8.54L2.66 14.601C2.381 14.88 1.929 14.88 1.65 14.601C1.371 14.322 1.371 13.87 1.65 13.591L7.205 8.035L1.65 2.479C1.371 2.2 1.371 1.748 1.65 1.469Z"/>
+            </svg>
+          </span>
+        </button>
+        <button type="button" class="mx-row" id="displayOcStepTrigger" aria-haspopup="dialog" aria-expanded="false">
+          <span class="mx-row__center">
+            <span class="mx-row__title">跳板档位 (DISPLAY_OC_STEP_HZ)</span>
+            <span class="mx-row__summary">0 = 单发目标档（不跳板）</span>
+          </span>
+          <span class="mx-row__end">
+            <span class="mx-row__value" id="displayOcStepValue">—</span>
+            <svg class="mx-chevron" width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true">
+              <path fill-rule="evenodd" clip-rule="evenodd" d="M1.65 1.469C1.929 1.19 2.381 1.19 2.66 1.469L8.721 7.53C9 7.809 9 8.261 8.721 8.54L2.66 14.601C2.381 14.88 1.929 14.88 1.65 14.601C1.371 14.322 1.371 13.87 1.65 13.591L7.205 8.035L1.65 2.479C1.371 2.2 1.371 1.748 1.65 1.469Z"/>
+            </svg>
+          </span>
+        </button>
+        <button type="button" class="mx-row" id="displayOcTriggerTrigger" aria-haspopup="dialog" aria-expanded="false">
+          <span class="mx-row__center">
+            <span class="mx-row__title">触发时机 (DISPLAY_OC_TRIGGER)</span>
+            <span class="mx-row__summary">解锁后或亮屏即触发</span>
+          </span>
+          <span class="mx-row__end">
+            <span class="mx-row__value" id="displayOcTriggerValue">—</span>
+            <svg class="mx-chevron" width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true">
+              <path fill-rule="evenodd" clip-rule="evenodd" d="M1.65 1.469C1.929 1.19 2.381 1.19 2.66 1.469L8.721 7.53C9 7.809 9 8.261 8.721 8.54L2.66 14.601C2.381 14.88 1.929 14.88 1.65 14.601C1.371 14.322 1.371 13.87 1.65 13.591L7.205 8.035L1.65 2.479C1.371 2.2 1.371 1.748 1.65 1.469Z"/>
+            </svg>
+          </span>
+        </button>
+        <div class="form-grid">
+          <label class="field">
+            <span>延迟时间 DISPLAY_OC_DELAY_MS (ms, 200–3000)</span>
+            <input id="inDisplayOcDelay" type="number" inputmode="numeric" min="200" max="3000" step="50">
+          </label>
+          <label class="field">
+            <span>跳板间隔 DISPLAY_OC_STEP_GAP_MS (ms, 50–1000)</span>
+            <input id="inDisplayOcGap" type="number" inputmode="numeric" min="50" max="1000" step="10">
+          </label>
+        </div>
+        <p class="touch-tip" id="displayOcFormTip">修改延迟或跳板间隔后请点击底栏「应用参数」生效；开关与档位选择即时生效。</p>
+        <div class="card-actions">
+          <button class="miuix-btn primary small" id="displayOcKickBtn" type="button">立即重踢测试</button>
+          <button class="miuix-btn neutral small" id="displayOcProbeBtn" type="button">刷新档位</button>
+        </div>
+        <p class="touch-tip" id="displayOcKickResult"></p>
+        <div class="kv-grid">
+          <div class="kv-cell"><span>检测最高档 DISPLAY_MAX_HZ</span><b id="displayOcMax">—</b></div>
+          <div class="kv-cell"><span>当前活动 DISPLAY_ACTIVE_HZ</span><b id="displayOcActive">—</b></div>
+          <div class="kv-cell wide"><span>支持档位 DISPLAY_SUPPORTED_HZ</span><b id="displayOcSupported">—</b></div>
+          <div class="kv-cell"><span>守护运行 DISPLAY_OC_RUNNING</span><b id="displayOcRunning">—</b></div>
+          <div class="kv-cell"><span>守护 PID</span><b id="displayOcPid">—</b></div>
+          <div class="kv-cell"><span>最近结果 DISPLAY_OC_LAST_RESULT</span><b id="displayOcLastResult">—</b></div>
+          <div class="kv-cell"><span>最近时间</span><b id="displayOcLastTs">—</b></div>
+          <div class="kv-cell"><span>累计重踢次数</span><b id="displayOcKickCount">—</b></div>
         </div>
       </section>
 
@@ -616,6 +741,11 @@
           <b>默认只改软件关机电压</b>，电量计截止电压释放投票、保持原厂。<b>「电量计截止电压」是高级选项</b>：需打开右侧的小开关才会强制生效，它参与电量计 SOC 计算，建议与软件关机电压一致，不确定时不要动。
           原厂 3100mV，压到 2800mV 可多榨出约 2~3% 电量；压得更低有概率在低电量时随机掉电，<b>建议不低于 2800mV</b>（最低允许 2600mV）。
         </p>
+        <div class="kv-grid" id="jierongDiag">
+          <div class="kv-cell"><span>原厂关机电压 (VBAT0 / VBAT1)</span><b id="jierongOrig">—</b></div>
+          <div class="kv-cell"><span>冲突模块 UV_CONFLICT</span><b id="jierongConflict">—</b></div>
+          <div class="kv-cell wide"><span>低电压保护 UV_LOW_VBAT_GUARD</span><b id="jierongGuard">—</b></div>
+        </div>
         <p class="touch-tip" id="jierongAdvice" style="margin-top:6px"></p>
       </section>
 
@@ -760,9 +890,9 @@
               <b>阶梯末档改写 (ladder_hook)</b>
               <small class="node-pill" id="ladderNodePill">—</small>
             </div>
-            <span>启用阶梯钩子后（默认关闭），将 PPS/UFCS 阶梯末档抬高至 目标电压 + LADDER_MV_MARGIN（上限 FAILSAFE-5），避免 4500mV 提前退出掉 5V</span>
+            <span>启用阶梯钩子后（默认开启，LADDER_HOOK_ENABLE=1），将 PPS/UFCS 阶梯末档抬高至 目标电压 + LADDER_MV_MARGIN（上限 FAILSAFE-5），避免 4500mV 提前退出掉 5V</span>
           </div>
-          <button class="miuix-switch" id="ladderSwitch" type="button" role="switch" aria-checked="false"><span></span></button>
+          <button class="miuix-switch" id="ladderSwitch" type="button" role="switch" aria-checked="true"><span></span></button>
         </div>
         <div class="miuix-row compact">
           <div class="row-text">
@@ -780,7 +910,7 @@
               <b>WARM 温区扩展 (warm_hook · 自动)</b>
               <small class="node-pill" id="warmNodePill">—</small>
             </div>
-            <span id="warmHookHint">插电控充期自动把 UFCS/PPS 原厂 WARM 门槛从 44.0°C 抬至 50.0°C（保留 51.0°C+ 原厂过温强杀），消除 44.5°C 掉 5V；高温/拔线/切 SVOOC 自动原子恢复</span>
+            <span id="warmHookHint">插电控充期自动把 UFCS/PPS 原厂 WARM 门槛从 44.0°C 抬至 49.5°C（保留 51.0°C+ 原厂过温强杀），消除 44.5°C 掉 5V；高温交还、拔线或关闭钩子/卸载时原子恢复原值</span>
           </div>
         </div>
         <div class="miuix-row compact">
@@ -850,7 +980,7 @@
         <div class="card-head">
           <div>
             <h2>电流封顶、CV_ONLY 与重接管</h2>
-            <p>三协议独立封顶：UFCS_CAP_MAX 500–13700 mA、PPS_CAP_MAX 500–6000 mA（5A DTBO 默认 5000，关闭 5A 策略时封顶 3000）、SVOOC_CAP_MAX 500–12700 mA；按充电器实际协商功率自适应，并叠加原厂温度档。PPS 5A 需先刷入修改版 dtbo。</p>
+            <p>三协议独立封顶：UFCS_CAP_MAX 500–13700 mA、PPS_CAP_MAX 500–6000 mA（5A DTBO 或免 DTBO 55W 补丁默认 5000，关闭 5A 策略时封顶 3000）、SVOOC_CAP_MAX 500–12700 mA（PKR110 默认 9100）；按充电器实际协商功率自适应，并叠加原厂温度档。PPS 5A 可由修改版 DTBO 或免 DTBO 内核 55W 补丁实现（后者默认关闭）。</p>
           </div>
         </div>
         <div class="form-grid">
@@ -859,11 +989,11 @@
             <input id="inCapMax" type="number" step="100" min="500" max="13700">
           </label>
           <label class="field">
-            <span>PPS 电流封顶 PPS_CAP_MAX (mA, 500–6000；5A DTBO 默认 5000)</span>
+            <span>PPS 电流封顶 PPS_CAP_MAX (mA, 500–6000；5A DTBO 或免 DTBO 55W 补丁默认 5000)</span>
             <input id="inPpsCapMax" type="number" step="100" min="500" max="6000">
           </label>
           <label class="field">
-            <span>SVOOC 电流封顶 SVOOC_CAP_MAX (mA, 500–12700)</span>
+            <span>SVOOC 电流封顶 SVOOC_CAP_MAX (mA, 500–12700；PKR110 默认 9100)</span>
             <input id="inSvoocCapMax" type="number" step="100" min="500" max="12700">
           </label>
           <label class="field">
@@ -945,7 +1075,7 @@
         <div class="card-head">
           <div>
             <h2>高压与过压保护阈值</h2>
-            <p>默认性能档包络（UFCS 4560mV / PPS 4550mV / Failsafe 4575mV）；无可用 menghua_ace5pro_power_policy.ko 时运行期自动压至 PPS 4480mV / Failsafe 4500mV 安全包络，解锁后可修改</p>
+            <p>默认性能档包络（UFCS 4560mV / PPS 4550mV / Failsafe 4575mV）；无可用 cvchg.ko（ko_abi=10）内核钩子时运行期自动压至 PPS 4480mV / Failsafe 4500mV 安全包络，解锁后可修改</p>
           </div>
           <button class="miuix-switch" id="unlockHvSwitch" type="button" role="switch" aria-checked="false" aria-label="解锁高压参数"><span></span></button>
         </div>
@@ -1050,10 +1180,10 @@
         <div class="kv-grid">
           <div class="kv-cell wide"><span>运行模式</span><b id="runModeState">—</b></div>
           <div class="kv-cell"><span>service.sh PID</span><b id="pidSvc">—</b></div>
-          <div class="kv-cell"><span>menghua_ace5pro_power_policy.sh PID</span><b id="pidZw">—</b></div>
-          <div class="kv-cell"><span>menghua_ace5pro_charger_wait PID</span><b id="pidCw">—</b></div>
+          <div class="kv-cell"><span>menghua_core 控充控制器 PID</span><b id="pidZw">—</b></div>
+          <div class="kv-cell"><span>menghua_core wait PID</span><b id="pidCw">—</b></div>
           <div class="kv-cell"><span>电池 SOH / 容量</span><b id="battSoh">—</b></div>
-          <div class="kv-cell"><span>WARM 温区 (44→50°C)</span><b id="warmState">—</b></div>
+          <div class="kv-cell"><span>WARM 温区 (44→49.5°C)</span><b id="warmState">—</b></div>
           <div class="kv-cell"><span>满充票拦截 (full)</span><b id="fullHookState">—</b></div>
           <div class="kv-cell"><span>阶梯钩子 (ladder)</span><b id="ladderState">—</b></div>
           <div class="kv-cell"><span>掉 5V / 重接管</span><b id="dropState">—</b></div>
@@ -1064,7 +1194,11 @@
           <div class="kv-cell"><span>SVOOC 加速 / svooc_stat</span><b id="svoocState">—</b></div>
           <div class="kv-cell wide"><span>门控壳温注入</span><b id="diagShellInjectState">—</b></div>
           <div class="kv-cell wide"><span>旁路供电增强</span><b id="diagBypassBuckState">—</b></div>
+          <div class="kv-cell wide"><span>最近 KO 加载错误 KO_LAST_ERR</span><b id="koLastErrState">—</b></div>
+          <div class="kv-cell"><span>SVOOC 内核金丝雀 SVOOC_CANARY</span><b id="svoocCanaryState">—</b></div>
+          <div class="kv-cell wide"><span>PPS 解锁状态 PPS_UNLOCK_STAT</span><b id="ppsUnlockStatState">—</b></div>
         </div>
+        <div class="notice danger" id="svoocCanaryAlert" hidden>SVOOC 内核金丝雀已熔断，已自动回退保护</div>
       </section>
 
       <section class="miuix-card">
@@ -1183,13 +1317,18 @@
               <b>下拉快捷磁贴绑定</b>
               <small>下拉通知栏快捷磁贴短按执行的动作</small>
             </div>
-            <select class="mx-select" id="tileBindingSelect" aria-label="快捷磁贴绑定">
-              <option value="bright_cap">亮屏快充开关</option>
-              <option value="preset:daily">日常均衡</option>
-              <option value="preset:turbo">极速快充</option>
-              <option value="preset:gentle">低温护电池</option>
-              <option value="preset:gaming">边玩边充</option>
-            </select>
+            <button type="button" class="mx-row" id="tileBindingTrigger" aria-haspopup="dialog" aria-expanded="false">
+              <span class="mx-row__center">
+                <span class="mx-row__title">当前绑定</span>
+                <span class="mx-row__summary">下拉通知栏快捷磁贴短按执行的动作</span>
+              </span>
+              <span class="mx-row__end">
+                <span class="mx-row__value" id="tileBindingValue">—</span>
+                <svg class="mx-chevron" width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true">
+                  <path fill-rule="evenodd" clip-rule="evenodd" d="M1.65 1.469C1.929 1.19 2.381 1.19 2.66 1.469L8.721 7.53C9 7.809 9 8.261 8.721 8.54L2.66 14.601C2.381 14.88 1.929 14.88 1.65 14.601C1.371 14.322 1.371 13.87 1.65 13.591L7.205 8.035L1.65 2.479C1.371 2.2 1.371 1.748 1.65 1.469Z"/>
+                </svg>
+              </span>
+            </button>
           </div>
           <div class="setting-block">
             <div class="shell-switch-row">
@@ -1267,7 +1406,7 @@
             <span>酷安主页</span>
           </button>
         </div>
-        <p class="about-note">5A PPS 与公版 UFCS 7A 的硬前提是刷入修改版 dtbo（官方 100W 私有 UFCS 不依赖它）；ZRAM 与音量档位修改后请按提示重启或等待开机应用。本工具不修改系统分区，卸载模块即可恢复原厂行为。</p>
+        <p class="about-note">5A PPS 可刷修改版 DTBO 或开启免 DTBO 内核 55W 补丁（后者默认关闭）；公版 UFCS 7A 仍需修改版 DTBO（官方 100W 私有 UFCS 不依赖它）；ZRAM 与音量档位修改后请按提示重启或等待开机应用。本工具不修改系统分区，卸载模块即可恢复原厂行为。</p>
       </section>
     </main>
     </div>
@@ -1379,11 +1518,17 @@
         <div class="health-kv"><span>剩余容量 RM</span><b id="hsRm">—</b></div>
         <div class="health-kv"><span>满充容量 FCC</span><b id="hsFcc">—</b></div>
         <div class="health-kv"><span>最大压差</span><b id="hsVdiff">—</b></div>
+        <div class="health-kv"><span>真实满充容量 FCC</span><b id="hsRealFcc">—</b></div>
+        <div class="health-kv"><span>真实 FCC 来源</span><b id="hsRealFccSrc">—</b></div>
+        <div class="health-kv"><span>深度放电次数</span><b id="hsDeep">—</b></div>
 
         <div class="health-sheet-group">解容</div>
         <div class="health-kv"><span>软件关机电压 GAUGE_SHUTDOWN</span><b id="hsCutoff">—</b></div>
         <div class="health-kv"><span>电量计截止电压 GAUGE_TERM</span><b id="hsTerm">—</b></div>
         <div class="health-kv"><span>解容状态</span><b id="hsJierong">—</b></div>
+        <div class="health-kv"><span>解容冲突模块</span><b id="hsUvConflict">—</b></div>
+        <div class="health-kv"><span>原厂关机电压 (VBAT0 / VBAT1)</span><b id="hsUvOrig">—</b></div>
+        <div class="health-kv advice"><span>低电压保护</span><b id="hsUvGuard">—</b></div>
         <div class="health-kv advice"><span>解容建议</span><b id="hsAdvice">—</b></div>
 
         <div class="health-sheet-group">其他</div>
