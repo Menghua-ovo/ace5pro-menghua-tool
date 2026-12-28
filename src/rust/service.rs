@@ -21,7 +21,7 @@ use crate::netlink::wait_for_charger;
 use crate::sys::{
     chmod_mode, classify_module_argv, clear_all_forces, clear_control_forces, clear_kernel_hooks,
     cvchg_loaded, detect_kmi_status, find_cmd, find_module_pids, format_ymd_hms, ht_hold_clear, ht_hold_exists,
-    ht_hold_is_active, ht_hold_set, kill_module_procs, loaded_ko_abi, other_service_running, pid_alive,
+    ht_hold_is_active, ht_hold_set, kill_module_procs, loaded_ko_abi, mmi_set_enable, other_service_running, pid_alive,
     read_battery_log, read_proc_argv, read_trimmed, refresh_local_tz_offset, send_signal,
     shell_temp_inject_clear, sync_plc_force_buck, sync_protocol_disables, vset, write_atomic, SysEnv,
     EXPECTED_KO_ABI,
@@ -1467,6 +1467,26 @@ pub fn run_service(mut env: SysEnv) -> i32 {
             append_log(&log_path, "usb online, skip netlink wait");
             None
         } else {
+            // 仅当 .temp_full_once 存在时才做最多 4s 离线防抖确认（500ms 步进，响应 SVC_STOP）
+            if crate::charge_limit::temp_full_active(&env) {
+                let mut tracker = crate::charge_limit::UnplugDebounceTracker::default();
+                let mut cleared = false;
+                while !SVC_STOP.load(Ordering::Relaxed) {
+                    let online = read_trimmed(&env.usb_online_file).as_deref() == Some("1");
+                    if tracker.observe(online, crate::sys::now_ms()) {
+                        cleared = true;
+                        break;
+                    }
+                    if online {
+                        break;
+                    }
+                    sleep_stop_aware(500);
+                }
+                if cleared {
+                    let _ = fs::remove_file(env.temp_full_file());
+                    append_log(&log_path, "TEMP_FULL_ONCE cleared after >=4000ms unplug");
+                }
+            }
             // Run `cvchg wait` as a child process and record .wait.pid so WebUI can observe CW_PID in O(1).
             let wait_err = OpenOptions::new()
                 .create(true)
@@ -1673,6 +1693,7 @@ pub fn run_post_fs_data(env: SysEnv) -> i32 {
         kill_module_procs(&env, true);
     }
     clear_all_forces(&env, false);
+    let _ = mmi_set_enable(&env, true);
     let _ = sync_plc_force_buck(&env, false);
     clear_kernel_hooks(&env);
     shell_temp_inject_clear(&env);
@@ -1711,6 +1732,7 @@ pub fn run_uninstall(env: SysEnv) -> i32 {
         }
     }
     clear_all_forces(&env, false);
+    let _ = mmi_set_enable(&env, true);
     let _ = sync_plc_force_buck(&env, false);
     ht_hold_clear(&env);
     let _ = touch::restore(&env);
@@ -1744,6 +1766,7 @@ fn cleanup_transient_files(env: &SysEnv, include_ko_guard: bool) {
     let _ = fs::remove_file(logs.join(".voocphy_support"));
     let _ = fs::remove_file(logs.join(".uv_guard"));
     let _ = fs::remove_file(env.session_adv_file());
+    let _ = fs::remove_file(env.temp_full_file());
     if include_ko_guard {
         let _ = fs::remove_file(env.ko_guard_file());
     }

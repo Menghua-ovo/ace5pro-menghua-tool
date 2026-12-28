@@ -581,6 +581,8 @@ fn replay_csv_records(
             health: None,
             screen_on: true,
             pps_unlock_stat: None,
+            temp_full_once: false,
+            mmi_supported: true,
         };
 
         let pre_eff_cap = engine.effective_cap_ma();
@@ -901,6 +903,8 @@ fn replay_csv_counterfactual(
             health: None,
             screen_on: true,
             pps_unlock_stat: None,
+            temp_full_once: false,
+            mmi_supported: true,
         };
 
         let pre_eff_cap = engine.effective_cap_ma();

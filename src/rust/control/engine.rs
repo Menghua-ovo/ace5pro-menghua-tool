@@ -4,6 +4,9 @@
 // and outputs a declarative `DesiredHw` snapshot reconciled idempotently by the thin I/O shell.
 
 use crate::config::Config;
+use crate::charge_limit::{
+    evaluate_charge_limit, ChargeLimitDecision, ChargeLimitInput, ChargeLimitMode,
+};
 use crate::control::arbiter::{
     CandidateKind, StageACandidate, StageBVotes, TwoStageArbiter, VoteSource,
 };
@@ -151,6 +154,10 @@ pub struct TickObs {
     pub ht_hold_exists: bool,
     pub kernel_safety: KernelSafetyParseResult,
     pub health: Option<HealthSample>,
+    /// 运行态「本次临时充满 100%」标记（logs/.temp_full_once）。
+    pub temp_full_once: bool,
+    /// `mmi_charging_enable` 节点可用。
+    pub mmi_supported: bool,
     /// 梦华独占：屏幕是否点亮（未知时按亮屏处理，与 Shell `screen_is_on` 兜底一致）。
     pub screen_on: bool,
 }
@@ -175,6 +182,8 @@ impl Default for TickObs {
             ht_hold_exists: false,
             kernel_safety: KernelSafetyParseResult::default(),
             health: None,
+            temp_full_once: false,
+            mmi_supported: true,
             screen_on: true,
         }
     }
@@ -285,6 +294,8 @@ pub struct DesiredHw {
     pub chg_disable: bool,
     pub apply_proto_switches: bool,
     pub ht_hold: bool,
+    /// 仅 `HoldState::ChargeLimit { mode_tag: "suspend_mmi" }` 为 true，其余相位恒 false。
+    pub mmi_suspend: bool,
     pub fv_target: i64,
     pub gauge_rate: i64,
     pub hooks: DesiredHooks,
@@ -310,6 +321,8 @@ pub struct TickOutput {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StateSnapshot {
     pub phase: &'static str,
+    /// ChargeLimit 相位的执行模式 tag（否则空串），供 `CHARGE_LIMIT_ACT_MODE` 透出。
+    pub charge_limit_mode: &'static str,
     pub engaged: bool,
     pub cv_only: bool,
     pub target_ma: i64,
@@ -376,6 +389,7 @@ pub enum HoldState {
     PlcBypass { clear_hits: u8, timeout_hits: u8 },
     DoneFull,
     DropLatched,
+    ChargeLimit { mode_tag: &'static str },
 }
 
 /// State that exists ONLY during active fast-charge control (dropped automatically on exit).
@@ -530,15 +544,16 @@ impl StockCsvTracker {
         let phase_changed = self.last_phase != Some(s.phase);
         let soc_changed = self.last_soc != Some(s.ui_soc);
         let is_bypass = s.phase == "bypass";
-        let quiet_zone = s.ui_soc >= 100 || is_bypass;
+        let is_charge_limit = s.phase == "charge_limit";
+        let quiet_zone = s.ui_soc >= 100 || is_bypass || is_charge_limit;
         let quiet_curr = s.discharging || s.ibat_ma <= STOCK_CSV_QUIET_MAX_IBAT_MA;
         let active_resume = !s.discharging && s.ibat_ma >= STOCK_CSV_RESUME_IBAT_MA;
 
         if self.quiesced {
             let wake = phase_changed
                 || active_resume
-                || (!is_bypass && s.ui_soc < 100)
-                || (is_bypass && soc_changed);
+                || (!is_bypass && !is_charge_limit && s.ui_soc < 100)
+                || ((is_bypass || is_charge_limit) && soc_changed);
             if !wake {
                 return false;
             }
@@ -602,6 +617,8 @@ pub struct SessionMemory {
     pub ovp_cap_ma: Option<BusMa>,
     pub ovp_backoff_mv: i64,
     pub conservative_cell: bool,
+    /// `unavailable` 降级日志去重标记（每会话只提示一次）。
+    pub charge_limit_unavail_logged: bool,
 }
 
 impl SessionMemory {
@@ -754,6 +771,7 @@ impl ControlEngine {
             ChargePhase::Hold(HoldState::PlcBypass { .. }) => "bypass",
             ChargePhase::Hold(HoldState::DoneFull) => "done_full",
             ChargePhase::Hold(HoldState::DropLatched) => "drop_latched",
+            ChargePhase::Hold(HoldState::ChargeLimit { .. }) => "charge_limit",
             ChargePhase::Active(a) if a.cv_stage.is_cv_only() => "cv_only",
             ChargePhase::Active(_) => "engaged",
             ChargePhase::AdspVoocAssist(_) => "adsp_assist",
@@ -798,6 +816,10 @@ impl ControlEngine {
         let lim = self.limit_attribution();
         StateSnapshot {
             phase: self.phase_name(),
+            charge_limit_mode: match self.phase {
+                ChargePhase::Hold(HoldState::ChargeLimit { mode_tag }) => mode_tag,
+                _ => "",
+            },
             engaged,
             cv_only,
             target_ma,
@@ -1349,11 +1371,16 @@ impl ControlEngine {
             0
         };
 
+        let mmi_suspend = matches!(
+            self.phase,
+            ChargePhase::Hold(HoldState::ChargeLimit { mode_tag }) if mode_tag == "suspend_mmi"
+        );
         DesiredHw {
             control,
             chg_disable: fs,
             apply_proto_switches: !ht,
             ht_hold: ht,
+            mmi_suspend,
             fv_target: self.cfg.fv_target,
             gauge_rate: self.cfg.gauge_rate,
             hooks: DesiredHooks {
@@ -2491,6 +2518,11 @@ impl ControlEngine {
             }
         }
 
+        // 2.5 自定义停充阈值（位于 FAILSAFE / HighTemp / LowTemp 之后、PLC 旁路之前）
+        if let Some(early) = self.step_charge_limit(obs, ev) {
+            return Some(early);
+        }
+
         // 3. ColorOS PLC bypass hold & debounced resume
         if obs.plc_on {
             if !matches!(self.phase, ChargePhase::Hold(HoldState::PlcBypass { .. })) {
@@ -2528,6 +2560,74 @@ impl ControlEngine {
             self.phase = ChargePhase::Idle;
             Self::log(ev, msg);
             self.csv(ev, "PLC_RESUME");
+        }
+        None
+    }
+
+    fn step_charge_limit(&mut self, obs: &TickObs, ev: &mut Vec<TickEvent>) -> Option<TickOutput> {
+        let was_active = matches!(self.phase, ChargePhase::Hold(HoldState::ChargeLimit { .. }));
+        let decision = evaluate_charge_limit(ChargeLimitInput {
+            enable: self.cfg.charge_limit_enable == 1,
+            limit_soc: self.cfg.charge_limit_soc,
+            hyst: self.cfg.charge_limit_hyst,
+            mode: ChargeLimitMode::from_conf(&self.cfg.charge_limit_mode),
+            ui_soc: self.batt.ui_soc,
+            was_active,
+            temp_full_once: obs.temp_full_once,
+            plc_on: obs.plc_on,
+            mmi_supported: obs.mmi_supported,
+        });
+        if decision.is_hold() {
+            let tag = decision.mode_tag();
+            let same = matches!(
+                self.phase,
+                ChargePhase::Hold(HoldState::ChargeLimit { mode_tag }) if mode_tag == tag
+            );
+            if !same {
+                self.enter_phase(
+                    ChargePhase::Hold(HoldState::ChargeLimit { mode_tag: tag }),
+                    false,
+                );
+                Self::log(
+                    ev,
+                    format!(
+                        "CHARGE_LIMIT_HOLD soc={} limit={} hyst={} mode={} temp_full={} plc={}",
+                        self.batt.ui_soc,
+                        self.cfg.charge_limit_soc,
+                        self.cfg.charge_limit_hyst,
+                        tag,
+                        u8::from(obs.temp_full_once),
+                        u8::from(obs.plc_on),
+                    ),
+                );
+                self.csv(ev, "CHARGE_LIMIT_HOLD");
+            }
+            // 低频 2000ms 睡眠，避免停充期间 200ms 高频空转
+            return Some(self.finish_tick(obs, std::mem::take(ev), 2000, false));
+        }
+        if was_active {
+            self.enter_phase(ChargePhase::Idle, false);
+            Self::log(
+                ev,
+                format!(
+                    "CHARGE_LIMIT_RELEASE soc={} reason={}",
+                    self.batt.ui_soc,
+                    decision.mode_tag()
+                ),
+            );
+            self.csv(ev, "CHARGE_LIMIT_RELEASE");
+        }
+        if matches!(decision, ChargeLimitDecision::Unavailable) {
+            if !self.session.charge_limit_unavail_logged {
+                self.session.charge_limit_unavail_logged = true;
+                Self::log(
+                    ev,
+                    "CHARGE_LIMIT_UNAVAILABLE mmi_charging_enable missing -> fail-safe pass-through"
+                        .to_string(),
+                );
+            }
+        } else {
+            self.session.charge_limit_unavail_logged = false;
         }
         None
     }

@@ -1043,6 +1043,8 @@ fn run_closed_loop_sim(sc: &SimScenario) -> SimReport {
             kernel_safety: ks,
             health: None,
             screen_on: true,
+            temp_full_once: false,
+            mmi_supported: true,
         };
 
         let pre_eff_cap = engine.effective_cap_ma();

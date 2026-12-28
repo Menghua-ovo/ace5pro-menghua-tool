@@ -353,6 +353,7 @@ pub fn cmd_status(env: &SysEnv) -> String {
 
     let mut st_loaded = false;
     let mut st_phase = String::new();
+    let mut st_charge_limit_mode = String::new();
     let mut st_engaged = false;
     let mut st_cv_only = false;
     let mut st_drop_count: i64 = 0;
@@ -375,6 +376,7 @@ pub fn cmd_status(env: &SysEnv) -> String {
                     let v = v.trim();
                     match k.trim() {
                         "PHASE" => st_phase = v.to_string(),
+                        "CHARGE_LIMIT_MODE" => st_charge_limit_mode = v.to_string(),
                         "ENGAGED" => st_engaged = v == "1",
                         "CV_ONLY" => st_cv_only = v == "1",
                         "TARGET_MA" => {
@@ -523,6 +525,7 @@ pub fn cmd_status(env: &SysEnv) -> String {
                 "bypass" => "bypass".into(),
                 "done_full" => "terminated".into(),
                 "drop_latched" => "drop_latched".into(),
+                "charge_limit" => "charge_limit".into(),
                 "cv_only" => "cv_only".into(),
                 "adsp_assist" => "adsp_assist".into(),
                 "engaged" => {
@@ -1302,6 +1305,23 @@ pub fn cmd_status(env: &SysEnv) -> String {
         "ADV_SIG={}\n",
         crate::adv_info::session_adv_sig(env)
     ));
+    let temp_full_active = crate::charge_limit::temp_full_active(env);
+    let charge_limit_active = ctl_phase == "charge_limit";
+    let charge_limit_mode = if cfg.charge_limit_enable != 1 {
+        "off"
+    } else if temp_full_active {
+        "temp_full_bypass"
+    } else if !st_charge_limit_mode.is_empty() {
+        st_charge_limit_mode.as_str()
+    } else {
+        "off"
+    };
+    out.push_str(&format!(
+        "CHARGE_LIMIT_ACTIVE={}\nCHARGE_LIMIT_ACT_MODE={}\nTEMP_FULL_ONCE_ACTIVE={}\n",
+        u8::from(charge_limit_active),
+        charge_limit_mode,
+        u8::from(temp_full_active),
+    ));
     out
 }
 
@@ -1737,6 +1757,8 @@ pub fn cmd_stop_and_clear(env: &SysEnv) -> String {
     let _ = fs::remove_file(env.state_file());
     let _ = fs::remove_file(env.wait_pid_file());
     crate::adv_info::clear_session_adv_info(env);
+    let _ = crate::charge_limit::temp_full_set(env, false);
+    let _ = crate::sys::mmi_set_enable(env, true);
     if env.log_file().is_file() {
         if let Ok(mut f) = OpenOptions::new().append(true).open(env.log_file()) {
             let _ = writeln!(f, "[{}] STOP_AND_CLEAR", format_ymd_hms());
@@ -3198,6 +3220,28 @@ fn cmd_zram_lz4kds_disable(env: &SysEnv) -> (i32, String) {
     }
 }
 
+fn cmd_charge_limit_temp_full(env: &SysEnv, args: &[String]) -> (i32, String) {
+    let arg = args.first().map(|s| s.as_str()).unwrap_or("1");
+    let enable = match arg {
+        "1" => true,
+        "0" => false,
+        _ => return (1, err_out("invalid_arg", Some(arg))),
+    };
+    if !crate::charge_limit::temp_full_set(env, enable) {
+        return (1, err_out("write_failed", None));
+    }
+    if enable && read_trimmed(&env.mmi_file).as_deref() == Some("0") {
+        let _ = crate::sys::mmi_set_enable(env, true);
+    }
+    (
+        0,
+        format!(
+            "RESULT=ok\nCODE=ok\nTEMP_FULL_ONCE_ACTIVE={}\n",
+            u8::from(crate::charge_limit::temp_full_active(env))
+        ),
+    )
+}
+
 pub fn dispatch_webui(env: &SysEnv, args: &[String]) -> (i32, String) {
     let sub = args.first().map(|s| s.as_str()).unwrap_or("");
     let rest = if args.len() > 1 { &args[1..] } else { &[] };
@@ -3241,6 +3285,7 @@ pub fn dispatch_webui(env: &SysEnv, args: &[String]) -> (i32, String) {
             let refresh = rest.first().map(|s| s.as_str()) == Some("refresh");
             (0, crate::adv_info::cmd_adv_info(env, refresh))
         }
+        "charge_limit_temp_full" => cmd_charge_limit_temp_full(env, rest),
         "diag_bundle" => cmd_diag_bundle(env, rest),
         "display_oc_kick" => cmd_display_oc_kick(env),
         "display_oc_probe" => cmd_display_oc_probe(env),

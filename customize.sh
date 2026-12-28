@@ -225,6 +225,7 @@ if [ -n "$_modpath_norm" ] && [ "$_modpath_norm" != "/data/adb/modules/menghua_a
               "$MODPATH/logs/.watchdog" \
               "$MODPATH/logs/.ko_insmod_pending" \
               "$MODPATH/logs/.session_adv" \
+              "$MODPATH/logs/.temp_full_once" \
               "$MODPATH/logs/.thermal.tmp."* \
               "$MODPATH/logs/.state.tmp."* 2>/dev/null
     fi
@@ -518,6 +519,19 @@ if [ -f "$_new_conf" ]; then
     }
     grep -q '^DISPLAY_OC_STEP_GAP_MS=' "$_new_conf" 2>/dev/null || {
         printf '# 跳板档 → 目标档间隔毫秒（50..1000）\nDISPLAY_OC_STEP_GAP_MS=200\n' >> "$_new_conf"
+    }
+    # V3.1.0 2B 新增：自定义停充阈值（默认关闭；逐个补齐缺失键，保留用户已有值）
+    grep -q '^CHARGE_LIMIT_ENABLE=' "$_new_conf" 2>/dev/null || {
+        printf '\n# ---- 自定义停充阈值（默认关闭）----\n# 1 = 启用；0 = 关闭（默认）\nCHARGE_LIMIT_ENABLE=0\n' >> "$_new_conf"
+    }
+    grep -q '^CHARGE_LIMIT_SOC=' "$_new_conf" 2>/dev/null || {
+        printf '# 停充目标电量 %%（70..95）\nCHARGE_LIMIT_SOC=85\n' >> "$_new_conf"
+    }
+    grep -q '^CHARGE_LIMIT_HYST=' "$_new_conf" 2>/dev/null || {
+        printf '# 回差 %%（1..10）；恢复阈值 = SOC - HYST\nCHARGE_LIMIT_HYST=3\n' >> "$_new_conf"
+    }
+    grep -q '^CHARGE_LIMIT_MODE=' "$_new_conf" 2>/dev/null || {
+        printf '# plc_or_suspend = 优先让渡系统 PLC 旁路，否则 mmi_charging_enable=0 停充；suspend = 直接停充\nCHARGE_LIMIT_MODE=plc_or_suspend\n' >> "$_new_conf"
     }
 fi
 

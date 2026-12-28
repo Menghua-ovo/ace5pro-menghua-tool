@@ -4,6 +4,7 @@
 
 mod adv_info;
 mod bundle;
+mod charge_limit;
 mod config;
 mod control;
 mod ddrc;

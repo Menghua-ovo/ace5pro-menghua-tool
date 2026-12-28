@@ -1965,9 +1965,13 @@ fn test_op13_pjz110_snapshot_zero_regression() {
             "CFG_DISPLAY_OC_STEP_HZ=130\n",
             "CFG_DISPLAY_OC_DELAY_MS=800\n",
             "CFG_DISPLAY_OC_STEP_GAP_MS=200\n",
+            "CFG_CHARGE_LIMIT_ENABLE=0\n",
+            "CFG_CHARGE_LIMIT_SOC=85\n",
+            "CFG_CHARGE_LIMIT_HYST=3\n",
             "CFG_LOW_BATT_HOLD_MODE=native\n",
             "CFG_ZRAM_ALGO=zstd\n",
             "CFG_DISPLAY_OC_TRIGGER=unlock\n",
+            "CFG_CHARGE_LIMIT_MODE=plc_or_suspend\n",
         )
     );
 
@@ -12403,5 +12407,512 @@ fn test_2a_adv_info_worker_cancel_only_and_clear_and_sig() {
     let tail = collect_oplus_dmesg_tail_from_reader(std::io::Cursor::new(stream));
     assert!(tail.contains("ufcs_oplus"), "{}", tail);
     assert!(!tail.contains("SECRET123"));
+    let _ = fs::remove_dir_all(&base);
+}
+
+// ==================== V3.1.0 2B：自定义停充阈值 / PLC 旁路 / 临时充满单测 ====================
+
+fn charge_limit_obs(now_ms: u64, ct: i64, soc: i64, temp: i64) -> TickObs {
+    TickObs {
+        now_ms,
+        usb_online: Some(true),
+        batt: Some(BatteryLog {
+            vbat_mv: 4300,
+            ibat_ma: 3000,
+            ui_soc: soc,
+            batt_soc: soc,
+            batt_temp: temp,
+            wired_online: 1,
+            charge_type: ct,
+            wired_vbus_mv: 9000,
+            ..Default::default()
+        }),
+        adapter_power: 100_000,
+        cpa_power: 100_000,
+        cvchg_loaded: true,
+        ..TickObs::default()
+    }
+}
+
+#[test]
+fn test_2b_config_charge_limit_defaults_bounds_sanitize_template() {
+    use crate::config::{render_default_conf_for_policy, Config};
+    use crate::device::DevicePolicy;
+    let policy = DevicePolicy::op13_baseline();
+    let cfg = Config::default_for(&policy);
+    assert_eq!(cfg.charge_limit_enable, 0);
+    assert_eq!(cfg.charge_limit_soc, 85);
+    assert_eq!(cfg.charge_limit_hyst, 3);
+    assert_eq!(cfg.charge_limit_mode, "plc_or_suspend");
+
+    let mut c = Config::default();
+    assert!(c.set_var("CHARGE_LIMIT_ENABLE", "1").is_ok());
+    assert!(c.set_var("CHARGE_LIMIT_SOC", "70").is_ok());
+    assert!(c.set_var("CHARGE_LIMIT_SOC", "95").is_ok());
+    assert!(c.set_var("CHARGE_LIMIT_HYST", "1").is_ok());
+    assert!(c.set_var("CHARGE_LIMIT_HYST", "10").is_ok());
+    assert!(c.set_var("CHARGE_LIMIT_MODE", "suspend").is_ok());
+    assert_eq!(c.charge_limit_mode, "suspend");
+    assert!(c.set_var("CHARGE_LIMIT_MODE", "bogus").is_err());
+    assert!(c.set_var("CHARGE_LIMIT_ENABLE", "2").is_err());
+    assert!(c.validate_for(&policy).is_ok());
+
+    let bad = Config {
+        charge_limit_soc: 69,
+        ..Config::default()
+    };
+    assert!(bad.validate_for(&policy).is_err());
+    let bad = Config {
+        charge_limit_soc: 96,
+        ..Config::default()
+    };
+    assert!(bad.validate_for(&policy).is_err());
+    let bad = Config {
+        charge_limit_hyst: 0,
+        ..Config::default()
+    };
+    assert!(bad.validate_for(&policy).is_err());
+    let bad = Config {
+        charge_limit_hyst: 11,
+        ..Config::default()
+    };
+    assert!(bad.validate_for(&policy).is_err());
+    let bad = Config {
+        charge_limit_enable: 2,
+        ..Config::default()
+    };
+    assert!(bad.validate_for(&policy).is_err());
+    let bad = Config {
+        charge_limit_enable: 1,
+        charge_limit_mode: "weird".to_string(),
+        ..Config::default()
+    };
+    assert!(bad.validate_for(&policy).is_err());
+
+    let mut san = Config {
+        charge_limit_enable: 9,
+        charge_limit_soc: 200,
+        charge_limit_hyst: 0,
+        charge_limit_mode: "weird".to_string(),
+        ..Config::default()
+    };
+    san.sanitize_for(&policy);
+    assert_eq!(san.charge_limit_enable, 0);
+    assert_eq!(san.charge_limit_soc, 85);
+    assert_eq!(san.charge_limit_hyst, 3);
+    assert_eq!(san.charge_limit_mode, "plc_or_suspend");
+
+    let kv = cfg.emit_cfg_kv();
+    for k in [
+        "CFG_CHARGE_LIMIT_ENABLE=0",
+        "CFG_CHARGE_LIMIT_SOC=85",
+        "CFG_CHARGE_LIMIT_HYST=3",
+        "CFG_CHARGE_LIMIT_MODE=plc_or_suspend",
+    ] {
+        assert!(kv.contains(k), "missing {} in {}", k, kv);
+    }
+    let tpl = render_default_conf_for_policy(&policy);
+    for k in [
+        "CHARGE_LIMIT_ENABLE=0",
+        "CHARGE_LIMIT_SOC=85",
+        "CHARGE_LIMIT_HYST=3",
+        "CHARGE_LIMIT_MODE=plc_or_suspend",
+    ] {
+        assert!(tpl.contains(k), "missing {} in template", k);
+    }
+}
+
+#[test]
+fn test_2b_charge_limit_hysteresis_no_jitter() {
+    use crate::charge_limit::{
+        evaluate_charge_limit, ChargeLimitDecision, ChargeLimitInput, ChargeLimitMode,
+    };
+    let mk = |soc: i64, was_active: bool| ChargeLimitInput {
+        enable: true,
+        limit_soc: 85,
+        hyst: 3,
+        mode: ChargeLimitMode::PlcOrSuspend,
+        ui_soc: soc,
+        was_active,
+        temp_full_once: false,
+        plc_on: false,
+        mmi_supported: true,
+    };
+    assert_eq!(evaluate_charge_limit(mk(84, false)), ChargeLimitDecision::Inactive);
+    assert_eq!(evaluate_charge_limit(mk(85, false)), ChargeLimitDecision::SuspendMmi);
+    // 已停充：85→84→83 保持停充（release = 82）
+    assert_eq!(evaluate_charge_limit(mk(85, true)), ChargeLimitDecision::SuspendMmi);
+    assert_eq!(evaluate_charge_limit(mk(84, true)), ChargeLimitDecision::SuspendMmi);
+    assert_eq!(evaluate_charge_limit(mk(83, true)), ChargeLimitDecision::SuspendMmi);
+    assert_eq!(evaluate_charge_limit(mk(82, true)), ChargeLimitDecision::Inactive);
+    // 未激活时 84 不进入
+    assert_eq!(evaluate_charge_limit(mk(84, false)), ChargeLimitDecision::Inactive);
+}
+
+#[test]
+fn test_2b_charge_limit_modes_and_unavailable() {
+    use crate::charge_limit::{
+        evaluate_charge_limit, ChargeLimitDecision, ChargeLimitInput, ChargeLimitMode,
+    };
+    let mk = |mode: ChargeLimitMode, plc_on: bool, mmi: bool| ChargeLimitInput {
+        enable: true,
+        limit_soc: 85,
+        hyst: 3,
+        mode,
+        ui_soc: 90,
+        was_active: false,
+        temp_full_once: false,
+        plc_on,
+        mmi_supported: mmi,
+    };
+    assert_eq!(
+        evaluate_charge_limit(mk(ChargeLimitMode::PlcOrSuspend, true, true)),
+        ChargeLimitDecision::PlcPassthrough
+    );
+    assert_eq!(
+        evaluate_charge_limit(mk(ChargeLimitMode::PlcOrSuspend, false, true)),
+        ChargeLimitDecision::SuspendMmi
+    );
+    assert_eq!(
+        evaluate_charge_limit(mk(ChargeLimitMode::PlcOrSuspend, false, false)),
+        ChargeLimitDecision::Unavailable
+    );
+    assert_eq!(
+        evaluate_charge_limit(mk(ChargeLimitMode::Suspend, true, true)),
+        ChargeLimitDecision::SuspendMmi
+    );
+    let mut off = mk(ChargeLimitMode::PlcOrSuspend, false, true);
+    off.enable = false;
+    assert_eq!(evaluate_charge_limit(off), ChargeLimitDecision::Off);
+    assert!(!ChargeLimitDecision::Unavailable.is_hold());
+    assert!(ChargeLimitDecision::SuspendMmi.is_hold());
+    assert_eq!(ChargeLimitDecision::PlcPassthrough.mode_tag(), "plc_passthrough");
+    assert_eq!(ChargeLimitDecision::Unavailable.mode_tag(), "unavailable");
+    assert_eq!(ChargeLimitDecision::Inactive.mode_tag(), "off");
+}
+
+#[test]
+fn test_2b_temp_full_bypass_and_conf_untouched() {
+    use crate::charge_limit::{
+        evaluate_charge_limit, temp_full_active, temp_full_set, ChargeLimitDecision,
+        ChargeLimitInput, ChargeLimitMode,
+    };
+    let (base, env) = make_temp_env("2b_temp_full");
+    let before = fs::read(&env.conf_path).unwrap();
+    assert!(!temp_full_active(&env));
+    assert!(temp_full_set(&env, true));
+    assert!(temp_full_active(&env));
+    assert_eq!(fs::read_to_string(env.temp_full_file()).unwrap(), "1\n");
+    assert_eq!(fs::read(&env.conf_path).unwrap(), before);
+    let d = evaluate_charge_limit(ChargeLimitInput {
+        enable: true,
+        limit_soc: 85,
+        hyst: 3,
+        mode: ChargeLimitMode::PlcOrSuspend,
+        ui_soc: 95,
+        was_active: true,
+        temp_full_once: true,
+        plc_on: false,
+        mmi_supported: true,
+    });
+    assert_eq!(d, ChargeLimitDecision::TempFullBypass);
+    assert!(temp_full_set(&env, false));
+    assert!(!temp_full_active(&env));
+    assert_eq!(fs::read(&env.conf_path).unwrap(), before);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_2b_unplug_debounce_tracker() {
+    use crate::charge_limit::UnplugDebounceTracker;
+    let mut t = UnplugDebounceTracker::default();
+    assert!(!t.observe(false, 1000));
+    assert!(!t.observe(false, 2000));
+    assert!(!t.observe(false, 3000));
+    assert!(!t.observe(false, 4999));
+    assert!(t.observe(false, 5000));
+    // 触发后重新计时，不会立刻重复
+    assert!(!t.observe(false, 5100));
+    // 短暂闪断（2s 后恢复在线）不误清
+    let mut t2 = UnplugDebounceTracker::default();
+    assert!(!t2.observe(false, 0));
+    assert!(!t2.observe(false, 2000));
+    assert!(!t2.observe(true, 2000));
+    assert!(!t2.observe(false, 3000));
+    assert!(!t2.observe(false, 6999));
+    assert!(t2.observe(false, 7000));
+}
+
+#[test]
+fn test_2b_engine_charge_limit_all_protocols() {
+    use crate::control::engine::{ChargePhase, HoldState};
+    for ct in [15i64, 8, 0] {
+        let (base, env) = make_temp_env(&format!("2b_cl_proto_{}", ct));
+        let mut ctl = Controller::new(env.clone());
+        ctl.disarm_cleanup_for_test();
+        ctl.engine.cfg.charge_limit_enable = 1;
+        ctl.engine.cfg.charge_limit_soc = 85;
+        ctl.engine.cfg.charge_limit_hyst = 3;
+        ctl.engine.cfg.charge_limit_mode = "plc_or_suspend".to_string();
+        let out = ctl.engine.step_tick(&charge_limit_obs(1000, ct, 85, 350));
+        assert_eq!(ctl.engine.phase_name(), "charge_limit", "ct={}", ct);
+        assert!(out.hw.mmi_suspend, "ct={}", ct);
+        assert!(!out.hw.chg_disable, "ct={}", ct);
+        assert!(matches!(
+            ctl.engine.phase,
+            ChargePhase::Hold(HoldState::ChargeLimit {
+                mode_tag: "suspend_mmi"
+            })
+        ));
+        // 84 保持停充
+        let out2 = ctl.engine.step_tick(&charge_limit_obs(3000, ct, 84, 350));
+        assert_eq!(ctl.engine.phase_name(), "charge_limit");
+        assert!(out2.hw.mmi_suspend);
+        // 82 跌破回差恢复
+        let out3 = ctl.engine.step_tick(&charge_limit_obs(5000, ct, 82, 350));
+        assert_ne!(ctl.engine.phase_name(), "charge_limit");
+        assert!(!out3.hw.mmi_suspend);
+        let _ = fs::remove_dir_all(&base);
+    }
+}
+
+#[test]
+fn test_2b_engine_safety_priority_over_charge_limit() {
+    use crate::control::engine::{ChargePhase, HoldState};
+    // 高温优先
+    let (base, env) = make_temp_env("2b_cl_prio_ht");
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    ctl.engine.cfg.charge_limit_enable = 1;
+    ctl.engine.cfg.charge_limit_soc = 85;
+    let _ = ctl.engine.step_tick(&charge_limit_obs(1000, 15, 85, 350));
+    assert_eq!(ctl.engine.phase_name(), "charge_limit");
+    let out_ht = ctl.engine.step_tick(&charge_limit_obs(3000, 15, 85, 520));
+    assert_eq!(ctl.engine.phase_name(), "high_temp");
+    assert!(!out_ht.hw.mmi_suspend);
+    assert!(!out_ht.hw.chg_disable);
+    let _ = fs::remove_dir_all(&base);
+
+    // FAILSAFE 优先
+    let (base2, env2) = make_temp_env("2b_cl_prio_fs");
+    let mut ctl2 = Controller::new(env2.clone());
+    ctl2.disarm_cleanup_for_test();
+    ctl2.engine.cfg.charge_limit_enable = 1;
+    ctl2.engine.phase = ChargePhase::Hold(HoldState::FailsafeLatch {
+        calm_since_ms: 0,
+        rest_since_ms: 0,
+    });
+    let out_fs = ctl2.engine.step_tick(&charge_limit_obs(1000, 15, 85, 350));
+    assert_eq!(ctl2.engine.phase_name(), "failsafe");
+    assert!(out_fs.hw.chg_disable);
+    assert!(!out_fs.hw.mmi_suspend);
+    let _ = fs::remove_dir_all(&base2);
+}
+
+#[test]
+fn test_2b_stock_csv_quiet_under_charge_limit() {
+    use crate::control::engine::{StockCsvSample, StockCsvTracker};
+    let mut t = StockCsvTracker::default();
+    t.arm();
+    let mut emitted = 0;
+    let mut last_emit_ms = None;
+    for i in 0..20u64 {
+        let s = StockCsvSample {
+            now_ms: i * 10_000,
+            ui_soc: 85,
+            ibat_ma: 10,
+            discharging: false,
+            phase: "charge_limit",
+        };
+        if t.step_tail(s) {
+            emitted += 1;
+            last_emit_ms = Some(i * 10_000);
+        }
+    }
+    // 与 bypass 同语义：静默区前 60s 内低频采样，随后彻底静默（不写爆 CSV）
+    assert_eq!(emitted, 7, "charge_limit tail rows before quiesce");
+    assert_eq!(last_emit_ms, Some(60_000));
+}
+
+#[test]
+fn test_2b_engine_unavailable_does_not_block_fast_charge() {
+    use crate::control::engine::TickEvent;
+    let (base, env) = make_temp_env("2b_cl_unavail");
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    ctl.engine.cfg.charge_limit_enable = 1;
+    ctl.engine.cfg.charge_limit_soc = 85;
+    let mut obs = charge_limit_obs(1000, 15, 85, 350);
+    obs.mmi_supported = false;
+    let out1 = ctl.engine.step_tick(&obs);
+    assert_ne!(ctl.engine.phase_name(), "charge_limit");
+    assert!(!out1.hw.mmi_suspend);
+    let count_unavail = |ev: &[TickEvent]| {
+        ev.iter()
+            .filter(|e| matches!(e, TickEvent::Log(s) if s.contains("CHARGE_LIMIT_UNAVAILABLE")))
+            .count()
+    };
+    assert_eq!(count_unavail(&out1.events), 1);
+    let mut obs2 = obs.clone();
+    obs2.now_ms = 3000;
+    let out2 = ctl.engine.step_tick(&obs2);
+    assert_eq!(count_unavail(&out2.events), 0);
+    assert_ne!(ctl.engine.phase_name(), "charge_limit");
+    assert!(!out2.hw.mmi_suspend);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_2b_mmi_set_enable_idempotent_and_restore() {
+    let (base, env) = make_temp_env("2b_mmi");
+    assert!(crate::sys::mmi_set_enable(&env, true));
+    assert_eq!(fs::read_to_string(&env.mmi_file).unwrap().trim(), "1");
+    assert!(crate::sys::mmi_set_enable(&env, false));
+    assert_eq!(fs::read_to_string(&env.mmi_file).unwrap().trim(), "0");
+    crate::sys::clear_control_forces(&env, false);
+    assert_eq!(
+        fs::read_to_string(&env.mmi_file).unwrap().trim(),
+        "1",
+        "clear_control_forces must restore mmi=1"
+    );
+    let mut env2 = env.clone();
+    env2.mmi_file = base.join("no_such_mmi");
+    assert!(!crate::sys::mmi_set_enable(&env2, false));
+
+    // 端到端：reconciler 写 mmi=0，temp_full_once 释放后恢复 mmi=1
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    ctl.engine.cfg.charge_limit_enable = 1;
+    ctl.engine.cfg.charge_limit_soc = 85;
+    let out = ctl.engine.step_tick(&charge_limit_obs(1000, 15, 85, 350));
+    ctl.apply_tick_output(out);
+    assert_eq!(fs::read_to_string(&env.mmi_file).unwrap().trim(), "0");
+    let mut obs = charge_limit_obs(3000, 15, 85, 350);
+    obs.temp_full_once = true;
+    let out2 = ctl.engine.step_tick(&obs);
+    ctl.apply_tick_output(out2);
+    assert_eq!(fs::read_to_string(&env.mmi_file).unwrap().trim(), "1");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_2b_hot_disable_charge_limit_restores_mmi() {
+    let (base, env) = make_temp_env("2b_cl_hot");
+    assert!(conf_update_keys(
+        &env,
+        &[
+            "CHARGE_LIMIT_ENABLE=1".to_string(),
+            "CHARGE_LIMIT_SOC=85".to_string(),
+            "CHARGE_LIMIT_HYST=3".to_string(),
+        ],
+        false
+    ));
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    let out = ctl.engine.step_tick(&charge_limit_obs(1000, 15, 85, 350));
+    ctl.apply_tick_output(out);
+    assert_eq!(ctl.engine.phase_name(), "charge_limit");
+    assert_eq!(fs::read_to_string(&env.mmi_file).unwrap().trim(), "0");
+    std::thread::sleep(std::time::Duration::from_millis(15));
+    assert!(conf_update_keys(
+        &env,
+        &["CHARGE_LIMIT_ENABLE=0".to_string()],
+        false
+    ));
+    ctl.reload_conf_if_changed();
+    assert_eq!(ctl.engine.cfg.charge_limit_enable, 0);
+    let out2 = ctl.engine.step_tick(&charge_limit_obs(3000, 15, 85, 350));
+    assert_ne!(ctl.engine.phase_name(), "charge_limit");
+    ctl.apply_tick_output(out2);
+    assert_eq!(
+        fs::read_to_string(&env.mmi_file).unwrap().trim(),
+        "1",
+        "hot-disabling CHARGE_LIMIT_ENABLE must restore mmi=1 on next tick"
+    );
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_2b_webui_temp_full_and_status_contract() {
+    let (base, env) = make_temp_env("2b_webui");
+    // 准备 mmi=0 以验证开启临时充满时秒恢复
+    fs::write(&env.mmi_file, "0\n").unwrap();
+    let conf_before = fs::read(&env.conf_path).unwrap();
+    let (rc, out) = dispatch_webui(&env, &["charge_limit_temp_full".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    assert!(out.contains("RESULT=ok\n"), "{}", out);
+    assert!(out.contains("CODE=ok\n"), "{}", out);
+    assert!(out.contains("TEMP_FULL_ONCE_ACTIVE=1\n"), "{}", out);
+    assert!(env.temp_full_file().is_file());
+    assert_eq!(fs::read(&env.conf_path).unwrap(), conf_before);
+    assert_eq!(
+        fs::read_to_string(&env.mmi_file).unwrap().trim(),
+        "1",
+        "temp full enable must restore mmi=1"
+    );
+
+    let (rc, out) = dispatch_webui(&env, &["charge_limit_temp_full".into(), "0".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    assert!(out.contains("TEMP_FULL_ONCE_ACTIVE=0\n"), "{}", out);
+    assert!(!env.temp_full_file().exists());
+
+    let (rc, out) = dispatch_webui(&env, &["charge_limit_temp_full".into(), "x".into()]);
+    assert_ne!(rc, 0);
+    assert!(out.contains("RESULT=err\n"), "{}", out);
+    assert!(out.contains("CODE=invalid_arg\n"), "{}", out);
+    assert!(out.contains("ERR=invalid_arg\n"), "{}", out);
+    assert!(out.contains("DETAIL=x\n"), "{}", out);
+    assert_eq!(fs::read(&env.conf_path).unwrap(), conf_before);
+
+    // status 契约与无重复键
+    let (rc, status) = dispatch_webui(&env, &["status".into()]);
+    assert_eq!(rc, 0);
+    let mut seen = std::collections::HashSet::new();
+    let mut dup = Vec::new();
+    let mut kv = std::collections::HashMap::new();
+    for line in status.lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            if !seen.insert(k.to_string()) {
+                dup.push(k.to_string());
+            }
+            kv.insert(k, v);
+        }
+    }
+    assert!(dup.is_empty(), "duplicate keys: {:?}", dup);
+    for k in [
+        "CFG_CHARGE_LIMIT_ENABLE",
+        "CFG_CHARGE_LIMIT_SOC",
+        "CFG_CHARGE_LIMIT_HYST",
+        "CFG_CHARGE_LIMIT_MODE",
+        "CHARGE_LIMIT_ACTIVE",
+        "CHARGE_LIMIT_ACT_MODE",
+        "TEMP_FULL_ONCE_ACTIVE",
+        "CTL_PHASE",
+    ] {
+        assert!(kv.contains_key(k), "missing status key {}", k);
+    }
+    assert_eq!(kv.get("CHARGE_LIMIT_ACTIVE").copied(), Some("0"));
+    assert_eq!(kv.get("CHARGE_LIMIT_ACT_MODE").copied(), Some("off"));
+    assert_eq!(kv.get("TEMP_FULL_ONCE_ACTIVE").copied(), Some("0"));
+
+    // 启用配置 + temp_full → temp_full_bypass
+    assert!(conf_update_keys(
+        &env,
+        &["CHARGE_LIMIT_ENABLE=1".to_string()],
+        false
+    ));
+    let (_, _) = dispatch_webui(&env, &["charge_limit_temp_full".into(), "1".into()]);
+    let (_, status2) = dispatch_webui(&env, &["status".into()]);
+    let kv2: std::collections::HashMap<&str, &str> =
+        status2.lines().filter_map(|l| l.split_once('=')).collect();
+    assert_eq!(kv2.get("TEMP_FULL_ONCE_ACTIVE").copied(), Some("1"));
+    assert_eq!(kv2.get("CHARGE_LIMIT_ACT_MODE").copied(), Some("temp_full_bypass"));
+
+    // stop_and_clear 清理 .temp_full_once 并恢复 mmi=1
+    fs::write(&env.mmi_file, "0\n").unwrap();
+    let (rc, out) = dispatch_webui(&env, &["stop_and_clear".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    assert!(!env.temp_full_file().exists());
+    assert_eq!(fs::read_to_string(&env.mmi_file).unwrap().trim(), "1");
     let _ = fs::remove_dir_all(&base);
 }

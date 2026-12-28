@@ -111,6 +111,11 @@ pub struct Config {
     pub display_oc_trigger: String,
     pub display_oc_delay_ms: i64,
     pub display_oc_step_gap_ms: i64,
+    // ---- V3.1.0 2B：自定义停充阈值（默认关闭）----
+    pub charge_limit_enable: u8,
+    pub charge_limit_soc: i64,
+    pub charge_limit_hyst: i64,
+    pub charge_limit_mode: String,
 }
 
 #[derive(Default)]
@@ -212,6 +217,10 @@ impl Config {
             display_oc_trigger: "unlock".to_string(),
             display_oc_delay_ms: 800,
             display_oc_step_gap_ms: 200,
+            charge_limit_enable: 0,
+            charge_limit_soc: 85,
+            charge_limit_hyst: 3,
+            charge_limit_mode: "plc_or_suspend".to_string(),
         }
     }
 
@@ -376,6 +385,18 @@ impl Config {
             }
             "DISPLAY_OC_DELAY_MS" => self.display_oc_delay_ms = parse_num(val)?,
             "DISPLAY_OC_STEP_GAP_MS" => self.display_oc_step_gap_ms = parse_num(val)?,
+            "CHARGE_LIMIT_ENABLE" => self.charge_limit_enable = parse_bool(val)?,
+            "CHARGE_LIMIT_SOC" => self.charge_limit_soc = parse_num(val)?,
+            "CHARGE_LIMIT_HYST" => self.charge_limit_hyst = parse_num(val)?,
+            "CHARGE_LIMIT_MODE" => {
+                if val != "plc_or_suspend" && val != "suspend" {
+                    return Err(ConfError {
+                        code: "invalid_value",
+                        detail: key.to_string(),
+                    });
+                }
+                self.charge_limit_mode = val.to_string();
+            }
             _ => {
                 return Err(ConfError {
                     code: "unknown_key",
@@ -722,6 +743,18 @@ impl Config {
         if !(50..=1000).contains(&self.display_oc_step_gap_ms) {
             self.display_oc_step_gap_ms = 200;
         }
+        if self.charge_limit_enable > 1 {
+            self.charge_limit_enable = 0;
+        }
+        if !(70..=95).contains(&self.charge_limit_soc) {
+            self.charge_limit_soc = 85;
+        }
+        if !(1..=10).contains(&self.charge_limit_hyst) {
+            self.charge_limit_hyst = 3;
+        }
+        if self.charge_limit_mode != "plc_or_suspend" && self.charge_limit_mode != "suspend" {
+            self.charge_limit_mode = "plc_or_suspend".to_string();
+        }
     }
 
     #[cfg(test)]
@@ -983,6 +1016,21 @@ impl Config {
         if !(50..=1000).contains(&self.display_oc_step_gap_ms) {
             return err("invalid_value", "DISPLAY_OC_STEP_GAP_MS");
         }
+        if self.charge_limit_enable > 1 {
+            return err("invalid_value", "CHARGE_LIMIT_ENABLE");
+        }
+        if !(70..=95).contains(&self.charge_limit_soc) {
+            return err("invalid_value", "CHARGE_LIMIT_SOC");
+        }
+        if !(1..=10).contains(&self.charge_limit_hyst) {
+            return err("invalid_value", "CHARGE_LIMIT_HYST");
+        }
+        if self.charge_limit_soc - self.charge_limit_hyst < 60 {
+            return err("invalid_value", "CHARGE_LIMIT_HYST");
+        }
+        if self.charge_limit_mode != "plc_or_suspend" && self.charge_limit_mode != "suspend" {
+            return err("invalid_value", "CHARGE_LIMIT_MODE");
+        }
         Ok(())
     }
 
@@ -993,7 +1041,7 @@ impl Config {
 
     pub fn emit_cfg_kv(&self) -> String {
         let mut s = String::with_capacity(1152);
-        let pairs: [(&str, i64); 71] = [
+        let pairs: [(&str, i64); 74] = [
             ("CFG_THERMAL_TARGET", self.thermal_target),
             ("CFG_DERATE_FLOOR_MA", self.derate_floor_ma),
             ("CFG_SHELL_TEMP_INJECT", self.shell_temp_inject as i64),
@@ -1065,6 +1113,9 @@ impl Config {
             ("CFG_DISPLAY_OC_STEP_HZ", self.display_oc_step_hz),
             ("CFG_DISPLAY_OC_DELAY_MS", self.display_oc_delay_ms),
             ("CFG_DISPLAY_OC_STEP_GAP_MS", self.display_oc_step_gap_ms),
+            ("CFG_CHARGE_LIMIT_ENABLE", self.charge_limit_enable as i64),
+            ("CFG_CHARGE_LIMIT_SOC", self.charge_limit_soc),
+            ("CFG_CHARGE_LIMIT_HYST", self.charge_limit_hyst),
         ];
         for (k, v) in pairs {
             s.push_str(k);
@@ -1080,6 +1131,9 @@ impl Config {
         s.push('\n');
         s.push_str("CFG_DISPLAY_OC_TRIGGER=");
         s.push_str(&self.display_oc_trigger);
+        s.push('\n');
+        s.push_str("CFG_CHARGE_LIMIT_MODE=");
+        s.push_str(&self.charge_limit_mode);
         s.push('\n');
         s
     }
@@ -1545,7 +1599,17 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
          # 触发后延迟毫秒（200..3000，默认 800 避开屏下指纹识别窗）\n\
          DISPLAY_OC_DELAY_MS={display_oc_delay_ms}\n\
          # 跳板档 → 目标档间隔毫秒（50..1000）\n\
-         DISPLAY_OC_STEP_GAP_MS={display_oc_step_gap_ms}\n",
+         DISPLAY_OC_STEP_GAP_MS={display_oc_step_gap_ms}\n\
+         \n\
+         # ---- 自定义停充阈值（默认关闭）----\n\
+         # 1 = 启用；0 = 关闭（默认）\n\
+         CHARGE_LIMIT_ENABLE={charge_limit_enable}\n\
+         # 停充目标电量 %（70..95）\n\
+         CHARGE_LIMIT_SOC={charge_limit_soc}\n\
+         # 回差 %（1..10）；恢复阈值 = SOC - HYST\n\
+         CHARGE_LIMIT_HYST={charge_limit_hyst}\n\
+         # plc_or_suspend = 优先让渡系统 PLC 旁路，否则 mmi_charging_enable=0 停充；suspend = 直接停充\n\
+         CHARGE_LIMIT_MODE={charge_limit_mode}\n",
         pps_5a_enable = cfg.pps_5a_enable,
         pps_55w_ko_enable = cfg.pps_55w_ko_enable,
         bright_screen_cap_enable = cfg.bright_screen_cap_enable,
@@ -1571,6 +1635,10 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
         display_oc_trigger = cfg.display_oc_trigger,
         display_oc_delay_ms = cfg.display_oc_delay_ms,
         display_oc_step_gap_ms = cfg.display_oc_step_gap_ms,
+        charge_limit_enable = cfg.charge_limit_enable,
+        charge_limit_soc = cfg.charge_limit_soc,
+        charge_limit_hyst = cfg.charge_limit_hyst,
+        charge_limit_mode = cfg.charge_limit_mode,
     ));
     out
 }

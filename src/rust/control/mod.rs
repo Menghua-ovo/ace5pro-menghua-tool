@@ -27,7 +27,7 @@ use crate::device::{probe_dtbo_pps_5a, PlatformCaps, ProtoDisableMode};
 use crate::sys::{
     classify_module_argv, clear_all_forces, clear_control_forces, clear_kernel_hooks_opts, cv_set,
     cvchg_loaded, epoch_secs, epoch_secs_f64, find_cmd, format_hms, ht_hold_clear, ht_hold_exists,
-    ht_hold_set, is_valid_cell_vbat_mv, mmi_restore, now_ms, parse_kernel_bool, pid_alive,
+    ht_hold_set, is_valid_cell_vbat_mv, mmi_restore, mmi_set_enable, now_ms, parse_kernel_bool, pid_alive,
     plc_bypass_status, read_battery_log, read_num_val, read_proc_argv, read_trimmed,
     read_ufcs_cap_voters, screen_is_on, set_disable_node, shell_temp_inject_active,
     shell_temp_inject_clear, shell_temp_inject_set, sync_plc_force_buck, sync_protocol_disables,
@@ -299,6 +299,7 @@ struct HwReconciler {
     mode: ReconcilerMode,
     forces_applied: bool,
     chg_disabled: bool,
+    mmi_suspended: bool,
     last_hw_ma: i64,
     last_fv: i64,
     last_gauge: i64,
@@ -758,7 +759,25 @@ impl HwReconciler {
             }
         }
 
-        // 4. Kernel hooks & shell_back injection
+        // 4. Charge-limit MMI suspend（必须位于所有 clear_*_forces（含 mmi_restore）之后）
+        if hw.mmi_suspend {
+            if !self.mmi_suspended {
+                if !mmi_set_enable(env, false) {
+                    engine.mark_write_fail();
+                    return;
+                }
+                self.mmi_suspended = true;
+            } else if read_trimmed(&env.mmi_file).as_deref() != Some("0") && !mmi_set_enable(env, false)
+            {
+                engine.mark_write_fail();
+                return;
+            }
+        } else if self.mmi_suspended {
+            let _ = mmi_set_enable(env, true);
+            self.mmi_suspended = false;
+        }
+
+        // 5. Kernel hooks & shell_back injection
         self.sync_hooks(env, hw.hooks, engine);
         self.initialized = true;
     }
@@ -872,8 +891,8 @@ impl Controller {
             ""
         };
         let body = format!(
-            "PHASE={}\nENGAGED={}\nCV_ONLY={}\nTARGET_MA={}\nCEILING_MA={}\nTHERMAL_PRED={}\nTIMER_COUNT={}\nDROP_COUNT={}\nPROTO_REPLUG_MASK={}\nCSV_FILE={}\nLIMIT_CODE={}\nLIMIT_LEVEL={}\nLIMIT_TEXT={}\nLIMIT_VOTER={}\nLIMIT_VAL_MA={}\n",
-            st.phase, u8::from(st.engaged), u8::from(st.cv_only), st.target_ma,
+            "PHASE={}\nCHARGE_LIMIT_MODE={}\nENGAGED={}\nCV_ONLY={}\nTARGET_MA={}\nCEILING_MA={}\nTHERMAL_PRED={}\nTIMER_COUNT={}\nDROP_COUNT={}\nPROTO_REPLUG_MASK={}\nCSV_FILE={}\nLIMIT_CODE={}\nLIMIT_LEVEL={}\nLIMIT_TEXT={}\nLIMIT_VOTER={}\nLIMIT_VAL_MA={}\n",
+            st.phase, st.charge_limit_mode, u8::from(st.engaged), u8::from(st.cv_only), st.target_ma,
             st.ceiling_ma, st.thermal_pred, st.timer_count, st.drop_count, st.proto_replug_mask, csv_base,
             st.limit_code, st.limit_level, st.limit_text, st.limit_voter, st.limit_val_ma
         );
@@ -997,6 +1016,8 @@ impl Controller {
             ht_hold_exists: ht_hold_exists(&self.env),
             kernel_safety: ks,
             health,
+            temp_full_once: crate::charge_limit::temp_full_active(&self.env),
+            mmi_supported: self.env.mmi_file.exists(),
             screen_on,
         }
     }
@@ -1450,6 +1471,8 @@ impl Controller {
         } else {
             self.adv_worker.cancel_only();
         }
+        let _ = mmi_set_enable(&self.env, true);
+        self.rec.mmi_suspended = false;
         self.last_thermal_line.clear();
         self.last_state_line.clear();
     }

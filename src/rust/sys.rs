@@ -453,6 +453,11 @@ impl SysEnv {
         self.log_dir.join(".session_adv")
     }
 
+    /// 运行态「本次临时充满 100%」标记（`logs/.temp_full_once`）。
+    pub fn temp_full_file(&self) -> PathBuf {
+        self.log_dir.join(".temp_full_once")
+    }
+
     pub fn thermal_file(&self) -> PathBuf {
         self.mod_dir.join("logs/.thermal")
     }
@@ -1250,20 +1255,27 @@ pub fn plc_force_buck_active(env: &SysEnv) -> bool {
     read_trimmed(&fa).as_deref() == Some("1") && read_trimmed(&fv).as_deref() == Some("1")
 }
 
-pub fn mmi_restore(env: &SysEnv) -> bool {
+/// 幂等写 `mmi_charging_enable`（`enable=false` → `0` 安全暂停充电；`true` → `1` 恢复）。
+/// `dry_run` 直接返回 true；节点缺失返回 false（调用方 Fail-Safe 不强控）。
+pub fn mmi_set_enable(env: &SysEnv, enable: bool) -> bool {
     if env.dry_run {
         return true;
     }
     if !env.mmi_file.exists() {
         return false;
     }
-    if read_trimmed(&env.mmi_file).as_deref() == Some("1") {
+    let want = if enable { "1" } else { "0" };
+    if read_trimmed(&env.mmi_file).as_deref() == Some(want) {
         chmod_mode(&env.mmi_file, 0o644);
         return true;
     }
-    let ok = vset(env, &env.mmi_file, "1");
+    let ok = vset(env, &env.mmi_file, want);
     chmod_mode(&env.mmi_file, 0o644);
     ok
+}
+
+pub fn mmi_restore(env: &SysEnv) -> bool {
+    mmi_set_enable(env, true)
 }
 
 fn clear_votable_nodes_unlocked(env: &SysEnv, nodes: &[&str], keep_chg_disable: bool) {
