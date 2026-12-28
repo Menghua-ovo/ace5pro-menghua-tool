@@ -82,7 +82,7 @@
 | | 协议独立开关 | UFCS / VOOC / PPS 可单独关闭（「一键互斥单选 + 拔线还原」排期 `V3.1.0`） | 不可全关 |
 | 🔋 电源 | 解容 | 默认只改软件关机电压（2800 mV），含 50 mV 低电压防关机拦截、DDRC 实时档与 `uvctl` 让渡；电量计截止电压为高级选项 | `SHUTDOWN_ENABLE=1` |
 | | 防超级省电 | native 原生策略 / dumpsys 电量伪装（≤2% 时） | 默认关闭 |
-| 🖥️ 显示 | 亮屏恢复超频刷新率 | 运行期动态解析 `DISPLAY_MAX_HZ` 与 0-based 模式索引，息屏重亮/解锁自动跳板恢复超频高刷（通吃 DTBO OC 与 KO OC；支持开机只读预填、息屏直按屏下指纹秒解锁防漏触发、WebUI 立即重踢/刷新档位） | 默认关闭（`DISPLAY_OC_RESTORE_ENABLE=0`）；默认 800 ms 延迟避指纹 |
+| 🖥️ 显示 | 亮屏恢复超频刷新率 | 运行期动态解析 `DISPLAY_MAX_HZ` 与 0-based 模式索引，息屏重亮/解锁自动多级阶梯跳板爬升（如 `130 → 141 → 144 Hz`）恢复超频高刷（通吃 DTBO OC 与 KO OC；支持开机只读预填、息屏直按屏下指纹秒解锁防漏触发、WebUI 立即重踢/刷新档位） | 默认关闭（`DISPLAY_OC_RESTORE_ENABLE=0`）；默认 800 ms 延迟避指纹 |
 | 👆 触控 | 采样率 | 120 / 240 / 360 Hz 快捷 + 60–1000 Hz 自定义 | 采样率约 2 秒内实时生效；XML 挂载开关切换后需重启 |
 | | 按应用切换 | 全局档 + 应用规则，可增删改 | `TOUCH_AUTO_SWITCH` |
 | 🔊 音频 | 媒体音量 | 原厂 / 适中（30）/ 均衡（50）/ 自定义 5–100 阶 | 写 `system.prop`，重启生效 |
@@ -196,7 +196,7 @@ flowchart LR
 | 屏幕刷新率能超频吗？ | 超频档位注入仍由 [DTBO 工具箱](https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker) 或显示 OC 模块完成；本模块 `V3.0.1+` 已内置**息屏重亮/解锁自动跳板恢复超频刷新率**功能（防息屏回落 120 Hz，通吃 DTBO OC 与 KO OC） |
 | 80% 以后变慢正常吗？ | 正常。进入恒压阶段电流自然收；85% 后模块只降不升，统一高温交还门限默认 49.5°C |
 | 低温和 SuperVOOC 充得慢，是模块限流吗？ | 不是。V3.0+ 已通过 `cvchg.ko` 接管 SuperVOOC 温控与恒压策略（`SVOOC_CV_ENABLE=1`，仅 PD 让渡原厂）；低温下电池内阻升高、恒压点提前，电流会自然回落 |
-| 免改 DTBO 5A PPS（Hook G）和刷修改版 DTBO 有什么区别？该选哪个？ | Hook G 不改任何分区、卸载即还原，在 PKR110 原厂 3A DTBO 上实测可达 44.40 W（`ibat=5042 mA`）；修改版 DTBO 则可同时放开 5A PPS、公版 UFCS 7A 与刷新率超频。只求免刷机用 5A PPS 选 Hook G，需要 UFCS 7A 或高刷超频选 DTBO 工具箱。作者前期已在 [`ace5pro-pps5a-ko`](https://github.com/Menghua-ovo/ace5pro-pps5a-ko) 独立跑通可逆写入 PoC 并取得实测成果，此后上游 `v2.5.0` 更新了动态反解单点 OCP 对齐方案，为避免双实现分叉与后续兼容性问题，主线工具箱 `V3.0.1` 沿用上游统一方案 |
+| 免改 DTBO 5A PPS（Hook G）和刷修改版 DTBO 有什么区别？该选哪个？ | Hook G 不改任何分区、卸载即还原，在 PKR110 原厂 3A DTBO 上实测可达 44.40 W（`ibat=5042 mA`；因刻意不改 CPA 展示功率表，系统通知可能仍显示 `PublicPPS 33W`，以实际功率为准）；修改版 DTBO 则可同时放开 5A PPS、公版 UFCS 7A 与刷新率超频。只求免刷机用 5A PPS 选 Hook G，需要 UFCS 7A 或高刷超频选 DTBO 工具箱。作者前期已在 [`ace5pro-pps5a-ko`](https://github.com/Menghua-ovo/ace5pro-pps5a-ko) 独立跑通可逆写入 PoC 并取得实测成果，此后上游 `v2.5.0` 更新了动态反解单点 OCP 对齐方案，为避免双实现分叉与后续兼容性问题，主线工具箱 `V3.0.1` 沿用上游统一方案 |
 | 为什么没把第三方 `lz4kds` ZRAM 模块打包进来？同时装会冲突吗？ | `lz4kds` 需在 KSU `preinit` 阶段替换厂商核心 ZRAM 驱动且牵连多个下游内存模块，为保持职责解耦与跨 OTA 稳定性，本工具箱不将其打包合并；若内核已具备 `lz4kds` 算法可直接识别选用，同时模块以纯用户态精准识别独立 `lz4kds` 模块（绝不误报原厂 `lz4kd`），检测到其活跃时会自动安全让渡（`ZRAM_APPLY_RC=7`），不会触发 ZRAM 双重建冲突 |
 | 亮屏自动恢复超频刷新率会影响指纹解锁或锁死触控吗？ | 不会。默认延迟 800 ms 避开屏下指纹识别窗，支持息屏直按屏下指纹秒解锁防漏触发；实测触控 124.8 Hz 零锁死，且运行期绝不调用无效 `-1` 索引 |
 | 可以自选当前充电协议吗？ | `V3.0.1` 已支持在配置页独立开关 UFCS / VOOC / PPS 三协议；「一键互斥单选 + 仅本次生效（拔线防抖自动还原）」计划在 `V3.1.0` 上线 |
@@ -282,7 +282,7 @@ WebUI 修改后 1–2 秒热重载；协议开关需重新拔插。
 
 > 完整记录见 [CHANGELOG.md](CHANGELOG.md) 与 [Releases](https://github.com/Menghua-ovo/ace5pro-menghua-tool/releases)。
 
-- **V3.0.1**（2026-12-28）：内核模块升级 `ko_abi=10`（同步上游 `v2.5.0` 七钩子，新增 Hook G 免改 DTBO 5A PPS 可选、双金丝雀巡检）；新增亮屏/解锁自动跳板恢复超频刷新率（通吃 DTBO OC 与 KO OC、息屏指纹秒解锁防漏触发）、第三方 `lz4kds` ZRAM 精准识别与自动让渡（`rc=7`）、临时 Root 安装脚本兜底、解容低电压防关机拦截与 `uvctl` 让渡、`stock_tail` 尾段 CSV；WebUI 全站统一自绘 `mx-sheet` 底部弹层（零可见原生 `<select>`），补齐电池扩展状态与 `KO_LAST_ERR` / `SVOOC_CANARY` 诊断告警。
+- **V3.0.1**（2026-12-28）：内核模块升级 `ko_abi=10`（同步上游 `v2.5.0` 七钩子，新增 Hook G 免改 DTBO 5A PPS 可选、双金丝雀巡检）；新增亮屏/解锁自动多级阶梯跳板恢复超频刷新率（通吃 DTBO OC 与 KO OC、息屏指纹秒解锁防漏触发）、第三方 `lz4kds` ZRAM 算法直选与独立模块自动让渡（`rc=7`）、临时 Root 安装脚本兜底、解容低电压防关机拦截与 `uvctl` 让渡、`stock_tail` 尾段 CSV；WebUI 全站统一自绘 `mx-sheet` 底部弹层（MIUIX 悬浮 + Material 3 贴底圆角，零可见原生 `<select>`），补齐电池扩展状态与 `KO_LAST_ERR` / `SVOOC_CANARY` 诊断告警。
 - **V3.0.0**（2026-12-26）：主控迁移为纯 `std` Rust 静态二进制 `menghua_core`（aarch64-musl）；KO 升 `ko_abi=7` 并由 CI 编译 `bin/ko/6.6-android15-8-4k.ko`；开机自动检测 DTBO 能力并静默刷新 OTA 基线；诊断包双出口 + 统一脱敏 + 修复中文乱码 + 新增 `probe.txt`；触控 XML overlay 改 fail-closed；CSV 新旧双前缀兼容；APK 壳保持 V2.4.2（20402）不变。
 - **V2.4.2**（2026-12-25）：一键脱敏诊断包（`diag_bundle` + 诊断页导出）；APK 壳下拉快捷磁贴（亮屏快充 / 4 档预设）与充电实时常驻通知；`WebChromeClient` logcat 转发与原生剪贴板桥接；温度越界提示美化；APK 壳更新至 V2.4.2（20402），V2.x 最终功能封版。
 - **V2.4.1**（2026-12-24）：前端拆分为 12 个 ES 模块并接入 bun 1.4.5 确定性构建与 CI 校验；4 档一键场景预设 + 高级调参折叠；配置分享码升级为语义代号直读真值差量格式（40 白名单 / 24 受限字段隔离）；补齐 status 缺失的 11 个配置键；APK 壳无变更（20306）。
