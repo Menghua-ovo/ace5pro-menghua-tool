@@ -239,6 +239,9 @@ html, body {
   transform: translateY(0) scale(1);
   pointer-events: auto;
 }
+.back-top.is-visible.is-idle {
+  opacity: 0.42;
+}
 .back-top:active {
   background: var(--mx-surface-2);
   color: var(--mx-text);
@@ -385,6 +388,9 @@ html, body {
 .zram-metric { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 7px 9px; border-radius: 10px; background: var(--mx-surface-2); }
 .zram-metric > span { font-size: 11px; color: var(--mx-text-muted); }
 .zram-metric > b { font-size: 12.5px; overflow-wrap: anywhere; }
+.zram-metric--wide { grid-column: 1 / -1; }
+.zram-metric > b.zram-holders { font-size: 11.5px; font-weight: 500; line-height: 1.45; color: var(--mx-text-sec); overflow-wrap: break-word; word-break: normal; }
+#zramNodegradeTip { padding-right: 44px; }
 #zramSelftest.is-bad { color: var(--mx-red); }
 @media (max-width: 360px) { .zram-metrics { grid-template-columns: 1fr; } }
 

@@ -565,7 +565,7 @@ if [ -f "$_new_conf" ]; then
         printf '# cap 档及 bypass 退化时的电流上限（mA，1000..9100；单向取 min）\nAPP_CHARGE_CAP_MA=3000\n' >> "$_new_conf"
     }
     grep -q '^APP_CHARGE_BYPASS_MIN_SOC=' "$_new_conf" 2>/dev/null || {
-        printf '# bypass 档防低电量关机底线（%，10..90）\nAPP_CHARGE_BYPASS_MIN_SOC=20\n' >> "$_new_conf"
+        printf '# bypass 档防低电量关机底线（%%，10..90）\nAPP_CHARGE_BYPASS_MIN_SOC=20\n' >> "$_new_conf"
     }
 fi
 

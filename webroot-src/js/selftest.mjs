@@ -464,13 +464,14 @@ var requiredIds2e2 = [
   "inAppChargeRulePkg", "appChargeRulePickBtn", "appChargeProfileTrigger", "appChargeProfileValue",
   "appChargeRuleAddBtn", "appChargeRuleClearBtn", "appChargeRulesList", "appChargeRuleCount",
   "zramBuiltinSwitch", "zramBuiltinState", "zramBuiltinHint", "zramMetrics", "zramRatio", "zramUsed",
-  "zramSddcSaved", "zramSddcDetail", "zramSelftest", "zramDownstream", "zramNodegradeTip",
+  "zramSddcSaved", "zramSddcDetail", "zramSelftest", "zramDownstream", "zramHoldersRow", "zramDownstreamHolders", "zramNodegradeTip",
   "zramDisableToolBtn", "zramLz4kdsWarnText", "advInfoCard", "advProto", "advAdapter",
   "advPdSummary", "advBus", "advImpedance", "advRefreshBtn"
 ];
 for (var ri2 = 0; ri2 < requiredIds2e2.length; ri2++) {
   check("index.html has id " + requiredIds2e2[ri2], htmlText.indexOf('id="' + requiredIds2e2[ri2] + '"') >= 0);
 }
+check("index.html zramNodegradeTip uses 其他", htmlText.indexOf("回退到其他算法") >= 0);
 check("FORM_FIELDS CHARGE_LIMIT_SOC default 85", !!formMap.CHARGE_LIMIT_SOC && formMap.CHARGE_LIMIT_SOC[4] === 85);
 check("FORM_FIELDS CHARGE_LIMIT_HYST default 3", !!formMap.CHARGE_LIMIT_HYST && formMap.CHARGE_LIMIT_HYST[4] === 3);
 check("FORM_FIELDS NIGHT_THERMAL_TARGET default 380", !!formMap.NIGHT_THERMAL_TARGET && formMap.NIGHT_THERMAL_TARGET[4] === 380);

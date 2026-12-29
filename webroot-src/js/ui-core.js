@@ -630,6 +630,17 @@ export function bindBackTop() {
   if (!btn) return;
   var THRESHOLD = 360;
   var ticking = false;
+  var idleTimer = null;
+
+  function armIdle() {
+    if (idleTimer) clearTimeout(idleTimer);
+    btn.classList.remove("is-idle");
+    if (btn.classList.contains("is-visible")) {
+      idleTimer = setTimeout(function () {
+        btn.classList.add("is-idle");
+      }, 1600);
+    }
+  }
 
   function currentPanel() {
     return $("tab-" + state.tab);
@@ -661,6 +672,11 @@ export function bindBackTop() {
     btn.hidden = false; // 先解除 hidden，交给 class 控制可见性
     btn.classList.toggle("is-visible", show);
     btn.style.setProperty("--back-top-shift", (show ? badgeShift(p) : 0) + "px");
+    if (show) armIdle();
+    else {
+      if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+      btn.classList.remove("is-idle");
+    }
   }
 
   function onScroll() {

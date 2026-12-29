@@ -242,7 +242,7 @@ export function renderZramControls(d) {
       : (bState.key === "pending"
         ? "已写入 preinit，重启后生效；关闭同样需重启还原原厂。"
         : (bState.key === "active"
-          ? "内置 LZ4KDS 内核侧载运行中。"
+          ? "内置 LZ4KDS 内核侧载运行中；容量与算法调整会自动同步到 preinit。"
           : "开启后写入 preinit 并需重启生效；不修改原厂 zram 模块。"));
   }
   var metrics = $("zramMetrics");
@@ -253,7 +253,8 @@ export function renderZramControls(d) {
     var codec = String(d.ZRAM_LZ4KDS_SELFTEST_CODEC == null ? "" : d.ZRAM_LZ4KDS_SELFTEST_CODEC).trim();
     var io = String(d.ZRAM_LZ4KDS_SELFTEST_IO == null ? "" : d.ZRAM_LZ4KDS_SELFTEST_IO).trim();
     var holders = String(d.ZRAM_LZ4KDS_DOWNSTREAM_HOLDERS || "").trim();
-    var anyMetric = ratioTxt !== "—" || savedTxt !== "—" || codec !== "" || io !== "" || holders !== "" ||
+    var holderList = holders ? holders.split(",").map(function (s) { return s.trim(); }).filter(Boolean) : [];
+    var anyMetric = ratioTxt !== "—" || savedTxt !== "—" || codec !== "" || io !== "" || holderList.length > 0 ||
       d.ZRAM_LZ4KDS_DOWNSTREAM_OK === "1" || d.ZRAM_SDDC_PRESENT === "1";
     metrics.hidden = !anyMetric;
     if (anyMetric) {
@@ -261,9 +262,9 @@ export function renderZramControls(d) {
       if ($("zramUsed")) $("zramUsed").textContent = usedTxt;
       if ($("zramSddcSaved")) $("zramSddcSaved").textContent = savedTxt;
       if ($("zramSddcDetail")) $("zramSddcDetail").textContent =
-        "aliases " + Math.round(num(d.ZRAM_SDDC_ALIASES, 0)) +
-        " · deltas " + Math.round(num(d.ZRAM_SDDC_DELTAS, 0)) +
-        " · decode_failures " + Math.round(num(d.ZRAM_SDDC_DECODE_FAIL, 0));
+        "别名 " + Math.round(num(d.ZRAM_SDDC_ALIASES, 0)) +
+        " · 增量 " + Math.round(num(d.ZRAM_SDDC_DELTAS, 0)) +
+        " · 失败 " + Math.round(num(d.ZRAM_SDDC_DECODE_FAIL, 0));
       var stEl = $("zramSelftest");
       if (stEl) {
         var stOk = zramSelftestOk(codec, io);
@@ -272,9 +273,15 @@ export function renderZramControls(d) {
         stEl.classList.toggle("is-bad", (codec !== "" || io !== "") && !stOk);
       }
       if ($("zramDownstream")) {
-        $("zramDownstream").textContent =
-          (d.ZRAM_LZ4KDS_DOWNSTREAM_OK === "1" ? "下游模块正常" : "下游模块未就绪") +
-          (holders ? (" · " + holders) : "");
+        var dsOk = d.ZRAM_LZ4KDS_DOWNSTREAM_OK === "1";
+        $("zramDownstream").textContent = (dsOk ? "正常" : "未就绪") +
+          (holderList.length ? ("（" + holderList.length + " 模块）") : "");
+      }
+      if ($("zramHoldersRow")) {
+        $("zramHoldersRow").hidden = holderList.length === 0;
+      }
+      if ($("zramDownstreamHolders") && holderList.length > 0) {
+        $("zramDownstreamHolders").textContent = holderList.join(" · ");
       }
       if ($("zramNodegradeTip")) {
         $("zramNodegradeTip").hidden = !String(d.ZRAM_LZ4KDS_NODEGRADE || "").trim();
