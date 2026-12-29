@@ -7,11 +7,13 @@ mod app_charge;
 mod bundle;
 mod charge_limit;
 mod config;
+mod conflicts;
 mod control;
 mod ddrc;
 mod device;
 mod display_oc;
 mod dtbo;
+mod ko_elf;
 mod low_batt;
 mod netlink;
 mod night_mode;
@@ -22,6 +24,7 @@ mod sys;
 mod touch;
 mod units;
 mod volume;
+mod wallpaper;
 mod webui;
 mod zram;
 mod zram_lz4kds;
@@ -55,6 +58,7 @@ fn usage_text() -> String {
            menghua_core webui <cmd> ...  WebUI backend CLI (status/nodes/diag/set_conf/...)\n  \
            menghua_core touch [--loop <pid>|--once|--restore]  Touch sampling rate policy\n  \
            menghua_core zram [apply|reset]  ZRAM management\n  \
+           menghua_core zram-ko-asset     Print selected LZ4KDS KO asset relative path (used by customize.sh)\n  \
            menghua_core display-oc [--parent <pid>|once|stop|ensure|probe]  Display refresh-rate OC auto-restore\n  \
            menghua_core volume           Sync media volume steps to system.prop\n  \
            menghua_core low-batt [--parent <pid>|stop|ensure]  2% low-battery hold daemon\n  \
@@ -164,6 +168,16 @@ fn main() -> ExitCode {
                 zram::apply(&env, &cfg, root, dev)
             }
         }
+        "zram-ko-asset" => match zram_lz4kds::resolve_install_ko_rel(&env) {
+            Ok(rel) => {
+                println!("{}", rel);
+                0
+            }
+            Err(code) => {
+                eprintln!("{}", code);
+                1
+            }
+        },
         "display-oc" => {
             let act = args.get(2).map(|s| s.as_str()).unwrap_or("loop");
             let parent = args

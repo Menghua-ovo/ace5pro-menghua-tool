@@ -78,7 +78,110 @@ export async function loadDiag(includeCsvChart) {
     await loadCsvData(firstCsv);
   }
   loadAdvInfo(false).catch(function () {});
+  runConflictScan(false).catch(function () {});
   return true;
+}
+
+/* V3.2.0 3B：冲突模块一键只读体检（结果同时附带在脱敏诊断包 02_state/conflicts.txt） */
+var conflictBusy = false;
+function renderConflictReport(kv) {
+  var badge = $("conflictBadge");
+  var list = $("conflictList");
+  if (!list) return;
+  list.textContent = "";
+  var total = Number(kv && kv.CONFLICT_COUNT) || 0;
+  var high = Number(kv && kv.HIGH_COUNT) || 0;
+  var scanned = Number(kv && kv.SCANNED_MODULES) || 0;
+  if (badge) {
+    badge.className = "badge";
+    if (total === 0) {
+      badge.classList.add("ok");
+      badge.textContent = "无冲突 · 已扫 " + scanned;
+    } else if (high > 0) {
+      badge.classList.add("danger");
+      badge.textContent = high + " 高危 / 共 " + total;
+    } else {
+      badge.classList.add("warn");
+      badge.textContent = total + " 项重叠";
+    }
+  }
+  var dirConf = $("dirDiagConflictsVal");
+  if (dirConf) {
+    dirConf.classList.remove("is-ok", "is-warn", "is-muted");
+    if (total === 0) {
+      dirConf.textContent = "无冲突 · " + scanned + " 模块";
+      dirConf.classList.add("is-ok");
+    } else if (high > 0) {
+      dirConf.textContent = high + " 高危 / 共 " + total;
+      dirConf.classList.add("is-warn");
+    } else {
+      dirConf.textContent = total + " 项重叠";
+      dirConf.classList.add("is-warn");
+    }
+  }
+  if (total === 0) {
+    var okBox = document.createElement("div");
+    okBox.className = "conflict-item is-ok";
+    var okHead = document.createElement("div");
+    okHead.className = "conflict-item-head";
+    var okTitle = document.createElement("b");
+    okTitle.textContent = "未发现明显冲突模块";
+    okHead.appendChild(okTitle);
+    var okDesc = document.createElement("p");
+    okDesc.textContent = "已只读扫描 " + scanned + " 个其他模块；导出脱敏诊断包时会自动附带完整模块清单（02_state/conflicts.txt）。";
+    okBox.appendChild(okHead);
+    okBox.appendChild(okDesc);
+    list.appendChild(okBox);
+    return;
+  }
+  for (var i = 1; i <= total; i++) {
+    var id = String((kv && kv["CONFLICT_" + i + "_ID"]) || "").trim();
+    var name = String((kv && kv["CONFLICT_" + i + "_NAME"]) || id).trim();
+    var ver = String((kv && kv["CONFLICT_" + i + "_VERSION"]) || "").trim();
+    var level = String((kv && kv["CONFLICT_" + i + "_LEVEL"]) || "warn").trim();
+    var reason = String((kv && kv["CONFLICT_" + i + "_REASON"]) || "存在潜在功能重叠").trim();
+    if (!id) continue;
+    var row = document.createElement("div");
+    row.className = "conflict-item" + (level === "high" ? " is-high" : "");
+    var head = document.createElement("div");
+    head.className = "conflict-item-head";
+    var title = document.createElement("b");
+    title.textContent = name + (name !== id ? (" (" + id + ")") : "") + (ver ? (" " + ver) : "");
+    var pill = document.createElement("span");
+    pill.className = "node-pill " + (level === "high" ? "warn" : "offline");
+    pill.textContent = level === "high" ? "高危冲突" : "重叠提醒";
+    head.appendChild(title);
+    head.appendChild(pill);
+    var desc = document.createElement("p");
+    desc.textContent = reason;
+    row.appendChild(head);
+    row.appendChild(desc);
+    list.appendChild(row);
+  }
+}
+
+export async function runConflictScan(showToast) {
+  if (conflictBusy) return false;
+  conflictBusy = true;
+  var btn = $("conflictScanBtn");
+  if (btn) { btn.disabled = true; btn.textContent = "检测中…"; }
+  try {
+    var res = await execAsync(sh("conflicts"));
+    var kv = parseKV(res.out);
+    if (!isCmdOk(res, kv)) {
+      if (showToast && hasKsu()) toast(formatCmdError(res, kv, "冲突检测失败"));
+      return false;
+    }
+    renderConflictReport(kv);
+    if (showToast) {
+      var cnt = Number(kv.CONFLICT_COUNT) || 0;
+      toast(cnt === 0 ? "冲突检测完成：未发现明显冲突模块" : ("冲突检测完成：发现 " + cnt + " 个潜在冲突模块"));
+    }
+    return true;
+  } finally {
+    conflictBusy = false;
+    if (btn) { btn.disabled = false; btn.textContent = "一键检测冲突模块"; }
+  }
 }
 
 /* V3.1.0 2A/2E-2：多协议握手与链路阻抗只读展示（按需调用，不进 2s 轮询） */
@@ -94,10 +197,24 @@ export function renderAdvInfo(kv) {
   var proto = String(kv.PROTOCOL_TYPE || "").trim();
   var fast = String(kv.FAST_CHG_TYPE || "").trim();
   var protoBits = [];
-  if (proto) protoBits.push(proto);
-  if (fast && fast !== proto) protoBits.push("fast=" + fast);
+  if (proto) {
+    if (proto === "0") protoBits.push("未握手 / 5V");
+    else protoBits.push(proto);
+  }
+  if (fast && fast !== proto && fast !== "0") protoBits.push("fast=" + fast);
   if (!protoBits.length && kv.CHARGE_TYPE) protoBits.push("type=" + kv.CHARGE_TYPE);
   setAdvText("advProto", protoBits.join(" · "));
+  var dirAdv = $("dirDiagAdvVal");
+  if (dirAdv) {
+    dirAdv.classList.remove("is-ok", "is-warn", "is-muted");
+    if (protoBits.length && proto !== "0") {
+      dirAdv.textContent = protoBits[0];
+      dirAdv.classList.add("is-ok");
+    } else {
+      dirAdv.textContent = "待插电 / 点击查看";
+      dirAdv.classList.add("is-muted");
+    }
+  }
 
   var adapterBits = [];
   if (String(kv.ADAPTER_T || "").trim()) adapterBits.push("适配器 " + String(kv.ADAPTER_T).trim());
@@ -436,6 +553,12 @@ function checkForUpdates() {
     if ($("updateCurrent")) {
       $("updateCurrent").textContent = local.version + "（" + local.versionCode + "）";
     }
+    if ($("dirSettingsUpdateVal")) {
+      $("dirSettingsUpdateVal").textContent = local.version || "—";
+    }
+    if ($("aboutVersion") && local.version) {
+      $("aboutVersion").textContent = local.version + (local.versionCode ? ("（" + local.versionCode + "）") : "");
+    }
     return fetchUpdateJson(UPDATE_URLS);
   }).then(function (remote) {
     if (!remote || typeof remote.versionCode !== "number" || !remote.version) {
@@ -448,6 +571,7 @@ function checkForUpdates() {
     if ($("updateInstallBtn")) $("updateInstallBtn").hidden = !hasNew;
     var apkNew = checkApkUpdate(remote);
     if (hasNew) {
+      if ($("dirSettingsUpdateVal")) $("dirSettingsUpdateVal").textContent = "有新版本 " + remote.version;
       setUpdateStatus("发现新版本 " + remote.version + "（" + remote.versionCode + "）", false);
       loadUpdateChangelog(remote);
       if ($("updateTip")) {
@@ -658,6 +782,12 @@ export function bindUpdate() {
     if ($("updateCurrent")) {
       $("updateCurrent").textContent = local.version + "（" + local.versionCode + "）";
     }
+    if ($("dirSettingsUpdateVal")) {
+      $("dirSettingsUpdateVal").textContent = local.version || "—";
+    }
+    if ($("aboutVersion") && local.version) {
+      $("aboutVersion").textContent = local.version + (local.versionCode ? ("（" + local.versionCode + "）") : "");
+    }
   }).catch(function () {});
 }
 
@@ -730,10 +860,18 @@ export async function exportDiagBundle() {
   }
 }
 
-/* ================= 首次设置向导 ================= */
+/* ================= V3.2.0 3D：全新 5 步首次设置向导（取消 15 秒倒计时） ================= */
 var wizard = {
-  probe: null, page: 0, total: 6, timer: null, remain: 15,
-  values: { apk: "0", shutdown: "2800", bright: "0", touch: "120", pps5a: "0", lowbatt: "0", volume: "30", zram: "0", zramSize: "16384", zramAlgo: "" }
+  probe: null,
+  page: 0,
+  total: 5,
+  values: {
+    chargePreset: "full",
+    zramChoice: "off",
+    apk: "0",
+    uiStyle: "miuix",
+    themeMode: "auto"
+  }
 };
 
 function wizApkAction(p) {
@@ -746,20 +884,14 @@ function wizApkAction(p) {
 
 function wizDefaults(p) {
   var action = wizApkAction(p);
-  var algos = String(p.PROBE_ZRAM_ALGOS || "").split(/\s+/).filter(Boolean);
-  var defAlgo = String(p.PROBE_ZRAM_DEFAULT_ALGO || "").trim();
-  if (!defAlgo) defAlgo = algos.indexOf("lz4") >= 0 ? "lz4" : (algos[0] || "");
+  var curStyle = document.documentElement.getAttribute("data-ui-style") === "material" ? "material" : "miuix";
+  var curTheme = document.documentElement.getAttribute("data-theme") || "auto";
   wizard.values = {
+    chargePreset: "full",
+    zramChoice: "off",
     apk: (action === "install" || action === "update") ? "1" : "0",
-    shutdown: "2800",
-    bright: "0",
-    touch: "120",
-    pps5a: p.PROBE_DTBO_5A === "1" ? "1" : "0",
-    lowbatt: "0",
-    volume: "30",
-    zram: "0",
-    zramSize: String(p.PROBE_ZRAM_DEFAULT_MB || "16384"),
-    zramAlgo: defAlgo
+    uiStyle: curStyle,
+    themeMode: (curTheme === "light" || curTheme === "dark") ? curTheme : "auto"
   };
 }
 
@@ -768,40 +900,11 @@ function wizConclusion(p) {
   if (!/PKR110|Ace5Pro|ace5pro|Ace 5 Pro/i.test(dev)) return "不兼容（非 PKR110，仅适配 Ace 5 Pro）";
   if (p.PROBE_KO_KMI_OK !== "1") return "用户态降级（KMI 不匹配，KO 不加载）";
   if (p.PROBE_KO_LOADED === "1" && p.PROBE_HOOK_OK !== "1") return "用户态降级（KO 探针异常）";
-  if (p.PROBE_KO_LOADED === "1") return "全功能（KO 已加载，钩子正常）";
-  return "全功能（KO 可加载，重启后生效）";
-}
-
-function wizTimerText() {
-  var el = $("wizardTimer");
-  if (!el) return;
-  if (wizard.page >= wizard.total - 1) { el.textContent = ""; return; }
-  el.textContent = wizard.remain + " 秒后按默认继续";
-}
-
-function wizStopTimer() {
-  if (wizard.timer) { clearInterval(wizard.timer); wizard.timer = null; }
-}
-
-function wizStartTimer() {
-  wizStopTimer();
-  if (wizard.page >= wizard.total - 1) { wizTimerText(); return; }
-  wizard.remain = 15;
-  wizTimerText();
-  wizard.timer = setInterval(function () {
-    wizard.remain -= 1;
-    if (wizard.remain <= 0) { wizNext(); return; }
-    wizTimerText();
-  }, 1000);
-}
-
-function wizResetTimer() {
-  wizard.remain = 15;
-  wizTimerText();
+  if (p.PROBE_KO_LOADED === "1") return "全功能就绪（cvchg.ko 已加载，钩子正常）";
+  return "全功能就绪（cvchg.ko 可加载，重启后生效）";
 }
 
 function wizClose() {
-  wizStopTimer();
   var layer = $("wizardLayer");
   if (layer) layer.hidden = true;
 }
@@ -839,7 +942,6 @@ function wizOpts(item, options, key, onChange) {
       wizard.values[key] = o.value;
       var all = grp.querySelectorAll(".wizard-opt");
       for (var i = 0; i < all.length; i++) all[i].classList.toggle("on", all[i] === b);
-      wizResetTimer();
       if (onChange) onChange(o.value);
     });
     grp.appendChild(b);
@@ -852,23 +954,36 @@ function wizRender() {
   if (!body) return;
   body.textContent = "";
   var p = wizard.probe || {};
+  var st = state.status || {};
   var page = wizard.page;
-  var titles = ["兼容性检测", "壳子与解容", "亮屏快充与触控", "5A PPS 与防超级省电", "媒体音量与 ZRAM", "完成"];
+  var titles = [
+    "本机环境自检",
+    "风险与安全红线告知",
+    "充电体系导览",
+    "系统增强导览",
+    "外观起步与社区"
+  ];
   if ($("wizardTitle")) $("wizardTitle").textContent = titles[page] || "首次设置";
   if ($("wizardStep")) $("wizardStep").textContent = (page + 1) + " / " + wizard.total;
-  if ($("wizardNext")) $("wizardNext").textContent = page >= wizard.total - 1 ? "完成" : "下一页";
+  if ($("wizardPrev")) $("wizardPrev").hidden = page <= 0;
+  if ($("wizardNext")) $("wizardNext").textContent = page >= wizard.total - 1 ? "完成并进入" : "下一步";
   if ($("wizardSkip")) $("wizardSkip").hidden = page >= wizard.total - 1;
 
   if (page === 0) {
+    var lzSupported = st.ZRAM_LZ4KDS_BUILTIN_SUPPORTED === "1";
+    var lzConflict = st.ZRAM_LZ4KDS_CONFLICT === "1";
+    var lzTxt = lzConflict ? ("已检测到外挂模块 " + (st.ZRAM_LZ4KDS_EXT_ID || "lz4kds") + "（自动让渡）")
+      : (lzSupported ? "支持内置侧载（6 项软门禁通过）" : "未满足软门禁，可用原厂算法");
+    var p55Ok = p.PROBE_DTBO_5A === "1" || (st.POLICY_PPS_55W_UNLOCKABLE === "1" && st.KO_FALLBACK !== "1");
     var rows = [
-      ["机型", (p.PROBE_MODEL || "—") + " / " + (p.PROBE_DEVICE || "—")],
+      ["机型", (p.PROBE_MODEL || st.DEVICE_MODEL || "—") + " / " + (p.PROBE_DEVICE || "—")],
       ["系统", (p.PROBE_BUILD || "—") + "（Android " + (p.PROBE_ANDROID || "—") + "）"],
-      ["内核", (p.PROBE_KERNEL || "—") + " · KMI " + (p.PROBE_KMI || "未识别")],
-      ["Root", p.PROBE_ROOT || "未知"],
-      ["KO", (p.PROBE_KO_KMI_OK === "1" ? "KMI 匹配" : "KMI 不匹配") + "，" + (p.PROBE_KO_LOADED === "1" ? "已加载" : "未加载") + "，探针 " + (p.PROBE_HOOK_OK === "1" ? "正常" : "未就绪")],
-      ["dtbo 5A PPS", p.PROBE_DTBO_5A === "1" ? "已解锁" : (p.PROBE_DTBO_5A === "0" ? "未解锁" : "未知")],
-      ["下载器", ((p.PROBE_CURL === "1" ? "curl " : "") + (p.PROBE_BUSYBOX === "1" ? "busybox" : "")).trim() || "无"],
-      ["电池 SOH", p.PROBE_SOH ? p.PROBE_SOH + "%" : "—"]
+      ["内核 / KMI", (p.PROBE_KERNEL || "—") + " · " + (p.PROBE_KMI || st.KMI_KEY || "未识别")],
+      ["Root 方案", p.PROBE_ROOT || "未知"],
+      ["cvchg.ko 钩子", (p.PROBE_KO_KMI_OK === "1" ? "KMI 匹配" : "KMI 不匹配") + " · " + (p.PROBE_KO_LOADED === "1" ? "已加载" : "未加载") + " · 探针 " + (p.PROBE_HOOK_OK === "1" ? "正常" : "待就绪")],
+      ["55W PPS", p55Ok ? "可以激活" : "暂不可用（自动回落 33W）"],
+      ["内置 LZ4KDS", lzTxt],
+      ["电池 SOH", p.PROBE_SOH ? (p.PROBE_SOH + "%") : (st.BATT_SOH ? (st.BATT_SOH + "%") : "—")]
     ];
     var box = document.createElement("div");
     box.className = "wizard-probe";
@@ -884,87 +999,138 @@ function wizRender() {
     c.textContent = "结论：" + wizConclusion(p);
     body.appendChild(c);
   } else if (page === 1) {
-    var action = wizApkAction(p);
-    if (action === "install") {
-      var it = wizItem(body, "安装 APK 壳子", "把 WebUI 包成独立桌面应用；不装也可以从 KSU 管理器打开 WebUI。");
-      wizOpts(it, [{ label: "安装", value: "1" }, { label: "不安装", value: "0" }], "apk");
-    } else if (action === "update") {
-      var it2 = wizItem(body, "更新 APK 壳子", "已装 v" + (p.PROBE_APK_NAME || p.PROBE_APK_VERSION || "?") + "，模块内置 v" + (p.PROBE_BUNDLED_VER || "?") + "。");
-      wizOpts(it2, [{ label: "更新", value: "1" }, { label: "不更新", value: "0" }], "apk");
-    } else if (action === "current") {
-      wizItem(body, "APK 壳子", "已是最新（v" + (p.PROBE_APK_NAME || p.PROBE_APK_VERSION || "?") + "）。");
-    } else {
-      wizItem(body, "APK 壳子", "模块未内置壳子，可到 Release 页面下载。");
-    }
-    var it3 = wizItem(body, "解容", "降低软件关机电压，多榨出少量电量；压得过低可能低电量随机掉电，建议不低于 2800mV。");
-    wizOpts(it3, [{ label: "不解容", value: "0" }, { label: "解容到 2800mV", value: "2800" }, { label: "稍后自定义", value: "skip" }], "shutdown");
+    var warns = [
+      ["修改版 DTBO 严禁回锁 BL", "如配合刷入过修改版 DTBO，切勿回锁 Bootloader，否则 AVB 哈希校验失败会直接变砖。"],
+      ["切勿随意抬高专家模式高压与温度红线", "默认性能档包络已在一加 Ace 5 Pro 实测标定；无可用 cvchg.ko 时运行期会自动降级到纯用户态安全包络，保留 50°C 高温退回与 FAILSAFE 锁存。"],
+      ["绝不修改系统分区，卸载即还原", "本工具全部功能均通过运行期节点、overlay 与模块目录生效，关闭开关或卸载模块后即可恢复原厂行为。"],
+      ["内置 LZ4KDS 零侵入且自动熔断", "仅在启用 ZRAM 并选择 lz4kds/lz4kd 时按需写入 KSU preinit，异常启动连续 3 次自动熔断回退原厂，切换原厂算法或关闭即自动清理。"]
+    ];
+    var list = document.createElement("div");
+    list.className = "wizard-risk-list";
+    warns.forEach(function (w) {
+      var card = document.createElement("div");
+      card.className = "wizard-risk-item";
+      var h = document.createElement("b"); h.textContent = "⚠️ " + w[0];
+      var t = document.createElement("p"); t.textContent = w[1];
+      card.appendChild(h); card.appendChild(t);
+      list.appendChild(card);
+    });
+    body.appendChild(list);
   } else if (page === 2) {
-    var it4 = wizItem(body, "亮屏快充", "开启后接管亮屏充电电流上限（默认 8000mA），亮屏充电更快；会增加发热，长时间高负载可能触发温控降流。");
-    wizOpts(it4, [{ label: "开", value: "1" }, { label: "关", value: "0" }], "bright");
-    var it5 = wizItem(body, "触控采样率", "120Hz 为系统默认；提高采样率更跟手但更耗电，部分屏幕可能不支持。");
-    wizOpts(it5, [{ label: "120（默认）", value: "120" }, { label: "240", value: "240" }, { label: "360", value: "360" }, { label: "自定义", value: "skip" }], "touch");
+    var itChg = wizItem(body, "选择起步充电温控档位", "默认在安全保护范围内拉满体验（50.0°C 温控 + 开启亮屏 8A 快充 + 开启 55W PPS），也可按偏好选择更温和的起步档：");
+    wizOpts(itChg, [
+      { label: "满血默认（推荐 · 50°C）", value: "full" },
+      { label: "日常均衡（45°C）", value: "daily" },
+      { label: "极速快充（48°C）", value: "turbo" },
+      { label: "低温护电池（40°C）", value: "gentle" }
+    ], "chargePreset");
+    var tipChg = document.createElement("div");
+    tipChg.className = "wizard-concl";
+    tipChg.textContent = "提示：自定义停充、夜间慢充、前台应用联动、本次协议互斥预设、55W PPS 与专家参数均整理在底栏「充电」页，可随时按需探索，每页顶部都有「💡 如何设置」指引。";
+    body.appendChild(tipChg);
   } else if (page === 3) {
-    var it6 = wizItem(body, "5A PPS", "可刷修改版 DTBO，或使用免 DTBO 内核 55W 补丁（默认关闭）。" + (p.PROBE_DTBO_5A === "1" ? "检测到 dtbo 已解锁。" : (p.PROBE_DTBO_5A === "0" ? "检测到 dtbo 未解锁。" : "无法确认 dtbo 状态，默认关闭。")));
-    wizOpts(it6, [{ label: "开", value: "1" }, { label: "关", value: "0" }], "pps5a");
-    var it7 = wizItem(body, "防超级省电", "防止系统在低电量时进入超级省电；native 会修改系统策略并自动备份/恢复，dumpsys 仅在 ≤2% 时伪装电量。");
-    wizOpts(it7, [{ label: "关", value: "0" }, { label: "native", value: "native" }, { label: "dumpsys", value: "dumpsys" }], "lowbatt");
-  } else if (page === 4) {
-    var it8 = wizItem(body, "媒体音量", "调整媒体音量总阶数；原厂 = 不修改，重启后生效。");
-    wizOpts(it8, [{ label: "原厂", value: "0" }, { label: "适中 30", value: "30" }, { label: "均衡 50", value: "50" }, { label: "自定义", value: "skip" }], "volume");
-    var it9 = wizItem(body, "ZRAM 内存压缩", "开机时按配置重建 zram0；不接管则保持系统默认。");
-    wizOpts(it9, [{ label: "不接管", value: "0" }, { label: "接管", value: "1" }], "zram", function () { wizRender(); });
-    if (wizard.values.zram === "1") {
-      var gb = Math.round((parseInt(wizard.values.zramSize, 10) || 0) / 1024);
-      var it10 = wizItem(body, "ZRAM 容量", "按本机内存推荐，默认 " + gb + "G。");
-      wizOpts(it10, [
-        { label: "10G", value: "10240" }, { label: "12G", value: "12288" }, { label: "16G", value: "16384" },
-        { label: "20G", value: "20480" }, { label: "24G", value: "24576" }
-      ], "zramSize");
-      var algos = String(p.PROBE_ZRAM_ALGOS || "").split(/\s+/).filter(Boolean);
-      if (!algos.length) algos = [wizard.values.zramAlgo || "lz4"];
-      var it11 = wizItem(body, "ZRAM 类型", "本机支持：" + algos.join(" / ") + "；默认 " + (wizard.values.zramAlgo || "lz4") + "。");
-      wizOpts(it11, algos.map(function (a) { return { label: a, value: a }; }), "zramAlgo");
+    var lzOk = st.ZRAM_LZ4KDS_BUILTIN_SUPPORTED === "1" && st.ZRAM_LZ4KDS_CONFLICT !== "1";
+    var itZ = wizItem(body, "ZRAM 内存压缩起步建议", "默认不接管以保持系统原厂状态；若希望大幅提升后台留存可直接开启 16G ZRAM。");
+    var zOpts = [
+      { label: "暂不接管（保持默认）", value: "off" },
+      { label: "开启 16G · 原厂算法", value: "stock" }
+    ];
+    if (lzOk) zOpts.push({ label: "开启 16G · 内置 LZ4KDS（推荐 · 需重启）", value: "lz4kds" });
+    wizOpts(itZ, zOpts, "zramChoice");
+
+    var action = wizApkAction(p);
+    if (action === "install" || action === "update") {
+      var itApk = wizItem(
+        body,
+        action === "update" ? "更新内置 APK 壳" : "安装内置 APK 壳",
+        action === "update"
+          ? ("当前已装 v" + (p.PROBE_APK_NAME || p.PROBE_APK_VERSION || "?") + "，模块内置新版 v" + (p.PROBE_BUNDLED_VER || "?") + "。")
+          : "可将 WebUI 封装为独立桌面应用，并支持下拉快捷磁贴与充电实时通知；不安装也可继续从管理器使用。"
+      );
+      wizOpts(itApk, [{ label: action === "update" ? "更新" : "安装", value: "1" }, { label: "暂不", value: "0" }], "apk");
     }
+
+    var tipFeat = document.createElement("div");
+    tipFeat.className = "wizard-concl";
+    tipFeat.textContent = "提示：触控采样率（默认 360Hz）、媒体音量（默认 30 阶）、亮屏恢复超频高刷、电池解容与防超级省电均在底栏「功能」页随时调整。";
+    body.appendChild(tipFeat);
   } else {
-    var em = document.createElement("div");
-    em.className = "wizard-emoji";
-    em.textContent = "😋";
-    body.appendChild(em);
-    var tip = document.createElement("div");
-    tip.className = "wizard-done-tip";
-    tip.textContent = "设置完成，点击下方「完成」进入正式界面";
-    body.appendChild(tip);
+    var itStyle = wizItem(body, "选择界面设计语言", "仅维护 MIUIX 与 Material 3 两套风格，点击即可实时预览切换：");
+    wizOpts(itStyle, [
+      { label: "MIUIX（悬浮毛玻璃）", value: "miuix" },
+      { label: "Material 3（高对比色阶）", value: "material" }
+    ], "uiStyle", function (v) {
+      var btn = document.querySelector('.style-seg-btn[data-ui-style="' + v + '"]');
+      if (btn) btn.click();
+    });
+
+    var itTheme = wizItem(body, "选择明暗主题", "默认跟随系统外观，也可固定为亮色或暗色：");
+    wizOpts(itTheme, [
+      { label: "跟随系统", value: "auto" },
+      { label: "亮色", value: "light" },
+      { label: "暗色", value: "dark" }
+    ], "themeMode", function (v) {
+      var btn = document.querySelector('.theme-seg-btn[data-theme-mode="' + v + '"]');
+      if (btn) btn.click();
+    });
+
+    var comm = document.createElement("div");
+    comm.className = "wizard-concl";
+    comm.textContent = "遇到问题可在底栏「诊断」页一键检测冲突模块并导出脱敏诊断包，欢迎前往 GitHub Issues 或加入 Project MHT QQ 群（1139289736）交流反馈。";
+    body.appendChild(comm);
+
+    var qqBtn = document.createElement("button");
+    qqBtn.type = "button";
+    qqBtn.className = "miuix-btn tinted small";
+    qqBtn.style.marginTop = "10px";
+    qqBtn.style.width = "100%";
+    qqBtn.textContent = "复制 Project MHT QQ 群号（1139289736）";
+    qqBtn.addEventListener("click", function () {
+      var cBtn = $("copyQqGroupBtn");
+      if (cBtn) cBtn.click();
+      else toast("QQ 群号：1139289736");
+    });
+    body.appendChild(qqBtn);
   }
-  wizTimerText();
+}
+
+function wizPrev() {
+  if (wizard.page <= 0) return;
+  wizard.page -= 1;
+  wizRender();
 }
 
 function wizNext() {
   if (wizard.page >= wizard.total - 1) { wizFinish(); return; }
   wizard.page += 1;
   wizRender();
-  wizStartTimer();
 }
 
 function wizBuildPairs() {
   var v = wizard.values;
+  var p = wizard.probe || {};
   var pairs = [];
-  if (v.shutdown === "0") pairs.push("SHUTDOWN_ENABLE=0");
-  else if (v.shutdown === "2800") pairs.push("SHUTDOWN_ENABLE=1", "GAUGE_SHUTDOWN_VOLTAGE=2800", "GAUGE_TERM_VOLTAGE=2800", "SHUTDOWN_TERM_ENABLE=0");
-  pairs.push("BRIGHT_SCREEN_CAP_ENABLE=" + (v.bright === "1" ? "1" : "0"));
-  if (v.touch === "120" || v.touch === "240" || v.touch === "360") {
-    pairs.push("TOUCH_ENABLE=1", "TOUCH_RATE=" + v.touch);
+  if (v.chargePreset === "daily") {
+    pairs.push("THERMAL_TARGET=450", "UFCS_CAP_MAX=13700", "PPS_CAP_MAX=5000", "BRIGHT_SCREEN_CAP_ENABLE=0", "BRIGHT_SCREEN_CAP_MAX=8000");
+  } else if (v.chargePreset === "turbo") {
+    pairs.push("THERMAL_TARGET=480", "UFCS_CAP_MAX=13700", "PPS_CAP_MAX=5000", "BRIGHT_SCREEN_CAP_ENABLE=1", "BRIGHT_SCREEN_CAP_MAX=8000");
+  } else if (v.chargePreset === "gentle") {
+    pairs.push("THERMAL_TARGET=400", "UFCS_CAP_MAX=8000", "PPS_CAP_MAX=4000", "BRIGHT_SCREEN_CAP_ENABLE=0", "BRIGHT_SCREEN_CAP_MAX=8000");
+  } else {
+    // full：安全前提下默认拉满（亮屏保持 8A / 8000mA）
+    pairs.push("THERMAL_TARGET=500", "UFCS_CAP_MAX=13700", "PPS_CAP_MAX=5000", "BRIGHT_SCREEN_CAP_ENABLE=1", "BRIGHT_SCREEN_CAP_MAX=8000", "PPS_55W_KO_ENABLE=1");
   }
-  pairs.push("PPS_5A_ENABLE=" + (v.pps5a === "1" ? "1" : "0"));
-  if (v.lowbatt === "0") pairs.push("LOW_BATT_HOLD_ENABLE=0");
-  else if (v.lowbatt === "native" || v.lowbatt === "dumpsys") pairs.push("LOW_BATT_HOLD_ENABLE=1", "LOW_BATT_HOLD_MODE=" + v.lowbatt);
-  if (v.volume === "0" || v.volume === "30" || v.volume === "50") pairs.push("MEDIA_VOLUME_STEPS=" + v.volume);
-  if (v.zram === "1") pairs.push("ZRAM_ENABLE=1", "ZRAM_SIZE_MB=" + v.zramSize, "ZRAM_ALGO=" + v.zramAlgo);
-  else pairs.push("ZRAM_ENABLE=0");
+  if (v.zramChoice === "lz4kds") {
+    pairs.push("ZRAM_ENABLE=1", "ZRAM_SIZE_MB=16384", "ZRAM_ALGO=lz4kds");
+  } else if (v.zramChoice === "stock") {
+    var algos = String(p.PROBE_ZRAM_ALGOS || "").split(/\s+/).filter(Boolean);
+    var defAlgo = String(p.PROBE_ZRAM_DEFAULT_ALGO || "").trim() || (algos.indexOf("zstd") >= 0 ? "zstd" : (algos[0] || "lz4"));
+    pairs.push("ZRAM_ENABLE=1", "ZRAM_SIZE_MB=16384", "ZRAM_ALGO=" + defAlgo);
+  }
   return pairs;
 }
 
 async function wizFinish() {
-  wizStopTimer();
   var pairs = wizBuildPairs();
   var quoted = pairs.map(function (x) { return "'" + x + "'"; }).join(" ");
   setBusy(true);
@@ -985,7 +1151,10 @@ async function wizFinish() {
     }
     wizClose();
     await hooks.loadStatus(true);
-    if (ok) toast("设置已应用");
+    if (ok) {
+      if (kv.ZRAM_LZ4KDS_REBOOT_REQUIRED === "1") toast("设置已应用；内置 LZ4KDS 侧载将在重启后生效");
+      else toast("首次设置已应用");
+    }
   } catch (e) {
     toast("保存失败：" + ((e && e.message) || e));
   } finally {
@@ -994,10 +1163,9 @@ async function wizFinish() {
 }
 
 function wizSkip() {
-  wizStopTimer();
   wizMarkDone().then(function () {
     wizClose();
-    toast("已跳过设置，可随时在「其他设置 · 维护」里重新运行向导");
+    toast("已跳过向导，可随时在「诊断 → 日志、诊断包与维护重置」里重新运行");
   });
 }
 
@@ -1009,7 +1177,6 @@ function wizStart(p) {
   if (!layer) return;
   layer.hidden = false;
   wizRender();
-  wizStartTimer();
 }
 
 function wizProbeAndStart() {
@@ -1032,6 +1199,7 @@ export function maybeStartWizard() {
 }
 
 export function bindWizard() {
+  onEl("wizardPrev", "click", wizPrev);
   onEl("wizardNext", "click", wizNext);
   onEl("wizardSkip", "click", wizSkip);
   onEl("runWizardBtn", "click", wizProbeAndStart);

@@ -53,6 +53,17 @@
 #include "../mm_osvelte/common.h"
 #endif
 
+#ifdef OPLUS_C16_VARIANT
+/* ColorOS 15/16 (6.6.89) stock oplus_bsp_zsmalloc.ko exports zs_lookup_class_index without _oplus suffix */
+extern unsigned int zs_lookup_class_index(struct zs_pool *pool,
+					  unsigned int size);
+#define oplus_zs_lookup_class_index(pool, size) \
+	zs_lookup_class_index((pool), (size))
+#else
+#define oplus_zs_lookup_class_index(pool, size) \
+	zs_lookup_class_index_oplus((pool), (size))
+#endif
+
 static DEFINE_IDR(zram_index_idr);
 /* idr index must be protected */
 static DEFINE_MUTEX(zram_index_mutex);
@@ -1752,7 +1763,7 @@ static int zram_recompress(struct zram *zram, u32 index, struct page *page,
 	if (ret)
 		return ret;
 
-	class_index_old = zs_lookup_class_index_oplus(zram->mem_pool, comp_len_old);
+	class_index_old = oplus_zs_lookup_class_index(zram->mem_pool, comp_len_old);
 	/*
 	 * Iterate the secondary comp algorithms list (in order of priority)
 	 * and try to recompress the page.
@@ -1779,7 +1790,7 @@ static int zram_recompress(struct zram *zram, u32 index, struct page *page,
 			return ret;
 		}
 
-		class_index_new = zs_lookup_class_index_oplus(zram->mem_pool,
+		class_index_new = oplus_zs_lookup_class_index(zram->mem_pool,
 							comp_len_new);
 
 		/* Continue until we make progress */

@@ -22,10 +22,14 @@ export var LZ4KDS_BLOCK_REASON_TEXT = {
   ksu_late_load: "KernelSU 为 late-load 模式，不支持 preinit",
   bad_arch: "架构不是 arm64",
   bad_pagesize: "内核页大小不是 4K",
-  kmi_mismatch: "内核 KMI 不匹配 6.6.118-android15-8-*",
+  kmi_mismatch: "内核不在 GKI 6.6-android15-8 4K 分支（需 ColorOS 15/16/17 官方内核）",
   vendor_zsmalloc_missing: "机内缺少原厂 oplus_bsp_zsmalloc.ko",
+  export_crc_mismatch: "本机下游模块导出符号 CRC 与内置 KO 不匹配，已拒绝加载",
   ko_asset_missing: "模块包缺少 ZRAM KO 资产",
-  metadata_low_space: "/metadata 剩余空间不足 10 MiB"
+  metadata_low_space: "/metadata 剩余空间不足 10 MiB",
+  conf_write_failed: "写入 preinit 配置失败",
+  preinit_dir_failed: "创建 preinit 目录失败",
+  ko_copy_failed: "拷贝 ZRAM KO 资产失败"
 };
 
 export function protoPresetLabel(v) {
@@ -101,6 +105,61 @@ export function zramLz4kdsState(d) {
     return { key: "pending", tone: "warn", label: "待重启生效", reason: "" };
   }
   return { key: "disabled", tone: "offline", label: "已禁用", reason: "" };
+}
+
+/* 55W PPS 统一前端展示态（合并 DTBO 与内核路径，不区分底层实现方式） */
+export function pps55wViewState(d) {
+  d = d || {};
+  var dtbo5a = d.DTBO_PPS_5A === "1";
+  var unlockable = d.POLICY_PPS_55W_UNLOCKABLE === "1";
+  var koFallback = d.KO_FALLBACK === "1";
+  var canActivate = dtbo5a || (unlockable && !koFallback);
+  var pps5aOn = d.CFG_PPS_5A_ENABLE !== "0";
+  var koOn = d.CFG_PPS_55W_KO_ENABLE === "1";
+  var enabled = pps5aOn && (dtbo5a || koOn);
+  var ppsEff = Number(d.PPS_CAP_EFF);
+  var activeNow = enabled && (
+    d.PPS_55W_KO_ACTIVE === "1" ||
+    (d.CHARGE_TYPE === "8" && isFinite(ppsEff) && ppsEff >= 4000)
+  );
+  if (!canActivate) {
+    return {
+      key: "unavailable",
+      tone: "offline",
+      canActivate: false,
+      enabled: false,
+      label: "暂不可用",
+      sub: "不满足条件，自动回落 33W"
+    };
+  }
+  if (!enabled) {
+    return {
+      key: "off",
+      tone: "offline",
+      canActivate: true,
+      enabled: false,
+      label: "未开启",
+      sub: "可以激活 · 点击开启 55W"
+    };
+  }
+  if (activeNow) {
+    return {
+      key: "active",
+      tone: "ok",
+      canActivate: true,
+      enabled: true,
+      label: "已激活",
+      sub: "55W PPS 运行中"
+    };
+  }
+  return {
+    key: "ready",
+    tone: "ok",
+    canActivate: true,
+    enabled: true,
+    label: "可以激活",
+    sub: "接入 5A PPS 自动触发"
+  };
 }
 
 /* 总览页统一归因条：返回当前生效策略条目（无任何策略时返回空数组） */

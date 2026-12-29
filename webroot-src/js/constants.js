@@ -25,32 +25,37 @@ export var PROTO_MAP = {
 };
 
 export var PHASE_MAP = {
-  engaged:      { text: "控充接管", cls: "ok" },
-  cv_only:      { text: "CV 只降不升", cls: "ok" },
-  terminated:   { text: "满充待拔线", cls: "ok" },
-  done_full:    { text: "满充待拔线", cls: "ok" },
-  waiting_plug: { text: "等待插电", cls: "" },
-  waiting_hv:   { text: "5V 原厂涓流 · 未升压", cls: "" },
-  boot_delay:   { text: "启动缓冲", cls: "warn" },
-  hard_red:     { text: "红线降流", cls: "warn" },
-  emerg:        { text: "急降保护", cls: "warn" },
-  bus_drop:     { text: "掉 5V 释放", cls: "warn" },
-  drop_latched: { text: "掉 5V 熔断", cls: "warn" },
-  high_temp:    { text: "高温交还原厂", cls: "warn" },
-  bypass:       { text: "系统旁路供电", cls: "warn" },
-  unsupported:  { text: "协议旁路", cls: "offline" },
-  no_cap:       { text: "功率未知旁路", cls: "offline" },
-  failsafe:     { text: "FAILSAFE 锁存", cls: "danger" },
-  stopped:      { text: "服务已停用", cls: "offline" },
-  idle:         { text: "待机", cls: "offline" }
+  engaged:          { text: "控充接管", cls: "ok" },
+  cv_only:          { text: "CV 只降不升", cls: "ok" },
+  adsp_assist:      { text: "SVOOC 辅助控温", cls: "ok" },
+  terminated:       { text: "满充待拔线", cls: "ok" },
+  done_full:        { text: "满充待拔线", cls: "ok" },
+  waiting_plug:     { text: "等待插电", cls: "" },
+  waiting_hv:       { text: "5V 涓流未升压", cls: "" },
+  boot_delay:       { text: "启动缓冲", cls: "warn" },
+  hard_red:         { text: "红线降流", cls: "warn" },
+  emerg:            { text: "急降保护", cls: "warn" },
+  bus_drop:         { text: "掉 5V 释放", cls: "warn" },
+  drop_latched:     { text: "掉 5V 熔断", cls: "warn" },
+  high_temp:        { text: "高温交还原厂", cls: "warn" },
+  low_temp:         { text: "低温交还原厂", cls: "warn" },
+  bypass:           { text: "系统旁路供电", cls: "warn" },
+  charge_limit:     { text: "已达停充阈值", cls: "warn" },
+  app_bypass:       { text: "应用旁路停充", cls: "warn" },
+  unsupported:      { text: "协议旁路", cls: "offline" },
+  no_cap:           { text: "功率未知旁路", cls: "offline" },
+  failsafe:         { text: "过压锁存", cls: "danger" },
+  failsafe_latched: { text: "过压熔断锁存", cls: "danger" },
+  stopped:          { text: "服务已停用", cls: "offline" },
+  idle:             { text: "待机", cls: "offline" }
 };
 
 export var ERR_MAP = {
   menghua_ace5pro_not_loaded: "PKR110 内核模块未加载",
   invalid_temp_bounds: "高温退回阈值无效：需满足 30°C ≤ 恢复 < 退回 ≤ 49.5°C",
   invalid_value: "参数超出安全校验范围，请检查输入",
-  fv_lt_setpoint: "FV 节点上限 FV_TARGET 不能小于恒压目标 SETPOINT",
-  pps_sp_needs_ladder: "关闭阶梯钩子前，请先将 PPS_SETPOINT 降至 ≤4490mV",
+  fv_lt_setpoint: "截止电压上限不能小于 UFCS 恒压目标",
+  pps_sp_needs_ladder: "关闭阶梯钩子前，请先将 PPS 恒压目标降至 ≤4490mV",
   write_failed: "写入配置或节点失败",
   lock_busy: "配置文件正被占用，请稍后重试",
   not_found: "目标文件不存在",
@@ -67,7 +72,10 @@ export var ERR_MAP = {
   timeout: "命令执行超时，请稍后重试",
   all_protocols_disabled: "至少保留一种快充协议，不能同时关闭 UFCS / VOOC / PPS",
   use_set_conf: "请通过配置开关修改内核钩子，禁止直接启用内核节点",
-  controller_running: "充电中请先停止接管"
+  controller_running: "充电中请先停止接管",
+  no_system_wallpaper: "未检测到系统静态桌面壁纸（动态壁纸不支持直接读取），请从相册手动选择图片",
+  unsupported_image_format: "不支持的图片格式，请选用 JPG / PNG / WebP",
+  image_too_large: "图片体积超过安全限制，请换一张分辨率更适中的图片"
 };
 
 export var CSV_SERIES_META = [
@@ -82,49 +90,49 @@ export var CSV_SERIES_META = [
 export var FORM_FIELDS = [
   ["THERMAL_TARGET",          "inThermalTarget",    "目标平衡温度",             10, 500,   false],
   ["DERATE_FLOOR_MA",         "inThermalFloor",     "温控最低电流",             1,  910,   false],
-  ["ENGAGE_MAX_TEMP",         "inEngageMaxTemp",    "退回阈值 MAX_TEMP",        10, 500,   false],
-  ["ENGAGE_RESUME_TEMP",      "inEngageResumeTemp", "恢复阈值 RESUME_TEMP",     10, 480,   false],
-  ["UFCS_CAP_MAX",            "inCapMax",           "UFCS 上限",               1,  13700, false],
-  ["PPS_CAP_MAX",             "inPpsCapMax",        "PPS 电流封顶",            1,  5000,  false],
-  ["SVOOC_CAP_MAX",           "inSvoocCapMax",      "SVOOC 电流封顶",          1,  9100,  false],
-  ["SOC_CV_ONLY",             "inSocCv",            "SOC_CV_ONLY",             1,  85,    false],
-  ["VBAT_CV_ONLY",            "inVbatCv",           "VBAT_CV_ONLY",            1,  4560,  false],
-  ["MAX_REENGAGE",            "inMaxReengage",      "MAX_REENGAGE",            1,  3,     false],
-  ["KP",                      "inKp",               "KP",                      1,  2,     false],
-  ["KI",                      "inKi",               "KI",                      1,  1,     false],
-  ["KD",                      "inKd",               "KD",                      1,  6,     false],
-  ["TERM_CURR",               "inTermCurr",         "TERM_CURR",               1,  1100,  false],
-  ["TERM_SOC",                "inTermSoc",          "TERM_SOC",                1,  100,   false],
-  ["FULL_HOOK_MAX_TEMP",      "inFullHookTemp",     "FULL_HOOK_MAX_TEMP",      10, 500,   false],
-  ["LADDER_MV_MARGIN",        "inLadderMargin",     "LADDER_MV_MARGIN",        1,  15,    false],
-  ["RAMP_COARSE_MA",          "inRampCoarse",       "RAMP_COARSE_MA",          1,  500,   false],
-  ["RAMP_COARSE_BELOW_PCT",   "inRampPct",          "RAMP_COARSE_BELOW_PCT",   1,  85,    false],
-  ["TERM_COUNT",              "inTermCount",        "TERM_COUNT",              1,  3,     false],
-  ["GAUGE_RATE",              "inGaugeRate",        "GAUGE_RATE",              1,  1000,  false],
-  ["VOTABLE_DIV",             "inVotableDiv",       "VOTABLE_DIV",             1,  1,     false],
-  ["SETPOINT",                "inSetpoint",         "SETPOINT",                1,  4560,  true],
-  ["PPS_SETPOINT",            "inPpsSetpoint",      "PPS_SETPOINT",            1,  4550,  true],
-  ["FV_TARGET",               "inFvTarget",         "FV_TARGET",               1,  4560,  true],
-  ["WARN_ZONE",               "inWarnZone",         "WARN_ZONE",               1,  4500,  true],
-  ["STOP_ZONE",               "inStopZone",         "STOP_ZONE",               1,  4530,  true],
-  ["VOLT_MAX",                "inVoltMax",          "VOLT_MAX",                1,  4565,  true],
-  ["HARD_RED",                "inHardRed",          "HARD_RED",                1,  4570,  true],
-  ["FAILSAFE",                "inFailsafe",         "FAILSAFE",                1,  4575,  true],
-  ["FAILSAFE_HOLD_TICKS",     "inFsHold",           "FAILSAFE_HOLD_TICKS",     1,  3,     true],
-  ["FAILSAFE_RECOVER_MV",     "inFsRecover",        "FAILSAFE_RECOVER_MV",     1,  4200,  true],
-  ["BRIGHT_SCREEN_CAP_MAX",   "inBrightCapMax",     "亮屏上限",                1,  8000, false],
-  ["SCREEN_OFF_CAP_MAX",      "inScreenOffCap",     "息屏上限",                1,  13700, false],
-  ["GAUGE_SHUTDOWN_VOLTAGE",  "inShutdownVolt",     "软件关机电压",            1,  2800, false],
-  ["GAUGE_TERM_VOLTAGE",      "inTermVolt",         "电量计截止电压",          1,  2800, false],
-  ["SHELL_TEMP_INJECT_VAL",   "inShellInjectVal",   "注入壳温",                10, 360,   false],
-  ["DISPLAY_OC_DELAY_MS",     "inDisplayOcDelay",   "超频恢复延迟",            1,  800,   false],
-  ["DISPLAY_OC_STEP_GAP_MS",  "inDisplayOcGap",     "跳板间隔",                1,  200,   false],
-  ["CHARGE_LIMIT_SOC",        "inChargeLimitSoc",   "停充阈值",                1,  85,    false],
-  ["CHARGE_LIMIT_HYST",       "inChargeLimitHyst",  "停充回差",                1,  3,     false],
-  ["NIGHT_THERMAL_TARGET",    "inNightThermal",     "夜间温控目标",            10, 380,   false],
-  ["NIGHT_CAP_MAX",           "inNightCap",         "夜间电流封顶",            1,  0,     false],
-  ["APP_CHARGE_GENTLE_THERMAL", "inAppChargeThermal", "前台联动温和控温目标",  10, 390,   false],
-  ["APP_CHARGE_CAP_MA",       "inAppChargeCap",     "前台联动限流上限",        1,  3000,  false],
+  ["ENGAGE_MAX_TEMP",         "inEngageMaxTemp",    "退回温度阈值",             10, 500,   false],
+  ["ENGAGE_RESUME_TEMP",      "inEngageResumeTemp", "恢复接管温度",             10, 480,   false],
+  ["UFCS_CAP_MAX",            "inCapMax",           "UFCS 电流上限",            1,  13700, false],
+  ["PPS_CAP_MAX",             "inPpsCapMax",        "PPS 电流封顶",             1,  5000,  false],
+  ["SVOOC_CAP_MAX",           "inSvoocCapMax",      "SVOOC 电流封顶",           1,  9100,  false],
+  ["SOC_CV_ONLY",             "inSocCv",            "恒压只降电量门限",          1,  85,    false],
+  ["VBAT_CV_ONLY",            "inVbatCv",           "恒压只降电压门限",          1,  4560,  false],
+  ["MAX_REENGAGE",            "inMaxReengage",      "最大重接管次数",           1,  3,     false],
+  ["KP",                      "inKp",               "比例增益",                 1,  2,     false],
+  ["KI",                      "inKi",               "积分增益",                 1,  1,     false],
+  ["KD",                      "inKd",               "微分增益",                 1,  6,     false],
+  ["TERM_CURR",               "inTermCurr",         "满充截止电流",             1,  1100,  false],
+  ["TERM_SOC",                "inTermSoc",          "满充截止电量",             1,  100,   false],
+  ["FULL_HOOK_MAX_TEMP",      "inFullHookTemp",     "满充票拦截温限",           10, 500,   false],
+  ["LADDER_MV_MARGIN",        "inLadderMargin",     "阶梯抬压余量",             1,  15,    false],
+  ["RAMP_COARSE_MA",          "inRampCoarse",       "粗调步长",                 1,  500,   false],
+  ["RAMP_COARSE_BELOW_PCT",   "inRampPct",          "粗调启用阈值",             1,  85,    false],
+  ["TERM_COUNT",              "inTermCount",        "满充连续确认次数",          1,  3,     false],
+  ["GAUGE_RATE",              "inGaugeRate",        "电量计刷新周期",           1,  1000,  false],
+  ["VOTABLE_DIV",             "inVotableDiv",       "控制节点写入分频",          1,  1,     false],
+  ["SETPOINT",                "inSetpoint",         "UFCS 恒压目标",            1,  4560,  true],
+  ["PPS_SETPOINT",            "inPpsSetpoint",      "PPS 恒压目标",             1,  4550,  true],
+  ["FV_TARGET",               "inFvTarget",         "截止电压上限",             1,  4560,  true],
+  ["WARN_ZONE",               "inWarnZone",         "慢升区电压",               1,  4500,  true],
+  ["STOP_ZONE",               "inStopZone",         "停升区电压",               1,  4530,  true],
+  ["VOLT_MAX",                "inVoltMax",          "急降阈值",                 1,  4565,  true],
+  ["HARD_RED",                "inHardRed",          "硬红线电压",               1,  4570,  true],
+  ["FAILSAFE",                "inFailsafe",         "过压锁存线",               1,  4575,  true],
+  ["FAILSAFE_HOLD_TICKS",     "inFsHold",           "锁存确认拍数",             1,  3,     true],
+  ["FAILSAFE_RECOVER_MV",     "inFsRecover",        "过压解锁电压",             1,  4200,  true],
+  ["BRIGHT_SCREEN_CAP_MAX",   "inBrightCapMax",     "亮屏电流上限",             1,  8000,  false],
+  ["SCREEN_OFF_CAP_MAX",      "inScreenOffCap",     "息屏电流上限",             1,  13700, false],
+  ["GAUGE_SHUTDOWN_VOLTAGE",  "inShutdownVolt",     "软件关机电压",             1,  2800,  false],
+  ["GAUGE_TERM_VOLTAGE",      "inTermVolt",         "电量计截止电压",           1,  2800,  false],
+  ["SHELL_TEMP_INJECT_VAL",   "inShellInjectVal",   "注入壳温",                 10, 360,   false],
+  ["DISPLAY_OC_DELAY_MS",     "inDisplayOcDelay",   "超频恢复延迟",             1,  800,   false],
+  ["DISPLAY_OC_STEP_GAP_MS",  "inDisplayOcGap",     "跳板间隔",                 1,  200,   false],
+  ["CHARGE_LIMIT_SOC",        "inChargeLimitSoc",   "停充阈值",                 1,  85,    false],
+  ["CHARGE_LIMIT_HYST",       "inChargeLimitHyst",  "停充回差",                 1,  3,     false],
+  ["NIGHT_THERMAL_TARGET",    "inNightThermal",     "夜间温控目标",             10, 380,   false],
+  ["NIGHT_CAP_MAX",           "inNightCap",         "夜间电流封顶",             1,  0,     false],
+  ["APP_CHARGE_GENTLE_THERMAL", "inAppChargeThermal", "前台联动温和控温目标",   10, 390,   false],
+  ["APP_CHARGE_CAP_MA",       "inAppChargeCap",     "前台联动限流上限",         1,  3000,  false],
   ["APP_CHARGE_BYPASS_MIN_SOC", "inAppChargeBypassSoc", "前台联动旁路最低电量", 1,  20,    false]
 ];
 
@@ -401,13 +409,16 @@ export var APP_ALIAS = {
 /* ================= V3.0.1 1D：ZRAM 算法说明 / 刷新率超频映射 ================= */
 
 export var ZRAM_ALGO_DESC = {
-  "lz4kds": "第三方 LZ4KD + SDDC 内存压缩模块",
-  "lz4kd": "原厂低开销高速压缩",
-  "zstd": "高压缩比",
-  "lz4": "极速均衡",
-  "lzo-rle": "兼容模式",
-  "lzo": "兼容模式",
-  "deflate": "经典压缩"
+  "lz4kds": "LZ4KD + SDDC 去重：超高压缩比兼顾低延迟，后台留存首选（需重启生效）",
+  "lz4kd": "纯 LZ4KD 高速高压缩变体，无去重开销（需重启生效）",
+  "zstd": "原厂高压缩比首选，适合后台应用多但 CPU 负载略高",
+  "zstdn": "原厂新版本 ZSTD 压缩，高压缩比、较吃 CPU",
+  "zstdn_o": "原厂定制 ZSTD 变体，偏高压缩比",
+  "lz4": "极速低延迟均衡档，游戏/重负载最省 CPU",
+  "lz4k": "原厂低开销快速压缩，速度与压缩率均衡",
+  "lzo-rle": "轻量快速兼容档，压缩率略低于 lz4/zstd",
+  "lzo": "传统低延迟兼容模式",
+  "deflate": "传统通用压缩，压缩率较高但速度较慢"
 };
 
 export var DISPLAY_OC_SKIP_TEXT = {
@@ -459,3 +470,219 @@ export function parseHzCsv(raw) {
   out.sort(function (a, b) { return a - b; });
   return out;
 }
+
+/* V3.2.0：五页底栏与 19 个推入式二级详情页元数据（充电会话曲线直接铺开于诊断首页，维护重置合并至诊断日志页） */
+export var SUBPAGE_KEYS = [
+  "charging:thermal",
+  "charging:proto",
+  "charging:limit",
+  "charging:night",
+  "charging:app",
+  "charging:expert",
+  "features:zram",
+  "features:display_oc",
+  "features:touch",
+  "features:volume",
+  "features:jierong",
+  "features:super_ps",
+  "diag:adv",
+  "diag:hooks",
+  "diag:conflicts",
+  "diag:logs",
+  "settings:appearance",
+  "settings:shell",
+  "settings:update"
+];
+
+export var SUBPAGE_META = {
+  "charging:thermal": {
+    tab: "charging",
+    title: "智能温控与亮屏快充",
+    badge: "热生效",
+    guide: {
+      what: "控制充电闭环的目标平衡温度，以及在亮屏使用手机时接管充电电流上限突破原厂 7–9W 亮屏限流。",
+      recommend: "默认目标温度 50.0°C、亮屏快充开启且上限 8000mA（8A，对 5A PPS 等于不限流）、息屏 13700mA；偏重护电池可调低至 42–45°C。",
+      effect: "开关即时生效；修改数值点击底栏「应用参数」后 1–2 秒热生效，仍完整受 50°C 高温退回与 FAILSAFE 保护。"
+    }
+  },
+  "charging:proto": {
+    tab: "charging",
+    title: "协议开关与 55W PPS",
+    badge: "拔插生效",
+    guide: {
+      what: "管理 UFCS / SuperVOOC / PPS 三类快充协议开关与 55W PPS（5A）激活策略。",
+      recommend: "日常保持三协议与 55W PPS 开启即可，满足条件自动激活 55W，不满足自动回落 33W；多协议充电头想临时指定单一协议，建议用外层的「本次协议互斥预设」。",
+      effect: "协议开关变更需物理重新拔插充电线生效；至少需保留一种快充协议开启。"
+    }
+  },
+  "charging:limit": {
+    tab: "charging",
+    title: "自定义停充与临时充满",
+    badge: "热生效",
+    guide: {
+      what: "电量达到设定阈值时自动进入停充或让渡系统 PLC 旁路供电，减少长期满电浮充对电芯的损耗。",
+      recommend: "长期插电/护电池可设 80%–85% 阈值、3% 回差，模式选「优先 PLC 旁路」；出门前想冲满直接点「本次临时充满 100%」，不改动永久配置。",
+      effect: "开关与临时充满即时生效，数值修改需点底栏「应用参数」；临时充满在拔线后自动还原。"
+    }
+  },
+  "charging:night": {
+    tab: "charging",
+    title: "分时段 / 夜间慢充",
+    badge: "热生效",
+    guide: {
+      what: "在设定的夜间或固定时间窗口内，自动收紧温控目标与可选电流上限，让整夜充电更凉更温和。",
+      recommend: "常用时段 23:00–07:00（天然支持跨午夜），夜间温控目标 38.0°C 即可，电流封顶 0 表示不额外限流、按温控平滑运行。",
+      effect: "时段外自动恢复常规策略；开始与结束时间修改后即时保存，温控与封顶数值点「应用参数」生效。"
+    }
+  },
+  "charging:app": {
+    tab: "charging",
+    title: "前台应用联动充电",
+    badge: "按需生效",
+    guide: {
+      what: "按当前前台应用自动套用温和控温、亮屏限流或优先旁路等充电档位，复用触控识别通道不额外增加轮询。",
+      recommend: "重度游戏推荐设「温和控温」或「优先旁路」（配合 ≥20% 旁路底线防止掉电关机）；普通应用无需添加规则。",
+      effect: "仅在前台且亮屏命中规则时生效；切出应用、息屏或停止服务后立即恢复默认策略。"
+    }
+  },
+  "charging:expert": {
+    tab: "charging",
+    title: "高级调参（专家模式）",
+    badge: "谨慎修改",
+    guide: {
+      what: "提供高温滞回退回、内核钩子（ladder / full / warm）、旁路强制 Buck、门控壳温注入、三协议电流封顶、恒压 PID 与高压保护阈值。",
+      recommend: "默认性能档已在 Ace 5 Pro 实测标定，日常无需改动；修改高压保护阈值前必须先了解电芯过压风险，无可用 cvchg.ko 时运行期会自动降级到安全包络。",
+      effect: "开关即时生效；数值参数修改后点「应用参数」热生效，异常阈值会被前后端双重校验拦截。"
+    }
+  },
+  "features:zram": {
+    tab: "features",
+    title: "ZRAM 与 LZ4KDS 内存压缩",
+    badge: "即时 / 重启",
+    guide: {
+      what: "配置开机及运行期 zram0 交换区容量、压缩算法，并支持内置 LZ4KDS 内核侧载以显著提升后台留存与压缩率。",
+      recommend: "12G/16G 运存机型推荐容量设 16G；若本机支持内置 LZ4KDS 可开启侧载获更高压缩比，否则可选 zstd / lz4；若已安装外部独立 lz4kds 模块工具箱会自动让渡不冲突。",
+      effect: "容量与原厂算法修改会立即尝试重建 zram0；启用或关闭 LZ4KDS 内核侧载写入/清理 preinit，需重启生效。"
+    }
+  },
+  "features:display_oc": {
+    tab: "features",
+    title: "亮屏 / 解锁恢复超频高刷",
+    badge: "热生效",
+    guide: {
+      what: "在系统息屏/解锁后自动回落 120Hz 时，通过轻量边缘触发 + 跳板档位自动恢复 141Hz/144Hz 等超频刷新率。",
+      recommend: "目标刷新率选「自动最高档」、跳板档位保持 130Hz（推荐）、触发时机选「解锁后」、延迟 800ms 避开屏下指纹识别窗口；兼容 DTBO OC 与 KO OC。",
+      effect: "开关与档位选择即时生效；延迟与间隔数值点「应用参数」生效，可随时点「立即重踢测试」验证。"
+    }
+  },
+  "features:touch": {
+    tab: "features",
+    title: "触控采样率优化",
+    badge: "即时 / 重启",
+    guide: {
+      what: "通过 touchHidlTest 写入目标触控采样率并挂载触控 XML 参数，支持按前台应用自动切换省电档与游戏高刷档。",
+      recommend: "日常推荐全局 240Hz 或 360Hz；若在意续航，展开「按应用切换采样率」设全局 120Hz、仅给竞技游戏单独添加 360Hz 规则。",
+      effect: "采样率与按应用规则即时生效（轮询约 2 秒切换）；XML 触控挂载随总开关在下次重启后生效。"
+    }
+  },
+  "features:volume": {
+    tab: "features",
+    title: "媒体音量总阶数",
+    badge: "需重启",
+    guide: {
+      what: "通过模块 system.prop 写入 ro.config.media_vol_steps（总档位 − 1），细化媒体音量调节颗粒度。",
+      recommend: "模块默认「适中」30 阶（系统默认 15 阶），佩戴耳机觉得步进偏大可选「均衡」50 阶；选「原厂」则清除 system.prop 完全不做修改。",
+      effect: "点击档位即时写入模块 system.prop，需重启手机后由 resetprop 生效。"
+    }
+  },
+  "features:jierong": {
+    tab: "features",
+    title: "电池解容（底压校准）",
+    badge: "热生效",
+    guide: {
+      what: "压低软件关机电压门限（原厂 3100mV），在低电量区间多释放约 2%–3% 可用续航，卸载或关闭自动释放投票还原原厂。",
+      recommend: "电池健康度 ≥90% 推荐保持 2800mV；老化明显（<80%）建议不低于 2900mV；右侧「电量计截止电压」属高级选项，不确定时保持关闭。",
+      effect: "开关即时生效，电压数值点「应用参数」生效；电压低于 2800mV 有低电量随机掉电风险。"
+    }
+  },
+  "features:super_ps": {
+    tab: "features",
+    title: "防超级省电",
+    badge: "热生效",
+    guide: {
+      what: "防止低电量时系统强制切入限制重重的超级省电模式，支持「原生策略」与「电量伪装」两种实现。",
+      recommend: "优先选择「原生策略」（自动备份并调整系统策略 XML，体验最自然）；若个别系统版本不支持再改用「电量伪装」。",
+      effect: "开关与方式切换即时生效；关闭、点击「恢复原厂」或卸载模块均会完整还原原厂策略与真实电量。"
+    }
+  },
+  "diag:adv": {
+    tab: "diag",
+    title: "多协议握手与链路阻抗",
+    badge: "按需读取",
+    guide: {
+      what: "只读探测当前充电器握手协议、适配器/线材功率、协议档位、总线电压电流以及输入与回路阻抗估算。",
+      recommend: "插上快充头后点击「刷新」即可查看真实握手档位；若 55W PPS 未触发，可优先确认线材是否支持 5A。",
+      effect: "仅在进入本页或点击刷新时只读采样，不参与后台轮询，零额外功耗。"
+    }
+  },
+  "diag:hooks": {
+    tab: "diag",
+    title: "进程、内核钩子与控制节点",
+    badge: "核心自检",
+    guide: {
+      what: "展示核心守护进程、内核钩子（温区扩展 / 满充拦截 / 阶梯改写 / SVOOC / 55W PPS）健康态、内核核验与核心强控节点状态。",
+      recommend: "遇到降级用户态控流或钩子异常时，重点查看「钩子失败归因」与「最近加载错误」定位原因。",
+      effect: "只读展示内核与系统节点状态，点击「刷新节点」即时拉取最新强控投票值。"
+    }
+  },
+  "diag:conflicts": {
+    tab: "diag",
+    title: "冲突模块一键体检",
+    badge: "只读扫描",
+    guide: {
+      what: "只读扫描已安装模块中可能抢占充电控流、ZRAM / LZ4KDS、电池解容、触控或音量设置的活跃模块。",
+      recommend: "出现策略不生效或指标异常时先跑一次冲突体检；若存在同类充电或 ZRAM 模块，建议仅保留单侧启用。",
+      effect: "纯只读检测，不会停用或修改任何其他模块；导出脱敏诊断包时会自动附带完整冲突报告。"
+    }
+  },
+  "diag:logs": {
+    tab: "diag",
+    title: "日志、诊断包与维护重置",
+    badge: "排障与维护",
+    guide: {
+      what: "聚合实时日志筛选、脱敏诊断包与快照导出，以及控制服务重启、停用释放节点、恢复默认配置和重跑首次引导向导。",
+      recommend: "向开发者或 QQ 群反馈问题时优先点「一键导出脱敏诊断包」；遇到控制异常可先点「重启控制服务」，想临时完全交还原厂充电则点「停用并释放节点」。",
+      effect: "导出仅写入下载目录；服务维护即时生效，恢复默认配置不会删除已设置的自定义壁纸。"
+    }
+  },
+  "settings:appearance": {
+    tab: "settings",
+    title: "外观与主题",
+    badge: "实时生效",
+    guide: {
+      what: "集中管理界面风格（MIUIX / Material 3）、浅深与纯黑模式、强调色、全局壁纸（含一键导入系统桌面壁纸）与首页状态卡独立背景图。",
+      recommend: "选图或导入系统壁纸后可拖动缩放按真实比例裁剪；搭配卡片不透明度与毛玻璃开关即可兼顾颜值与文字清晰度。",
+      effect: "全部外观项实时生效，裁剪压缩后的图片原子保存在模块目录，覆盖升级自动保留。"
+    }
+  },
+  "settings:shell": {
+    tab: "settings",
+    title: "APK 壳集成",
+    badge: "壳内可用",
+    guide: {
+      what: "配置独立 APK 外壳提供的下拉通知栏快捷磁贴绑定动作，以及插电态实时功率/温度常驻通知。",
+      recommend: "日常推荐把快捷磁贴绑定到「亮屏快充开关」或常用场景预设，并按需开启充电实时通知。",
+      effect: "仅在 V2.4.2+ APK 外壳内可用，设置即时生效；在管理器 WebUI 内打开时保持只读提示。"
+    }
+  },
+  "settings:update": {
+    tab: "settings",
+    title: "检查更新",
+    badge: "SHA-256 校验",
+    guide: {
+      what: "检查模块与 APK 壳最新版本，一键下载安装官方 Release 更新包与可选 APK 外壳。",
+      recommend: "发现新版本后直接点「下载并安装」，安装完毕按提示重启手机即可生效；模块与 APK 壳分开维护版本号，互不干扰。",
+      effect: "所有更新包均限定官方域名白名单并强制校验 64 位 SHA-256，校验失败自动中止安装。"
+    }
+  }
+};

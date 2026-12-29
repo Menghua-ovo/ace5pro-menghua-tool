@@ -48,12 +48,17 @@ public final class MainActivity extends Activity {
     private static final String START_URL = "https://" + ASSET_HOST + "/index.html";
     private static final String TAG_WEBVIEW = "MenghuaWebView";
     private static final int REQ_POST_NOTIFICATIONS = 20402;
+    private static final int REQ_FILE_CHOOSER = 20500;
 
     private FrameLayout root;
     private WebView webView;
     private final ShellExecutor shell = new ShellExecutor();
     private KsuBridge bridge;
     private File webrootDir;
+    private ValueCallback<Uri[]> filePathCallback;
+    private volatile String lastWallpaperQuery = null;
+    private volatile String lastHeroBgQuery = null;
+    private volatile String lastSysStageQuery = null;
 
     private int lastTop = -1;
     private int lastBottom = -1;
@@ -105,13 +110,15 @@ public final class MainActivity extends Activity {
             return;
         }
 
-        // 按模块版本缓存 webroot：版本/核心前端文件未变且文件完整时跳过删拷，加快冷启动
+        // 按模块版本缓存 webroot：版本/核心前端文件/自定义壁纸未变且文件完整时跳过删拷，加快冷启动
         ShellExecutor.Result verRes = shell.exec(
                 "grep -E '^(version|versionCode)=' " + KsuBridge.MODULE_DIR + "/module.prop && "
                         + "stat -c %Y " + KsuBridge.MODULE_DIR + "/webroot/index.html "
                         + KsuBridge.MODULE_DIR + "/webroot/app.js "
                         + KsuBridge.MODULE_DIR + "/webroot/style.css "
-                        + KsuBridge.MODULE_DIR + "/webroot/material.css 2>/dev/null");
+                        + KsuBridge.MODULE_DIR + "/webroot/material.css "
+                        + KsuBridge.MODULE_DIR + "/webroot/custom_wallpaper.jpg "
+                        + KsuBridge.MODULE_DIR + "/webroot/custom_hero_bg.jpg 2>/dev/null; true");
         String modVer = verRes.out.trim();
         android.content.SharedPreferences prefs = getSharedPreferences("menghua_apk", MODE_PRIVATE);
         boolean needCopy = verRes.code != 0
@@ -230,6 +237,49 @@ public final class MainActivity extends Activity {
 
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
+                                             FileChooserParams params) {
+                if (filePathCallback != null) {
+                    try {
+                        filePathCallback.onReceiveValue(null);
+                    } catch (Throwable ignored) {
+                    }
+                    filePathCallback = null;
+                }
+                filePathCallback = callback;
+                Intent intent;
+                try {
+                    intent = (params != null) ? params.createIntent() : null;
+                } catch (Throwable ignored) {
+                    intent = null;
+                }
+                if (intent == null) {
+                    intent = new Intent(Intent.ACTION_GET_CONTENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType("image/*");
+                } else {
+                    String[] accepts = (params != null) ? params.getAcceptTypes() : null;
+                    if (accepts != null && accepts.length > 0 && accepts[0] != null
+                            && accepts[0].startsWith("image/")) {
+                        intent.setType("image/*");
+                    }
+                }
+                try {
+                    startActivityForResult(Intent.createChooser(intent, "选择图片"), REQ_FILE_CHOOSER);
+                    return true;
+                } catch (Throwable e) {
+                    if (filePathCallback != null) {
+                        try {
+                            filePathCallback.onReceiveValue(null);
+                        } catch (Throwable ignored) {
+                        }
+                        filePathCallback = null;
+                    }
+                    return false;
+                }
+            }
+
+            @Override
             public boolean onConsoleMessage(ConsoleMessage cm) {
                 if (cm == null) {
                     return true;
@@ -289,6 +339,17 @@ public final class MainActivity extends Activity {
             return notFound();
         }
 
+        // V2.5.0：运行期自定义壁纸 / 首页状态卡背景图 / 系统桌面壁纸暂存热同步（无需重启 APK 即刻生效）
+        if ("/custom_wallpaper.jpg".equals(path)) {
+            syncCustomAsset("custom_wallpaper.jpg", uri.getQuery(), 0);
+        } else if ("/custom_hero_bg.jpg".equals(path)) {
+            syncCustomAsset("custom_hero_bg.jpg", uri.getQuery(), 1);
+        } else if ("/.sys_wp_stage.jpg".equals(path)
+                || "/.sys_wp_stage.png".equals(path)
+                || "/.sys_wp_stage.webp".equals(path)) {
+            syncCustomAsset(path.substring(1), uri.getQuery(), 2);
+        }
+
         File f = new File(webrootDir, path.substring(1));
         try {
             String root = webrootDir.getCanonicalPath();
@@ -306,6 +367,37 @@ public final class MainActivity extends Activity {
                     mimeOf(path), "UTF-8", 200, "OK", headers, new FileInputStream(f));
         } catch (Exception e) {
             return notFound();
+        }
+    }
+
+    /** 把模块目录最新自定义图片或系统壁纸暂存文件同步到应用私有 webrootDir。 */
+    private void syncCustomAsset(String fileName, String query, int slotKind) {
+        String key = fileName + "?" + ((query == null) ? "" : query);
+        File dstFile = new File(webrootDir, fileName);
+        String prevKey = (slotKind == 1) ? lastHeroBgQuery
+                : ((slotKind == 2) ? lastSysStageQuery : lastWallpaperQuery);
+        if (key.equals(prevKey) && dstFile.isFile()) {
+            return;
+        }
+        String src = KsuBridge.MODULE_DIR + "/webroot/" + fileName;
+        String dst = dstFile.getAbsolutePath();
+        int uid = android.os.Process.myUid();
+        ShellExecutor.Result r = shell.exec(
+                "if [ -f '" + src + "' ]; then "
+                        + "cp -f '" + src + "' '" + dst + "'"
+                        + " && chown " + uid + ":" + uid + " '" + dst + "'"
+                        + " && chmod 600 '" + dst + "'"
+                        + " && echo __WP_OK__; "
+                        + "else rm -f '" + dst + "'; echo __WP_NONE__; fi",
+                8000L);
+        if (r != null && (r.out.contains("__WP_OK__") || r.out.contains("__WP_NONE__"))) {
+            if (slotKind == 1) {
+                lastHeroBgQuery = key;
+            } else if (slotKind == 2) {
+                lastSysStageQuery = key;
+            } else {
+                lastWallpaperQuery = key;
+            }
         }
     }
 
@@ -539,6 +631,34 @@ public final class MainActivity extends Activity {
     }
 
     @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_FILE_CHOOSER) {
+            return;
+        }
+        ValueCallback<Uri[]> cb = filePathCallback;
+        filePathCallback = null;
+        if (cb == null) {
+            return;
+        }
+        Uri[] results = null;
+        try {
+            if (resultCode == Activity.RESULT_OK && data != null) {
+                results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+                if ((results == null || results.length == 0) && data.getData() != null) {
+                    results = new Uri[] { data.getData() };
+                }
+            }
+        } catch (Throwable ignored) {
+            results = null;
+        }
+        try {
+            cb.onReceiveValue(results);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
     public void onBackPressed() {
         if (webView == null) {
             super.onBackPressed();
@@ -554,7 +674,11 @@ public final class MainActivity extends Activity {
                 + "var g=document.querySelector('.modal-backdrop:not([hidden])');"
                 + "if(g){var gb=g.querySelector('#modalCancel,[data-close]');"
                 + "if(gb){gb.click();return 'closed';}}"
+                + "if(typeof window.__menghuaHandleBack==='function'&&window.__menghuaHandleBack()){return 'back';}"
+                + "var sb=document.getElementById('topbarSubpage');"
+                + "if(sb && !sb.hidden){var bk=document.getElementById('subpageBackBtn');if(bk){bk.click();return 'back';}}"
                 + "if(history.state&&history.state.mhtLayer){history.back();return 'back';}"
+                + "if(history.length>1&&document.querySelector('#app.is-subpage')){history.back();return 'back';}"
                 + "return 'exit';"
                 + "})()";
         try {
@@ -574,6 +698,13 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (filePathCallback != null) {
+            try {
+                filePathCallback.onReceiveValue(null);
+            } catch (Throwable ignored) {
+            }
+            filePathCallback = null;
+        }
         if (bridge != null) {
             bridge.shutdown();
         }

@@ -16,7 +16,7 @@ case "$_model$_device" in
     *) ui_print "- 警告: 未识别到 PKR110，默认电压/电流按 Ace 5 Pro 设定，请确认机型后再使用" ;;
 esac
 ui_print "- 内置组件: menghua_core（Rust 主控）/ charge_monitor / touch / zram / volume / webui_config"
-ui_print "- menghua_core: UFCS/PPS 恒压、5A PPS、解容、亮屏快充、智能温控、触控采样率、ZRAM、媒体音量与 2% 防超级省电"
+ui_print "- menghua_core: UFCS/PPS 恒压、5A PPS、解容、亮屏快充、智能温控、触控采样率、ZRAM、媒体音量与防超级省电"
 ui_print "- charge_monitor: 充电曲线 CSV 记录、会话历史与 WebUI 图表"
 ui_print "- touch: 触控 XML 覆盖 + 120/240/360Hz 或 60–1000Hz 自定义采样率"
 ui_print "- media_volume: 媒体音量 原厂(不做修改)/适中(30，默认)/均衡(50) 或 5–100 自定义总档位（重启生效）"
@@ -166,7 +166,7 @@ _mh_detect_summary() {
     ui_print "- [检测] 下载器: ${_dl}"
     ui_print "- [检测] 电池 SOH: ${_soh:-未知}"
     ui_print "- [检测] 结论: ${_concl}"
-    ui_print "- 首次打开 WebUI 会进入设置向导（每项 15 秒，不选按默认继续）"
+    ui_print "- 首次打开 WebUI 会进入 5 步设置向导（可随时跳过或在设置页重新运行）"
 }
 
 _mh_detect_summary
@@ -211,6 +211,14 @@ if [ -n "$_modpath_norm" ] && [ "$_modpath_norm" != "/data/adb/modules/menghua_a
         ui_print "- 保留应用名称映射: app_names.conf"
         cp -af "$_cur/app_names.conf" "$MODPATH/app_names.conf"
     fi
+    # V3.2.0 3E：保留自定义模块内壁纸与首页状态卡背景图
+    for _img in custom_wallpaper.jpg custom_hero_bg.jpg; do
+        if [ -f "$_cur/webroot/$_img" ]; then
+            ui_print "- 保留自定义图片: webroot/$_img"
+            mkdir -p "$MODPATH/webroot"
+            cp -af "$_cur/webroot/$_img" "$MODPATH/webroot/$_img"
+        fi
+    done
     if [ -d "$_cur/logs" ]; then
         ui_print "- 保留历史日志与充电记录: logs/"
         mkdir -p "$MODPATH/logs"
@@ -235,10 +243,9 @@ if [ -n "$_modpath_norm" ] && [ "$_modpath_norm" != "/data/adb/modules/menghua_a
               "$MODPATH/logs/.state.tmp."* 2>/dev/null
     fi
 fi
-# ---- 覆盖升级：按需刷新内置 LZ4KDS preinit（零侵入，默认不创建）----
+# ---- 覆盖升级：按本机导出 CRC 选包刷新内置 LZ4KDS preinit（零侵入，默认不创建）----
 _old_mod=/data/adb/modules/menghua_ace5pro
 _old_preinit_conf="$_old_mod/preinit/preinit.conf"
-_new_ko="$MODPATH/lib/zram/oplus_bsp_hybridswap_zram.ko"
 _ext_conflict=0
 for _id in ace5pro_lz4kds lz4kds lz4kds_sidecar op13_zram_extend; do
     if [ -d "/data/adb/modules/$_id" ] && \
@@ -247,14 +254,28 @@ for _id in ace5pro_lz4kds lz4kds lz4kds_sidecar op13_zram_extend; do
         _ext_conflict=1
     fi
 done
-if [ -f "$_old_preinit_conf" ] && [ "$_ext_conflict" = "0" ] && [ -f "$_new_ko" ]; then
-    mkdir -p "$MODPATH/preinit"
-    cp -f "$_new_ko" "$MODPATH/preinit/oplus_bsp_hybridswap_zram.ko"
-    # 原地安装时 MODPATH 与旧模块目录相同，禁止同文件自拷贝
-    if [ "$_modpath_norm" != "$_old_mod" ]; then
-        cp -f "$_old_preinit_conf" "$MODPATH/preinit/preinit.conf"
+if [ -f "$_old_preinit_conf" ] && [ "$_ext_conflict" = "0" ]; then
+    _ko_rel=""
+    if [ -f "$MODPATH/bin/menghua_core" ]; then
+        chmod 0755 "$MODPATH/bin/menghua_core" 2>/dev/null
+        _ko_rel=$(MODDIR="$MODPATH" "$MODPATH/bin/menghua_core" zram-ko-asset 2>/dev/null) || _ko_rel=""
     fi
-    ui_print "- 已刷新内置 LZ4KDS KO（继承原 preinit.conf）"
+    case "$_ko_rel" in
+        lib/zram/oplus_bsp_hybridswap_zram_c17.ko|lib/zram/oplus_bsp_hybridswap_zram_c16.ko|lib/zram/oplus_bsp_hybridswap_zram.ko) ;;
+        *) _ko_rel="" ;;
+    esac
+    if [ -n "$_ko_rel" ] && [ -f "$MODPATH/$_ko_rel" ]; then
+        mkdir -p "$MODPATH/preinit"
+        cp -f "$MODPATH/$_ko_rel" "$MODPATH/preinit/oplus_bsp_hybridswap_zram.ko"
+        # 原地安装时 MODPATH 与旧模块目录相同，禁止同文件自拷贝
+        if [ "$_modpath_norm" != "$_old_mod" ]; then
+            cp -f "$_old_preinit_conf" "$MODPATH/preinit/preinit.conf"
+        fi
+        ui_print "- 已按本机内核导出 CRC 刷新内置 LZ4KDS KO（$_ko_rel）"
+    else
+        rm -rf "$MODPATH/preinit"
+        ui_print "- 警告: 无法确认本机可用的 LZ4KDS KO 变体（内核/导出 CRC 不匹配或资产缺失），已清理 preinit/，请开机后在 WebUI 重新开启"
+    fi
 else
     rm -rf "$MODPATH/preinit"
 fi
@@ -501,11 +522,21 @@ if [ -f "$_new_conf" ]; then
     grep -q '^LOW_BATT_HOLD_MODE=' "$_new_conf" 2>/dev/null || {
         printf '# LOW_BATT_HOLD_MODE=native（原生策略）/ dumpsys（电量伪装）\nLOW_BATT_HOLD_MODE=native\n' >> "$_new_conf"
     }
-    # V3.0.1 新增：内核免 DTBO 55W PPS 开关（默认关闭；兼容旧别名 PPS_55W_UNLOCK）
+    # V3.0.1 / V3.2.0：内核免 DTBO 55W PPS（默认开启，安全 fail-closed；兼容旧别名 PPS_55W_UNLOCK）
     if ! grep -q '^PPS_55W_KO_ENABLE=' "$_new_conf" 2>/dev/null && \
        ! grep -q '^PPS_55W_UNLOCK=' "$_new_conf" 2>/dev/null; then
-        printf '\n# ---- 内核免 DTBO 55W PPS（默认关闭；仅原厂 3A DTBO 且内核 Hook G 就绪时生效）----\nPPS_55W_KO_ENABLE=0\n' >> "$_new_conf"
+        printf '\n# ---- 内核免 DTBO 55W PPS（默认开启；仅原厂 3A DTBO 且内核 Hook G 就绪时生效）----\nPPS_55W_KO_ENABLE=1\n' >> "$_new_conf"
     fi
+    # 亮屏快充（缺失键补齐，默认开启，亮屏上限 8000mA / 息屏上限 13700mA；保留老用户已有配置）
+    grep -q '^BRIGHT_SCREEN_CAP_ENABLE=' "$_new_conf" 2>/dev/null || {
+        printf '\n# ---- 亮屏快充（默认开启，亮屏 8000mA / 息屏 13700mA）----\nBRIGHT_SCREEN_CAP_ENABLE=1\n' >> "$_new_conf"
+    }
+    grep -q '^BRIGHT_SCREEN_CAP_MAX=' "$_new_conf" 2>/dev/null || {
+        printf 'BRIGHT_SCREEN_CAP_MAX=8000\n' >> "$_new_conf"
+    }
+    grep -q '^SCREEN_OFF_CAP_MAX=' "$_new_conf" 2>/dev/null || {
+        printf 'SCREEN_OFF_CAP_MAX=13700\n' >> "$_new_conf"
+    }
     # V3.0.1 1C 新增：亮屏/解锁自动跳板恢复超频刷新率（默认关闭；逐个补齐缺失键，保留用户已有值）
     grep -q '^DISPLAY_OC_RESTORE_ENABLE=' "$_new_conf" 2>/dev/null || {
         printf '\n# ---- 亮屏/解锁自动跳板恢复超频刷新率（默认关闭）----\n# 1 = 启用轻量守护；0 = 关闭（默认，零常驻进程）\nDISPLAY_OC_RESTORE_ENABLE=0\n' >> "$_new_conf"
@@ -594,9 +625,62 @@ if [ -d "$_dtbo_old" ] && [ "$_dtbo_old" != "$_modpath_norm" ]; then
     if [ -d "$_dtbo_old" ]; then
         ui_print "- 警告: 解容辅助 DTBO 未能完全删除，已标记 remove（重启后不再加载）"
     else
-        ui_print "- 已移除解容辅助 DTBO，2% 防省电由本模块统一接管"
+        ui_print "- 已移除解容辅助 DTBO，防超级省电由本模块统一接管"
     fi
 fi
+
+# ---- V3.2.0 安装时只读冲突模块扫描（绝不擅自删除第三方模块，仅清晰提示）----
+_mh_scan_conflicts() {
+    local _m _id _name _hit=0 _lvl _reason
+    [ -d /data/adb/modules ] || return 0
+    for _m in /data/adb/modules/*; do
+        [ -d "$_m" ] || continue
+        _id=${_m##*/}
+        case "$_id" in menghua_ace5pro|.*) continue ;; esac
+        [ -f "$_m/disable" ] && continue
+        [ -f "$_m/remove" ] && continue
+        _name=""
+        if [ -f "$_m/module.prop" ]; then
+            _name=$(awk -F= '$1=="name"{print $2; exit}' "$_m/module.prop" 2>/dev/null | tr -d '\r')
+        fi
+        [ -n "$_name" ] || _name="$_id"
+        _lvl=""
+        _reason=""
+        case "$_id" in
+            cvchg|op13-cvchg|op13_cvchg|acc|acca|BatteryChargeLimit|charge_controller|oplus_chg_unlock)
+                _lvl="高危"; _reason="充电控制/cvchg 冲突" ;;
+            ace5pro_lz4kds|lz4kds|lz4kds_sidecar|op13_zram_extend|Easy_ZRAM)
+                _lvl="高危"; _reason="ZRAM / LZ4KDS 接管冲突（工具箱会自动让渡）" ;;
+            uvctl|uv2800)
+                _lvl="提示"; _reason="电池解容节点重叠" ;;
+        esac
+        if [ -z "$_lvl" ] && [ -f "$_m/preinit/oplus_bsp_hybridswap_zram.ko" ]; then
+            _lvl="高危"; _reason="含 ZRAM preinit 内核侧载"
+        fi
+        if [ -z "$_lvl" ] && grep -qE '(/sys/module/cvchg|UFCS_IBUS|WIRED_FCC|mmi_charging_enable|bcc_current)' "$_m/service.sh" "$_m/post-fs-data.sh" 2>/dev/null; then
+            _lvl="高危"; _reason="脚本写入充电强控节点"
+        fi
+        if [ -z "$_lvl" ] && grep -qE '(/sys/block/zram0/comp_algorithm|/sys/block/zram0/disksize)' "$_m/service.sh" "$_m/post-fs-data.sh" 2>/dev/null; then
+            _lvl="提示"; _reason="脚本修改 zram0 配置"
+        fi
+        if [ -z "$_lvl" ] && grep -q 'ro.config.media_vol_steps' "$_m/system.prop" 2>/dev/null; then
+            _lvl="提示"; _reason="修改媒体音量总阶数属性"
+        fi
+        if [ -z "$_lvl" ] && grep -q 'touchHidlTest' "$_m/service.sh" "$_m/post-fs-data.sh" 2>/dev/null; then
+            _lvl="提示"; _reason="修改触控采样率"
+        fi
+        if [ -n "$_lvl" ]; then
+            _hit=$((_hit + 1))
+            ui_print "- [冲突检测][${_lvl}] ${_name} (${_id}): ${_reason}"
+        fi
+    done
+    if [ "$_hit" -eq 0 ]; then
+        ui_print "- [冲突检测] 未发现明显冲突模块"
+    else
+        ui_print "- [冲突检测] 共发现 ${_hit} 个潜在冲突模块，可在 WebUI 诊断页复检并导出诊断包排查"
+    fi
+}
+_mh_scan_conflicts
 
 # 生成模块 system.prop（resetprop 在开机时写入只读属性 ro.config.media_vol_steps）
 # 属性值 = 总档位 - 1；0 表示不覆盖系统默认值，不生成 system.prop。

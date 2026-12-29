@@ -914,11 +914,55 @@ impl ControlEngine {
                     0,
                 );
             }
+            ChargePhase::Hold(HoldState::LowTemp) => {
+                return mk(
+                    "low_temp",
+                    "warn",
+                    "电池低温，已交还原厂低温充电保护",
+                    "",
+                    0,
+                );
+            }
             ChargePhase::Hold(HoldState::PlcBypass { .. }) => {
                 return mk(
                     "plc_bypass",
                     "info",
                     "系统旁路供电（PLC）生效中，直供主板不给电池充电",
+                    "",
+                    0,
+                );
+            }
+            ChargePhase::Hold(HoldState::ChargeLimit { mode_tag }) => {
+                let text = if *mode_tag == "plc_passthrough" {
+                    format!(
+                        "已达自定义停充阈值（{}%），已让渡系统 PLC 旁路供电",
+                        self.cfg.charge_limit_soc
+                    )
+                } else {
+                    format!(
+                        "已达自定义停充阈值（{}%），安全暂停充电中",
+                        self.cfg.charge_limit_soc
+                    )
+                };
+                return mk("charge_limit", "info", &text, "", 0);
+            }
+            ChargePhase::Hold(HoldState::AppChargeBypass) => {
+                return mk(
+                    "app_bypass",
+                    "info",
+                    &format!(
+                        "前台应用联动旁路停充中（{}）",
+                        self.session.app_charge_fg_pkg
+                    ),
+                    "",
+                    0,
+                );
+            }
+            ChargePhase::Hold(HoldState::DropLatched) => {
+                return mk(
+                    "drop_latched",
+                    "warn",
+                    "多次掉 5V 已触发重接管保护，待降温或 5 分钟后自动恢复",
                     "",
                     0,
                 );
@@ -929,13 +973,24 @@ impl ControlEngine {
             _ => {}
         }
         if proto == 14 {
-            return mk(
-                "stock_auto",
-                "info",
-                "SuperVOOC 由原厂控充（模块不接管）",
-                "",
-                0,
-            );
+            if self.is_adsp_assist() {
+                return mk(
+                    "adsp_assist",
+                    "ok",
+                    "SuperVOOC 辅助控温生效中（温区扩展与壳温门控）",
+                    "",
+                    0,
+                );
+            }
+            if !engaged {
+                return mk(
+                    "stock_auto",
+                    "info",
+                    "SuperVOOC 原厂控充中（当前未接管）",
+                    "",
+                    0,
+                );
+            }
         }
         let ks_temp = {
             let v = self.last_ks_voter.as_str();
@@ -1008,7 +1063,7 @@ impl ControlEngine {
             return mk(
                 "dtbo_3a",
                 "warn",
-                "受限于原厂 DTBO（硬件锁 3A），需刷修改版 DTBO 解锁 5A PPS",
+                "受限于原厂 3A 档位，可开启免 DTBO 55W 补丁或刷入修改版 DTBO 解锁 5A PPS",
                 "",
                 0,
             );
@@ -1052,7 +1107,7 @@ impl ControlEngine {
             } else {
                 format!("息屏快充上限生效中（FCC 上限 {}mA）", v)
             };
-            return mk("bright_fcc", "ok", &text, "DEBUG_FORCE_CLIENT", v);
+            return mk("bright_fcc", "ok", &text, "", v);
         }
         if engaged {
             return mk("normal_fast", "ok", "模块全速控充中，无明显外部限流", "", 0);

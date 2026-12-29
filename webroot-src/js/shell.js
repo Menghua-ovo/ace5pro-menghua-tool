@@ -26,10 +26,23 @@ export function renderShellIntegration(features) {
   var supported = !!(f && (f.tile || f.liveNotify));
   if (nativeBox) nativeBox.hidden = !supported;
   if (tip) tip.hidden = supported;
-  if (!supported) return f;
+  var dirShell = $("dirSettingsShellVal");
+  if (!supported) {
+    if (dirShell) {
+      dirShell.textContent = "需 V2.4.2+ APK 壳";
+      dirShell.classList.remove("is-ok", "is-warn", "is-muted");
+      dirShell.classList.add("is-muted");
+    }
+    return f;
+  }
 
   var want = TILE_BINDINGS[f.tileBinding] ? f.tileBinding : "bright_cap";
   if ($("tileBindingValue")) $("tileBindingValue").textContent = TILE_BINDINGS[want];
+  if (dirShell) {
+    dirShell.textContent = TILE_BINDINGS[want] + (f.liveNotifyEnabled ? " · 通知开" : "");
+    dirShell.classList.remove("is-ok", "is-warn", "is-muted");
+    dirShell.classList.add("is-ok");
+  }
   var trig = $("tileBindingTrigger");
   if (trig) trig.disabled = !f.tile;
   var sw = $("liveNotifySwitch");
@@ -83,6 +96,7 @@ function applyTileBinding(mode) {
   if (r === "ok") {
     if (shellState.features) shellState.features.tileBinding = mode;
     if ($("tileBindingValue")) $("tileBindingValue").textContent = TILE_BINDINGS[mode];
+    renderShellIntegration(shellState.features);
     toast("磁贴绑定已更新");
   } else {
     toast("磁贴绑定更新失败：" + (r || "error:unknown"));
@@ -107,6 +121,7 @@ function bindLiveNotifySwitch() {
       if (r0 === "ok") {
         f.liveNotifyEnabled = false;
         setSwitch("liveNotifySwitch", false);
+        renderShellIntegration(f);
         toast("充电实时通知已关闭");
       } else {
         setSwitch("liveNotifySwitch", true);
@@ -123,6 +138,7 @@ function bindLiveNotifySwitch() {
     if (r === "ok") {
       f.liveNotifyEnabled = true;
       setSwitch("liveNotifySwitch", true);
+      renderShellIntegration(f);
       toast("充电实时通知已开启");
     } else if (r === "need_permission") {
       f.liveNotifyEnabled = false;

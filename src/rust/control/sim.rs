@@ -1042,7 +1042,7 @@ fn run_closed_loop_sim(sc: &SimScenario) -> SimReport {
             ht_hold_exists: ht_hold_file,
             kernel_safety: ks,
             health: None,
-            screen_on: true,
+            screen_on: false,
             temp_full_once: false,
             mmi_supported: true,
             local_hhmm: None,

@@ -12,6 +12,9 @@ ccflags-y += -DCONFIG_KCOMPRESSD=1
 ccflags-y += -DCONFIG_CRYPTO_LZ4K=1
 ccflags-y += -DCONFIG_CRYPTO_ZSTDN=1
 ccflags-y += -DCONFIG_CRYPTO_ZSTDN_O=1
+ifeq ($(OPLUS_C16_VARIANT),1)
+ccflags-y += -DOPLUS_C16_VARIANT=1
+endif
 
 obj-m := oplus_bsp_hybridswap_zram.o
 

@@ -27,20 +27,25 @@
   var PHASE_MAP = {
     engaged: { text: "控充接管", cls: "ok" },
     cv_only: { text: "CV 只降不升", cls: "ok" },
+    adsp_assist: { text: "SVOOC 辅助控温", cls: "ok" },
     terminated: { text: "满充待拔线", cls: "ok" },
     done_full: { text: "满充待拔线", cls: "ok" },
     waiting_plug: { text: "等待插电", cls: "" },
-    waiting_hv: { text: "5V 原厂涓流 · 未升压", cls: "" },
+    waiting_hv: { text: "5V 涓流未升压", cls: "" },
     boot_delay: { text: "启动缓冲", cls: "warn" },
     hard_red: { text: "红线降流", cls: "warn" },
     emerg: { text: "急降保护", cls: "warn" },
     bus_drop: { text: "掉 5V 释放", cls: "warn" },
     drop_latched: { text: "掉 5V 熔断", cls: "warn" },
     high_temp: { text: "高温交还原厂", cls: "warn" },
+    low_temp: { text: "低温交还原厂", cls: "warn" },
     bypass: { text: "系统旁路供电", cls: "warn" },
+    charge_limit: { text: "已达停充阈值", cls: "warn" },
+    app_bypass: { text: "应用旁路停充", cls: "warn" },
     unsupported: { text: "协议旁路", cls: "offline" },
     no_cap: { text: "功率未知旁路", cls: "offline" },
-    failsafe: { text: "FAILSAFE 锁存", cls: "danger" },
+    failsafe: { text: "过压锁存", cls: "danger" },
+    failsafe_latched: { text: "过压熔断锁存", cls: "danger" },
     stopped: { text: "服务已停用", cls: "offline" },
     idle: { text: "待机", cls: "offline" }
   };
@@ -48,8 +53,8 @@
     menghua_ace5pro_not_loaded: "PKR110 内核模块未加载",
     invalid_temp_bounds: "高温退回阈值无效：需满足 30°C ≤ 恢复 < 退回 ≤ 49.5°C",
     invalid_value: "参数超出安全校验范围，请检查输入",
-    fv_lt_setpoint: "FV 节点上限 FV_TARGET 不能小于恒压目标 SETPOINT",
-    pps_sp_needs_ladder: "关闭阶梯钩子前，请先将 PPS_SETPOINT 降至 ≤4490mV",
+    fv_lt_setpoint: "截止电压上限不能小于 UFCS 恒压目标",
+    pps_sp_needs_ladder: "关闭阶梯钩子前，请先将 PPS 恒压目标降至 ≤4490mV",
     write_failed: "写入配置或节点失败",
     lock_busy: "配置文件正被占用，请稍后重试",
     not_found: "目标文件不存在",
@@ -66,7 +71,10 @@
     timeout: "命令执行超时，请稍后重试",
     all_protocols_disabled: "至少保留一种快充协议，不能同时关闭 UFCS / VOOC / PPS",
     use_set_conf: "请通过配置开关修改内核钩子，禁止直接启用内核节点",
-    controller_running: "充电中请先停止接管"
+    controller_running: "充电中请先停止接管",
+    no_system_wallpaper: "未检测到系统静态桌面壁纸（动态壁纸不支持直接读取），请从相册手动选择图片",
+    unsupported_image_format: "不支持的图片格式，请选用 JPG / PNG / WebP",
+    image_too_large: "图片体积超过安全限制，请换一张分辨率更适中的图片"
   };
   var CSV_SERIES_META = [
     { key: "power", label: "功率", unit: "W", color: "var(--mx-primary)", dec: 1 },
@@ -78,38 +86,38 @@
   var FORM_FIELDS = [
     ["THERMAL_TARGET", "inThermalTarget", "目标平衡温度", 10, 500, false],
     ["DERATE_FLOOR_MA", "inThermalFloor", "温控最低电流", 1, 910, false],
-    ["ENGAGE_MAX_TEMP", "inEngageMaxTemp", "退回阈值 MAX_TEMP", 10, 500, false],
-    ["ENGAGE_RESUME_TEMP", "inEngageResumeTemp", "恢复阈值 RESUME_TEMP", 10, 480, false],
-    ["UFCS_CAP_MAX", "inCapMax", "UFCS 上限", 1, 13700, false],
+    ["ENGAGE_MAX_TEMP", "inEngageMaxTemp", "退回温度阈值", 10, 500, false],
+    ["ENGAGE_RESUME_TEMP", "inEngageResumeTemp", "恢复接管温度", 10, 480, false],
+    ["UFCS_CAP_MAX", "inCapMax", "UFCS 电流上限", 1, 13700, false],
     ["PPS_CAP_MAX", "inPpsCapMax", "PPS 电流封顶", 1, 5000, false],
     ["SVOOC_CAP_MAX", "inSvoocCapMax", "SVOOC 电流封顶", 1, 9100, false],
-    ["SOC_CV_ONLY", "inSocCv", "SOC_CV_ONLY", 1, 85, false],
-    ["VBAT_CV_ONLY", "inVbatCv", "VBAT_CV_ONLY", 1, 4560, false],
-    ["MAX_REENGAGE", "inMaxReengage", "MAX_REENGAGE", 1, 3, false],
-    ["KP", "inKp", "KP", 1, 2, false],
-    ["KI", "inKi", "KI", 1, 1, false],
-    ["KD", "inKd", "KD", 1, 6, false],
-    ["TERM_CURR", "inTermCurr", "TERM_CURR", 1, 1100, false],
-    ["TERM_SOC", "inTermSoc", "TERM_SOC", 1, 100, false],
-    ["FULL_HOOK_MAX_TEMP", "inFullHookTemp", "FULL_HOOK_MAX_TEMP", 10, 500, false],
-    ["LADDER_MV_MARGIN", "inLadderMargin", "LADDER_MV_MARGIN", 1, 15, false],
-    ["RAMP_COARSE_MA", "inRampCoarse", "RAMP_COARSE_MA", 1, 500, false],
-    ["RAMP_COARSE_BELOW_PCT", "inRampPct", "RAMP_COARSE_BELOW_PCT", 1, 85, false],
-    ["TERM_COUNT", "inTermCount", "TERM_COUNT", 1, 3, false],
-    ["GAUGE_RATE", "inGaugeRate", "GAUGE_RATE", 1, 1000, false],
-    ["VOTABLE_DIV", "inVotableDiv", "VOTABLE_DIV", 1, 1, false],
-    ["SETPOINT", "inSetpoint", "SETPOINT", 1, 4560, true],
-    ["PPS_SETPOINT", "inPpsSetpoint", "PPS_SETPOINT", 1, 4550, true],
-    ["FV_TARGET", "inFvTarget", "FV_TARGET", 1, 4560, true],
-    ["WARN_ZONE", "inWarnZone", "WARN_ZONE", 1, 4500, true],
-    ["STOP_ZONE", "inStopZone", "STOP_ZONE", 1, 4530, true],
-    ["VOLT_MAX", "inVoltMax", "VOLT_MAX", 1, 4565, true],
-    ["HARD_RED", "inHardRed", "HARD_RED", 1, 4570, true],
-    ["FAILSAFE", "inFailsafe", "FAILSAFE", 1, 4575, true],
-    ["FAILSAFE_HOLD_TICKS", "inFsHold", "FAILSAFE_HOLD_TICKS", 1, 3, true],
-    ["FAILSAFE_RECOVER_MV", "inFsRecover", "FAILSAFE_RECOVER_MV", 1, 4200, true],
-    ["BRIGHT_SCREEN_CAP_MAX", "inBrightCapMax", "亮屏上限", 1, 8000, false],
-    ["SCREEN_OFF_CAP_MAX", "inScreenOffCap", "息屏上限", 1, 13700, false],
+    ["SOC_CV_ONLY", "inSocCv", "恒压只降电量门限", 1, 85, false],
+    ["VBAT_CV_ONLY", "inVbatCv", "恒压只降电压门限", 1, 4560, false],
+    ["MAX_REENGAGE", "inMaxReengage", "最大重接管次数", 1, 3, false],
+    ["KP", "inKp", "比例增益", 1, 2, false],
+    ["KI", "inKi", "积分增益", 1, 1, false],
+    ["KD", "inKd", "微分增益", 1, 6, false],
+    ["TERM_CURR", "inTermCurr", "满充截止电流", 1, 1100, false],
+    ["TERM_SOC", "inTermSoc", "满充截止电量", 1, 100, false],
+    ["FULL_HOOK_MAX_TEMP", "inFullHookTemp", "满充票拦截温限", 10, 500, false],
+    ["LADDER_MV_MARGIN", "inLadderMargin", "阶梯抬压余量", 1, 15, false],
+    ["RAMP_COARSE_MA", "inRampCoarse", "粗调步长", 1, 500, false],
+    ["RAMP_COARSE_BELOW_PCT", "inRampPct", "粗调启用阈值", 1, 85, false],
+    ["TERM_COUNT", "inTermCount", "满充连续确认次数", 1, 3, false],
+    ["GAUGE_RATE", "inGaugeRate", "电量计刷新周期", 1, 1000, false],
+    ["VOTABLE_DIV", "inVotableDiv", "控制节点写入分频", 1, 1, false],
+    ["SETPOINT", "inSetpoint", "UFCS 恒压目标", 1, 4560, true],
+    ["PPS_SETPOINT", "inPpsSetpoint", "PPS 恒压目标", 1, 4550, true],
+    ["FV_TARGET", "inFvTarget", "截止电压上限", 1, 4560, true],
+    ["WARN_ZONE", "inWarnZone", "慢升区电压", 1, 4500, true],
+    ["STOP_ZONE", "inStopZone", "停升区电压", 1, 4530, true],
+    ["VOLT_MAX", "inVoltMax", "急降阈值", 1, 4565, true],
+    ["HARD_RED", "inHardRed", "硬红线电压", 1, 4570, true],
+    ["FAILSAFE", "inFailsafe", "过压锁存线", 1, 4575, true],
+    ["FAILSAFE_HOLD_TICKS", "inFsHold", "锁存确认拍数", 1, 3, true],
+    ["FAILSAFE_RECOVER_MV", "inFsRecover", "过压解锁电压", 1, 4200, true],
+    ["BRIGHT_SCREEN_CAP_MAX", "inBrightCapMax", "亮屏电流上限", 1, 8000, false],
+    ["SCREEN_OFF_CAP_MAX", "inScreenOffCap", "息屏电流上限", 1, 13700, false],
     ["GAUGE_SHUTDOWN_VOLTAGE", "inShutdownVolt", "软件关机电压", 1, 2800, false],
     ["GAUGE_TERM_VOLTAGE", "inTermVolt", "电量计截止电压", 1, 2800, false],
     ["SHELL_TEMP_INJECT_VAL", "inShellInjectVal", "注入壳温", 10, 360, false],
@@ -362,13 +370,16 @@
     "com.tencent.tmgp.sgame.lite": "王者荣耀"
   };
   var ZRAM_ALGO_DESC = {
-    lz4kds: "第三方 LZ4KD + SDDC 内存压缩模块",
-    lz4kd: "原厂低开销高速压缩",
-    zstd: "高压缩比",
-    lz4: "极速均衡",
-    "lzo-rle": "兼容模式",
-    lzo: "兼容模式",
-    deflate: "经典压缩"
+    lz4kds: "LZ4KD + SDDC 去重：超高压缩比兼顾低延迟，后台留存首选（需重启生效）",
+    lz4kd: "纯 LZ4KD 高速高压缩变体，无去重开销（需重启生效）",
+    zstd: "原厂高压缩比首选，适合后台应用多但 CPU 负载略高",
+    zstdn: "原厂新版本 ZSTD 压缩，高压缩比、较吃 CPU",
+    zstdn_o: "原厂定制 ZSTD 变体，偏高压缩比",
+    lz4: "极速低延迟均衡档，游戏/重负载最省 CPU",
+    lz4k: "原厂低开销快速压缩，速度与压缩率均衡",
+    "lzo-rle": "轻量快速兼容档，压缩率略低于 lz4/zstd",
+    lzo: "传统低延迟兼容模式",
+    deflate: "传统通用压缩，压缩率较高但速度较慢"
   };
   var DISPLAY_OC_SKIP_TEXT = {
     "skip:dry_run": "当前为测试/预览模式，未实际下发",
@@ -422,6 +433,219 @@
     });
     return out;
   }
+  var SUBPAGE_KEYS = [
+    "charging:thermal",
+    "charging:proto",
+    "charging:limit",
+    "charging:night",
+    "charging:app",
+    "charging:expert",
+    "features:zram",
+    "features:display_oc",
+    "features:touch",
+    "features:volume",
+    "features:jierong",
+    "features:super_ps",
+    "diag:adv",
+    "diag:hooks",
+    "diag:conflicts",
+    "diag:logs",
+    "settings:appearance",
+    "settings:shell",
+    "settings:update"
+  ];
+  var SUBPAGE_META = {
+    "charging:thermal": {
+      tab: "charging",
+      title: "智能温控与亮屏快充",
+      badge: "热生效",
+      guide: {
+        what: "控制充电闭环的目标平衡温度，以及在亮屏使用手机时接管充电电流上限突破原厂 7–9W 亮屏限流。",
+        recommend: "默认目标温度 50.0°C、亮屏快充开启且上限 8000mA（8A，对 5A PPS 等于不限流）、息屏 13700mA；偏重护电池可调低至 42–45°C。",
+        effect: "开关即时生效；修改数值点击底栏「应用参数」后 1–2 秒热生效，仍完整受 50°C 高温退回与 FAILSAFE 保护。"
+      }
+    },
+    "charging:proto": {
+      tab: "charging",
+      title: "协议开关与 55W PPS",
+      badge: "拔插生效",
+      guide: {
+        what: "管理 UFCS / SuperVOOC / PPS 三类快充协议开关与 55W PPS（5A）激活策略。",
+        recommend: "日常保持三协议与 55W PPS 开启即可，满足条件自动激活 55W，不满足自动回落 33W；多协议充电头想临时指定单一协议，建议用外层的「本次协议互斥预设」。",
+        effect: "协议开关变更需物理重新拔插充电线生效；至少需保留一种快充协议开启。"
+      }
+    },
+    "charging:limit": {
+      tab: "charging",
+      title: "自定义停充与临时充满",
+      badge: "热生效",
+      guide: {
+        what: "电量达到设定阈值时自动进入停充或让渡系统 PLC 旁路供电，减少长期满电浮充对电芯的损耗。",
+        recommend: "长期插电/护电池可设 80%–85% 阈值、3% 回差，模式选「优先 PLC 旁路」；出门前想冲满直接点「本次临时充满 100%」，不改动永久配置。",
+        effect: "开关与临时充满即时生效，数值修改需点底栏「应用参数」；临时充满在拔线后自动还原。"
+      }
+    },
+    "charging:night": {
+      tab: "charging",
+      title: "分时段 / 夜间慢充",
+      badge: "热生效",
+      guide: {
+        what: "在设定的夜间或固定时间窗口内，自动收紧温控目标与可选电流上限，让整夜充电更凉更温和。",
+        recommend: "常用时段 23:00–07:00（天然支持跨午夜），夜间温控目标 38.0°C 即可，电流封顶 0 表示不额外限流、按温控平滑运行。",
+        effect: "时段外自动恢复常规策略；开始与结束时间修改后即时保存，温控与封顶数值点「应用参数」生效。"
+      }
+    },
+    "charging:app": {
+      tab: "charging",
+      title: "前台应用联动充电",
+      badge: "按需生效",
+      guide: {
+        what: "按当前前台应用自动套用温和控温、亮屏限流或优先旁路等充电档位，复用触控识别通道不额外增加轮询。",
+        recommend: "重度游戏推荐设「温和控温」或「优先旁路」（配合 ≥20% 旁路底线防止掉电关机）；普通应用无需添加规则。",
+        effect: "仅在前台且亮屏命中规则时生效；切出应用、息屏或停止服务后立即恢复默认策略。"
+      }
+    },
+    "charging:expert": {
+      tab: "charging",
+      title: "高级调参（专家模式）",
+      badge: "谨慎修改",
+      guide: {
+        what: "提供高温滞回退回、内核钩子（ladder / full / warm）、旁路强制 Buck、门控壳温注入、三协议电流封顶、恒压 PID 与高压保护阈值。",
+        recommend: "默认性能档已在 Ace 5 Pro 实测标定，日常无需改动；修改高压保护阈值前必须先了解电芯过压风险，无可用 cvchg.ko 时运行期会自动降级到安全包络。",
+        effect: "开关即时生效；数值参数修改后点「应用参数」热生效，异常阈值会被前后端双重校验拦截。"
+      }
+    },
+    "features:zram": {
+      tab: "features",
+      title: "ZRAM 与 LZ4KDS 内存压缩",
+      badge: "即时 / 重启",
+      guide: {
+        what: "配置开机及运行期 zram0 交换区容量、压缩算法，并支持内置 LZ4KDS 内核侧载以显著提升后台留存与压缩率。",
+        recommend: "12G/16G 运存机型推荐容量设 16G；若本机支持内置 LZ4KDS 可开启侧载获更高压缩比，否则可选 zstd / lz4；若已安装外部独立 lz4kds 模块工具箱会自动让渡不冲突。",
+        effect: "容量与原厂算法修改会立即尝试重建 zram0；启用或关闭 LZ4KDS 内核侧载写入/清理 preinit，需重启生效。"
+      }
+    },
+    "features:display_oc": {
+      tab: "features",
+      title: "亮屏 / 解锁恢复超频高刷",
+      badge: "热生效",
+      guide: {
+        what: "在系统息屏/解锁后自动回落 120Hz 时，通过轻量边缘触发 + 跳板档位自动恢复 141Hz/144Hz 等超频刷新率。",
+        recommend: "目标刷新率选「自动最高档」、跳板档位保持 130Hz（推荐）、触发时机选「解锁后」、延迟 800ms 避开屏下指纹识别窗口；兼容 DTBO OC 与 KO OC。",
+        effect: "开关与档位选择即时生效；延迟与间隔数值点「应用参数」生效，可随时点「立即重踢测试」验证。"
+      }
+    },
+    "features:touch": {
+      tab: "features",
+      title: "触控采样率优化",
+      badge: "即时 / 重启",
+      guide: {
+        what: "通过 touchHidlTest 写入目标触控采样率并挂载触控 XML 参数，支持按前台应用自动切换省电档与游戏高刷档。",
+        recommend: "日常推荐全局 240Hz 或 360Hz；若在意续航，展开「按应用切换采样率」设全局 120Hz、仅给竞技游戏单独添加 360Hz 规则。",
+        effect: "采样率与按应用规则即时生效（轮询约 2 秒切换）；XML 触控挂载随总开关在下次重启后生效。"
+      }
+    },
+    "features:volume": {
+      tab: "features",
+      title: "媒体音量总阶数",
+      badge: "需重启",
+      guide: {
+        what: "通过模块 system.prop 写入 ro.config.media_vol_steps（总档位 − 1），细化媒体音量调节颗粒度。",
+        recommend: "模块默认「适中」30 阶（系统默认 15 阶），佩戴耳机觉得步进偏大可选「均衡」50 阶；选「原厂」则清除 system.prop 完全不做修改。",
+        effect: "点击档位即时写入模块 system.prop，需重启手机后由 resetprop 生效。"
+      }
+    },
+    "features:jierong": {
+      tab: "features",
+      title: "电池解容（底压校准）",
+      badge: "热生效",
+      guide: {
+        what: "压低软件关机电压门限（原厂 3100mV），在低电量区间多释放约 2%–3% 可用续航，卸载或关闭自动释放投票还原原厂。",
+        recommend: "电池健康度 ≥90% 推荐保持 2800mV；老化明显（<80%）建议不低于 2900mV；右侧「电量计截止电压」属高级选项，不确定时保持关闭。",
+        effect: "开关即时生效，电压数值点「应用参数」生效；电压低于 2800mV 有低电量随机掉电风险。"
+      }
+    },
+    "features:super_ps": {
+      tab: "features",
+      title: "防超级省电",
+      badge: "热生效",
+      guide: {
+        what: "防止低电量时系统强制切入限制重重的超级省电模式，支持「原生策略」与「电量伪装」两种实现。",
+        recommend: "优先选择「原生策略」（自动备份并调整系统策略 XML，体验最自然）；若个别系统版本不支持再改用「电量伪装」。",
+        effect: "开关与方式切换即时生效；关闭、点击「恢复原厂」或卸载模块均会完整还原原厂策略与真实电量。"
+      }
+    },
+    "diag:adv": {
+      tab: "diag",
+      title: "多协议握手与链路阻抗",
+      badge: "按需读取",
+      guide: {
+        what: "只读探测当前充电器握手协议、适配器/线材功率、协议档位、总线电压电流以及输入与回路阻抗估算。",
+        recommend: "插上快充头后点击「刷新」即可查看真实握手档位；若 55W PPS 未触发，可优先确认线材是否支持 5A。",
+        effect: "仅在进入本页或点击刷新时只读采样，不参与后台轮询，零额外功耗。"
+      }
+    },
+    "diag:hooks": {
+      tab: "diag",
+      title: "进程、内核钩子与控制节点",
+      badge: "核心自检",
+      guide: {
+        what: "展示核心守护进程、内核钩子（温区扩展 / 满充拦截 / 阶梯改写 / SVOOC / 55W PPS）健康态、内核核验与核心强控节点状态。",
+        recommend: "遇到降级用户态控流或钩子异常时，重点查看「钩子失败归因」与「最近加载错误」定位原因。",
+        effect: "只读展示内核与系统节点状态，点击「刷新节点」即时拉取最新强控投票值。"
+      }
+    },
+    "diag:conflicts": {
+      tab: "diag",
+      title: "冲突模块一键体检",
+      badge: "只读扫描",
+      guide: {
+        what: "只读扫描已安装模块中可能抢占充电控流、ZRAM / LZ4KDS、电池解容、触控或音量设置的活跃模块。",
+        recommend: "出现策略不生效或指标异常时先跑一次冲突体检；若存在同类充电或 ZRAM 模块，建议仅保留单侧启用。",
+        effect: "纯只读检测，不会停用或修改任何其他模块；导出脱敏诊断包时会自动附带完整冲突报告。"
+      }
+    },
+    "diag:logs": {
+      tab: "diag",
+      title: "日志、诊断包与维护重置",
+      badge: "排障与维护",
+      guide: {
+        what: "聚合实时日志筛选、脱敏诊断包与快照导出，以及控制服务重启、停用释放节点、恢复默认配置和重跑首次引导向导。",
+        recommend: "向开发者或 QQ 群反馈问题时优先点「一键导出脱敏诊断包」；遇到控制异常可先点「重启控制服务」，想临时完全交还原厂充电则点「停用并释放节点」。",
+        effect: "导出仅写入下载目录；服务维护即时生效，恢复默认配置不会删除已设置的自定义壁纸。"
+      }
+    },
+    "settings:appearance": {
+      tab: "settings",
+      title: "外观与主题",
+      badge: "实时生效",
+      guide: {
+        what: "集中管理界面风格（MIUIX / Material 3）、浅深与纯黑模式、强调色、全局壁纸（含一键导入系统桌面壁纸）与首页状态卡独立背景图。",
+        recommend: "选图或导入系统壁纸后可拖动缩放按真实比例裁剪；搭配卡片不透明度与毛玻璃开关即可兼顾颜值与文字清晰度。",
+        effect: "全部外观项实时生效，裁剪压缩后的图片原子保存在模块目录，覆盖升级自动保留。"
+      }
+    },
+    "settings:shell": {
+      tab: "settings",
+      title: "APK 壳集成",
+      badge: "壳内可用",
+      guide: {
+        what: "配置独立 APK 外壳提供的下拉通知栏快捷磁贴绑定动作，以及插电态实时功率/温度常驻通知。",
+        recommend: "日常推荐把快捷磁贴绑定到「亮屏快充开关」或常用场景预设，并按需开启充电实时通知。",
+        effect: "仅在 V2.4.2+ APK 外壳内可用，设置即时生效；在管理器 WebUI 内打开时保持只读提示。"
+      }
+    },
+    "settings:update": {
+      tab: "settings",
+      title: "检查更新",
+      badge: "SHA-256 校验",
+      guide: {
+        what: "检查模块与 APK 壳最新版本，一键下载安装官方 Release 更新包与可选 APK 外壳。",
+        recommend: "发现新版本后直接点「下载并安装」，安装完毕按提示重启手机即可生效；模块与 APK 壳分开维护版本号，互不干扰。",
+        effect: "所有更新包均限定官方域名白名单并强制校验 64 位 SHA-256，校验失败自动中止安装。"
+      }
+    }
+  };
 
   // webroot-src/js/bridge.js
   var notifyToast = function() {};
@@ -704,6 +928,8 @@
   var state = {
     appNames: {},
     tab: "overview",
+    subpage: null,
+    subpageScroll: { charging: 0, features: 0, diag: 0, settings: 0 },
     status: null,
     formBaseline: null,
     dirty: false,
@@ -736,7 +962,8 @@
   };
   var hooks = {
     loadStatus: null,
-    loadDiag: null
+    loadDiag: null,
+    onSubpageOpen: null
   };
   function readUiPref(key, fallback) {
     try {
@@ -779,10 +1006,14 @@
     ksu_late_load: "KernelSU 为 late-load 模式，不支持 preinit",
     bad_arch: "架构不是 arm64",
     bad_pagesize: "内核页大小不是 4K",
-    kmi_mismatch: "内核 KMI 不匹配 6.6.118-android15-8-*",
+    kmi_mismatch: "内核不在 GKI 6.6-android15-8 4K 分支（需 ColorOS 15/16/17 官方内核）",
     vendor_zsmalloc_missing: "机内缺少原厂 oplus_bsp_zsmalloc.ko",
+    export_crc_mismatch: "本机下游模块导出符号 CRC 与内置 KO 不匹配，已拒绝加载",
     ko_asset_missing: "模块包缺少 ZRAM KO 资产",
-    metadata_low_space: "/metadata 剩余空间不足 10 MiB"
+    metadata_low_space: "/metadata 剩余空间不足 10 MiB",
+    conf_write_failed: "写入 preinit 配置失败",
+    preinit_dir_failed: "创建 preinit 目录失败",
+    ko_copy_failed: "拷贝 ZRAM KO 资产失败"
   };
   function protoPresetLabel(v) {
     var k = String(v == null ? "" : v).trim();
@@ -854,6 +1085,56 @@
     }
     return { key: "disabled", tone: "offline", label: "已禁用", reason: "" };
   }
+  function pps55wViewState(d) {
+    d = d || {};
+    var dtbo5a = d.DTBO_PPS_5A === "1";
+    var unlockable = d.POLICY_PPS_55W_UNLOCKABLE === "1";
+    var koFallback = d.KO_FALLBACK === "1";
+    var canActivate = dtbo5a || unlockable && !koFallback;
+    var pps5aOn = d.CFG_PPS_5A_ENABLE !== "0";
+    var koOn = d.CFG_PPS_55W_KO_ENABLE === "1";
+    var enabled = pps5aOn && (dtbo5a || koOn);
+    var ppsEff = Number(d.PPS_CAP_EFF);
+    var activeNow = enabled && (d.PPS_55W_KO_ACTIVE === "1" || d.CHARGE_TYPE === "8" && isFinite(ppsEff) && ppsEff >= 4000);
+    if (!canActivate) {
+      return {
+        key: "unavailable",
+        tone: "offline",
+        canActivate: false,
+        enabled: false,
+        label: "暂不可用",
+        sub: "不满足条件，自动回落 33W"
+      };
+    }
+    if (!enabled) {
+      return {
+        key: "off",
+        tone: "offline",
+        canActivate: true,
+        enabled: false,
+        label: "未开启",
+        sub: "可以激活 · 点击开启 55W"
+      };
+    }
+    if (activeNow) {
+      return {
+        key: "active",
+        tone: "ok",
+        canActivate: true,
+        enabled: true,
+        label: "已激活",
+        sub: "55W PPS 运行中"
+      };
+    }
+    return {
+      key: "ready",
+      tone: "ok",
+      canActivate: true,
+      enabled: true,
+      label: "可以激活",
+      sub: "接入 5A PPS 自动触发"
+    };
+  }
   function buildReasonItems(d) {
     d = d || {};
     var out = [];
@@ -910,6 +1191,7 @@
   var toastTimer = null;
   var layerBackStack = [];
   var layerBackPending = null;
+  var layerBackQuietSkip = 0;
   function layerBackPush(id) {
     layerBackStack.push(id);
     try {
@@ -930,9 +1212,24 @@
     }
     return false;
   }
+  function layerBackDropQuiet(id) {
+    if (layerBackStack.length && layerBackStack[layerBackStack.length - 1] === id) {
+      layerBackStack.pop();
+      layerBackQuietSkip++;
+      try {
+        history.back();
+      } catch (e) {
+        layerBackQuietSkip = Math.max(0, layerBackQuietSkip - 1);
+      }
+    }
+  }
   function bindLayerBack(closers) {
     window.addEventListener("popstate", function() {
       layerBackPending = null;
+      if (layerBackQuietSkip > 0) {
+        layerBackQuietSkip--;
+        return;
+      }
       var id = layerBackStack.pop();
       if (!id)
         return;
@@ -940,6 +1237,18 @@
       if (typeof fn === "function")
         fn();
     });
+    window.__menghuaHandleBack = function() {
+      if (!layerBackStack.length)
+        return false;
+      var top = layerBackStack[layerBackStack.length - 1];
+      if (layerBackRequestClose(top))
+        return true;
+      var id = layerBackStack.pop();
+      var fn = closers && closers[id];
+      if (typeof fn === "function")
+        fn();
+      return true;
+    };
   }
   function dSvgRect(svg) {
     try {
@@ -969,7 +1278,9 @@
     ruleEditSheet: ".mx-sheet",
     wizardLayer: ".wizard-card",
     shareSheet: ".mx-sheet",
-    optionSheet: ".mx-sheet"
+    presetSheet: ".mx-sheet",
+    optionSheet: ".mx-sheet",
+    cropModal: ".crop-dialog"
   };
   function overlayIsOpen(id) {
     var el = $(id);
@@ -1237,8 +1548,8 @@
     el.classList.toggle("on", !!on);
     el.setAttribute("aria-checked", on ? "true" : "false");
   }
-  var TAB_NAMES = ["overview", "tuning", "diag", "settings"];
-  var TAB_ORDER = { overview: 0, tuning: 1, diag: 2, settings: 3 };
+  var TAB_NAMES = ["overview", "charging", "features", "diag", "settings"];
+  var TAB_ORDER = { overview: 0, charging: 1, features: 2, diag: 3, settings: 4 };
   var curIdx = 0;
   var baseX = 0;
   var slideTimer = 0;
@@ -1342,7 +1653,11 @@
         raf2 = requestAnimationFrame(paint);
     }
     wrap.addEventListener("touchstart", function(e) {
+      if (state.subpage)
+        return;
       if (e.touches.length !== 1)
+        return;
+      if (e.target && e.target.closest && e.target.closest('input[type="range"], [data-no-swipe]'))
         return;
       sx = e.touches[0].clientX;
       sy = e.touches[0].clientY;
@@ -1451,6 +1766,9 @@
     if (notify) {
       toast(next === "auto" ? "已跟随系统外观" : next === "dark" ? "已切换到暗色主题" : "已切换到亮色主题");
     }
+    try {
+      window.dispatchEvent(new CustomEvent("mht:appearance-change"));
+    } catch (e) {}
   }
   function initTheme() {
     var saved = "auto";
@@ -1482,6 +1800,9 @@
     }
     if (notify)
       toast("界面风格：" + UI_STYLE_LABELS[next]);
+    try {
+      window.dispatchEvent(new CustomEvent("mht:appearance-change"));
+    } catch (e) {}
   }
   function initUiStyle() {
     var segs = document.querySelectorAll(".style-seg-btn[data-ui-style]");
@@ -1535,6 +1856,9 @@
     }
     if (notify)
       toast("强调色已更新：" + next.toUpperCase());
+    try {
+      window.dispatchEvent(new CustomEvent("mht:appearance-change"));
+    } catch (e) {}
   }
   function getAccent() {
     var v = "";
@@ -1760,7 +2084,7 @@
     SVOOC_CAP_MAX: 9100,
     RAMP_COARSE_MA: 500,
     RAMP_COARSE_BELOW_PCT: 85,
-    BRIGHT_SCREEN_CAP_ENABLE: 0,
+    BRIGHT_SCREEN_CAP_ENABLE: 1,
     BRIGHT_SCREEN_CAP_MAX: 8000,
     SCREEN_OFF_CAP_MAX: 13700,
     UFCS_ENABLE: 1,
@@ -3005,11 +3329,6 @@
           disableBtn.hidden = !extId;
       }
     }
-    var bSw = $("zramBuiltinSwitch");
-    if (bSw) {
-      setSwitch("zramBuiltinSwitch", d.ZRAM_LZ4KDS_BUILTIN_ENABLED === "1");
-      bSw.disabled = bState.key === "unsupported" && d.ZRAM_LZ4KDS_BUILTIN_ENABLED !== "1";
-    }
     var bPill = $("zramBuiltinState");
     if (bPill) {
       bPill.className = "node-pill";
@@ -3019,7 +3338,7 @@
     }
     var bHint = $("zramBuiltinHint");
     if (bHint) {
-      bHint.textContent = bState.key === "unsupported" ? "不可开启：" + (bState.reason || "条件不满足") : bState.key === "pending" ? "已写入 preinit，重启后生效；关闭同样需重启还原原厂。" : bState.key === "active" ? "内置 LZ4KDS 内核侧载运行中；容量与算法调整会自动同步到 preinit。" : "开启后写入 preinit 并需重启生效；不修改原厂 zram 模块。";
+      bHint.textContent = bState.key === "unsupported" ? "当前环境不支持内置 LZ4KDS 侧载：" + (bState.reason || "条件不满足") + "，请使用本机内核原厂算法。" : bState.key === "pending" ? "已自动写入 preinit，重启后生效；切回原厂算法或关闭 ZRAM 总开关会自动清理并重启还原原厂。" : bState.key === "active" ? "内置 LZ4KDS 内核侧载运行中；容量与算法调整会自动联动 preinit，关闭或切原厂算法自动清理。" : "本机已通过 6 项软门禁：开启 ZRAM 并选择 lz4kds / lz4kd 即可自动启用侧载（需重启生效）。";
     }
     var metrics = $("zramMetrics");
     if (metrics) {
@@ -3032,13 +3351,16 @@
       var holderList = holders ? holders.split(",").map(function(s) {
         return s.trim();
       }).filter(Boolean) : [];
-      var anyMetric = ratioTxt !== "—" || savedTxt !== "—" || codec !== "" || io !== "" || holderList.length > 0 || d.ZRAM_LZ4KDS_DOWNSTREAM_OK === "1" || d.ZRAM_SDDC_PRESENT === "1";
-      metrics.hidden = !anyMetric;
-      if (anyMetric) {
-        if ($("zramRatio"))
-          $("zramRatio").textContent = ratioTxt;
-        if ($("zramUsed"))
-          $("zramUsed").textContent = usedTxt;
+      var hasSddc = d.ZRAM_SDDC_PRESENT === "1" || savedTxt !== "—" || codec !== "" || io !== "" || holderList.length > 0 || d.ZRAM_LZ4KDS_DOWNSTREAM_OK === "1";
+      metrics.hidden = !supported && ratioTxt === "—" && usedTxt === "—";
+      if ($("zramRatio"))
+        $("zramRatio").textContent = ratioTxt;
+      if ($("zramUsed"))
+        $("zramUsed").textContent = usedTxt;
+      var sddcBox = $("zramSddcMetrics");
+      if (sddcBox)
+        sddcBox.hidden = !hasSddc;
+      if (hasSddc) {
         if ($("zramSddcSaved"))
           $("zramSddcSaved").textContent = savedTxt;
         if ($("zramSddcDetail"))
@@ -3059,9 +3381,9 @@
         if ($("zramDownstreamHolders") && holderList.length > 0) {
           $("zramDownstreamHolders").textContent = holderList.join(" · ");
         }
-        if ($("zramNodegradeTip")) {
-          $("zramNodegradeTip").hidden = !String(d.ZRAM_LZ4KDS_NODEGRADE || "").trim();
-        }
+      }
+      if ($("zramNodegradeTip")) {
+        $("zramNodegradeTip").hidden = !String(d.ZRAM_LZ4KDS_NODEGRADE || "").trim();
       }
     }
     if ($("zramAlgoTip")) {
@@ -3445,20 +3767,38 @@
           }
           renderPresets(state.status);
         }
+        var lzAction = String(kv.ZRAM_LZ4KDS_ACTION || "");
+        var lzMsg = "";
+        if (lzAction === "enabled")
+          lzMsg = "已自动启用内置 LZ4KDS 内核侧载，重启后生效";
+        else if (lzAction === "updated")
+          lzMsg = "已同步内置 LZ4KDS 侧载参数，重启后生效";
+        else if (lzAction === "disabled")
+          lzMsg = "已自动清理内置 LZ4KDS 侧载，重启后还原原厂";
+        else if (lzAction === "blocked") {
+          var lzReason = lz4kdsBlockReasonText(kv.ZRAM_LZ4KDS_BLOCK_REASON || "") || "条件不满足";
+          lzMsg = "内置 LZ4KDS 门禁未通过（" + lzReason + "）";
+          if (kv.ZRAM_LZ4KDS_ALGO_REVERTED)
+            lzMsg += "，已保持原算法 " + kv.ZRAM_LZ4KDS_ALGO_REVERTED;
+        }
         if (opts.successMsg) {
           var okMsg = opts.successMsg;
           if (kv.VOLUME_REBOOT_REQUIRED === "1")
             okMsg += "；音量阶数需重启生效";
+          if (lzMsg)
+            okMsg += "；" + lzMsg;
           if (kv.ZRAM_APPLY_RC === "7")
             okMsg += "；检测到独立 lz4kds 模块活跃，已安全跳过工具箱重建";
           else if (kv.ZRAM_CHANGED === "1")
             okMsg += "；ZRAM 已按新参数重建";
           toast(okMsg);
-        } else if (kv.VOLUME_REBOOT_REQUIRED === "1" || kv.ZRAM_CHANGED === "1") {
+        } else if (kv.VOLUME_REBOOT_REQUIRED === "1" || kv.ZRAM_CHANGED === "1" || lzMsg) {
           var msgs = [];
           if (kv.VOLUME_REBOOT_REQUIRED === "1") {
             msgs.push("媒体音量档位已保存，重启后生效");
           }
+          if (lzMsg)
+            msgs.push(lzMsg);
           if (kv.ZRAM_CHANGED === "1") {
             if (kv.ZRAM_APPLY_RC === "7") {
               msgs.push("检测到独立 lz4kds 模块活跃，已安全跳过工具箱重建");
@@ -3498,11 +3838,16 @@
   }
   function renderPresets(d) {
     var badge = $("presetCurrent");
+    var dirVal = $("dirPresetVal");
     var btns = document.querySelectorAll("[data-preset]");
     if (!d) {
       if (badge) {
         badge.className = "badge";
         badge.textContent = "—";
+      }
+      if (dirVal) {
+        dirVal.textContent = "—";
+        dirVal.classList.remove("is-ok", "is-warn", "is-muted");
       }
       for (var n = 0;n < btns.length; n++) {
         btns[n].classList.remove("active");
@@ -3524,12 +3869,78 @@
         badge.textContent = "自定义";
       }
     }
+    if (dirVal) {
+      dirVal.classList.remove("is-ok", "is-warn", "is-muted");
+      if (dirty) {
+        dirVal.textContent = "有未保存更改";
+        dirVal.classList.add("is-warn");
+      } else if (matched) {
+        dirVal.textContent = matched.name;
+        dirVal.classList.add("is-ok");
+      } else {
+        dirVal.textContent = "自定义";
+        dirVal.classList.add("is-muted");
+      }
+    }
     for (var i = 0;i < btns.length; i++) {
       var id = btns[i].getAttribute("data-preset");
       var on = !dirty && !!matched && matched.id === id;
       btns[i].classList.toggle("active", on);
       btns[i].setAttribute("aria-pressed", on ? "true" : "false");
     }
+  }
+  function openPresetSheet() {
+    var layer = $("presetSheet");
+    if (!layer)
+      return;
+    var sheet = layer.querySelector(".mx-sheet");
+    if (!sheet)
+      return;
+    renderPresets(state.status || null);
+    var wasHidden = layer.hidden;
+    layer.classList.remove("is-open");
+    sheet.classList.remove("is-in", "is-out");
+    layer.hidden = false;
+    if (wasHidden)
+      layerBackPush("presetSheet");
+    var trig = $("presetSheetTrigger");
+    if (trig)
+      trig.setAttribute("aria-expanded", "true");
+    syncScrollLock();
+    var started = false;
+    function anim() {
+      if (started)
+        return;
+      started = true;
+      layer.classList.add("is-open");
+      sheet.classList.add("is-in");
+    }
+    requestAnimationFrame(function() {
+      requestAnimationFrame(anim);
+    });
+    setTimeout(anim, 32);
+  }
+  function closePresetSheet() {
+    var layer = $("presetSheet");
+    if (!layer || layer.hidden)
+      return;
+    if (layerBackRequestClose("presetSheet"))
+      return;
+    var sheet = layer.querySelector(".mx-sheet");
+    if (sheet) {
+      sheet.classList.remove("is-in");
+      sheet.classList.add("is-out");
+    }
+    layer.classList.remove("is-open");
+    var trig = $("presetSheetTrigger");
+    if (trig)
+      trig.setAttribute("aria-expanded", "false");
+    setTimeout(function() {
+      layer.hidden = true;
+      if (sheet)
+        sheet.classList.remove("is-out");
+      syncScrollLock();
+    }, 240);
   }
   function requestApplyPreset(id) {
     var preset = presetById(id);
@@ -3559,7 +3970,11 @@
     }
     openModal("应用预设：" + preset.name, "将一次性原子写入以下参数（不触碰 FAILSAFE / 高温退回 / 过压保护 / 协议开关）：" + parts.join("；"), function() {
       enqueueMutation(function() {
-        return applyConfPairs(diff.pairs, { successMsg: "已应用预设：" + preset.name });
+        return applyConfPairs(diff.pairs, { successMsg: "已应用预设：" + preset.name }).then(function(ok) {
+          if (ok)
+            closePresetSheet();
+          return ok;
+        });
       });
     });
   }
@@ -3623,6 +4038,16 @@
     var title = $("shareSheetTitle");
     if (title)
       title.textContent = m === "import" ? "导入配置分享码" : "导出配置分享码";
+    var tabExp = $("shareExportBtn");
+    var tabImp = $("shareImportBtn");
+    if (tabExp) {
+      tabExp.classList.toggle("active", m === "export");
+      tabExp.setAttribute("aria-selected", m === "export" ? "true" : "false");
+    }
+    if (tabImp) {
+      tabImp.classList.toggle("active", m === "import");
+      tabImp.setAttribute("aria-selected", m === "import" ? "true" : "false");
+    }
     var exportBox = $("shareExportBox");
     var importBox = $("shareImportBox");
     if (exportBox)
@@ -3644,7 +4069,7 @@
       confirmBtn.disabled = true;
     }
     var input = $("shareCodeInput");
-    if (input)
+    if (input && m === "import")
       input.value = "";
     var out = $("shareCodeOutput");
     if (out)
@@ -3655,11 +4080,15 @@
     if (m === "export" && !state.status)
       showShareError("状态尚未加载，无法导出分享码");
     var wasHidden = layer.hidden;
+    if (!wasHidden)
+      return;
     layer.classList.remove("is-open");
     sheet.classList.remove("is-in", "is-out");
     layer.hidden = false;
-    if (wasHidden)
-      layerBackPush("shareSheet");
+    layerBackPush("shareSheet");
+    var trig = $("shareSheetTrigger");
+    if (trig)
+      trig.setAttribute("aria-expanded", "true");
     syncScrollLock();
     var started = false;
     function anim() {
@@ -3686,6 +4115,9 @@
       sheet.classList.add("is-out");
     }
     layer.classList.remove("is-open");
+    var trig = $("shareSheetTrigger");
+    if (trig)
+      trig.setAttribute("aria-expanded", "false");
     setTimeout(function() {
       layer.hidden = true;
       if (sheet)
@@ -3871,75 +4303,33 @@
     return "scan " + (st.scanOk ? "✓" : "✗") + " / captured " + (st.captured ? "✓" : "✗") + " / active " + (st.active ? "✓" : "✗") + " / canary " + (st.canary ? "✗" : "✓") + " · 原 " + st.origMa + " → 当前 " + st.curMa + " / 目标 " + st.targetMa + " mA · 改写 " + st.patched;
   }
   function renderPps55w(d) {
-    var dtbo5a = d.DTBO_PPS_5A === "1";
-    var unlockable = d.POLICY_PPS_55W_UNLOCKABLE === "1";
-    var on = d.CFG_PPS_55W_KO_ENABLE === "1";
-    var disabled = dtbo5a || !unlockable;
-    var sw = $("pps55wSwitch");
-    setSwitch("pps55wSwitch", on);
+    var st = pps55wViewState(d);
+    var sw = $("pps5aSwitch");
+    setSwitch("pps5aSwitch", st.enabled);
     if (sw)
-      sw.disabled = disabled;
-    if ($("pps55wCard"))
-      $("pps55wCard").classList.toggle("is-disabled", disabled);
-    var hintText = "";
-    if (dtbo5a) {
-      hintText = "已刷 5A DTBO，无需开启内核免刷补丁";
-    } else if (!unlockable) {
-      hintText = "当前设备或 DTBO 暂不满足免 DTBO 55W 准入条件";
-    } else if (on) {
-      hintText = "已开启；仅在原厂 3A DTBO 且 PPS 接管时由内核补丁生效（系统通知可能仍显示 33W，以实际功率为准），不满足条件自动降级 33W";
-    } else {
-      hintText = "默认关闭；开启后仅在原厂 3A DTBO 且满足准入条件时生效";
-    }
-    if ($("pps55wHint"))
-      $("pps55wHint").textContent = hintText;
-    if ($("pps55wPill")) {
-      var pill = $("pps55wPill");
-      pill.className = "badge";
-      if (dtbo5a) {
-        pill.textContent = "已刷 5A DTBO";
-      } else if (!unlockable) {
-        pill.textContent = "准入未满足";
-      } else if (d.PPS_55W_KO_ACTIVE === "1") {
+      sw.disabled = !st.canActivate;
+    if ($("pps5aPill")) {
+      var pill = $("pps5aPill");
+      pill.className = "node-pill";
+      if (st.tone === "ok")
         pill.classList.add("ok");
-        pill.textContent = "55W 激活";
-      } else if (on) {
+      else if (st.tone === "warn")
         pill.classList.add("warn");
-        pill.textContent = "已开启 · 待激活";
+      else
+        pill.classList.add("offline");
+      pill.textContent = st.label;
+    }
+    if ($("pps5awHint")) {
+      if (!st.canActivate) {
+        $("pps5awHint").textContent = "当前环境暂不支持激活 55W PPS，将自动以原厂 3A（约 33W）安全充电。";
+      } else if (st.key === "active") {
+        $("pps5awHint").textContent = "55W PPS 已激活运行中；按温度档自动限流：<41°C 5A / 41–42.9°C 3A / ≥43°C 2A（系统图标可能仍显示 33W，以实际功率为准）。";
+      } else if (st.key === "ready") {
+        $("pps5awHint").textContent = "已开启且可以激活 55W PPS；接入支持 5A 的 PPS 充电器与线材后自动触发，并按温度档安全限流。";
       } else {
-        pill.textContent = "已关闭";
+        $("pps5awHint").textContent = "本机可以激活 55W PPS（约 55W）；当前已关闭，PPS 充电将保持原厂 3A（约 33W）。";
       }
     }
-    if ($("pps55wNodePill")) {
-      var node = $("pps55wNodePill");
-      node.className = "node-pill";
-      if (dtbo5a) {
-        node.classList.add("offline");
-        node.textContent = "无需补丁";
-      } else if (!unlockable) {
-        node.classList.add("offline");
-        node.textContent = "不可用";
-      } else if (d.PPS_55W_KO_ACTIVE === "1") {
-        node.classList.add("ok");
-        node.textContent = "激活中";
-      } else if (on) {
-        node.classList.add("warn");
-        node.textContent = "等待生效";
-      } else {
-        node.classList.add("offline");
-        node.textContent = "已关闭";
-      }
-    }
-    if ($("pps55wBackend"))
-      $("pps55wBackend").textContent = d.PPS_55W_KO_BACKEND || "—";
-    if ($("pps55wActive"))
-      $("pps55wActive").textContent = d.PPS_55W_KO_ACTIVE === "1" ? "1 · 已激活" : "0 · 未激活";
-    if ($("pps55wTarget")) {
-      var tgt = num(d.POLICY_PPS_IBAT_TARGET_MA, 0);
-      $("pps55wTarget").textContent = tgt > 0 ? tgt + " mA" : "—";
-    }
-    if ($("pps55wStat"))
-      $("pps55wStat").textContent = ppsUnlockStatText(d.PPS_UNLOCK_STAT);
   }
   function displayOcResultText(code) {
     var c = String(code || "").trim();
@@ -4004,6 +4394,393 @@
       $("displayOcLastTs").textContent = d.DISPLAY_OC_LAST_TS || "—";
     if ($("displayOcKickCount"))
       $("displayOcKickCount").textContent = String(num(d.DISPLAY_OC_KICK_COUNT, 0));
+  }
+
+  // webroot-src/js/subpages.js
+  var TAB_INDEX_ID = {
+    charging: "chargingIndex",
+    features: "featuresIndex",
+    diag: "diagIndex",
+    settings: "settingsIndex"
+  };
+  var TAB_STAGE_ID = {
+    charging: "chargingStage",
+    features: "featuresStage",
+    diag: "diagStage",
+    settings: "settingsStage"
+  };
+  var MANAGED_TABS = ["charging", "features", "diag", "settings"];
+  function fmtSizeShort(mb) {
+    var v = num(mb, 0) / 1024;
+    if (!isFinite(v) || v <= 0)
+      return "—";
+    return (v >= 10 ? (Math.round(v * 10) / 10).toFixed(v % 1 ? 1 : 0) : v.toFixed(1)) + "G";
+  }
+  function buildGuideCard(key, meta) {
+    var details = document.createElement("details");
+    details.className = "miuix-card collapsible guide-card";
+    details.setAttribute("data-guide-for", key);
+    var sum = document.createElement("summary");
+    sum.className = "card-head accordion-head guide-head";
+    var left = document.createElement("div");
+    left.className = "guide-head-left";
+    var titleRow = document.createElement("div");
+    titleRow.className = "guide-title-row";
+    var title = document.createElement("b");
+    title.textContent = "\uD83D\uDCA1 如何设置";
+    titleRow.appendChild(title);
+    if (meta.badge) {
+      var pill = document.createElement("span");
+      pill.className = "guide-badge";
+      pill.textContent = meta.badge;
+      titleRow.appendChild(pill);
+    }
+    left.appendChild(titleRow);
+    var sub = document.createElement("small");
+    sub.textContent = "点击展开白话说明、推荐配置与生效机制";
+    left.appendChild(sub);
+    var chev = document.createElement("span");
+    chev.className = "accordion-chev";
+    chev.setAttribute("aria-hidden", "true");
+    chev.textContent = "▾";
+    sum.appendChild(left);
+    sum.appendChild(chev);
+    details.appendChild(sum);
+    var body = document.createElement("div");
+    body.className = "guide-body";
+    var rows = [
+      ["做什么用", meta.guide.what],
+      ["推荐怎么配", meta.guide.recommend],
+      ["生效机制", meta.guide.effect]
+    ];
+    for (var i = 0;i < rows.length; i++) {
+      var item = document.createElement("div");
+      item.className = "guide-row";
+      var k = document.createElement("span");
+      k.className = "guide-row-label";
+      k.textContent = rows[i][0];
+      var v = document.createElement("p");
+      v.className = "guide-row-text";
+      v.textContent = rows[i][1];
+      item.appendChild(k);
+      item.appendChild(v);
+      body.appendChild(item);
+    }
+    details.appendChild(body);
+    return details;
+  }
+  function mountGuideCards() {
+    for (var i = 0;i < SUBPAGE_KEYS.length; i++) {
+      var key = SUBPAGE_KEYS[i];
+      var meta = SUBPAGE_META[key];
+      var view = document.querySelector('.subpage-view[data-subpage="' + key + '"]');
+      if (!view || !meta)
+        continue;
+      if (view.querySelector(".guide-card"))
+        continue;
+      view.insertBefore(buildGuideCard(key, meta), view.firstChild);
+    }
+  }
+  function syncTopbar() {
+    var key = state.subpage;
+    var meta = key ? SUBPAGE_META[key] : null;
+    var app = $("app");
+    var mainBar = $("topbarMain");
+    var subBar = $("topbarSubpage");
+    var titleEl = $("subpageTitle");
+    if (app)
+      app.classList.toggle("is-subpage", !!meta);
+    if (mainBar)
+      mainBar.hidden = !!meta;
+    if (subBar)
+      subBar.hidden = !meta;
+    if (titleEl && meta)
+      titleEl.textContent = meta.title;
+  }
+  function hideAllStages(restoreTab) {
+    for (var i = 0;i < MANAGED_TABS.length; i++) {
+      var t = MANAGED_TABS[i];
+      var idxEl = $(TAB_INDEX_ID[t]);
+      var stageEl = $(TAB_STAGE_ID[t]);
+      if (idxEl)
+        idxEl.hidden = false;
+      if (stageEl) {
+        stageEl.hidden = true;
+        var views = stageEl.querySelectorAll(".subpage-view");
+        for (var j = 0;j < views.length; j++) {
+          views[j].hidden = true;
+          views[j].classList.remove("is-entering");
+        }
+      }
+      if (restoreTab && restoreTab === t) {
+        var panel = $("tab-" + t);
+        var savedY = state.subpageScroll && state.subpageScroll[t] || 0;
+        if (panel)
+          panel.scrollTop = savedY;
+      }
+    }
+  }
+  function isSubpageOpen() {
+    return !!(state.subpage && SUBPAGE_META[state.subpage]);
+  }
+  function openSubpage(key, opts) {
+    opts = opts || {};
+    var meta = SUBPAGE_META[key];
+    if (!meta)
+      return false;
+    var targetTab = meta.tab;
+    var alreadyInSubpage = isSubpageOpen();
+    if (state.tab !== targetTab) {
+      switchTab(targetTab);
+    }
+    var panel = $("tab-" + targetTab);
+    if (!alreadyInSubpage && panel) {
+      state.subpageScroll[targetTab] = panel.scrollTop || 0;
+    }
+    hideAllStages(null);
+    var idxEl = $(TAB_INDEX_ID[targetTab]);
+    var stageEl = $(TAB_STAGE_ID[targetTab]);
+    var view = stageEl ? stageEl.querySelector('.subpage-view[data-subpage="' + key + '"]') : null;
+    if (!idxEl || !stageEl || !view)
+      return false;
+    idxEl.hidden = true;
+    stageEl.hidden = false;
+    view.hidden = false;
+    view.classList.remove("is-entering");
+    if (!opts.noAnim) {
+      view.offsetWidth;
+      view.classList.add("is-entering");
+    }
+    if (panel)
+      panel.scrollTop = 0;
+    state.subpage = key;
+    syncTopbar();
+    if (!alreadyInSubpage) {
+      layerBackPush("subpage");
+    }
+    if (typeof hooks.onSubpageOpen === "function") {
+      try {
+        hooks.onSubpageOpen(key);
+      } catch (e) {}
+    }
+    if (typeof state.syncBackTop === "function")
+      state.syncBackTop();
+    return true;
+  }
+  function closeSubpageDom() {
+    var prevKey = state.subpage;
+    if (!prevKey) {
+      syncTopbar();
+      return;
+    }
+    var prevMeta = SUBPAGE_META[prevKey];
+    state.subpage = null;
+    hideAllStages(prevMeta ? prevMeta.tab : null);
+    syncTopbar();
+    if (typeof state.syncBackTop === "function")
+      state.syncBackTop();
+  }
+  function closeSubpage() {
+    if (!isSubpageOpen())
+      return;
+    if (layerBackRequestClose("subpage"))
+      return;
+    closeSubpageDom();
+  }
+  function exitSubpageQuiet() {
+    if (!isSubpageOpen())
+      return;
+    closeSubpageDom();
+    layerBackDropQuiet("subpage");
+  }
+  function toggleSubpageGuide() {
+    if (!isSubpageOpen())
+      return;
+    var key = state.subpage;
+    var meta = SUBPAGE_META[key];
+    var guide = document.querySelector('.guide-card[data-guide-for="' + key + '"]');
+    if (!guide)
+      return;
+    guide.open = !guide.open;
+    if (guide.open && meta) {
+      var panel = $("tab-" + meta.tab);
+      if (panel) {
+        try {
+          panel.scrollTo({ top: 0, behavior: "smooth" });
+        } catch (e) {
+          panel.scrollTop = 0;
+        }
+      }
+    }
+  }
+  function setDirVal(id, text, tone) {
+    var el = $(id);
+    if (!el)
+      return;
+    el.textContent = text || "—";
+    el.classList.remove("is-ok", "is-warn", "is-muted");
+    if (tone === "ok")
+      el.classList.add("is-ok");
+    else if (tone === "warn")
+      el.classList.add("is-warn");
+    else if (tone === "muted")
+      el.classList.add("is-muted");
+  }
+  function renderSubpageSummaries(d) {
+    if (!d)
+      return;
+    var matched = matchPreset(d);
+    if (state.dirty)
+      setDirVal("dirPresetVal", "有未保存更改", "warn");
+    else if (matched)
+      setDirVal("dirPresetVal", matched.name, "ok");
+    else
+      setDirVal("dirPresetVal", "自定义", "muted");
+    var th = (num(d.CFG_THERMAL_TARGET, 500) / 10).toFixed(1) + "°C";
+    var brightOn = d.CFG_BRIGHT_SCREEN_CAP_ENABLE === "1";
+    var brightMa = Math.round(num(d.CFG_BRIGHT_SCREEN_CAP_MAX, 8000));
+    var brightTxt = brightMa % 1000 === 0 ? brightMa / 1000 + "A" : brightMa + "mA";
+    setDirVal("dirChargingThermalVal", th + " · " + (brightOn ? "亮屏 " + brightTxt : "亮屏原厂"), brightOn ? "ok" : "");
+    var protos = [];
+    if (d.CFG_UFCS_ENABLE !== "0")
+      protos.push("UFCS");
+    if (d.CFG_VOOC_ENABLE !== "0")
+      protos.push("SVOOC");
+    if (d.CFG_PPS_ENABLE !== "0")
+      protos.push("PPS");
+    var protoShort = protos.length === 3 ? "三协议" : protos.length ? protos.join("/") : "无";
+    var p55 = pps55wViewState(d);
+    var ppsTag = p55.key === "active" ? "55W 已激活" : p55.key === "ready" ? "55W 可激活" : p55.key === "off" ? "55W 未开启" : "33W";
+    setDirVal("dirChargingProtoVal", protoShort + " · " + ppsTag, p55.tone === "ok" ? "ok" : "");
+    if (d.TEMP_FULL_ONCE_ACTIVE === "1") {
+      setDirVal("dirChargingLimitVal", "临时充满 100%", "ok");
+    } else if (d.CFG_CHARGE_LIMIT_ENABLE === "1") {
+      var limSoc = Math.round(num(d.CFG_CHARGE_LIMIT_SOC, 85));
+      var limMode = d.CFG_CHARGE_LIMIT_MODE === "suspend" ? "安全停充" : "优先旁路";
+      var actTag = d.CHARGE_LIMIT_ACT_MODE === "suspend_mmi" ? "停充中 · " : d.CHARGE_LIMIT_ACT_MODE === "plc_passthrough" ? "旁路中 · " : "";
+      setDirVal("dirChargingLimitVal", actTag + limSoc + "% · " + limMode, "ok");
+    } else {
+      setDirVal("dirChargingLimitVal", "已关闭", "muted");
+    }
+    if (d.CFG_NIGHT_MODE_ENABLE === "1") {
+      var ns = String(d.CFG_NIGHT_START_HM || "23:00");
+      var ne = String(d.CFG_NIGHT_END_HM || "07:00");
+      var nt = (num(d.CFG_NIGHT_THERMAL_TARGET, 380) / 10).toFixed(1) + "°C";
+      setDirVal("dirChargingNightVal", (d.NIGHT_MODE_ACTIVE === "1" ? "生效中 · " : "") + ns + "–" + ne + " · " + nt, "ok");
+    } else {
+      setDirVal("dirChargingNightVal", "已关闭", "muted");
+    }
+    if (d.CFG_APP_CHARGE_ENABLE === "1") {
+      var cnt = Math.round(num(d.APP_CHARGE_RULE_COUNT, 0));
+      setDirVal("dirChargingAppVal", d.APP_CHARGE_ACTIVE === "1" ? "前台命中中" : "已开启 · " + cnt + " 条规则", "ok");
+    } else {
+      setDirVal("dirChargingAppVal", "已关闭", "muted");
+    }
+    var uCap = Math.round(num(d.CFG_UFCS_CAP_MAX || d.CFG_CAP_MAX, 13700));
+    var hookTxt = d.HOOK_LOADED === "1" ? "KO 钩子就绪" : "用户态降级";
+    setDirVal("dirChargingExpertVal", (state.hvUnlocked ? "高压已解锁 · " : "") + hookTxt + " · " + (uCap / 1000).toFixed(1) + "A", state.hvUnlocked ? "warn" : "");
+    var bState = zramLz4kdsState(d);
+    if (d.ZRAM_LZ4KDS_CONFLICT === "1") {
+      setDirVal("dirFeaturesZramVal", "外挂接管 · 已让渡", "warn");
+    } else if (bState.key === "active") {
+      setDirVal("dirFeaturesZramVal", fmtSizeShort(d.ZRAM_SIZE_ACTIVE_MB || d.CFG_ZRAM_SIZE_MB) + " · 内置 LZ4KDS", "ok");
+    } else if (bState.key === "pending") {
+      setDirVal("dirFeaturesZramVal", "LZ4KDS 待重启生效", "warn");
+    } else if (d.CFG_ZRAM_ENABLE === "1") {
+      var zMb = d.ZRAM_ACTIVE === "1" ? d.ZRAM_SIZE_ACTIVE_MB : d.CFG_ZRAM_SIZE_MB;
+      var zAl = String(d.ZRAM_ALGO_ACTIVE || d.CFG_ZRAM_ALGO || "zstd");
+      setDirVal("dirFeaturesZramVal", fmtSizeShort(zMb) + " · " + zAl, "ok");
+    } else {
+      setDirVal("dirFeaturesZramVal", "已关闭", "muted");
+    }
+    var maxHz = num(d.DISPLAY_MAX_HZ, 0);
+    var ocOn = d.CFG_DISPLAY_OC_RESTORE_ENABLE === "1";
+    var ocTgt = num(d.CFG_DISPLAY_OC_TARGET_HZ, 0);
+    if (ocOn) {
+      var hzLabel = ocTgt > 0 ? ocTgt + "Hz" : maxHz > 120 ? maxHz + "Hz" : "自动";
+      setDirVal("dirFeaturesDisplayOcVal", "已开启 · " + hzLabel, "ok");
+    } else if (maxHz > 120) {
+      setDirVal("dirFeaturesDisplayOcVal", maxHz + "Hz · 未开启", "muted");
+    } else {
+      setDirVal("dirFeaturesDisplayOcVal", "未开启", "muted");
+    }
+    if (d.CFG_TOUCH_ENABLE !== "0") {
+      var tr = Math.round(num(d.CFG_TOUCH_RATE, 360));
+      var autoTxt = d.CFG_TOUCH_AUTO_SWITCH === "1" ? " · 按应用" : "";
+      setDirVal("dirFeaturesTouchVal", tr + "Hz" + autoTxt, "ok");
+    } else {
+      setDirVal("dirFeaturesTouchVal", "已关闭", "muted");
+    }
+    var volCfg = Math.round(num(d.CFG_MEDIA_VOLUME_STEPS, 30));
+    var volAct = Math.round(num(d.MEDIA_VOLUME_ACTIVE, 0));
+    if (volCfg === 0) {
+      setDirVal("dirFeaturesVolumeVal", "原厂", "muted");
+    } else if (volAct === volCfg && d.MEDIA_VOLUME_PROP_MANAGED === "1") {
+      setDirVal("dirFeaturesVolumeVal", volCfg + " 阶 · 已生效", "ok");
+    } else {
+      setDirVal("dirFeaturesVolumeVal", volCfg + " 阶 · 待重启", "warn");
+    }
+    if (d.CFG_SHUTDOWN_ENABLE !== "0") {
+      var sdMv = Math.round(num(d.CFG_GAUGE_SHUTDOWN_VOLTAGE, 2800));
+      var termTag = d.CFG_SHUTDOWN_TERM_ENABLE === "1" ? " · 含截止" : "";
+      setDirVal("dirFeaturesJierongVal", sdMv + "mV" + termTag, "ok");
+    } else {
+      setDirVal("dirFeaturesJierongVal", "已关闭", "muted");
+    }
+    if (d.CFG_LOW_BATT_HOLD_ENABLE === "1") {
+      var psMode = d.CFG_LOW_BATT_HOLD_MODE === "dumpsys" ? "电量伪装" : "原生策略";
+      setDirVal("dirFeaturesSuperPsVal", psMode + " · 已开启", "ok");
+    } else {
+      setDirVal("dirFeaturesSuperPsVal", "已关闭", "muted");
+    }
+    var curPreset = String(d.PROTO_PRESET_ACTIVE || "auto");
+    if ($("protoPresetValue"))
+      $("protoPresetValue").textContent = protoPresetLabel(curPreset);
+    if (d.HOOK_LOADED === "1") {
+      setDirVal("dirDiagHooksVal", "KO 钩子就绪", "ok");
+    } else if (d.RUN_MODE === "user_fallback") {
+      setDirVal("dirDiagHooksVal", "用户态降级", "warn");
+    } else if (d.RUN_MODE === "failsafe") {
+      setDirVal("dirDiagHooksVal", "过压锁存", "warn");
+    } else if (d.RUN_MODE === "watchdog") {
+      setDirVal("dirDiagHooksVal", "看门狗熔断", "warn");
+    } else if (d.RUN_MODE) {
+      setDirVal("dirDiagHooksVal", String(d.RUN_MODE), "");
+    }
+    var svcRunning = num(d.SVC_PID, 0) > 0;
+    var zwRunning = num(d.ZW_PID, 0) > 0;
+    if (zwRunning) {
+      setDirVal("dirDiagLogsVal", "控充活跃中", "ok");
+    } else if (svcRunning) {
+      setDirVal("dirDiagLogsVal", "守护运行中", "ok");
+    } else if (d.PHASE === "stopped" || d.CTL_PHASE === "stopped") {
+      setDirVal("dirDiagLogsVal", "服务已停用", "warn");
+    } else {
+      setDirVal("dirDiagLogsVal", "守护未运行", "muted");
+    }
+  }
+  function initSubpages() {
+    mountGuideCards();
+    syncTopbar();
+    for (var i = 0;i < MANAGED_TABS.length; i++) {
+      var idxEl = $(TAB_INDEX_ID[MANAGED_TABS[i]]);
+      if (!idxEl)
+        continue;
+      idxEl.addEventListener("click", function(e) {
+        var btn = e.target && e.target.closest ? e.target.closest("[data-open-subpage]") : null;
+        if (!btn)
+          return;
+        var key = btn.getAttribute("data-open-subpage");
+        if (key)
+          openSubpage(key);
+      });
+    }
+    var backBtn = $("subpageBackBtn");
+    if (backBtn)
+      backBtn.addEventListener("click", closeSubpage);
+    var guideBtn = $("subpageGuideBtn");
+    if (guideBtn)
+      guideBtn.addEventListener("click", toggleSubpageGuide);
   }
 
   // webroot-src/js/sessions.js
@@ -4073,30 +4850,35 @@
     svg.appendChild(svgNode("path", { d: "M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" }));
     return svg;
   }
+  function renderCsvStatsCells(pairs) {
+    var statsHost = $("csvStats");
+    if (!statsHost)
+      return;
+    statsHost.textContent = "";
+    for (var i = 0;i < pairs.length; i++) {
+      var cell = document.createElement("div");
+      cell.className = "csv-stat-cell";
+      var sp = document.createElement("span");
+      sp.textContent = pairs[i][0];
+      var b = document.createElement("b");
+      b.textContent = pairs[i][1];
+      cell.appendChild(sp);
+      cell.appendChild(b);
+      statsHost.appendChild(cell);
+    }
+  }
   function resetCsvUiEmpty(msg) {
     csvLoadGen++;
     state.csvDetail = null;
     state.csvPoints = [];
-    var statsHost = $("csvStats");
-    if (statsHost) {
-      statsHost.textContent = "";
-      var placeholders = ["点数 —", "峰值功率 —", "峰值温度 —", "Reset —"];
-      for (var i = 0;i < placeholders.length; i++) {
-        var sp = document.createElement("span");
-        sp.textContent = placeholders[i];
-        statsHost.appendChild(sp);
-      }
-    }
+    renderCsvStatsCells([
+      ["采样点数", "—"],
+      ["峰值功率", "—"],
+      ["峰值温度", "—"],
+      ["协议与计时", "—"]
+    ]);
     if ($("csvSvg")) {
-      var textEl = document.createElementNS("http://www.w3.org/2000/svg", "text");
-      textEl.setAttribute("x", "170");
-      textEl.setAttribute("y", "78");
-      textEl.setAttribute("text-anchor", "middle");
-      textEl.setAttribute("fill", "var(--mx-text-muted)");
-      textEl.setAttribute("font-size", "12");
-      textEl.textContent = msg || "暂无充电会话记录";
-      $("csvSvg").textContent = "";
-      $("csvSvg").appendChild(textEl);
+      svgEmptyText($("csvSvg"), 170, 62, msg || "暂无充电会话记录");
     }
   }
   function updateCsvActionButtons(hasCsv) {
@@ -4920,21 +5702,12 @@
       return false;
     }
     var protoLabel = PROTO_MAP[kv.PROTO] || (kv.PROTO || "—");
-    var statsHost = $("csvStats");
-    if (statsHost) {
-      statsHost.textContent = "";
-      var statItems = [
-        "点数 " + (kv.ROWS || 0),
-        "峰值 " + (kv.PEAK_W || 0) + "W",
-        "峰温 " + (kv.PEAK_T || 0) + "°C",
-        protoLabel + " · TR " + (kv.TIMER_DONE || 0)
-      ];
-      for (var sIdx = 0;sIdx < statItems.length; sIdx++) {
-        var sp = document.createElement("span");
-        sp.textContent = statItems[sIdx];
-        statsHost.appendChild(sp);
-      }
-    }
+    renderCsvStatsCells([
+      ["采样点数", String(kv.ROWS || 0) + " 点"],
+      ["峰值功率", String(kv.PEAK_W || "0.0") + " W"],
+      ["峰值温度", String(kv.PEAK_T || "0.0") + " °C"],
+      ["协议与计时", protoLabel + " · 重置 " + String(kv.TIMER_DONE || 0)]
+    ]);
     var rows = String(kv._BODY || "").trim().split(/\r?\n/).filter(Boolean);
     var points = parseCsvPoints(rows);
     state.csvDetail = { file: filename, kv, points };
@@ -5003,10 +5776,10 @@
     if (!svg)
       return;
     if (!points.length) {
-      svgEmptyText(svg, 170, 78, "该会话暂无有效采样点");
+      svgEmptyText(svg, 170, 62, "该会话暂无有效采样点");
       return;
     }
-    var W = 340, H = 150, padL = 8, padR = 8, padT = 10, padB = 14;
+    var W = 340, H = 120, padL = 8, padR = 8, padT = 10, padB = 12;
     var pwrs = [], vbats = [], temps = [];
     for (var i = 0;i < points.length; i++) {
       pwrs.push(points[i].power);
@@ -5252,164 +6025,86 @@
       $("svoocCanaryAlert").hidden = !canaryTripped;
     renderKvTwoLine($("ppsUnlockStatState"), ppsUnlockStatText(d.PPS_UNLOCK_STAT), "");
   }
-  function setStatusTile(id, cls, mainText, subText) {
+  function renderModuleStatus(d) {
+    renderFeatureOverview(d);
+  }
+  function setOvTile(id, tone, mainText, subText) {
     var el = $(id);
     if (!el)
       return;
-    var wide = id === "stService" ? " wide" : "";
-    el.className = "status-tile" + wide + (cls ? " " + cls : "");
+    el.className = "ov-tile" + (tone ? " " + tone : "");
     var m = $(id + "Main"), s = $(id + "Sub");
     if (m)
       m.textContent = mainText || "—";
     if (s)
       s.textContent = subText || "";
   }
-  function renderModuleStatus(d) {
-    var okCount = 0, warnCount = 0;
-    var ph = PHASE_MAP[d.CTL_PHASE] || { text: d.CTL_PHASE || "未知", cls: "offline" };
-    var chargeCls = ph.cls === "danger" ? "danger" : ph.cls || "offline";
-    var chargeSub = d.WIRED_ONLINE === "1" ? (PROTO_MAP[d.CHARGE_TYPE] || "协议 " + (d.CHARGE_TYPE || "?")) + " · " + (d.VBAT_MV || "—") + " mV" : "未接入电源 · 等待插电";
-    if (d.KO_FALLBACK === "1") {
-      chargeCls = "warn";
-      chargeSub += " · 降级";
+  function renderFeatureOverview(d) {
+    var svcPill = $("ovSvcPill");
+    if (svcPill) {
+      var svcUp = num(d.SVC_PID, 0) > 0;
+      var zwUp = num(d.ZW_PID, 0) > 0;
+      svcPill.className = "badge is-tappable " + (svcUp ? "ok" : "warn");
+      svcPill.textContent = svcUp ? zwUp ? "守护活跃 · 控充中 ›" : "守护运行中 ›" : "服务未运行 ›";
     }
-    if (chargeCls === "ok")
-      okCount++;
-    else if (chargeCls === "warn" || chargeCls === "danger")
-      warnCount++;
-    setStatusTile("stCharge", chargeCls, ph.text, chargeSub);
-    var touchOn = d.CFG_TOUCH_ENABLE === "1";
-    var touchAvail = d.TOUCH_AVAILABLE === "1";
-    var touchApplied = d.TOUCH_APPLIED === "1";
-    var touchLoop = num(d.TOUCH_LOOP_PID, 0) > 0;
-    var tRate = num(d.TOUCH_RATE, num(d.CFG_TOUCH_RATE, 360));
-    var tAuto = d.CFG_TOUCH_AUTO_SWITCH === "1";
-    var tGlobal = num(d.CFG_TOUCH_RATE_GLOBAL, num(d.CFG_TOUCH_RATE, 360));
-    var tRules = num(state.touchRuleCount, 0);
-    var tCls, tMain, tSub;
-    if (!touchOn) {
-      tCls = "offline";
-      tMain = "已关闭";
-      tSub = "原厂 120Hz";
-    } else if (!touchAvail) {
-      tCls = "warn";
-      tMain = "不可用";
-      tSub = "缺少 touchHidlTest";
-    } else if (touchApplied && touchLoop) {
-      tCls = "ok";
-      tMain = tRate + " Hz";
-      if (tAuto) {
-        tSub = "全局 " + tGlobal + " Hz";
-        if (tRules > 0)
-          tSub += " · " + tRules + " 条规则";
-      } else {
-        tSub = "固定档 · 采样率写入中";
-      }
-    } else if (touchLoop) {
-      tCls = "warn";
-      tMain = "写入异常";
-      tSub = "采样服务运行中";
+    var bState = zramLz4kdsState(d);
+    var ratioTxt = formatZramRatio(d.ZRAM_MM_ORIG_BYTES, d.ZRAM_MM_COMPR_BYTES);
+    var savedTxt = formatMiB(d.ZRAM_SDDC_SAVED_BYTES);
+    if (d.ZRAM_LZ4KDS_CONFLICT === "1") {
+      setOvTile("ovLz4kds", "warn", "外挂接管 · 已让渡", (d.ZRAM_LZ4KDS_EXT_ID || "独立模块") + (ratioTxt !== "—" ? " · " + ratioTxt : ""));
+    } else if (bState.key === "active") {
+      var sub1 = (savedTxt !== "—" ? "省 " + savedTxt : fmtZramSize(d.ZRAM_SIZE_ACTIVE_MB || d.CFG_ZRAM_SIZE_MB)) + (ratioTxt !== "—" ? " (" + ratioTxt + ")" : "");
+      setOvTile("ovLz4kds", "ok", "内置生效 · " + (d.ZRAM_ALGO_ACTIVE || "lz4kds"), sub1);
+    } else if (bState.key === "pending") {
+      setOvTile("ovLz4kds", "warn", "已写入 · 待重启", "重启后生效内置 LZ4KDS");
+    } else if (d.CFG_ZRAM_ENABLE === "1") {
+      var algo = String(d.ZRAM_ALGO_ACTIVE || d.CFG_ZRAM_ALGO || "zstd");
+      setOvTile("ovLz4kds", "ok", "原厂 " + algo + (ratioTxt !== "—" ? " (" + ratioTxt + ")" : ""), fmtZramSize(d.ZRAM_SIZE_ACTIVE_MB || d.CFG_ZRAM_SIZE_MB));
     } else {
-      tCls = "warn";
-      tMain = "服务未运行";
-      tSub = "采样循环未启动";
+      setOvTile("ovLz4kds", "offline", "未启用", ratioTxt !== "—" ? "系统默认 · " + ratioTxt : "点击配置 ZRAM / LZ4KDS");
     }
-    if (tCls === "ok")
-      okCount++;
-    else if (tCls === "warn")
-      warnCount++;
-    setStatusTile("stTouch", tCls, tMain, tSub);
-    var volCfg = Math.round(num(d.CFG_MEDIA_VOLUME_STEPS, 30));
-    var volActive = Math.round(num(d.MEDIA_VOLUME_ACTIVE, 0));
-    var volManaged = d.MEDIA_VOLUME_PROP_MANAGED === "1";
-    var volName = volCfg === 0 ? "原厂" : volCfg === 30 ? "适中" : volCfg === 50 ? "均衡" : volCfg + " 阶";
-    var vCls, vMain, vSub;
-    if (volCfg === 0) {
-      vCls = "offline";
-      vMain = "原厂";
-      vSub = "沿用系统默认 15 阶";
-    } else if (volActive === volCfg && volManaged) {
-      vCls = "ok";
-      vMain = volName;
-      vSub = volCfg === 30 || volCfg === 50 ? volCfg + " 阶 · 已生效" : "已生效 · 属性值 " + (volCfg - 1);
-    } else if (volActive > 0) {
-      vCls = "warn";
-      vMain = volName;
-      vSub = "当前 " + volActive + " 阶 · 待重启";
+    var p55 = pps55wViewState(d);
+    setOvTile("ovPps55w", p55.tone, p55.label, p55.sub);
+    var limOn = d.CFG_CHARGE_LIMIT_ENABLE === "1";
+    var nightOn = d.CFG_NIGHT_MODE_ENABLE === "1";
+    if (d.TEMP_FULL_ONCE_ACTIVE === "1") {
+      setOvTile("ovLimitNight", "ok", "临时充满 100%", "本次忽略停充 · 拔线还原");
+    } else if (limOn || nightOn) {
+      var parts = [];
+      if (limOn)
+        parts.push("停充 " + Math.round(num(d.CFG_CHARGE_LIMIT_SOC, 85)) + "%");
+      if (nightOn)
+        parts.push("夜间 " + String(d.CFG_NIGHT_START_HM || "23:00"));
+      var actSub = d.CHARGE_LIMIT_ACT_MODE === "suspend_mmi" ? "停充生效中" : d.CHARGE_LIMIT_ACT_MODE === "plc_passthrough" ? "PLC 旁路让渡中" : d.NIGHT_MODE_ACTIVE === "1" ? "夜间慢充生效中" : "已就绪 · 按条件触发";
+      setOvTile("ovLimitNight", "ok", parts.join(" · "), actSub);
     } else {
-      vCls = "warn";
-      vMain = volName;
-      vSub = "重启后生效";
+      setOvTile("ovLimitNight", "offline", "未开启", "按需配置停充与夜间慢充");
     }
-    if (vCls === "ok")
-      okCount++;
-    else if (vCls === "warn")
-      warnCount++;
-    setStatusTile("stVolume", vCls, vMain, vSub);
-    var zramEn = d.CFG_ZRAM_ENABLE === "1";
-    var zramSup = d.ZRAM_SUPPORTED === "1";
-    var zramActive = d.ZRAM_ACTIVE === "1";
-    var zramManaged = d.ZRAM_MANAGED === "1";
-    var zramMb = Math.round(num(d.ZRAM_SIZE_ACTIVE_MB, 0));
-    var zramAlgo = String(d.ZRAM_ALGO_ACTIVE || "");
-    var zCls, zMain, zSub;
-    if (!zramEn) {
-      zCls = "offline";
-      zMain = "未接管";
-      zSub = zramActive ? "系统默认 · " + fmtZramSize(zramMb) : "系统默认 ZRAM";
-    } else if (!zramSup) {
-      zCls = "warn";
-      zMain = "内核不支持";
-      zSub = "未检测到 zram0";
-    } else if (zramActive && zramManaged) {
-      zCls = "ok";
-      zMain = fmtZramSize(zramMb) + " · " + (zramAlgo || "—");
-      zSub = "swap 已挂载";
-    } else if (zramActive && d.ZRAM_LZ4KDS_CONFLICT === "1") {
-      zCls = "warn";
-      zMain = "已让渡给 lz4kds";
-      zSub = "独立模块接管 · 工具箱跳过重建";
-    } else if (zramActive) {
-      zCls = "warn";
-      zMain = "待应用";
-      zSub = "当前 " + fmtZramSize(zramMb) + " · " + (zramAlgo || "—");
+    var preset = String(d.PROTO_PRESET_ACTIVE || "auto");
+    var appOn = d.CFG_APP_CHARGE_ENABLE === "1";
+    var appCnt = Math.round(num(d.APP_CHARGE_RULE_COUNT, 0));
+    if (preset !== "auto") {
+      setOvTile("ovAppProto", "warn", "仅本次 · " + protoPresetLabel(preset), appOn ? "前台联动 " + appCnt + " 条规则" : "拔线 4s 自动还原");
+    } else if (appOn) {
+      setOvTile("ovAppProto", "ok", d.APP_CHARGE_ACTIVE === "1" ? "命中 · " + appChargeProfileLabel(d.APP_CHARGE_PROFILE) : "前台联动 · " + appCnt + " 条", "协议协商：自动");
     } else {
-      zCls = "warn";
-      zMain = "已启用 · 未挂载";
-      zSub = "等待开机或应用";
+      setOvTile("ovAppProto", "offline", "自动协商", "前台联动未开启");
     }
-    if (zCls === "ok")
-      okCount++;
-    else if (zCls === "warn")
-      warnCount++;
-    setStatusTile("stZram", zCls, zMain, zSub);
-    var svcUp = num(d.SVC_PID, 0) > 0;
-    var zwUp = num(d.ZW_PID, 0) > 0;
-    var cwUp = num(d.CW_PID, 0) > 0;
-    var sCls, sMain, sSub;
-    if (svcUp && zwUp) {
-      sCls = "ok";
-      sMain = "守护运行 · 控制器活跃";
-      sSub = "service.sh PID " + d.SVC_PID;
-    } else if (svcUp && cwUp) {
-      sCls = "ok";
-      sMain = "守护运行 · 等待插电";
-      sSub = "charger_wait 监听中";
-    } else if (svcUp) {
-      sCls = "ok";
-      sMain = "守护运行 · 控制器空闲";
-      sSub = "service.sh PID " + d.SVC_PID;
-    } else {
-      sCls = "offline";
-      sMain = "守护未运行";
-      sSub = "请重启模块服务";
-    }
-    if (sCls === "ok")
-      okCount++;
-    setStatusTile("stService", sCls, sMain, sSub);
-    if ($("modSummaryBadge")) {
-      $("modSummaryBadge").textContent = warnCount > 0 ? "正常 " + okCount + " / 5 · 待处理 " + warnCount : "正常 " + okCount + " / 5";
-    }
+    var thVal = (num(d.CFG_THERMAL_TARGET, 500) / 10).toFixed(1) + "°C";
+    var brOn = d.CFG_BRIGHT_SCREEN_CAP_ENABLE === "1";
+    var brMa = Math.round(num(d.CFG_BRIGHT_SCREEN_CAP_MAX, 8000));
+    var brLabel = brOn ? "亮屏 " + (brMa % 1000 === 0 ? brMa / 1000 + "A" : brMa + "mA") : "亮屏原厂";
+    setOvTile("ovThermalBright", "ok", thVal + " · " + brLabel, "息屏上限 " + Math.round(num(d.CFG_SCREEN_OFF_CAP_MAX, 13700)) + " mA");
+    var tOn = d.CFG_TOUCH_ENABLE !== "0";
+    var tTxt = tOn ? Math.round(num(d.CFG_TOUCH_RATE, 360)) + "Hz" : "触控关";
+    var vCfg = Math.round(num(d.CFG_MEDIA_VOLUME_STEPS, 30));
+    var vTxt = vCfg === 0 ? "音量原厂" : "音量 " + vCfg + "阶";
+    var jOn = d.CFG_SHUTDOWN_ENABLE !== "0";
+    var jTxt = jOn ? "解容 " + Math.round(num(d.CFG_GAUGE_SHUTDOWN_VOLTAGE, 2800)) + "mV" : "解容关";
+    var pOn = d.CFG_LOW_BATT_HOLD_ENABLE === "1";
+    var pTxt = pOn ? "防省电开" : "防省电关";
+    var anySysOn = tOn || vCfg > 0 || jOn || pOn;
+    setOvTile("ovSysQuick", anySysOn ? "ok" : "offline", tTxt + " · " + vTxt, jTxt + " · " + pTxt);
   }
   function ladderStateText(d, compact) {
     if (!d || d.HOOK_LOADED !== "1")
@@ -5448,6 +6143,7 @@
       d.CFG_UFCS_ENABLE || "",
       d.CFG_VOOC_ENABLE || "",
       d.CFG_PPS_ENABLE || "",
+      d.PROTO_PRESET_ACTIVE || "",
       d.WIRED_ONLINE || "",
       d.CHARGE_TYPE || "",
       d.CFG_THERMAL_TARGET || "",
@@ -5508,7 +6204,7 @@
         var effPps = num(d.EFF_PPS_SETPOINT, 4550);
         addNotice("warn", "Ace 5 Pro 已进入用户态安全降级（内核钩子不可用）：温控目标 " + effTh + "°C，PPS 目标 " + effPps + "mV，UFCS 目标 ≤4500mV；满充票拦截/阶梯改写/WARM 扩展关闭。");
       } else if (d.CFG_FULL_HOOK_ENABLE !== "1") {
-        addNotice("warn", "满充票拦截未开启（FULL_HOOK_ENABLE=0），PPS/UFCS 可能在原厂满充阈值附近误判满充而掉回 5V。");
+        addNotice("warn", "满充票拦截未开启，PPS/UFCS 可能在原厂满充阈值附近误判满充而掉回 5V。");
       }
     }
     var hookReason = String(d.HOOK_FAIL_REASON || "none");
@@ -5567,13 +6263,20 @@
     if (d.RUN_MODE === "watchdog" || d.WATCHDOG_ACTIVE === "1") {
       addNotice("danger", d.RUN_MODE_REASON || "看门狗熔断：控制器连续异常退出，已回退原厂并冷却中。");
     }
-    var protoConflict = d.WIRED_ONLINE === "1" && (d.CHARGE_TYPE === "15" && d.CFG_UFCS_ENABLE === "0" || d.CHARGE_TYPE === "14" && d.CFG_VOOC_ENABLE === "0" || d.CHARGE_TYPE === "8" && d.CFG_PPS_ENABLE === "0");
+    var presetAct = String(d.PROTO_PRESET_ACTIVE || "auto");
+    var effUfcsEn = presetAct === "auto" ? d.CFG_UFCS_ENABLE !== "0" : presetAct === "ufcs";
+    var effVoocEn = presetAct === "auto" ? d.CFG_VOOC_ENABLE !== "0" : presetAct === "svooc";
+    var effPpsEn = presetAct === "auto" ? d.CFG_PPS_ENABLE !== "0" : presetAct === "pps";
+    var protoConflict = d.WIRED_ONLINE === "1" && (d.CHARGE_TYPE === "15" && !effUfcsEn || d.CHARGE_TYPE === "14" && !effVoocEn || d.CHARGE_TYPE === "8" && !effPpsEn);
     if (protoConflict) {
       var curProtoName = PROTO_MAP[d.CHARGE_TYPE] || "type=" + d.CHARGE_TYPE;
+      var srcLabel = presetAct !== "auto" ? "本次协议预设（" + protoPresetLabel(presetAct) + "）" : "配置";
       if (isHt) {
-        addNotice("warn", "当前协议与配置不一致，需重新拔插生效（当前 " + curProtoName + "；高温退回原厂期间配置将在降温恢复后生效）。");
+        addNotice("warn", "当前协议与" + srcLabel + "不一致，需重新拔插生效（当前 " + curProtoName + "；高温退回原厂期间配置将在降温恢复后生效）。");
+      } else if (presetAct === "auto") {
+        addNotice("warn", "当前协议与配置不一致（当前仍为 " + curProtoName + "）；为避免掉回 5V 涓流已暂缓禁用当前协议，重新拔插充电线后按配置切换。");
       } else {
-        addNotice("warn", "当前协议与配置不一致，需重新拔插生效（当前仍为 " + curProtoName + "）。");
+        addNotice("warn", "当前协议与" + srcLabel + "不一致，需重新拔插生效（当前仍为 " + curProtoName + "）。");
       }
     }
   }
@@ -5726,7 +6429,7 @@
       voterEl.textContent = voterText;
       voterEl.hidden = !voterText;
     }
-    var clickable = code === "screen_on" || code === "dtbo_3a";
+    var clickable = !!code && code !== "unplugged";
     bar.classList.toggle("is-tappable", clickable);
     if (clickable) {
       bar.setAttribute("role", "button");
@@ -5748,8 +6451,9 @@
     }
     for (var i = 0;i < items.length; i++) {
       var it = items[i];
-      var pill = document.createElement("span");
-      pill.className = "reason-pill reason-pill--" + (it.tone || "info");
+      var pill = document.createElement("button");
+      pill.type = "button";
+      pill.className = "reason-pill is-tappable reason-pill--" + (it.tone || "info");
       pill.setAttribute("data-reason", it.key || "");
       var label = document.createElement("span");
       label.className = "reason-pill__label";
@@ -5777,57 +6481,6 @@
     if ($("jierongGuard")) {
       var reason = String(d.UV_GUARD_REASON || "").trim();
       $("jierongGuard").textContent = guardOn ? "生效中" + (reason ? "：" + reason : "") : "未触发";
-    }
-  }
-  function renderDtboCaps(d) {
-    var pps = String(d.DTBO_PPS_5A || "unknown");
-    var ufcs = String(d.DTBO_UFCS_7A || "unknown");
-    var ocRaw = String(d.DTBO_OC_HZ || "");
-    var ppsEl = $("dtboPpsVal");
-    if (ppsEl) {
-      if (pps === "1")
-        ppsEl.textContent = "已解锁 · 5A";
-      else if (pps === "0")
-        ppsEl.textContent = "未解锁";
-      else
-        ppsEl.textContent = "未知";
-    }
-    var ufcsEl = $("dtboUfcsVal");
-    if (ufcsEl) {
-      if (ufcs === "1")
-        ufcsEl.textContent = "已解锁 · 7A";
-      else if (ufcs === "0")
-        ufcsEl.textContent = "未解锁";
-      else
-        ufcsEl.textContent = "未知";
-    }
-    var ocEl = $("dtboOcVal");
-    if (ocEl) {
-      if (/^[0-9]+$/.test(ocRaw)) {
-        var oc = num(ocRaw, 0);
-        ocEl.textContent = oc > 120 ? oc + "Hz" : "120Hz";
-      } else {
-        ocEl.textContent = "未知";
-      }
-    }
-    var toolEl = $("dtboToolVal");
-    if (toolEl)
-      toolEl.textContent = d.DTBO_TOOL_INSTALLED === "1" ? "已安装" : "未安装";
-    var badge = $("dtboBadge");
-    if (badge) {
-      badge.className = "badge";
-      if (pps === "1" && ufcs === "1") {
-        badge.classList.add("ok");
-        badge.textContent = "已解锁";
-      } else if (pps === "1" || ufcs === "1") {
-        badge.classList.add("ok");
-        badge.textContent = "部分解锁";
-      } else if (pps === "0" && ufcs === "0") {
-        badge.classList.add("warn");
-        badge.textContent = "未解锁";
-      } else {
-        badge.textContent = "未知";
-      }
     }
   }
   function renderOtaAlert(d) {
@@ -5956,7 +6609,6 @@
     renderNotices(d);
     renderChargeLimit(d);
     renderStrategyReason(d);
-    renderDtboCaps(d);
     renderOtaAlert(d);
     var rawIbat = num(d.IBAT_MA, 0);
     var packMw = num(d.PACK_MW, 0);
@@ -5964,16 +6616,16 @@
     var pwrW = (isDischarging && packMw >= 50 ? "-" : "") + (packMw / 1000).toFixed(1);
     $("heroPower").textContent = pwrW;
     $("heroKicker").textContent = d.WIRED_ONLINE === "1" ? isDischarging ? "2S 实时包功率 · 净放电" : "2S 实时包功率" : isDischarging ? "未接入电源 · 电池待机放电" : "未接入电源 · 电池待机";
-    var protoName = PROTO_MAP[d.CHARGE_TYPE] || "type=" + d.CHARGE_TYPE;
+    var protoName = PROTO_MAP[d.CHARGE_TYPE] || "协议 " + d.CHARGE_TYPE;
     $("protoChip").textContent = "协议 " + protoName;
-    $("socChip").textContent = "真实SOC " + (d.BATT_SOC || "—") + "%";
+    $("socChip").textContent = "真实电量 " + (d.BATT_SOC || "—") + "%";
     var svoocActive = d.CHARGE_TYPE === "14" || d.SVOOC_WARM_HOOK === "1" || d.SVOOC_FULL_HOOK === "1";
     var svoocIbus = num(d.SVOOC_IBUS_MA, 0);
     if ($("svoocChip")) {
       var scEl = $("svoocChip");
-      scEl.className = "chip" + (svoocActive ? " accent" : "");
+      scEl.className = "chip is-tappable" + (svoocActive ? " accent" : "");
       scEl.textContent = svoocActive ? "SVOOC " + (svoocIbus > 0 ? svoocIbus + "mA" : "加速") : "SVOOC —";
-      scEl.title = svs.raw || "svooc_stat 为空";
+      scEl.title = svs.raw || "SVOOC 状态为空";
     }
     var hookLoaded0 = d.HOOK_LOADED === "1";
     var koFb0 = d.KO_FALLBACK === "1";
@@ -6012,23 +6664,30 @@
     var uiSoc = Math.max(0, Math.min(100, num(d.UI_SOC, 0)));
     $("socRing").style.setProperty("--soc", String(uiSoc));
     $("socRingVal").textContent = d.UI_SOC || "—";
-    $("vbatVal").textContent = d.VBAT_MV || "—";
+    if ($("vbatVal"))
+      $("vbatVal").textContent = d.VBAT_MV || "—";
     $("ibatVal").textContent = d.IBAT_MA || "—";
     if ($("battSocVal"))
       $("battSocVal").textContent = d.UI_SOC || "—";
     var bt = (num(d.BATT_TEMP, 0) / 10).toFixed(1);
     var st = (num(d.SHELL_TEMP, 0) / 10).toFixed(1);
-    $("tempVal").textContent = bt + " / " + st;
+    $("tempVal").textContent = bt + "/" + st;
     if ($("tfgVal"))
       $("tfgVal").textContent = tfgT >= 0 ? (tfgT / 10).toFixed(1) : "—";
-    var adpW = (num(d.ADAPTER_POWER, 0) / 1000).toFixed(1);
+    if ($("tfgTile"))
+      $("tfgTile").classList.toggle("is-warn", tfgT >= 720);
+    var adpMw = num(d.ADAPTER_POWER, 0);
+    var adpW = adpMw > 0 ? (adpMw / 1000).toFixed(1) : "—";
     $("vbusVal").textContent = d.VBUS_MV || "—";
-    $("vbusUnit").textContent = "mV · " + adpW + "W";
+    if ($("vbusUnit"))
+      $("vbusUnit").textContent = "mV";
+    if ($("adpPowerVal"))
+      $("adpPowerVal").textContent = adpW;
     var hasDynCeil = d.DYN_CEILING && num(d.DYN_CEILING, 0) > 0;
     var effCeil = hasDynCeil ? d.DYN_CEILING : "—";
     $("capVal").textContent = d.DYN_CAP || "—";
     $("targetVal").textContent = d.LAST_TARGET_MA || "0";
-    $("targetUnit").textContent = "mA";
+    $("targetUnit").textContent = " mA";
     $("curveCeilBadge").textContent = hasDynCeil ? "温限 " + effCeil + " mA" : "温限 —";
     if ($("thermalTemp"))
       $("thermalTemp").textContent = bt;
@@ -6057,28 +6716,9 @@
     setSwitch("ufcsSwitch", ufcsOn);
     setSwitch("voocSwitch", voocOn);
     setSwitch("ppsSwitch", ppsOn);
-    setSwitch("pps5aSwitch", d.CFG_PPS_5A_ENABLE === "1");
-    if ($("pps5aPill")) {
-      var p55El = $("pps5aPill");
-      p55El.className = "node-pill";
-      if (koFb0) {
-        p55El.classList.add("offline");
-        p55El.textContent = "钩子降级 · 已关闭";
-      } else if (d.CFG_PPS_5A_ENABLE !== "1") {
-        p55El.classList.add("offline");
-        p55El.textContent = "已关闭 · 33W 档";
-      } else if (d.CHARGE_TYPE === "8" && num(d.PPS_CAP_EFF, 0) > 0) {
-        p55El.classList.add(num(d.PPS_CAP_EFF, 0) >= 4000 ? "ok" : "warn");
-        p55El.textContent = "PPS 上限 " + d.PPS_CAP_EFF + " mA";
-      } else {
-        p55El.classList.add("offline");
-        p55El.textContent = "待 PPS 接入";
-      }
-    }
     $("ufcsSwitch").disabled = false;
     $("voocSwitch").disabled = false;
     $("ppsSwitch").disabled = false;
-    $("pps5aSwitch").disabled = koFb0;
     updateProtoRowNodeState("ufcsNodePill", ufcsOn, d.UFCS_DIS_ACTIVE, d.UFCS_DIS_VAL, isHt);
     updateProtoRowNodeState("voocNodePill", voocOn, d.VOOC_DIS_ACTIVE, d.VOOC_DIS_VAL, isHt);
     updateProtoRowNodeState("ppsNodePill", ppsOn, d.PPS_DIS_ACTIVE, d.PPS_DIS_VAL, isHt);
@@ -6321,11 +6961,14 @@
     liveRender();
     renderHealth(d);
     var activeEl = document.activeElement;
-    var editingTuning = !!(activeEl && activeEl.tagName === "INPUT" && $("tab-tuning") && $("tab-tuning").contains(activeEl));
+    var chgPanel = $("tab-charging");
+    var featPanel = $("tab-features");
+    var editingTuning = !!(activeEl && activeEl.tagName === "INPUT" && (chgPanel && chgPanel.contains(activeEl) || featPanel && featPanel.contains(activeEl)));
     if (!state.dirty && !editingTuning) {
       fillTuningForm(d);
     }
     renderPresets(d);
+    renderSubpageSummaries(d);
   }
   async function loadStatus(force) {
     if (runtime.csvScrubbing)
@@ -6520,7 +7163,117 @@
       await loadCsvData(firstCsv);
     }
     loadAdvInfo(false).catch(function() {});
+    runConflictScan(false).catch(function() {});
     return true;
+  }
+  var conflictBusy = false;
+  function renderConflictReport(kv) {
+    var badge = $("conflictBadge");
+    var list = $("conflictList");
+    if (!list)
+      return;
+    list.textContent = "";
+    var total = Number(kv && kv.CONFLICT_COUNT) || 0;
+    var high = Number(kv && kv.HIGH_COUNT) || 0;
+    var scanned = Number(kv && kv.SCANNED_MODULES) || 0;
+    if (badge) {
+      badge.className = "badge";
+      if (total === 0) {
+        badge.classList.add("ok");
+        badge.textContent = "无冲突 · 已扫 " + scanned;
+      } else if (high > 0) {
+        badge.classList.add("danger");
+        badge.textContent = high + " 高危 / 共 " + total;
+      } else {
+        badge.classList.add("warn");
+        badge.textContent = total + " 项重叠";
+      }
+    }
+    var dirConf = $("dirDiagConflictsVal");
+    if (dirConf) {
+      dirConf.classList.remove("is-ok", "is-warn", "is-muted");
+      if (total === 0) {
+        dirConf.textContent = "无冲突 · " + scanned + " 模块";
+        dirConf.classList.add("is-ok");
+      } else if (high > 0) {
+        dirConf.textContent = high + " 高危 / 共 " + total;
+        dirConf.classList.add("is-warn");
+      } else {
+        dirConf.textContent = total + " 项重叠";
+        dirConf.classList.add("is-warn");
+      }
+    }
+    if (total === 0) {
+      var okBox = document.createElement("div");
+      okBox.className = "conflict-item is-ok";
+      var okHead = document.createElement("div");
+      okHead.className = "conflict-item-head";
+      var okTitle = document.createElement("b");
+      okTitle.textContent = "未发现明显冲突模块";
+      okHead.appendChild(okTitle);
+      var okDesc = document.createElement("p");
+      okDesc.textContent = "已只读扫描 " + scanned + " 个其他模块；导出脱敏诊断包时会自动附带完整模块清单（02_state/conflicts.txt）。";
+      okBox.appendChild(okHead);
+      okBox.appendChild(okDesc);
+      list.appendChild(okBox);
+      return;
+    }
+    for (var i = 1;i <= total; i++) {
+      var id = String(kv && kv["CONFLICT_" + i + "_ID"] || "").trim();
+      var name = String(kv && kv["CONFLICT_" + i + "_NAME"] || id).trim();
+      var ver = String(kv && kv["CONFLICT_" + i + "_VERSION"] || "").trim();
+      var level = String(kv && kv["CONFLICT_" + i + "_LEVEL"] || "warn").trim();
+      var reason = String(kv && kv["CONFLICT_" + i + "_REASON"] || "存在潜在功能重叠").trim();
+      if (!id)
+        continue;
+      var row = document.createElement("div");
+      row.className = "conflict-item" + (level === "high" ? " is-high" : "");
+      var head = document.createElement("div");
+      head.className = "conflict-item-head";
+      var title = document.createElement("b");
+      title.textContent = name + (name !== id ? " (" + id + ")" : "") + (ver ? " " + ver : "");
+      var pill = document.createElement("span");
+      pill.className = "node-pill " + (level === "high" ? "warn" : "offline");
+      pill.textContent = level === "high" ? "高危冲突" : "重叠提醒";
+      head.appendChild(title);
+      head.appendChild(pill);
+      var desc = document.createElement("p");
+      desc.textContent = reason;
+      row.appendChild(head);
+      row.appendChild(desc);
+      list.appendChild(row);
+    }
+  }
+  async function runConflictScan(showToast) {
+    if (conflictBusy)
+      return false;
+    conflictBusy = true;
+    var btn = $("conflictScanBtn");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "检测中…";
+    }
+    try {
+      var res = await execAsync(sh("conflicts"));
+      var kv = parseKV(res.out);
+      if (!isCmdOk(res, kv)) {
+        if (showToast && hasKsu())
+          toast(formatCmdError(res, kv, "冲突检测失败"));
+        return false;
+      }
+      renderConflictReport(kv);
+      if (showToast) {
+        var cnt = Number(kv.CONFLICT_COUNT) || 0;
+        toast(cnt === 0 ? "冲突检测完成：未发现明显冲突模块" : "冲突检测完成：发现 " + cnt + " 个潜在冲突模块");
+      }
+      return true;
+    } finally {
+      conflictBusy = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "一键检测冲突模块";
+      }
+    }
   }
   function setAdvText(id, text) {
     var el = $(id);
@@ -6534,13 +7287,28 @@
     var proto = String(kv.PROTOCOL_TYPE || "").trim();
     var fast = String(kv.FAST_CHG_TYPE || "").trim();
     var protoBits = [];
-    if (proto)
-      protoBits.push(proto);
-    if (fast && fast !== proto)
+    if (proto) {
+      if (proto === "0")
+        protoBits.push("未握手 / 5V");
+      else
+        protoBits.push(proto);
+    }
+    if (fast && fast !== proto && fast !== "0")
       protoBits.push("fast=" + fast);
     if (!protoBits.length && kv.CHARGE_TYPE)
       protoBits.push("type=" + kv.CHARGE_TYPE);
     setAdvText("advProto", protoBits.join(" · "));
+    var dirAdv = $("dirDiagAdvVal");
+    if (dirAdv) {
+      dirAdv.classList.remove("is-ok", "is-warn", "is-muted");
+      if (protoBits.length && proto !== "0") {
+        dirAdv.textContent = protoBits[0];
+        dirAdv.classList.add("is-ok");
+      } else {
+        dirAdv.textContent = "待插电 / 点击查看";
+        dirAdv.classList.add("is-muted");
+      }
+    }
     var adapterBits = [];
     if (String(kv.ADAPTER_T || "").trim())
       adapterBits.push("适配器 " + String(kv.ADAPTER_T).trim());
@@ -6930,6 +7698,12 @@
       if ($("updateCurrent")) {
         $("updateCurrent").textContent = local.version + "（" + local.versionCode + "）";
       }
+      if ($("dirSettingsUpdateVal")) {
+        $("dirSettingsUpdateVal").textContent = local.version || "—";
+      }
+      if ($("aboutVersion") && local.version) {
+        $("aboutVersion").textContent = local.version + (local.versionCode ? "（" + local.versionCode + "）" : "");
+      }
       return fetchUpdateJson(UPDATE_URLS);
     }).then(function(remote) {
       if (!remote || typeof remote.versionCode !== "number" || !remote.version) {
@@ -6945,6 +7719,8 @@
         $("updateInstallBtn").hidden = !hasNew;
       var apkNew = checkApkUpdate(remote);
       if (hasNew) {
+        if ($("dirSettingsUpdateVal"))
+          $("dirSettingsUpdateVal").textContent = "有新版本 " + remote.version;
         setUpdateStatus("发现新版本 " + remote.version + "（" + remote.versionCode + "）", false);
         loadUpdateChangelog(remote);
         if ($("updateTip")) {
@@ -7183,6 +7959,12 @@
       if ($("updateCurrent")) {
         $("updateCurrent").textContent = local.version + "（" + local.versionCode + "）";
       }
+      if ($("dirSettingsUpdateVal")) {
+        $("dirSettingsUpdateVal").textContent = local.version || "—";
+      }
+      if ($("aboutVersion") && local.version) {
+        $("aboutVersion").textContent = local.version + (local.versionCode ? "（" + local.versionCode + "）" : "");
+      }
     }).catch(function() {});
   }
   var DIAG_BUNDLE_ERR = {
@@ -7256,10 +8038,14 @@
   var wizard = {
     probe: null,
     page: 0,
-    total: 6,
-    timer: null,
-    remain: 15,
-    values: { apk: "0", shutdown: "2800", bright: "0", touch: "120", pps5a: "0", lowbatt: "0", volume: "30", zram: "0", zramSize: "16384", zramAlgo: "" }
+    total: 5,
+    values: {
+      chargePreset: "full",
+      zramChoice: "off",
+      apk: "0",
+      uiStyle: "miuix",
+      themeMode: "auto"
+    }
   };
   function wizApkAction(p) {
     if (!p || p.PROBE_BUNDLED_APK !== "1")
@@ -7272,21 +8058,14 @@
   }
   function wizDefaults(p) {
     var action = wizApkAction(p);
-    var algos = String(p.PROBE_ZRAM_ALGOS || "").split(/\s+/).filter(Boolean);
-    var defAlgo = String(p.PROBE_ZRAM_DEFAULT_ALGO || "").trim();
-    if (!defAlgo)
-      defAlgo = algos.indexOf("lz4") >= 0 ? "lz4" : algos[0] || "";
+    var curStyle = document.documentElement.getAttribute("data-ui-style") === "material" ? "material" : "miuix";
+    var curTheme = document.documentElement.getAttribute("data-theme") || "auto";
     wizard.values = {
+      chargePreset: "full",
+      zramChoice: "off",
       apk: action === "install" || action === "update" ? "1" : "0",
-      shutdown: "2800",
-      bright: "0",
-      touch: "120",
-      pps5a: p.PROBE_DTBO_5A === "1" ? "1" : "0",
-      lowbatt: "0",
-      volume: "30",
-      zram: "0",
-      zramSize: String(p.PROBE_ZRAM_DEFAULT_MB || "16384"),
-      zramAlgo: defAlgo
+      uiStyle: curStyle,
+      themeMode: curTheme === "light" || curTheme === "dark" ? curTheme : "auto"
     };
   }
   function wizConclusion(p) {
@@ -7298,48 +8077,10 @@
     if (p.PROBE_KO_LOADED === "1" && p.PROBE_HOOK_OK !== "1")
       return "用户态降级（KO 探针异常）";
     if (p.PROBE_KO_LOADED === "1")
-      return "全功能（KO 已加载，钩子正常）";
-    return "全功能（KO 可加载，重启后生效）";
-  }
-  function wizTimerText() {
-    var el = $("wizardTimer");
-    if (!el)
-      return;
-    if (wizard.page >= wizard.total - 1) {
-      el.textContent = "";
-      return;
-    }
-    el.textContent = wizard.remain + " 秒后按默认继续";
-  }
-  function wizStopTimer() {
-    if (wizard.timer) {
-      clearInterval(wizard.timer);
-      wizard.timer = null;
-    }
-  }
-  function wizStartTimer() {
-    wizStopTimer();
-    if (wizard.page >= wizard.total - 1) {
-      wizTimerText();
-      return;
-    }
-    wizard.remain = 15;
-    wizTimerText();
-    wizard.timer = setInterval(function() {
-      wizard.remain -= 1;
-      if (wizard.remain <= 0) {
-        wizNext();
-        return;
-      }
-      wizTimerText();
-    }, 1000);
-  }
-  function wizResetTimer() {
-    wizard.remain = 15;
-    wizTimerText();
+      return "全功能就绪（cvchg.ko 已加载，钩子正常）";
+    return "全功能就绪（cvchg.ko 可加载，重启后生效）";
   }
   function wizClose() {
-    wizStopTimer();
     var layer = $("wizardLayer");
     if (layer)
       layer.hidden = true;
@@ -7376,7 +8117,6 @@
         var all = grp.querySelectorAll(".wizard-opt");
         for (var i = 0;i < all.length; i++)
           all[i].classList.toggle("on", all[i] === b);
-        wizResetTimer();
         if (onChange)
           onChange(o.value);
       });
@@ -7390,26 +8130,39 @@
       return;
     body.textContent = "";
     var p = wizard.probe || {};
+    var st = state.status || {};
     var page = wizard.page;
-    var titles = ["兼容性检测", "壳子与解容", "亮屏快充与触控", "5A PPS 与防超级省电", "媒体音量与 ZRAM", "完成"];
+    var titles = [
+      "本机环境自检",
+      "风险与安全红线告知",
+      "充电体系导览",
+      "系统增强导览",
+      "外观起步与社区"
+    ];
     if ($("wizardTitle"))
       $("wizardTitle").textContent = titles[page] || "首次设置";
     if ($("wizardStep"))
       $("wizardStep").textContent = page + 1 + " / " + wizard.total;
+    if ($("wizardPrev"))
+      $("wizardPrev").hidden = page <= 0;
     if ($("wizardNext"))
-      $("wizardNext").textContent = page >= wizard.total - 1 ? "完成" : "下一页";
+      $("wizardNext").textContent = page >= wizard.total - 1 ? "完成并进入" : "下一步";
     if ($("wizardSkip"))
       $("wizardSkip").hidden = page >= wizard.total - 1;
     if (page === 0) {
+      var lzSupported = st.ZRAM_LZ4KDS_BUILTIN_SUPPORTED === "1";
+      var lzConflict = st.ZRAM_LZ4KDS_CONFLICT === "1";
+      var lzTxt = lzConflict ? "已检测到外挂模块 " + (st.ZRAM_LZ4KDS_EXT_ID || "lz4kds") + "（自动让渡）" : lzSupported ? "支持内置侧载（6 项软门禁通过）" : "未满足软门禁，可用原厂算法";
+      var p55Ok = p.PROBE_DTBO_5A === "1" || st.POLICY_PPS_55W_UNLOCKABLE === "1" && st.KO_FALLBACK !== "1";
       var rows = [
-        ["机型", (p.PROBE_MODEL || "—") + " / " + (p.PROBE_DEVICE || "—")],
+        ["机型", (p.PROBE_MODEL || st.DEVICE_MODEL || "—") + " / " + (p.PROBE_DEVICE || "—")],
         ["系统", (p.PROBE_BUILD || "—") + "（Android " + (p.PROBE_ANDROID || "—") + "）"],
-        ["内核", (p.PROBE_KERNEL || "—") + " · KMI " + (p.PROBE_KMI || "未识别")],
-        ["Root", p.PROBE_ROOT || "未知"],
-        ["KO", (p.PROBE_KO_KMI_OK === "1" ? "KMI 匹配" : "KMI 不匹配") + "，" + (p.PROBE_KO_LOADED === "1" ? "已加载" : "未加载") + "，探针 " + (p.PROBE_HOOK_OK === "1" ? "正常" : "未就绪")],
-        ["dtbo 5A PPS", p.PROBE_DTBO_5A === "1" ? "已解锁" : p.PROBE_DTBO_5A === "0" ? "未解锁" : "未知"],
-        ["下载器", ((p.PROBE_CURL === "1" ? "curl " : "") + (p.PROBE_BUSYBOX === "1" ? "busybox" : "")).trim() || "无"],
-        ["电池 SOH", p.PROBE_SOH ? p.PROBE_SOH + "%" : "—"]
+        ["内核 / KMI", (p.PROBE_KERNEL || "—") + " · " + (p.PROBE_KMI || st.KMI_KEY || "未识别")],
+        ["Root 方案", p.PROBE_ROOT || "未知"],
+        ["cvchg.ko 钩子", (p.PROBE_KO_KMI_OK === "1" ? "KMI 匹配" : "KMI 不匹配") + " · " + (p.PROBE_KO_LOADED === "1" ? "已加载" : "未加载") + " · 探针 " + (p.PROBE_HOOK_OK === "1" ? "正常" : "待就绪")],
+        ["55W PPS", p55Ok ? "可以激活" : "暂不可用（自动回落 33W）"],
+        ["内置 LZ4KDS", lzTxt],
+        ["电池 SOH", p.PROBE_SOH ? p.PROBE_SOH + "%" : st.BATT_SOH ? st.BATT_SOH + "%" : "—"]
       ];
       var box = document.createElement("div");
       box.className = "wizard-probe";
@@ -7429,66 +8182,102 @@
       c.textContent = "结论：" + wizConclusion(p);
       body.appendChild(c);
     } else if (page === 1) {
-      var action = wizApkAction(p);
-      if (action === "install") {
-        var it = wizItem(body, "安装 APK 壳子", "把 WebUI 包成独立桌面应用；不装也可以从 KSU 管理器打开 WebUI。");
-        wizOpts(it, [{ label: "安装", value: "1" }, { label: "不安装", value: "0" }], "apk");
-      } else if (action === "update") {
-        var it2 = wizItem(body, "更新 APK 壳子", "已装 v" + (p.PROBE_APK_NAME || p.PROBE_APK_VERSION || "?") + "，模块内置 v" + (p.PROBE_BUNDLED_VER || "?") + "。");
-        wizOpts(it2, [{ label: "更新", value: "1" }, { label: "不更新", value: "0" }], "apk");
-      } else if (action === "current") {
-        wizItem(body, "APK 壳子", "已是最新（v" + (p.PROBE_APK_NAME || p.PROBE_APK_VERSION || "?") + "）。");
-      } else {
-        wizItem(body, "APK 壳子", "模块未内置壳子，可到 Release 页面下载。");
-      }
-      var it3 = wizItem(body, "解容", "降低软件关机电压，多榨出少量电量；压得过低可能低电量随机掉电，建议不低于 2800mV。");
-      wizOpts(it3, [{ label: "不解容", value: "0" }, { label: "解容到 2800mV", value: "2800" }, { label: "稍后自定义", value: "skip" }], "shutdown");
-    } else if (page === 2) {
-      var it4 = wizItem(body, "亮屏快充", "开启后接管亮屏充电电流上限（默认 8000mA），亮屏充电更快；会增加发热，长时间高负载可能触发温控降流。");
-      wizOpts(it4, [{ label: "开", value: "1" }, { label: "关", value: "0" }], "bright");
-      var it5 = wizItem(body, "触控采样率", "120Hz 为系统默认；提高采样率更跟手但更耗电，部分屏幕可能不支持。");
-      wizOpts(it5, [{ label: "120（默认）", value: "120" }, { label: "240", value: "240" }, { label: "360", value: "360" }, { label: "自定义", value: "skip" }], "touch");
-    } else if (page === 3) {
-      var it6 = wizItem(body, "5A PPS", "可刷修改版 DTBO，或使用免 DTBO 内核 55W 补丁（默认关闭）。" + (p.PROBE_DTBO_5A === "1" ? "检测到 dtbo 已解锁。" : p.PROBE_DTBO_5A === "0" ? "检测到 dtbo 未解锁。" : "无法确认 dtbo 状态，默认关闭。"));
-      wizOpts(it6, [{ label: "开", value: "1" }, { label: "关", value: "0" }], "pps5a");
-      var it7 = wizItem(body, "防超级省电", "防止系统在低电量时进入超级省电；native 会修改系统策略并自动备份/恢复，dumpsys 仅在 ≤2% 时伪装电量。");
-      wizOpts(it7, [{ label: "关", value: "0" }, { label: "native", value: "native" }, { label: "dumpsys", value: "dumpsys" }], "lowbatt");
-    } else if (page === 4) {
-      var it8 = wizItem(body, "媒体音量", "调整媒体音量总阶数；原厂 = 不修改，重启后生效。");
-      wizOpts(it8, [{ label: "原厂", value: "0" }, { label: "适中 30", value: "30" }, { label: "均衡 50", value: "50" }, { label: "自定义", value: "skip" }], "volume");
-      var it9 = wizItem(body, "ZRAM 内存压缩", "开机时按配置重建 zram0；不接管则保持系统默认。");
-      wizOpts(it9, [{ label: "不接管", value: "0" }, { label: "接管", value: "1" }], "zram", function() {
-        wizRender();
+      var warns = [
+        ["修改版 DTBO 严禁回锁 BL", "如配合刷入过修改版 DTBO，切勿回锁 Bootloader，否则 AVB 哈希校验失败会直接变砖。"],
+        ["切勿随意抬高专家模式高压与温度红线", "默认性能档包络已在一加 Ace 5 Pro 实测标定；无可用 cvchg.ko 时运行期会自动降级到纯用户态安全包络，保留 50°C 高温退回与 FAILSAFE 锁存。"],
+        ["绝不修改系统分区，卸载即还原", "本工具全部功能均通过运行期节点、overlay 与模块目录生效，关闭开关或卸载模块后即可恢复原厂行为。"],
+        ["内置 LZ4KDS 零侵入且自动熔断", "仅在启用 ZRAM 并选择 lz4kds/lz4kd 时按需写入 KSU preinit，异常启动连续 3 次自动熔断回退原厂，切换原厂算法或关闭即自动清理。"]
+      ];
+      var list = document.createElement("div");
+      list.className = "wizard-risk-list";
+      warns.forEach(function(w) {
+        var card = document.createElement("div");
+        card.className = "wizard-risk-item";
+        var h = document.createElement("b");
+        h.textContent = "⚠️ " + w[0];
+        var t = document.createElement("p");
+        t.textContent = w[1];
+        card.appendChild(h);
+        card.appendChild(t);
+        list.appendChild(card);
       });
-      if (wizard.values.zram === "1") {
-        var gb = Math.round((parseInt(wizard.values.zramSize, 10) || 0) / 1024);
-        var it10 = wizItem(body, "ZRAM 容量", "按本机内存推荐，默认 " + gb + "G。");
-        wizOpts(it10, [
-          { label: "10G", value: "10240" },
-          { label: "12G", value: "12288" },
-          { label: "16G", value: "16384" },
-          { label: "20G", value: "20480" },
-          { label: "24G", value: "24576" }
-        ], "zramSize");
-        var algos = String(p.PROBE_ZRAM_ALGOS || "").split(/\s+/).filter(Boolean);
-        if (!algos.length)
-          algos = [wizard.values.zramAlgo || "lz4"];
-        var it11 = wizItem(body, "ZRAM 类型", "本机支持：" + algos.join(" / ") + "；默认 " + (wizard.values.zramAlgo || "lz4") + "。");
-        wizOpts(it11, algos.map(function(a) {
-          return { label: a, value: a };
-        }), "zramAlgo");
+      body.appendChild(list);
+    } else if (page === 2) {
+      var itChg = wizItem(body, "选择起步充电温控档位", "默认在安全保护范围内拉满体验（50.0°C 温控 + 开启亮屏 8A 快充 + 开启 55W PPS），也可按偏好选择更温和的起步档：");
+      wizOpts(itChg, [
+        { label: "满血默认（推荐 · 50°C）", value: "full" },
+        { label: "日常均衡（45°C）", value: "daily" },
+        { label: "极速快充（48°C）", value: "turbo" },
+        { label: "低温护电池（40°C）", value: "gentle" }
+      ], "chargePreset");
+      var tipChg = document.createElement("div");
+      tipChg.className = "wizard-concl";
+      tipChg.textContent = "提示：自定义停充、夜间慢充、前台应用联动、本次协议互斥预设、55W PPS 与专家参数均整理在底栏「充电」页，可随时按需探索，每页顶部都有「\uD83D\uDCA1 如何设置」指引。";
+      body.appendChild(tipChg);
+    } else if (page === 3) {
+      var lzOk = st.ZRAM_LZ4KDS_BUILTIN_SUPPORTED === "1" && st.ZRAM_LZ4KDS_CONFLICT !== "1";
+      var itZ = wizItem(body, "ZRAM 内存压缩起步建议", "默认不接管以保持系统原厂状态；若希望大幅提升后台留存可直接开启 16G ZRAM。");
+      var zOpts = [
+        { label: "暂不接管（保持默认）", value: "off" },
+        { label: "开启 16G · 原厂算法", value: "stock" }
+      ];
+      if (lzOk)
+        zOpts.push({ label: "开启 16G · 内置 LZ4KDS（推荐 · 需重启）", value: "lz4kds" });
+      wizOpts(itZ, zOpts, "zramChoice");
+      var action = wizApkAction(p);
+      if (action === "install" || action === "update") {
+        var itApk = wizItem(body, action === "update" ? "更新内置 APK 壳" : "安装内置 APK 壳", action === "update" ? "当前已装 v" + (p.PROBE_APK_NAME || p.PROBE_APK_VERSION || "?") + "，模块内置新版 v" + (p.PROBE_BUNDLED_VER || "?") + "。" : "可将 WebUI 封装为独立桌面应用，并支持下拉快捷磁贴与充电实时通知；不安装也可继续从管理器使用。");
+        wizOpts(itApk, [{ label: action === "update" ? "更新" : "安装", value: "1" }, { label: "暂不", value: "0" }], "apk");
       }
+      var tipFeat = document.createElement("div");
+      tipFeat.className = "wizard-concl";
+      tipFeat.textContent = "提示：触控采样率（默认 360Hz）、媒体音量（默认 30 阶）、亮屏恢复超频高刷、电池解容与防超级省电均在底栏「功能」页随时调整。";
+      body.appendChild(tipFeat);
     } else {
-      var em = document.createElement("div");
-      em.className = "wizard-emoji";
-      em.textContent = "\uD83D\uDE0B";
-      body.appendChild(em);
-      var tip = document.createElement("div");
-      tip.className = "wizard-done-tip";
-      tip.textContent = "设置完成，点击下方「完成」进入正式界面";
-      body.appendChild(tip);
+      var itStyle = wizItem(body, "选择界面设计语言", "仅维护 MIUIX 与 Material 3 两套风格，点击即可实时预览切换：");
+      wizOpts(itStyle, [
+        { label: "MIUIX（悬浮毛玻璃）", value: "miuix" },
+        { label: "Material 3（高对比色阶）", value: "material" }
+      ], "uiStyle", function(v) {
+        var btn = document.querySelector('.style-seg-btn[data-ui-style="' + v + '"]');
+        if (btn)
+          btn.click();
+      });
+      var itTheme = wizItem(body, "选择明暗主题", "默认跟随系统外观，也可固定为亮色或暗色：");
+      wizOpts(itTheme, [
+        { label: "跟随系统", value: "auto" },
+        { label: "亮色", value: "light" },
+        { label: "暗色", value: "dark" }
+      ], "themeMode", function(v) {
+        var btn = document.querySelector('.theme-seg-btn[data-theme-mode="' + v + '"]');
+        if (btn)
+          btn.click();
+      });
+      var comm = document.createElement("div");
+      comm.className = "wizard-concl";
+      comm.textContent = "遇到问题可在底栏「诊断」页一键检测冲突模块并导出脱敏诊断包，欢迎前往 GitHub Issues 或加入 Project MHT QQ 群（1139289736）交流反馈。";
+      body.appendChild(comm);
+      var qqBtn = document.createElement("button");
+      qqBtn.type = "button";
+      qqBtn.className = "miuix-btn tinted small";
+      qqBtn.style.marginTop = "10px";
+      qqBtn.style.width = "100%";
+      qqBtn.textContent = "复制 Project MHT QQ 群号（1139289736）";
+      qqBtn.addEventListener("click", function() {
+        var cBtn = $("copyQqGroupBtn");
+        if (cBtn)
+          cBtn.click();
+        else
+          toast("QQ 群号：1139289736");
+      });
+      body.appendChild(qqBtn);
     }
-    wizTimerText();
+  }
+  function wizPrev() {
+    if (wizard.page <= 0)
+      return;
+    wizard.page -= 1;
+    wizRender();
   }
   function wizNext() {
     if (wizard.page >= wizard.total - 1) {
@@ -7497,34 +8286,30 @@
     }
     wizard.page += 1;
     wizRender();
-    wizStartTimer();
   }
   function wizBuildPairs() {
     var v = wizard.values;
+    var p = wizard.probe || {};
     var pairs = [];
-    if (v.shutdown === "0")
-      pairs.push("SHUTDOWN_ENABLE=0");
-    else if (v.shutdown === "2800")
-      pairs.push("SHUTDOWN_ENABLE=1", "GAUGE_SHUTDOWN_VOLTAGE=2800", "GAUGE_TERM_VOLTAGE=2800", "SHUTDOWN_TERM_ENABLE=0");
-    pairs.push("BRIGHT_SCREEN_CAP_ENABLE=" + (v.bright === "1" ? "1" : "0"));
-    if (v.touch === "120" || v.touch === "240" || v.touch === "360") {
-      pairs.push("TOUCH_ENABLE=1", "TOUCH_RATE=" + v.touch);
+    if (v.chargePreset === "daily") {
+      pairs.push("THERMAL_TARGET=450", "UFCS_CAP_MAX=13700", "PPS_CAP_MAX=5000", "BRIGHT_SCREEN_CAP_ENABLE=0", "BRIGHT_SCREEN_CAP_MAX=8000");
+    } else if (v.chargePreset === "turbo") {
+      pairs.push("THERMAL_TARGET=480", "UFCS_CAP_MAX=13700", "PPS_CAP_MAX=5000", "BRIGHT_SCREEN_CAP_ENABLE=1", "BRIGHT_SCREEN_CAP_MAX=8000");
+    } else if (v.chargePreset === "gentle") {
+      pairs.push("THERMAL_TARGET=400", "UFCS_CAP_MAX=8000", "PPS_CAP_MAX=4000", "BRIGHT_SCREEN_CAP_ENABLE=0", "BRIGHT_SCREEN_CAP_MAX=8000");
+    } else {
+      pairs.push("THERMAL_TARGET=500", "UFCS_CAP_MAX=13700", "PPS_CAP_MAX=5000", "BRIGHT_SCREEN_CAP_ENABLE=1", "BRIGHT_SCREEN_CAP_MAX=8000", "PPS_55W_KO_ENABLE=1");
     }
-    pairs.push("PPS_5A_ENABLE=" + (v.pps5a === "1" ? "1" : "0"));
-    if (v.lowbatt === "0")
-      pairs.push("LOW_BATT_HOLD_ENABLE=0");
-    else if (v.lowbatt === "native" || v.lowbatt === "dumpsys")
-      pairs.push("LOW_BATT_HOLD_ENABLE=1", "LOW_BATT_HOLD_MODE=" + v.lowbatt);
-    if (v.volume === "0" || v.volume === "30" || v.volume === "50")
-      pairs.push("MEDIA_VOLUME_STEPS=" + v.volume);
-    if (v.zram === "1")
-      pairs.push("ZRAM_ENABLE=1", "ZRAM_SIZE_MB=" + v.zramSize, "ZRAM_ALGO=" + v.zramAlgo);
-    else
-      pairs.push("ZRAM_ENABLE=0");
+    if (v.zramChoice === "lz4kds") {
+      pairs.push("ZRAM_ENABLE=1", "ZRAM_SIZE_MB=16384", "ZRAM_ALGO=lz4kds");
+    } else if (v.zramChoice === "stock") {
+      var algos = String(p.PROBE_ZRAM_ALGOS || "").split(/\s+/).filter(Boolean);
+      var defAlgo = String(p.PROBE_ZRAM_DEFAULT_ALGO || "").trim() || (algos.indexOf("zstd") >= 0 ? "zstd" : algos[0] || "lz4");
+      pairs.push("ZRAM_ENABLE=1", "ZRAM_SIZE_MB=16384", "ZRAM_ALGO=" + defAlgo);
+    }
     return pairs;
   }
   async function wizFinish() {
-    wizStopTimer();
     var pairs = wizBuildPairs();
     var quoted = pairs.map(function(x) {
       return "'" + x + "'";
@@ -7550,8 +8335,12 @@
       }
       wizClose();
       await hooks.loadStatus(true);
-      if (ok)
-        toast("设置已应用");
+      if (ok) {
+        if (kv.ZRAM_LZ4KDS_REBOOT_REQUIRED === "1")
+          toast("设置已应用；内置 LZ4KDS 侧载将在重启后生效");
+        else
+          toast("首次设置已应用");
+      }
     } catch (e) {
       toast("保存失败：" + (e && e.message || e));
     } finally {
@@ -7559,10 +8348,9 @@
     }
   }
   function wizSkip() {
-    wizStopTimer();
     wizMarkDone().then(function() {
       wizClose();
-      toast("已跳过设置，可随时在「其他设置 · 维护」里重新运行向导");
+      toast("已跳过向导，可随时在「诊断 → 日志、诊断包与维护重置」里重新运行");
     });
   }
   function wizStart(p) {
@@ -7574,7 +8362,6 @@
       return;
     layer.hidden = false;
     wizRender();
-    wizStartTimer();
   }
   function wizProbeAndStart() {
     if (!hasKsu())
@@ -7601,6 +8388,7 @@
     }).catch(function() {});
   }
   function bindWizard() {
+    onEl("wizardPrev", "click", wizPrev);
     onEl("wizardNext", "click", wizNext);
     onEl("wizardSkip", "click", wizSkip);
     onEl("runWizardBtn", "click", wizProbeAndStart);
@@ -7629,11 +8417,23 @@
       nativeBox.hidden = !supported;
     if (tip)
       tip.hidden = supported;
-    if (!supported)
+    var dirShell = $("dirSettingsShellVal");
+    if (!supported) {
+      if (dirShell) {
+        dirShell.textContent = "需 V2.4.2+ APK 壳";
+        dirShell.classList.remove("is-ok", "is-warn", "is-muted");
+        dirShell.classList.add("is-muted");
+      }
       return f;
+    }
     var want = TILE_BINDINGS[f.tileBinding] ? f.tileBinding : "bright_cap";
     if ($("tileBindingValue"))
       $("tileBindingValue").textContent = TILE_BINDINGS[want];
+    if (dirShell) {
+      dirShell.textContent = TILE_BINDINGS[want] + (f.liveNotifyEnabled ? " · 通知开" : "");
+      dirShell.classList.remove("is-ok", "is-warn", "is-muted");
+      dirShell.classList.add("is-ok");
+    }
     var trig = $("tileBindingTrigger");
     if (trig)
       trig.disabled = !f.tile;
@@ -7700,6 +8500,7 @@
         shellState.features.tileBinding = mode;
       if ($("tileBindingValue"))
         $("tileBindingValue").textContent = TILE_BINDINGS[mode];
+      renderShellIntegration(shellState.features);
       toast("磁贴绑定已更新");
     } else {
       toast("磁贴绑定更新失败：" + (r || "error:unknown"));
@@ -7729,6 +8530,7 @@
         if (r0 === "ok") {
           f.liveNotifyEnabled = false;
           setSwitch("liveNotifySwitch", false);
+          renderShellIntegration(f);
           toast("充电实时通知已关闭");
         } else {
           setSwitch("liveNotifySwitch", true);
@@ -7748,6 +8550,7 @@
       if (r === "ok") {
         f.liveNotifyEnabled = true;
         setSwitch("liveNotifySwitch", true);
+        renderShellIntegration(f);
         toast("充电实时通知已开启");
       } else if (r === "need_permission") {
         f.liveNotifyEnabled = false;
@@ -7786,31 +8589,894 @@
     bindPermissionCallback();
   }
 
-  // webroot-src/js/main.js
-  function bindAboutLinks() {
-    var pairs = [
-      ["openGithubBtn", "GitHub"],
-      ["openCoolapkBtn", "酷安"]
-    ];
-    for (var i = 0;i < pairs.length; i++) {
-      (function(id, label) {
-        onEl(id, "click", function() {
-          var scheme = this.getAttribute("data-scheme");
-          var fallback = this.getAttribute("data-fallback");
-          if (!scheme || !fallback)
-            return;
-          openExternal(scheme, fallback, label);
-        });
-      })(pairs[i][0], pairs[i][1]);
+  // webroot-src/js/wallpaper.js
+  var WP_BLUR_KEY = "mht_wp_blur";
+  var WP_SCRIM_KEY = "mht_wp_scrim";
+  var WP_CARD_ALPHA_KEY = "mht_wp_card_alpha";
+  var WP_GLASS_KEY = "mht_wp_glass";
+  var WP_AMOLED_KEY = "mht_amoled_dark";
+  var WP_PROG_BLUR_KEY = "mht_prog_blur";
+  var WP_HI_CONTRAST_KEY = "mht_wp_hi_contrast";
+  var HERO_STYLE_KEY = "mht_hero_style";
+  var HERO_SCRIM_KEY = "mht_hero_scrim";
+  var MAX_SIDE = 1440;
+  var HERO_MAX_SIDE = 1080;
+  var TARGET_B64_MAX = 690 * 1024;
+  var CHUNK_LEN = 48 * 1024;
+  var wpState = {
+    exists: false,
+    mtime: 0,
+    heroExists: false,
+    heroMtime: 0,
+    blur: 4,
+    scrim: 28,
+    cardAlpha: 62,
+    glass: true,
+    amoled: false,
+    progBlur: true,
+    highContrast: false,
+    heroStyle: "classic",
+    heroScrim: 42,
+    section: "color",
+    uploading: false
+  };
+  var cropState = {
+    open: false,
+    slot: "bg",
+    img: null,
+    ratio: 9 / 19.5,
+    frameW: 220,
+    frameH: 460,
+    baseScale: 1,
+    zoom: 1,
+    offsetX: 0,
+    offsetY: 0,
+    dragging: false,
+    pinching: false,
+    lastX: 0,
+    lastY: 0,
+    pinchDist: 0,
+    pinchZoom: 1
+  };
+  function clampInt(v, lo, hi, def) {
+    var n = parseInt(v, 10);
+    if (!isFinite(n))
+      return def;
+    return Math.max(lo, Math.min(hi, n));
+  }
+  function syncRangeFill(input) {
+    if (!input)
+      return;
+    var mn = Number(input.min || 0);
+    var mx = Number(input.max || 100);
+    var val = Number(input.value || 0);
+    var ratio = mx > mn ? (val - mn) / (mx - mn) : 0;
+    ratio = Math.max(0, Math.min(1, ratio));
+    var ratioStr = ratio.toFixed(4);
+    input.style.setProperty("--range-ratio", ratioStr);
+    if (input.parentElement && input.parentElement.classList && input.parentElement.classList.contains("wp-range-wrap")) {
+      input.parentElement.style.setProperty("--range-ratio", ratioStr);
     }
   }
-  function jumpToCard(tab, cardId) {
+  function setBgUrl(elId, url) {
+    var el = $(elId);
+    if (!el)
+      return;
+    el.style.backgroundImage = url ? 'url("' + url + '")' : "";
+  }
+  function syncAppearanceSummary() {
+    var root = document.documentElement;
+    var style = root.getAttribute("data-ui-style") === "material" ? "Material 3" : "MIUIX";
+    var th = root.getAttribute("data-theme");
+    var thText = th === "dark" ? wpState.amoled ? "纯黑" : "暗色" : th === "light" ? "亮色" : wpState.amoled ? "跟随 · 纯黑" : "跟随系统";
+    var extras = [];
+    if (wpState.exists)
+      extras.push("壁纸");
+    if (wpState.heroExists)
+      extras.push("状态卡图");
+    var summary = style + " · " + thText + (extras.length ? " · " + extras.join("+") : "");
+    var dirVal = $("dirSettingsAppearanceVal");
+    if (dirVal) {
+      dirVal.textContent = summary;
+      dirVal.classList.remove("is-ok", "is-warn", "is-muted");
+      if (wpState.exists || wpState.heroExists)
+        dirVal.classList.add("is-ok");
+    }
+    var prevTitle = $("themePreviewTitle");
+    if (prevTitle)
+      prevTitle.textContent = "预览 · " + style;
+    var prevSub = $("themePreviewSub");
+    if (prevSub)
+      prevSub.textContent = thText + (wpState.exists ? " · 卡片 " + wpState.cardAlpha + "%" : " · 默认底色");
+  }
+  function applyVisualVars() {
+    var root = document.documentElement;
+    var subPct = wpState.highContrast ? Math.max(54, Math.round(wpState.cardAlpha * 0.78)) : Math.max(18, Math.round(wpState.cardAlpha * 0.56));
+    var navPct = Math.min(88, Math.max(42, wpState.cardAlpha + 8));
+    root.style.setProperty("--wp-blur", wpState.blur + "px");
+    root.style.setProperty("--wp-scrim", (wpState.scrim / 100).toFixed(2));
+    root.style.setProperty("--wp-card-pct", wpState.cardAlpha + "%");
+    root.style.setProperty("--wp-sub-pct", subPct + "%");
+    root.style.setProperty("--wp-nav-pct", navPct + "%");
+    root.style.setProperty("--hero-scrim", (wpState.heroScrim / 100).toFixed(2));
+    root.classList.toggle("has-wallpaper", !!wpState.exists);
+    root.classList.toggle("wp-glass", !!wpState.exists && !!wpState.glass);
+    root.classList.toggle("amoled-dark", !!wpState.amoled);
+    root.classList.toggle("prog-blur", !!wpState.progBlur);
+    root.classList.toggle("wp-high-contrast", !!wpState.exists && !!wpState.highContrast);
+    root.classList.toggle("has-hero-bg", !!wpState.heroExists);
+    root.classList.toggle("hero-immersive", !!wpState.heroExists && wpState.heroStyle === "immersive");
+    var layer = $("wpLayer");
+    if (layer)
+      layer.hidden = !wpState.exists;
+    var heroBg = $("heroBgLayer");
+    if (heroBg)
+      heroBg.hidden = !wpState.heroExists;
+    var blurIn = $("wpBlurRange");
+    if (blurIn) {
+      if (blurIn.value !== String(wpState.blur))
+        blurIn.value = String(wpState.blur);
+      syncRangeFill(blurIn);
+    }
+    if ($("wpBlurVal"))
+      $("wpBlurVal").textContent = wpState.blur + "px";
+    var scrimIn = $("wpScrimRange");
+    if (scrimIn) {
+      if (scrimIn.value !== String(wpState.scrim))
+        scrimIn.value = String(wpState.scrim);
+      syncRangeFill(scrimIn);
+    }
+    if ($("wpScrimVal"))
+      $("wpScrimVal").textContent = wpState.scrim + "%";
+    var alphaIn = $("wpCardAlphaRange");
+    if (alphaIn) {
+      if (alphaIn.value !== String(wpState.cardAlpha))
+        alphaIn.value = String(wpState.cardAlpha);
+      syncRangeFill(alphaIn);
+    }
+    if ($("wpCardAlphaVal"))
+      $("wpCardAlphaVal").textContent = wpState.cardAlpha + "%";
+    var heroScrimIn = $("heroScrimRange");
+    if (heroScrimIn) {
+      if (heroScrimIn.value !== String(wpState.heroScrim))
+        heroScrimIn.value = String(wpState.heroScrim);
+      syncRangeFill(heroScrimIn);
+    }
+    if ($("heroScrimVal"))
+      $("heroScrimVal").textContent = wpState.heroScrim + "%";
+    setSwitch("wpGlassSwitch", wpState.glass);
+    setSwitch("amoledDarkSwitch", wpState.amoled);
+    setSwitch("progBlurSwitch", wpState.progBlur);
+    setSwitch("wpHighContrastSwitch", wpState.highContrast);
+    var clearBtn = $("wpClearBtn");
+    if (clearBtn)
+      clearBtn.disabled = !wpState.exists || wpState.uploading;
+    var sysBtn = $("wpUseSysBtn");
+    if (sysBtn)
+      sysBtn.disabled = wpState.uploading;
+    var optsBox = $("wpAdjustBlock");
+    if (optsBox)
+      optsBox.hidden = !wpState.exists;
+    var heroClearBtn = $("heroBgClearBtn");
+    if (heroClearBtn)
+      heroClearBtn.disabled = !wpState.heroExists || wpState.uploading;
+    var heroSysBtn = $("heroBgUseSysBtn");
+    if (heroSysBtn)
+      heroSysBtn.disabled = wpState.uploading;
+    var heroOptsBox = $("heroBgAdjustBlock");
+    if (heroOptsBox)
+      heroOptsBox.hidden = !wpState.heroExists;
+    var hBtns = document.querySelectorAll("[data-hero-style]");
+    for (var i = 0;i < hBtns.length; i++) {
+      var on = hBtns[i].getAttribute("data-hero-style") === wpState.heroStyle;
+      hBtns[i].classList.toggle("active", on);
+      hBtns[i].setAttribute("aria-pressed", on ? "true" : "false");
+    }
+    var wpUrl = wpState.exists ? "custom_wallpaper.jpg?v=" + wpState.mtime : "";
+    var heroUrl = wpState.heroExists ? "custom_hero_bg.jpg?v=" + wpState.heroMtime : "";
+    setBgUrl("wpLayerImg", wpUrl);
+    setBgUrl("miniPhoneBg", wpUrl);
+    setBgUrl("heroBgImg", heroUrl);
+    setBgUrl("miniPhoneHero", heroUrl);
+    syncAppearanceSummary();
+  }
+  function setThemeSection(sec) {
+    wpState.section = sec === "bg" || sec === "hero" ? sec : "color";
+    var pills = document.querySelectorAll("[data-theme-sec]");
+    for (var i = 0;i < pills.length; i++) {
+      var on = pills[i].getAttribute("data-theme-sec") === wpState.section;
+      pills[i].classList.toggle("active", on);
+      pills[i].setAttribute("aria-selected", on ? "true" : "false");
+    }
+    var panes = document.querySelectorAll("[data-theme-pane]");
+    for (var j = 0;j < panes.length; j++) {
+      panes[j].hidden = panes[j].getAttribute("data-theme-pane") !== wpState.section;
+    }
+  }
+  function getTargetAspect(slot) {
+    if (slot === "hero") {
+      var card = document.querySelector(".hero-card");
+      if (card && card.clientWidth > 120 && card.clientHeight > 80) {
+        return Math.max(1, Math.min(2.2, card.clientWidth / card.clientHeight));
+      }
+      return 1.48;
+    }
+    var vw = window.innerWidth || 390;
+    var vh = window.innerHeight || 850;
+    return Math.max(0.36, Math.min(0.85, vw / vh));
+  }
+  function clampCropOffset() {
+    if (!cropState.img)
+      return;
+    var scale = cropState.baseScale * cropState.zoom;
+    var drawW = cropState.img.naturalWidth * scale;
+    var drawH = cropState.img.naturalHeight * scale;
+    var maxX = Math.max(0, (drawW - cropState.frameW) / 2);
+    var maxY = Math.max(0, (drawH - cropState.frameH) / 2);
+    cropState.offsetX = Math.max(-maxX, Math.min(maxX, cropState.offsetX));
+    cropState.offsetY = Math.max(-maxY, Math.min(maxY, cropState.offsetY));
+  }
+  function renderCropCanvas() {
+    var canvas = $("cropCanvas");
+    if (!canvas || !cropState.img)
+      return;
+    var dpr = Math.min(2, window.devicePixelRatio || 1);
+    var w = Math.round(cropState.frameW);
+    var h = Math.round(cropState.frameH);
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      canvas.style.width = w + "px";
+      canvas.style.height = h + "px";
+    }
+    var ctx = canvas.getContext("2d");
+    if (!ctx)
+      return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    clampCropOffset();
+    var scale = cropState.baseScale * cropState.zoom;
+    var drawW = cropState.img.naturalWidth * scale;
+    var drawH = cropState.img.naturalHeight * scale;
+    var x = (w - drawW) / 2 + cropState.offsetX;
+    var y = (h - drawH) / 2 + cropState.offsetY;
+    ctx.drawImage(cropState.img, x, y, drawW, drawH);
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.34)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(w / 3, 0);
+    ctx.lineTo(w / 3, h);
+    ctx.moveTo(w * 2 / 3, 0);
+    ctx.lineTo(w * 2 / 3, h);
+    ctx.moveTo(0, h / 3);
+    ctx.lineTo(w, h / 3);
+    ctx.moveTo(0, h * 2 / 3);
+    ctx.lineTo(w, h * 2 / 3);
+    ctx.stroke();
+    var zoomIn = $("cropZoomRange");
+    if (zoomIn) {
+      var zVal = Math.round(cropState.zoom * 100);
+      if (zoomIn.value !== String(zVal))
+        zoomIn.value = String(zVal);
+      syncRangeFill(zoomIn);
+    }
+    if ($("cropZoomVal"))
+      $("cropZoomVal").textContent = cropState.zoom.toFixed(2) + "x";
+  }
+  function layoutCropFrame() {
+    var stage = $("cropStage");
+    var maxW = Math.min(300, Math.max(200, (stage && stage.clientWidth || window.innerWidth - 64) - 16));
+    var maxH = Math.min(390, Math.max(210, Math.round((window.innerHeight || 780) * 0.48)));
+    var ratio = cropState.ratio;
+    var fw = maxW;
+    var fh = fw / ratio;
+    if (fh > maxH) {
+      fh = maxH;
+      fw = fh * ratio;
+    }
+    cropState.frameW = Math.max(120, Math.round(fw));
+    cropState.frameH = Math.max(120, Math.round(fh));
+    if (cropState.img) {
+      var iw = cropState.img.naturalWidth || 1;
+      var ih = cropState.img.naturalHeight || 1;
+      cropState.baseScale = Math.max(cropState.frameW / iw, cropState.frameH / ih);
+    }
+  }
+  function closeCropModal() {
+    var layer = $("cropModal");
+    if (!layer || layer.hidden)
+      return;
+    if (layerBackRequestClose("cropModal"))
+      return;
+    cropState.open = false;
+    cropState.img = null;
+    cropState.dragging = false;
+    cropState.pinching = false;
+    layer.hidden = true;
+    syncScrollLock();
+  }
+  function openCropperWithImage(img, slot) {
+    if (!(img && img.naturalWidth > 0 && img.naturalHeight > 0)) {
+      toast("图片尺寸无效");
+      return;
+    }
+    cropState.slot = slot === "hero" ? "hero" : "bg";
+    cropState.img = img;
+    cropState.ratio = getTargetAspect(cropState.slot);
+    cropState.zoom = 1;
+    cropState.offsetX = 0;
+    cropState.offsetY = 0;
+    var titleEl = $("cropModalTitle");
+    if (titleEl)
+      titleEl.textContent = cropState.slot === "hero" ? "裁剪首页状态卡背景" : "裁剪全局背景壁纸";
+    var ratioEl = $("cropRatioBadge");
+    if (ratioEl) {
+      if (cropState.slot === "hero") {
+        ratioEl.textContent = "状态卡比例 " + cropState.ratio.toFixed(2) + ":1";
+      } else {
+        ratioEl.textContent = "屏幕比例 9:" + (9 / cropState.ratio).toFixed(1);
+      }
+    }
+    var layer = $("cropModal");
+    if (!layer)
+      return;
+    var wasHidden = layer.hidden;
+    layer.hidden = false;
+    cropState.open = true;
+    if (wasHidden)
+      layerBackPush("cropModal");
+    syncScrollLock();
+    requestAnimationFrame(function() {
+      layoutCropFrame();
+      renderCropCanvas();
+    });
+  }
+  function openCropperWithFile(file, slot) {
+    if (!file || wpState.uploading)
+      return;
+    var reader = new FileReader;
+    reader.onerror = function() {
+      toast("读取图片失败");
+    };
+    reader.onload = function() {
+      var img = new Image;
+      img.onerror = function() {
+        toast("图片解码失败，请选择有效 JPG / PNG / WebP");
+      };
+      img.onload = function() {
+        openCropperWithImage(img, slot);
+      };
+      img.src = String(reader.result || "");
+    };
+    reader.readAsDataURL(file);
+  }
+  function cleanupSystemStageQuiet() {
+    execAsync(sh("wallpaper clear_sys_stage"), 8000).catch(function() {});
+  }
+  function mimeFromStageName(name) {
+    var s = String(name || "").toLowerCase();
+    if (s.endsWith(".png"))
+      return "image/png";
+    if (s.endsWith(".webp"))
+      return "image/webp";
+    return "image/jpeg";
+  }
+  function loadImageSrc(src) {
+    return new Promise(function(resolve, reject) {
+      var img = new Image;
+      img.onload = function() {
+        resolve(img);
+      };
+      img.onerror = function() {
+        reject(new Error("img_decode_failed"));
+      };
+      img.src = src;
+    });
+  }
+  async function readSystemStageViaChunks(fileName) {
+    var parts = [];
+    var offset = 0;
+    var chunkSize = 192 * 1024;
+    for (var guard = 0;guard < 160; guard++) {
+      var res = await execAsync(sh("wallpaper read_sys_chunk '" + fileName + "' " + offset + " " + chunkSize), 15000);
+      var kv = parseKV(res.out);
+      if (!isCmdOk(res, kv)) {
+        throw new Error(formatCmdError(res, kv, "读取系统壁纸数据失败"));
+      }
+      if (kv.DATA)
+        parts.push(kv.DATA);
+      offset = parseInt(kv.NEXT_OFFSET, 10) || offset + chunkSize;
+      if (kv.EOF === "1")
+        break;
+    }
+    if (!parts.length)
+      throw new Error("系统壁纸内容为空");
+    return "data:" + mimeFromStageName(fileName) + ";base64," + parts.join("");
+  }
+  async function importSystemWallpaper(slot) {
+    if (wpState.uploading)
+      return;
+    wpState.uploading = true;
+    setBusy(true);
+    applyVisualVars();
+    try {
+      var res = await execAsync(sh("wallpaper stage_sys"), 15000);
+      var kv = parseKV(res.out);
+      if (!isCmdOk(res, kv) || !kv.SYS_WP_PATH) {
+        toast(formatCmdError(res, kv, "未检测到系统静态桌面壁纸（动态壁纸暂不支持直接读取），请手动选图"));
+        return;
+      }
+      var fileName = String(kv.SYS_WP_PATH);
+      var stageUrl = fileName + "?v=" + (kv.SYS_WP_MTIME || Date.now());
+      var isLiveFallback = kv.SYS_WP_MODE === "live_fallback";
+      var img = null;
+      try {
+        img = await loadImageSrc(stageUrl);
+      } catch (_directErr) {
+        try {
+          var dataUrl = await readSystemStageViaChunks(fileName);
+          img = await loadImageSrc(dataUrl);
+        } catch (_chunkErr) {
+          img = null;
+        }
+      } finally {
+        cleanupSystemStageQuiet();
+      }
+      if (!img) {
+        toast("系统壁纸解码失败，请点击「选择并裁剪」手动选图");
+        return;
+      }
+      openCropperWithImage(img, slot);
+      if (isLiveFallback) {
+        toast("当前桌面为动态壁纸，已提取静态画面供裁剪");
+      }
+    } finally {
+      wpState.uploading = false;
+      setBusy(false);
+      applyVisualVars();
+    }
+  }
+  function exportCroppedJpegBase64() {
+    if (!cropState.img)
+      throw new Error("未加载待裁剪图片");
+    clampCropOffset();
+    var scale = cropState.baseScale * cropState.zoom;
+    var drawW = cropState.img.naturalWidth * scale;
+    var drawH = cropState.img.naturalHeight * scale;
+    var originX = (cropState.frameW - drawW) / 2 + cropState.offsetX;
+    var originY = (cropState.frameH - drawH) / 2 + cropState.offsetY;
+    var sx = Math.max(0, -originX / scale);
+    var sy = Math.max(0, -originY / scale);
+    var sw = Math.min(cropState.img.naturalWidth - sx, cropState.frameW / scale);
+    var sh = Math.min(cropState.img.naturalHeight - sy, cropState.frameH / scale);
+    var maxSide = cropState.slot === "hero" ? HERO_MAX_SIDE : MAX_SIDE;
+    var outW = cropState.ratio >= 1 ? maxSide : Math.round(maxSide * cropState.ratio);
+    var outH = cropState.ratio >= 1 ? Math.round(maxSide / cropState.ratio) : maxSide;
+    var capScale = Math.min(1, sw / Math.max(1, outW), sh / Math.max(1, outH));
+    if (capScale < 1 && capScale > 0.25) {
+      outW = Math.max(240, Math.round(outW * capScale));
+      outH = Math.max(240, Math.round(outH * capScale));
+    }
+    var outCanvas = document.createElement("canvas");
+    outCanvas.width = outW;
+    outCanvas.height = outH;
+    var ctx = outCanvas.getContext("2d");
+    if (!ctx)
+      throw new Error("浏览器不支持 Canvas 裁剪");
+    ctx.drawImage(cropState.img, sx, sy, sw, sh, 0, 0, outW, outH);
+    var qualities = [0.88, 0.8, 0.72, 0.62, 0.52];
+    var dataUrl = "";
+    for (var i = 0;i < qualities.length; i++) {
+      dataUrl = outCanvas.toDataURL("image/jpeg", qualities[i]);
+      if (dataUrl.length <= TARGET_B64_MAX)
+        break;
+    }
+    var idx = dataUrl.indexOf(";base64,");
+    if (idx < 0)
+      throw new Error("裁剪编码失败");
+    var b64 = dataUrl.slice(idx + 8);
+    if (b64.length > 980 * 1024) {
+      throw new Error("裁剪后图片体积仍超过限制，请换一张分辨率更适中的图片");
+    }
+    return { b64, width: outW, height: outH };
+  }
+  async function uploadSlotBase64(b64, slot) {
+    var prefix = slot === "hero" ? "hero_" : "";
+    var first = b64.slice(0, CHUNK_LEN);
+    var res = await execAsync(sh("wallpaper " + prefix + "chunk_begin '" + first + "'"), 15000);
+    var kv = parseKV(res.out);
+    if (!isCmdOk(res, kv))
+      throw new Error(formatCmdError(res, kv, "上传图片初始化失败"));
+    for (var pos = CHUNK_LEN;pos < b64.length; pos += CHUNK_LEN) {
+      var piece = b64.slice(pos, pos + CHUNK_LEN);
+      res = await execAsync(sh("wallpaper " + prefix + "chunk_append '" + piece + "'"), 15000);
+      kv = parseKV(res.out);
+      if (!isCmdOk(res, kv))
+        throw new Error(formatCmdError(res, kv, "上传图片分片失败"));
+    }
+    res = await execAsync(sh("wallpaper " + prefix + "chunk_commit"), 15000);
+    kv = parseKV(res.out);
+    if (!isCmdOk(res, kv))
+      throw new Error(formatCmdError(res, kv, "保存图片失败"));
+    return kv;
+  }
+  async function commitCropSelection() {
+    if (!cropState.open || !cropState.img || wpState.uploading)
+      return;
+    var slot = cropState.slot;
+    wpState.uploading = true;
+    setBusy(true);
+    var btn = $("cropApplyBtn");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "保存中…";
+    }
+    try {
+      var comp = exportCroppedJpegBase64();
+      var kv = await uploadSlotBase64(comp.b64, slot);
+      if (slot === "hero") {
+        wpState.heroExists = true;
+        wpState.heroMtime = parseInt(kv.HERO_BG_MTIME, 10) || Date.now();
+        var hkb = Math.max(1, Math.round((parseInt(kv.HERO_BG_SIZE, 10) || 0) / 1024));
+        if ($("heroBgStatusTip")) {
+          $("heroBgStatusTip").textContent = "已应用状态卡背景（" + comp.width + "×" + comp.height + " · 约 " + hkb + " KB，覆盖升级自动保留）。";
+        }
+        toast("首页状态卡背景已应用");
+      } else {
+        wpState.exists = true;
+        wpState.mtime = parseInt(kv.WALLPAPER_MTIME, 10) || Date.now();
+        var kb = Math.max(1, Math.round((parseInt(kv.WALLPAPER_SIZE, 10) || 0) / 1024));
+        if ($("wpStatusTip")) {
+          $("wpStatusTip").textContent = "已应用壁纸（" + comp.width + "×" + comp.height + " · 约 " + kb + " KB，覆盖升级自动保留）。";
+        }
+        toast("自定义壁纸已裁剪并应用");
+      }
+      closeCropModal();
+      applyVisualVars();
+    } catch (e) {
+      toast(e && e.message ? e.message : "裁剪保存失败");
+    } finally {
+      wpState.uploading = false;
+      setBusy(false);
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "确认裁剪并应用";
+      }
+      applyVisualVars();
+    }
+  }
+  function bindCropCanvasGestures() {
+    var canvas = $("cropCanvas");
+    if (!canvas)
+      return;
+    function dist2(t1, t2) {
+      var dx = t1.clientX - t2.clientX;
+      var dy = t1.clientY - t2.clientY;
+      return Math.sqrt(dx * dx + dy * dy);
+    }
+    canvas.addEventListener("touchstart", function(e) {
+      if (!cropState.open || !cropState.img)
+        return;
+      if (e.touches.length === 1) {
+        cropState.dragging = true;
+        cropState.pinching = false;
+        cropState.lastX = e.touches[0].clientX;
+        cropState.lastY = e.touches[0].clientY;
+      } else if (e.touches.length === 2) {
+        cropState.dragging = false;
+        cropState.pinching = true;
+        cropState.pinchDist = dist2(e.touches[0], e.touches[1]) || 1;
+        cropState.pinchZoom = cropState.zoom;
+      }
+    }, { passive: true });
+    canvas.addEventListener("touchmove", function(e) {
+      if (!cropState.open || !cropState.img)
+        return;
+      if (e.cancelable)
+        e.preventDefault();
+      if (cropState.dragging && e.touches.length === 1) {
+        var nx = e.touches[0].clientX;
+        var ny = e.touches[0].clientY;
+        cropState.offsetX += nx - cropState.lastX;
+        cropState.offsetY += ny - cropState.lastY;
+        cropState.lastX = nx;
+        cropState.lastY = ny;
+        renderCropCanvas();
+      } else if (cropState.pinching && e.touches.length === 2) {
+        var d = dist2(e.touches[0], e.touches[1]);
+        var nextZoom = cropState.pinchZoom * (d / cropState.pinchDist);
+        cropState.zoom = Math.max(1, Math.min(3, nextZoom));
+        renderCropCanvas();
+      }
+    }, { passive: false });
+    function endTouch() {
+      cropState.dragging = false;
+      cropState.pinching = false;
+    }
+    canvas.addEventListener("touchend", endTouch, { passive: true });
+    canvas.addEventListener("touchcancel", endTouch, { passive: true });
+    canvas.addEventListener("mousedown", function(e) {
+      if (!cropState.open || !cropState.img)
+        return;
+      cropState.dragging = true;
+      cropState.lastX = e.clientX;
+      cropState.lastY = e.clientY;
+    });
+    window.addEventListener("mousemove", function(e) {
+      if (!cropState.dragging || !cropState.open)
+        return;
+      cropState.offsetX += e.clientX - cropState.lastX;
+      cropState.offsetY += e.clientY - cropState.lastY;
+      cropState.lastX = e.clientX;
+      cropState.lastY = e.clientY;
+      renderCropCanvas();
+    });
+    window.addEventListener("mouseup", function() {
+      cropState.dragging = false;
+    });
+  }
+  async function refreshWallpaperStatus() {
+    var res = await execAsync(sh("wallpaper status"), 1e4);
+    var kv = parseKV(res.out);
+    if (!isCmdOk(res, kv))
+      return false;
+    wpState.exists = kv.WALLPAPER_EXISTS === "1";
+    wpState.mtime = parseInt(kv.WALLPAPER_MTIME, 10) || Date.now();
+    if ($("wpStatusTip")) {
+      if (wpState.exists) {
+        var kb = Math.max(1, Math.round((parseInt(kv.WALLPAPER_SIZE, 10) || 0) / 1024));
+        $("wpStatusTip").textContent = "当前已启用全局壁纸（约 " + kb + " KB，覆盖升级自动保留）。";
+      } else {
+        $("wpStatusTip").textContent = "未设置全局壁纸；选图后可按屏幕比例精准裁剪并保存到模块目录。";
+      }
+    }
+    wpState.heroExists = kv.HERO_BG_EXISTS === "1";
+    wpState.heroMtime = parseInt(kv.HERO_BG_MTIME, 10) || Date.now();
+    if ($("heroBgStatusTip")) {
+      if (wpState.heroExists) {
+        var hkb = Math.max(1, Math.round((parseInt(kv.HERO_BG_SIZE, 10) || 0) / 1024));
+        $("heroBgStatusTip").textContent = "当前已启用状态卡独立背景（约 " + hkb + " KB，覆盖升级自动保留）。";
+      } else {
+        $("heroBgStatusTip").textContent = "未设置首页状态卡背景图；可单独选图裁剪装点充放电主卡片。";
+      }
+    }
+    applyVisualVars();
+    return true;
+  }
+  async function clearSlot(slot) {
+    var isHero = slot === "hero";
+    if ((isHero ? !wpState.heroExists : !wpState.exists) || wpState.uploading)
+      return;
+    wpState.uploading = true;
+    setBusy(true);
+    try {
+      var cmd = isHero ? "wallpaper hero_clear" : "wallpaper clear";
+      var res = await execAsync(sh(cmd), 1e4);
+      var kv = parseKV(res.out);
+      if (!isCmdOk(res, kv)) {
+        toast(formatCmdError(res, kv, "清除图片失败"));
+        return;
+      }
+      if (isHero) {
+        wpState.heroExists = false;
+        wpState.heroMtime = 0;
+        if ($("heroBgStatusTip"))
+          $("heroBgStatusTip").textContent = "已清除首页状态卡背景图，恢复主题默认卡片。";
+        toast("状态卡背景图已清除");
+      } else {
+        wpState.exists = false;
+        wpState.mtime = 0;
+        if ($("wpStatusTip"))
+          $("wpStatusTip").textContent = "已清除全局壁纸，恢复主题默认背景。";
+        toast("自定义壁纸已清除");
+      }
+      applyVisualVars();
+    } finally {
+      wpState.uploading = false;
+      setBusy(false);
+      applyVisualVars();
+    }
+  }
+  function initWallpaper() {
+    wpState.blur = clampInt(readUiPref(WP_BLUR_KEY, "4"), 0, 24, 4);
+    wpState.scrim = clampInt(readUiPref(WP_SCRIM_KEY, "28"), 0, 85, 28);
+    wpState.cardAlpha = clampInt(readUiPref(WP_CARD_ALPHA_KEY, "62"), 25, 95, 62);
+    wpState.glass = readUiPref(WP_GLASS_KEY, "1") !== "0";
+    wpState.amoled = readUiPref(WP_AMOLED_KEY, "0") === "1";
+    wpState.progBlur = readUiPref(WP_PROG_BLUR_KEY, "1") !== "0";
+    wpState.highContrast = readUiPref(WP_HI_CONTRAST_KEY, "0") === "1";
+    wpState.heroStyle = readUiPref(HERO_STYLE_KEY, "classic") === "immersive" ? "immersive" : "classic";
+    wpState.heroScrim = clampInt(readUiPref(HERO_SCRIM_KEY, "42"), 15, 80, 42);
+    setThemeSection("color");
+    applyVisualVars();
+    var pills = document.querySelectorAll("[data-theme-sec]");
+    for (var i = 0;i < pills.length; i++) {
+      pills[i].addEventListener("click", function() {
+        setThemeSection(this.getAttribute("data-theme-sec"));
+      });
+    }
+    onEl("wpPickBtn", "click", function() {
+      var inp = $("wpFileInput");
+      if (!inp || wpState.uploading)
+        return;
+      inp.value = "";
+      inp.click();
+    });
+    onEl("wpFileInput", "change", function() {
+      var f = this.files && this.files[0];
+      if (f)
+        openCropperWithFile(f, "bg");
+    });
+    onEl("wpUseSysBtn", "click", function() {
+      importSystemWallpaper("bg");
+    });
+    onEl("wpClearBtn", "click", function() {
+      clearSlot("bg");
+    });
+    onEl("heroBgPickBtn", "click", function() {
+      var inp = $("heroBgFileInput");
+      if (!inp || wpState.uploading)
+        return;
+      inp.value = "";
+      inp.click();
+    });
+    onEl("heroBgFileInput", "change", function() {
+      var f = this.files && this.files[0];
+      if (f)
+        openCropperWithFile(f, "hero");
+    });
+    onEl("heroBgUseSysBtn", "click", function() {
+      importSystemWallpaper("hero");
+    });
+    onEl("heroBgClearBtn", "click", function() {
+      clearSlot("hero");
+    });
+    var hBtns = document.querySelectorAll("[data-hero-style]");
+    for (var j = 0;j < hBtns.length; j++) {
+      hBtns[j].addEventListener("click", function() {
+        wpState.heroStyle = this.getAttribute("data-hero-style") === "immersive" ? "immersive" : "classic";
+        writeUiPref(HERO_STYLE_KEY, wpState.heroStyle);
+        applyVisualVars();
+      });
+    }
+    onEl("wpBlurRange", "input", function() {
+      wpState.blur = clampInt(this.value, 0, 24, 4);
+      writeUiPref(WP_BLUR_KEY, String(wpState.blur));
+      applyVisualVars();
+    });
+    onEl("wpScrimRange", "input", function() {
+      wpState.scrim = clampInt(this.value, 0, 85, 28);
+      writeUiPref(WP_SCRIM_KEY, String(wpState.scrim));
+      applyVisualVars();
+    });
+    onEl("wpCardAlphaRange", "input", function() {
+      wpState.cardAlpha = clampInt(this.value, 25, 95, 62);
+      writeUiPref(WP_CARD_ALPHA_KEY, String(wpState.cardAlpha));
+      applyVisualVars();
+    });
+    onEl("heroScrimRange", "input", function() {
+      wpState.heroScrim = clampInt(this.value, 15, 80, 42);
+      writeUiPref(HERO_SCRIM_KEY, String(wpState.heroScrim));
+      applyVisualVars();
+    });
+    onEl("wpGlassSwitch", "click", function() {
+      wpState.glass = !wpState.glass;
+      writeUiPref(WP_GLASS_KEY, wpState.glass ? "1" : "0");
+      applyVisualVars();
+    });
+    onEl("amoledDarkSwitch", "click", function() {
+      wpState.amoled = !wpState.amoled;
+      writeUiPref(WP_AMOLED_KEY, wpState.amoled ? "1" : "0");
+      applyVisualVars();
+    });
+    onEl("progBlurSwitch", "click", function() {
+      wpState.progBlur = !wpState.progBlur;
+      writeUiPref(WP_PROG_BLUR_KEY, wpState.progBlur ? "1" : "0");
+      applyVisualVars();
+    });
+    onEl("wpHighContrastSwitch", "click", function() {
+      wpState.highContrast = !wpState.highContrast;
+      writeUiPref(WP_HI_CONTRAST_KEY, wpState.highContrast ? "1" : "0");
+      applyVisualVars();
+    });
+    onEl("cropZoomRange", "input", function() {
+      cropState.zoom = Math.max(1, Math.min(3, Number(this.value || 100) / 100));
+      renderCropCanvas();
+    });
+    onEl("cropResetBtn", "click", function() {
+      cropState.zoom = 1;
+      cropState.offsetX = 0;
+      cropState.offsetY = 0;
+      renderCropCanvas();
+    });
+    onEl("cropCancelBtn", "click", closeCropModal);
+    onEl("cropApplyBtn", "click", commitCropSelection);
+    onEl("cropModal", "click", function(e) {
+      if (e.target && e.target.hasAttribute && e.target.hasAttribute("data-close"))
+        closeCropModal();
+    });
+    bindCropCanvasGestures();
+    window.addEventListener("mht:appearance-change", syncAppearanceSummary);
+    refreshWallpaperStatus().catch(function() {});
+  }
+
+  // webroot-src/js/main.js
+  function copyAboutText(val, label) {
+    var tipOk = "已复制" + (label ? label + "：" : "：") + val;
+    var fallback = function() {
+      try {
+        var ta = document.createElement("textarea");
+        ta.value = val;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        var ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+        toast(ok ? tipOk : (label || "内容") + "：" + val + "（请手动复制）");
+      } catch (e) {
+        toast((label || "内容") + "：" + val + "（请手动复制）");
+      }
+    };
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(val).then(function() {
+          toast(tipOk);
+        }, fallback);
+        return;
+      }
+    } catch (e) {}
+    fallback();
+  }
+  function bindAboutLinks() {
+    var host = $("settingsIndex");
+    if (host) {
+      host.addEventListener("click", function(e) {
+        var copyBtn = e.target && e.target.closest ? e.target.closest("[data-copy]") : null;
+        if (copyBtn && host.contains(copyBtn)) {
+          var val = copyBtn.getAttribute("data-copy");
+          var copyLabel = copyBtn.getAttribute("data-copy-label") || "";
+          if (val)
+            copyAboutText(val, copyLabel);
+          return;
+        }
+        var btn = e.target && e.target.closest ? e.target.closest("[data-fallback]") : null;
+        if (!btn || !host.contains(btn))
+          return;
+        var scheme = btn.getAttribute("data-scheme") || btn.getAttribute("data-fallback");
+        var fallback = btn.getAttribute("data-fallback");
+        var label = btn.getAttribute("data-label") || "外部链接";
+        if (!fallback)
+          return;
+        openExternal(scheme, fallback, label);
+      });
+    }
+    var apkLabel = "WebUI";
+    try {
+      if (window.ksu && typeof window.ksu.appVersionCode === "function") {
+        var vc = Number(window.ksu.appVersionCode()) || 0;
+        var vn = typeof window.ksu.appVersionName === "function" ? String(window.ksu.appVersionName() || "") : "";
+        if (vc > 0)
+          apkLabel = "APK " + (vn ? vn + " (" + vc + ")" : vc);
+      }
+    } catch (e) {}
+    if ($("aboutApkVer"))
+      $("aboutApkVer").textContent = apkLabel;
+    if ($("aboutApkLine"))
+      $("aboutApkLine").textContent = apkLabel;
+  }
+  function jumpToCard(tab, subpageKey, cardId) {
     var scrollToCard = function() {
+      if (subpageKey) {
+        openSubpage(subpageKey, { noAnim: true });
+      } else if (isSubpageOpen()) {
+        exitSubpageQuiet();
+      }
       var panel = $("tab-" + tab);
-      var card = $(cardId);
+      var card = cardId ? $(cardId) : null;
       if (!panel || !card)
         return;
-      var anc = card.parentElement;
+      var anc = card;
       while (anc) {
         if (anc.tagName === "DETAILS" && anc.open === false)
           anc.open = true;
@@ -7834,68 +9500,174 @@
       }, 1800);
     };
     if (state.tab !== tab) {
+      if (!subpageKey && isSubpageOpen())
+        exitSubpageQuiet();
       switchTab(tab);
       afterSlide(scrollToCard);
     } else {
       scrollToCard();
     }
   }
-  function bindCardJumps() {
-    var tileJumps = {
-      stCharge: ["tuning", "protoCard"],
-      stTouch: ["tuning", "touchCard"],
-      stVolume: ["tuning", "volumeCard"],
-      stZram: ["tuning", "zramCard"],
-      stService: ["diag", "diagHookCard"]
-    };
-    Object.keys(tileJumps).forEach(function(id) {
-      var el = $(id);
-      if (!el)
-        return;
-      el.classList.add("is-tappable");
+  function bindTappableAction(id, handler) {
+    var el = $(id);
+    if (!el)
+      return;
+    el.classList.add("is-tappable");
+    if (el.tagName !== "BUTTON") {
       el.setAttribute("role", "button");
       el.setAttribute("tabindex", "0");
-      el.addEventListener("click", function() {
-        jumpToCard(tileJumps[id][0], tileJumps[id][1]);
-      });
       el.addEventListener("keydown", function(e) {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
-          jumpToCard(tileJumps[id][0], tileJumps[id][1]);
+          handler(e);
         }
       });
+    }
+    el.addEventListener("click", handler);
+  }
+  function bindCardJumps() {
+    bindTappableAction("liveChartWrap", function() {
+      jumpToCard("diag", null, "csvSessionsCard");
+      if (!state.csvLoaded)
+        triggerLoadDiag(true);
     });
-    var cardJumps = [
-      ["chargeCard", "tuning", "protoCard"],
-      ["thermalCard", "tuning", "thermalTargetCard"],
-      ["cutoffItem", "tuning", "jierongCard"]
-    ];
-    cardJumps.forEach(function(item) {
-      var el = $(item[0]);
-      if (!el)
-        return;
-      el.classList.add("is-tappable");
-      el.addEventListener("click", function() {
-        jumpToCard(item[1], item[2]);
+    bindTappableAction("protoChip", function() {
+      var d = state.status || {};
+      if (d.PROTO_PRESET_ACTIVE && d.PROTO_PRESET_ACTIVE !== "auto") {
+        jumpToCard("charging", null, "protoPresetCard");
+      } else {
+        jumpToCard("charging", "charging:proto", "protoCard");
+      }
+    });
+    bindTappableAction("socChip", function() {
+      openHealthSheet();
+    });
+    bindTappableAction("hookChip", function() {
+      jumpToCard("diag", "diag:hooks", "diagHookCard");
+    });
+    bindTappableAction("svoocChip", function() {
+      jumpToCard("diag", "diag:hooks", "diagHookCard");
+    });
+    bindTappableAction("heroTempTile", function() {
+      jumpToCard("charging", "charging:thermal", "thermalTargetCard");
+    });
+    bindTappableAction("heroIbatTile", function() {
+      jumpToCard("diag", "diag:adv", "advInfoCard");
+    });
+    bindTappableAction("heroTargetTile", function() {
+      jumpToCard("charging", "charging:expert", "expertCapsCard");
+    });
+    bindTappableAction("heroThermalCeilTile", function() {
+      jumpToCard("charging", "charging:thermal", "thermalTargetCard");
+    });
+    bindTappableAction("ovSvcPill", function() {
+      jumpToCard("diag", "diag:logs", "maintenanceCard");
+    });
+    bindTappableAction("tfgTile", function() {
+      jumpToCard("diag", "diag:hooks", "diagHookCard");
+    });
+    bindTappableAction("sohTile", function() {
+      openHealthSheet();
+    });
+    bindTappableAction("cycleTile", function() {
+      openHealthSheet();
+    });
+    bindTappableAction("cutoffItem", function() {
+      jumpToCard("features", "features:jierong", "jierongCard");
+    });
+    bindTappableAction("brightFccItem", function(e) {
+      if (e && typeof e.stopPropagation === "function")
+        e.stopPropagation();
+      jumpToCard("charging", "charging:thermal", "brightCapCard");
+    });
+    bindTappableAction("chargeCard", function() {
+      jumpToCard("charging", "charging:proto", "protoCard");
+    });
+    bindTappableAction("thermalCard", function() {
+      jumpToCard("charging", "charging:thermal", "thermalTargetCard");
+    });
+    bindTappableAction("csvChartPreview", function() {
+      openCsvModal();
+    });
+    onEl("ovLz4kds", "click", function() {
+      jumpToCard("features", "features:zram", "zramCard");
+    });
+    onEl("ovPps55w", "click", function() {
+      jumpToCard("charging", "charging:proto", "protoCard");
+    });
+    onEl("ovLimitNight", "click", function() {
+      var d = state.status || {};
+      if (d.CFG_CHARGE_LIMIT_ENABLE !== "1" && d.CFG_NIGHT_MODE_ENABLE === "1") {
+        jumpToCard("charging", "charging:night", "nightModeCard");
+      } else {
+        jumpToCard("charging", "charging:limit", "chargeLimitCard");
+      }
+    });
+    onEl("ovAppProto", "click", function() {
+      var d = state.status || {};
+      if (d.PROTO_PRESET_ACTIVE && d.PROTO_PRESET_ACTIVE !== "auto") {
+        jumpToCard("charging", null, "protoPresetCard");
+      } else {
+        jumpToCard("charging", "charging:app", "appChargeCard");
+      }
+    });
+    onEl("ovThermalBright", "click", function() {
+      jumpToCard("charging", "charging:thermal", "thermalTargetCard");
+    });
+    onEl("ovSysQuick", "click", function() {
+      if (isSubpageOpen())
+        exitSubpageQuiet();
+      switchTab("features");
+    });
+    var reasonBar = $("strategyReasonBar");
+    if (reasonBar) {
+      var reasonMap = {
+        temp_full: ["charging", "charging:limit", "chargeLimitCard"],
+        charge_limit: ["charging", "charging:limit", "chargeLimitCard"],
+        limit: ["charging", "charging:limit", "chargeLimitCard"],
+        night: ["charging", "charging:night", "nightModeCard"],
+        app: ["charging", "charging:app", "appChargeCard"],
+        proto: ["charging", null, "protoPresetCard"]
+      };
+      reasonBar.addEventListener("click", function(e) {
+        var btn = e.target && e.target.closest ? e.target.closest("[data-reason]") : null;
+        if (!btn || !reasonBar.contains(btn))
+          return;
+        var target = reasonMap[btn.getAttribute("data-reason")];
+        if (target)
+          jumpToCard(target[0], target[1], target[2]);
       });
-    });
+    }
   }
   function bindEvents() {
     (function bindDirtyDelegation() {
-      var panel = $("tab-tuning");
-      if (!panel)
-        return;
       function syncDirty() {
         setDirty(isFormDirty());
         renderPresets(state.status || null);
+        renderSubpageSummaries(state.status || null);
       }
-      panel.addEventListener("input", syncDirty, true);
-      panel.addEventListener("change", syncDirty, true);
+      var panels = [$("tab-charging"), $("tab-features")];
+      for (var p = 0;p < panels.length; p++) {
+        if (!panels[p])
+          continue;
+        panels[p].addEventListener("input", syncDirty, true);
+        panels[p].addEventListener("change", syncDirty, true);
+      }
     })();
     var navs = document.querySelectorAll(".nav-item");
     for (var i = 0;i < navs.length; i++) {
       navs[i].addEventListener("click", function() {
-        switchTab(this.getAttribute("data-tab"));
+        var target = this.getAttribute("data-tab");
+        if (!target)
+          return;
+        if (isSubpageOpen()) {
+          if (target === state.tab) {
+            closeSubpage();
+            return;
+          }
+          exitSubpageQuiet();
+        }
+        switchTab(target);
       });
     }
     onEl("refreshBtn", "click", function() {
@@ -7905,6 +9677,17 @@
       if (state.tab === "diag")
         loadDiag(true);
       toast("已刷新");
+    });
+    onEl("rebootBtn", "click", function() {
+      openModal("重启手机", "将立即重启设备（用于使 ZRAM 侧载、媒体音量或模块更新生效），确定继续？", function() {
+        enqueueMutation(async function() {
+          toast("正在重启设备…");
+          var res = await execAsync("svc power reboot || reboot", 1e4);
+          if (res && res.code !== 0) {
+            toast("重启指令执行失败，请手动重启");
+          }
+        });
+      });
     });
     function handleProtoSwitchClick(cfgKey, switchId) {
       enqueueMutation(async function() {
@@ -7949,20 +9732,30 @@
     });
     onEl("pps5aSwitch", "click", function() {
       enqueueMutation(async function() {
-        if (!state.status || state.status.KO_FALLBACK === "1")
+        if (!state.status)
           return;
-        var prevVal = state.status.CFG_PPS_5A_ENABLE === "0" ? "0" : "1";
-        var next = prevVal === "1" ? "0" : "1";
-        setSwitch("pps5aSwitch", next === "1");
-        state.status.CFG_PPS_5A_ENABLE = next;
-        await applyConfPairs(["PPS_5A_ENABLE=" + next], {
+        var cur = pps55wViewState(state.status);
+        if (!cur.canActivate)
+          return;
+        var prev5a = state.status.CFG_PPS_5A_ENABLE === "0" ? "0" : "1";
+        var prevKo = state.status.CFG_PPS_55W_KO_ENABLE === "1" ? "1" : "0";
+        var dtbo5a = state.status.DTBO_PPS_5A === "1";
+        var nextOn = !cur.enabled;
+        var pairs = nextOn ? dtbo5a ? ["PPS_5A_ENABLE=1"] : ["PPS_5A_ENABLE=1", "PPS_55W_KO_ENABLE=1"] : ["PPS_5A_ENABLE=0", "PPS_55W_KO_ENABLE=0"];
+        setSwitch("pps5aSwitch", nextOn);
+        state.status.CFG_PPS_5A_ENABLE = nextOn ? "1" : "0";
+        if (!dtbo5a || !nextOn)
+          state.status.CFG_PPS_55W_KO_ENABLE = nextOn ? "1" : "0";
+        await applyConfPairs(pairs, {
           quiet: true,
           revertOnFail: true,
           keepDirty: true,
           onRollback: function() {
-            if (state.status)
-              state.status.CFG_PPS_5A_ENABLE = prevVal;
-            setSwitch("pps5aSwitch", prevVal === "1");
+            if (state.status) {
+              state.status.CFG_PPS_5A_ENABLE = prev5a;
+              state.status.CFG_PPS_55W_KO_ENABLE = prevKo;
+            }
+            setSwitch("pps5aSwitch", cur.enabled);
           }
         });
       });
@@ -8583,6 +10376,14 @@
       var algos = raw ? raw.split(/\s+/).filter(Boolean) : [];
       var seen = {};
       var list = [];
+      var builtinOk = state.status.ZRAM_LZ4KDS_BUILTIN_SUPPORTED === "1" && state.status.ZRAM_LZ4KDS_CONFLICT !== "1";
+      if (builtinOk) {
+        var builtinAlgos = ["lz4kds", "lz4kd"];
+        for (var bi = 0;bi < builtinAlgos.length; bi++) {
+          seen[builtinAlgos[bi]] = 1;
+          list.push(builtinAlgos[bi]);
+        }
+      }
       for (var i = 0;i < algos.length; i++) {
         if (!algos[i] || seen[algos[i]])
           continue;
@@ -8593,11 +10394,14 @@
       var active = String(state.status.ZRAM_ALGO_ACTIVE || "");
       var options = [];
       for (var j = 0;j < list.length; j++) {
+        var nm = list[j];
+        var isSidecar = nm === "lz4kds" || nm === "lz4kd";
+        var badgeTxt = nm === active ? "当前" : builtinOk && nm === "lz4kds" ? "内置侧载 · 推荐" : builtinOk && nm === "lz4kd" ? "内置侧载" : "";
         options.push({
-          value: list[j],
-          label: list[j],
-          desc: ZRAM_ALGO_DESC[list[j]] || "",
-          badge: list[j] === active ? "当前" : ""
+          value: nm,
+          label: nm,
+          desc: ZRAM_ALGO_DESC[nm] || (isSidecar ? "内置内核侧载算法（需重启生效）" : "本机内核支持算法"),
+          badge: badgeTxt
         });
       }
       if (!seen[cur]) {
@@ -8613,37 +10417,12 @@
       }
       openOptionSheet({
         title: "ZRAM 压缩算法",
-        subtitle: "来自本机内核支持列表；切换后会立即尝试重建 zram0",
+        subtitle: builtinOk ? "选 lz4kds/lz4kd 自动启用内置侧载（需重启）；选原厂算法即时切换并自动清理侧载" : "来自本机内核支持列表；切换后会立即尝试重建 zram0",
         options,
         current: cur,
         triggerId: "zramAlgoTrigger",
         onSelect: function(v) {
           applyZramAlgo(v);
-        }
-      });
-    });
-    onEl("pps55wSwitch", "click", function() {
-      if (!state.status)
-        return;
-      var dtbo5a = state.status.DTBO_PPS_5A === "1";
-      var unlockable = state.status.POLICY_PPS_55W_UNLOCKABLE === "1";
-      if (dtbo5a || !unlockable)
-        return;
-      enqueueMutation(async function() {
-        if (!state.status)
-          return;
-        var prev = state.status.CFG_PPS_55W_KO_ENABLE === "1" ? "1" : "0";
-        var next = prev === "1" ? "0" : "1";
-        setSwitch("pps55wSwitch", next === "1");
-        state.status.CFG_PPS_55W_KO_ENABLE = next;
-        var ok = await applyConfPairs(["PPS_55W_KO_ENABLE=" + next], {
-          quiet: true,
-          revertOnFail: true,
-          keepDirty: true
-        });
-        if (!ok && state.status) {
-          state.status.CFG_PPS_55W_KO_ENABLE = prev;
-          setSwitch("pps55wSwitch", prev === "1");
         }
       });
     });
@@ -8849,7 +10628,7 @@
       var curOn = state.status.CFG_LADDER_HOOK_ENABLE === "1";
       var curPpsSp = num(state.status.CFG_PPS_SETPOINT, 4550);
       if (curOn && curPpsSp > 4490) {
-        openModal("关闭阶梯末档改写", "当前 PPS_SETPOINT 为 " + curPpsSp + "mV（>4490mV）。关闭阶梯钩子将同步把 PPS_SETPOINT 降至 4480mV 以避开三方 PPS 4500mV 掉压门限，是否继续？", function() {
+        openModal("关闭阶梯末档改写", "当前 PPS 恒压目标为 " + curPpsSp + "mV（>4490mV）。关闭阶梯钩子将同步将其降至 4480mV 以避开三方 PPS 4500mV 掉压门限，是否继续？", function() {
           enqueueMutation(async function() {
             if (!state.status || state.status.HOOK_LOADED !== "1")
               return;
@@ -8979,7 +10758,7 @@
     onEl("resetConfBtn", "click", function() {
       if (state.busy)
         return;
-      openModal("恢复默认配置", "将把 menghua_ace5pro.conf 重置为默认参数（一加 Ace 5 Pro 性能档：UFCS 4560mV / PPS 4550mV / 5A PPS 开关开启 / 2.8V 关机 / 温控目标 50.0°C（THERMAL_TARGET）/ 触控 360Hz / 媒体音量 30 阶 / ZRAM 关闭；55W 可由修改版 DTBO 或免 DTBO 内核 55W 补丁实现（后者默认关闭）；无可用 cvchg.ko（ko_abi=10）内核钩子时自动降级为 PPS 4480mV、PPS 封顶 3A、温控 43.0°C；触控 XML 与音量档位变更需重启生效）。确认重置？", function() {
+      openModal("恢复默认配置", "将把配置重置为默认性能档：UFCS 4560mV / PPS 4550mV / 55W PPS（5A 开关与免 DTBO 内核补丁默认开启）/ 亮屏快充 8A / 温控目标 50.0°C / 解容 2800mV / 触控 360Hz / 媒体音量 30 阶 / ZRAM 关闭；无可用 cvchg.ko（ko_abi=10）内核钩子时自动降级为 PPS 4480mV、PPS 封顶 3A、温控 43.0°C；触控 XML 与音量档位变更需重启生效。不会删除已设置的自定义壁纸，确认重置？", function() {
         enqueueMutation(async function() {
           setBusy(true);
           runtime.mutationGen++;
@@ -9078,7 +10857,7 @@
         return;
       }
       if (state.status.CFG_LADDER_HOOK_ENABLE === "0" && vals.PPS_SETPOINT > 4490) {
-        toast("阶梯钩子关闭时 PPS_SETPOINT (" + vals.PPS_SETPOINT + "mV) 不能大于 4490mV");
+        toast("阶梯钩子关闭时 PPS 恒压目标 (" + vals.PPS_SETPOINT + "mV) 不能大于 4490mV");
         return;
       }
       if (pairs.length === 0) {
@@ -9090,17 +10869,30 @@
         return applyConfPairs(pairs);
       });
     });
+    onEl("presetSheetTrigger", "click", function() {
+      if (state.busy)
+        return;
+      openPresetSheet();
+    });
+    onEl("presetSheet", "click", function(e) {
+      if (e.target && e.target.hasAttribute && e.target.hasAttribute("data-close"))
+        closePresetSheet();
+    });
     onEl("presetGrid", "click", function(e) {
       var btn = e.target && e.target.closest ? e.target.closest("[data-preset]") : null;
       if (!btn || !this.contains(btn))
         return;
       requestApplyPreset(btn.getAttribute("data-preset"));
     });
+    onEl("shareSheetTrigger", "click", function() {
+      if (state.busy)
+        return;
+      openShareSheet("export");
+    });
     onEl("shareExportBtn", "click", function() {
       if (state.busy)
         return;
       openShareSheet("export");
-      copyShareCode();
     });
     onEl("shareImportBtn", "click", function() {
       if (state.busy)
@@ -9128,15 +10920,17 @@
         restoreHvFieldsFromBaseline();
         var stillDirty = isFormDirty();
         setDirty(stillDirty);
+        renderSubpageSummaries(state.status);
         toast(stillDirty ? "已锁定高压参数并放弃高压改动（其他未保存改动已保留）" : "已锁定高压参数，未保存的高压改动已放弃");
         return;
       }
-      openModal("解锁高压保护参数", "修改 SETPOINT / PPS_SETPOINT / HARD_RED / FAILSAFE 直接影响电芯过压保护边界，建议保持默认基线。确认解锁编辑？", function() {
+      openModal("解锁高压保护参数", "修改恒压目标、硬红线电压与过压锁存线直接影响电芯过压保护边界，建议保持默认基线。确认解锁编辑？", function() {
         state.hvUnlocked = true;
         setSwitch("unlockHvSwitch", true);
         var hvInputs = $("hvFields").querySelectorAll("input");
         for (var i = 0;i < hvInputs.length; i++)
           hvInputs[i].disabled = false;
+        renderSubpageSummaries(state.status);
       });
     });
     onEl("csvSelect", "change", function() {
@@ -9260,6 +11054,10 @@
           closeOptionSheet();
           return;
         }
+        if ($("presetSheet") && !$("presetSheet").hidden) {
+          closePresetSheet();
+          return;
+        }
         if ($("shareSheet") && !$("shareSheet").hidden) {
           closeShareSheet();
           return;
@@ -9272,8 +11070,12 @@
           closeCsvSheet();
           return;
         }
-        if (!$("csvModalBackdrop").hidden)
+        if (!$("csvModalBackdrop").hidden) {
           closeCsvModal();
+          return;
+        }
+        if (isSubpageOpen())
+          closeSubpage();
       }
     });
     onEl("exportCsvBtn", "click", async function() {
@@ -9333,6 +11135,9 @@
     onEl("exportDiagBundleBtn", "click", function() {
       exportDiagBundle();
     });
+    onEl("conflictScanBtn", "click", function() {
+      runConflictScan(true);
+    });
     var fBtns = $("logFilters").querySelectorAll(".chip-btn");
     for (var fi = 0;fi < fBtns.length; fi++) {
       fBtns[fi].addEventListener("click", function() {
@@ -9360,22 +11165,34 @@
       }
     });
     onEl("chargeLimitBar", "click", function(e) {
-      var code = state.status && state.status.LIMIT_CODE;
-      if (code === "screen_on") {
-        if (e && typeof e.stopPropagation === "function")
-          e.stopPropagation();
-        jumpToCard("tuning", "brightCapCard");
+      var code = String(state.status && state.status.LIMIT_CODE || "");
+      if (!code || code === "unplugged")
+        return;
+      if (e && typeof e.stopPropagation === "function")
+        e.stopPropagation();
+      if (code === "bright_fcc" || code === "screen_on") {
+        jumpToCard("charging", "charging:thermal", "brightCapCard");
       } else if (code === "dtbo_3a") {
-        if (e && typeof e.stopPropagation === "function")
-          e.stopPropagation();
-        openDtboToolbox();
+        jumpToCard("charging", "charging:proto", "protoCard");
+      } else if (/thermal|temp|tfg|cool/i.test(code)) {
+        jumpToCard("charging", "charging:thermal", "thermalTargetCard");
+      } else if (code === "app_bypass" || code === "app_charge") {
+        jumpToCard("charging", "charging:app", "appChargeCard");
+      } else if (/limit|bypass|plc|suspend/i.test(code)) {
+        jumpToCard("charging", "charging:limit", "chargeLimitCard");
+      } else if (/night/i.test(code)) {
+        jumpToCard("charging", "charging:night", "nightModeCard");
+      } else if (/failsafe|volt|cv|drop|hard_red|emerg|ko_fallback/i.test(code)) {
+        jumpToCard("diag", "diag:hooks", "diagHookCard");
+      } else {
+        jumpToCard("charging", "charging:proto", "protoCard");
       }
     });
     onEl("chargeLimitBar", "keydown", function(e) {
       if (e.key !== "Enter" && e.key !== " ")
         return;
       var code = state.status && state.status.LIMIT_CODE;
-      if (code === "screen_on" || code === "dtbo_3a") {
+      if (code && code !== "unplugged") {
         e.preventDefault();
         this.click();
       }
@@ -9629,45 +11446,6 @@
         loadStatus(true);
       });
     });
-    onEl("zramBuiltinSwitch", "click", function() {
-      if (!state.status)
-        return;
-      var curOn = state.status.ZRAM_LZ4KDS_BUILTIN_ENABLED === "1";
-      if (!curOn) {
-        openModal("启用 LZ4KDS 内核侧载", "将写入模块 preinit/ 并在重启后生效（不修改原厂 zram 模块）。确定继续？", function() {
-          enqueueMutation(async function() {
-            if (!state.status)
-              return;
-            var cmd = "zram_lz4kds_enable algo=lz4kds";
-            var cfgOn = state.status.CFG_ZRAM_ENABLE === "1";
-            var sz = Math.round(num(state.status.CFG_ZRAM_SIZE_MB, 0));
-            if (cfgOn && sz >= 256 && sz <= 32768)
-              cmd += " size_mb=" + sz;
-            var res = await execAsync(sh(cmd));
-            var kv = parseKV(res.out);
-            if (!isCmdOk(res, kv)) {
-              toast(formatCmdError(res, kv, "启用内置 LZ4KDS 失败"));
-              return;
-            }
-            toast("已写入内置 LZ4KDS 侧载，重启后生效");
-            loadStatus(true);
-          });
-        });
-      } else {
-        openModal("关闭 LZ4KDS 内核侧载", "将移除 preinit 配置，重启后还原原厂 zram 模块。确定继续？", function() {
-          enqueueMutation(async function() {
-            var res = await execAsync(sh("zram_lz4kds_disable"));
-            var kv = parseKV(res.out);
-            if (!isCmdOk(res, kv)) {
-              toast(formatCmdError(res, kv, "关闭内置 LZ4KDS 失败"));
-              return;
-            }
-            toast("已关闭内置 LZ4KDS 侧载，重启后还原");
-            loadStatus(true);
-          });
-        });
-      }
-    });
     onEl("zramDisableToolBtn", "click", function() {
       enqueueMutation(async function() {
         await applyConfPairs(["ZRAM_ENABLE=0"], {
@@ -9689,6 +11467,17 @@
   }, { passive: true });
   hooks.loadStatus = loadStatus;
   hooks.loadDiag = loadDiag;
+  hooks.onSubpageOpen = function(key) {
+    if (key === "diag:adv") {
+      loadAdvInfo(false).catch(function() {});
+    } else if (key === "diag:hooks") {
+      loadNodes().catch(function() {});
+    } else if (key === "diag:conflicts") {
+      runConflictScan(false).catch(function() {});
+    } else if (key === "diag:logs") {
+      loadLogs().catch(function() {});
+    }
+  };
   setDiagActivate(function() {
     if (state.tab !== "diag")
       return;
@@ -9705,6 +11494,8 @@
   initUiStyle();
   initTheme();
   initAccent();
+  initWallpaper();
+  initSubpages();
   bindEvents();
   bindSwipe();
   bindBackTop();
@@ -9719,7 +11510,10 @@
     appPicker: closeAppPicker,
     ruleEdit: closeRuleEdit,
     shareSheet: closeShareSheet,
-    optionSheet: closeOptionSheet
+    presetSheet: closePresetSheet,
+    optionSheet: closeOptionSheet,
+    cropModal: closeCropModal,
+    subpage: closeSubpageDom
   });
   bindWizard();
   bindShellIntegration();

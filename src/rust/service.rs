@@ -962,13 +962,33 @@ pub(crate) fn sync_svooc_init_cap_for(env: &SysEnv, cfg: &Config, policy: &Devic
     crate::sys::cv_set(env, "svooc_init_cap_ma", &target_ma.to_string())
 }
 
-fn apply_protocol_modes(env: &SysEnv, log_path: &Path) -> Config {
+pub(crate) fn apply_protocol_modes(env: &SysEnv, log_path: &Path) -> Config {
     let (mut cfg, policy) = load_config_and_policy(env);
     if !cfg.enforce_protocol_safety() {
         append_log(log_path, "ALL_PROTOCOLS_DISABLED fail-closed -> PPS_ENABLE=1");
     }
     let preset = crate::proto_preset::proto_preset_read(env);
-    let (u, v, p) = crate::proto_preset::resolve_effective_proto_switches(&cfg, preset);
+    let raw = crate::proto_preset::resolve_effective_proto_switches(&cfg, preset);
+    let online = read_trimmed(&env.usb_online_file).as_deref() == Some("1");
+    let cur_ct = if online {
+        read_battery_log(env)
+            .filter(|b| b.wired_online == 1 && b.charge_type > 0)
+            .map(|b| b.charge_type)
+    } else {
+        None
+    };
+    let ((u, v, p), deferred) =
+        crate::proto_preset::defer_online_conflict_proto(online, preset, cur_ct, raw);
+    if let Some(node) = deferred {
+        append_log(
+            log_path,
+            &format!(
+                "BOOT_ONLINE_PROTO_DEFER cur_type={} -> defer {} until unplug",
+                cur_ct.unwrap_or(0),
+                node
+            ),
+        );
+    }
     let _ = sync_protocol_disables(env, u, v, p);
     let _ = sync_plc_force_buck(env, cfg.bypass_force_buck == 1);
     let _ = sync_svooc_init_cap_for(env, &cfg, &policy);

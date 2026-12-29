@@ -5,7 +5,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { CSV_NAME_RE, FORM_FIELDS, NOTE_EVENT_MAP, PHASE_MAP, PROTO_MAP, ZRAM_ALGO_DESC, parseHzCsv, parsePpsUnlockStat } from "./constants.js";
+import { CSV_NAME_RE, FORM_FIELDS, NOTE_EVENT_MAP, PHASE_MAP, PROTO_MAP, SUBPAGE_KEYS, SUBPAGE_META, ZRAM_ALGO_DESC, parseHzCsv, parsePpsUnlockStat } from "./constants.js";
 import {
   SHARE_DEFAULTS,
   SHARE_FIELD_RULES,
@@ -32,6 +32,7 @@ import {
   formatZramRatio,
   lz4kdsBlockReasonText,
   parseHmStrict,
+  pps55wViewState,
   protoPresetLabel,
   rectsIntersect,
   validateNightWindow,
@@ -120,7 +121,7 @@ check("export has C8000", exported.indexOf("C8000") >= 0, exported);
 check("export has P6000", exported.indexOf("P6000") >= 0, exported);
 check("export has SV9000", exported.indexOf("SV9000") >= 0, exported);
 
-checkEq("all-default fallback code", encodeShareValues({}), "MHT1:T50,C13700,P5000,B0");
+checkEq("all-default fallback code", encodeShareValues({}), "MHT1:T50,C13700,P5000,B1");
 
 var fallbackCfg = { CFG_CAP_MAX: "8000" };
 var collected = collectShareValues(fallbackCfg);
@@ -250,7 +251,7 @@ check("webroot/app.js has no selftest feature", appText.indexOf("selftest") < 0 
 
 /* ---- V3.0.1 1D 增量精修回归 ---- */
 checkEq("PROTO_MAP 14 is SVOOC", PROTO_MAP["14"], "SVOOC");
-check("PHASE_MAP has waiting_hv", !!PHASE_MAP.waiting_hv && PHASE_MAP.waiting_hv.text === "5V 原厂涓流 · 未升压");
+check("PHASE_MAP has waiting_hv", !!PHASE_MAP.waiting_hv && PHASE_MAP.waiting_hv.text === "5V 涓流未升压");
 
 var formMap = {};
 for (var ffi = 0; ffi < FORM_FIELDS.length; ffi++) formMap[FORM_FIELDS[ffi][0]] = FORM_FIELDS[ffi];
@@ -355,6 +356,9 @@ var zst = zramLz4kdsState({ ZRAM_LZ4KDS_BUILTIN_SUPPORTED: "0", ZRAM_LZ4KDS_BUIL
 checkEq("zramLz4kdsState unsupported", zst.key, "unsupported");
 check("zramLz4kdsState reason mentions ext id", zst.reason.indexOf("lz4kds") >= 0);
 check("lz4kdsBlockReasonText maps not_ksu", lz4kdsBlockReasonText("not_ksu").indexOf("KernelSU") >= 0);
+check("lz4kdsBlockReasonText maps export_crc_mismatch", lz4kdsBlockReasonText("export_crc_mismatch").indexOf("CRC") >= 0);
+check("lz4kdsBlockReasonText maps kmi_mismatch family", lz4kdsBlockReasonText("kmi_mismatch").indexOf("6.6-android15-8") >= 0);
+check("lz4kdsBlockReasonText maps ko_asset_missing", lz4kdsBlockReasonText("ko_asset_missing").indexOf("KO") >= 0);
 
 var emptyReason = buildReasonItems({});
 check("buildReasonItems empty when no strategy", Array.isArray(emptyReason) && emptyReason.length === 0);
@@ -435,9 +439,9 @@ for (var sti = 0; sti < staleTargets.length; sti++) {
 
 /* 新卡片/元素与关键接口静态检查 */
 var requiredIds = [
-  "pps55wCard", "displayOcCard", "displayOcKickBtn", "displayOcProbeBtn",
+  "protoCard", "pps5aSwitch", "pps5aPill", "displayOcCard", "displayOcKickBtn", "displayOcProbeBtn",
   "zramAlgoTrigger", "tileBindingTrigger", "zramLz4kdsBadge", "zramLz4kdsWarn",
-  "svoocCanaryAlert", "koLastErrState", "jierongGuard", "healthRealFcc",
+  "svoocCanaryAlert", "koLastErrState", "jierongGuard", "hsRealFcc",
   "inDisplayOcDelay", "inDisplayOcGap"
 ];
 for (var ri = 0; ri < requiredIds.length; ri++) {
@@ -463,10 +467,11 @@ var requiredIds2e2 = [
   "appChargeCard", "appChargeSwitch", "inAppChargeThermal", "inAppChargeCap", "inAppChargeBypassSoc",
   "inAppChargeRulePkg", "appChargeRulePickBtn", "appChargeProfileTrigger", "appChargeProfileValue",
   "appChargeRuleAddBtn", "appChargeRuleClearBtn", "appChargeRulesList", "appChargeRuleCount",
-  "zramBuiltinSwitch", "zramBuiltinState", "zramBuiltinHint", "zramMetrics", "zramRatio", "zramUsed",
+  "zramBuiltinState", "zramBuiltinHint", "zramMetrics", "zramSddcMetrics", "zramAlgoGuide", "zramRatio", "zramUsed",
   "zramSddcSaved", "zramSddcDetail", "zramSelftest", "zramDownstream", "zramHoldersRow", "zramDownstreamHolders", "zramNodegradeTip",
   "zramDisableToolBtn", "zramLz4kdsWarnText", "advInfoCard", "advProto", "advAdapter",
-  "advPdSummary", "advBus", "advImpedance", "advRefreshBtn"
+  "advPdSummary", "advBus", "advImpedance", "advRefreshBtn",
+  "conflictCard", "conflictScanBtn", "conflictBadge", "conflictList"
 ];
 for (var ri2 = 0; ri2 < requiredIds2e2.length; ri2++) {
   check("index.html has id " + requiredIds2e2[ri2], htmlText.indexOf('id="' + requiredIds2e2[ri2] + '"') >= 0);
@@ -489,6 +494,153 @@ check("tuning FORM_LIMITS 2B/2C/2D",
   tuningText.indexOf("APP_CHARGE_BYPASS_MIN_SOC: { min: 10, max: 90 }") >= 0);
 check("overview renders strategy reason bar", readFileSync(join(jsDir, "overview.js"), "utf8").indexOf("renderStrategyReason") >= 0);
 check("app.js has no innerHTML", appText.indexOf("inner" + "HTML") < 0);
+
+/* ---- V3.2.0 3A：五页底栏、12 个推入式二级详情页与设置指引断言 ---- */
+var expectedTabs = ["overview", "charging", "features", "diag", "settings"];
+check("index.html sets --mx-tab-count:5", htmlText.indexOf("--mx-tab-count:5") >= 0);
+check("index.html has no legacy tab-tuning", htmlText.indexOf('id="tab-tuning"') < 0);
+for (var ti = 0; ti < expectedTabs.length; ti++) {
+  var tn = expectedTabs[ti];
+  check("index.html has tab panel tab-" + tn, htmlText.indexOf('id="tab-' + tn + '"') >= 0);
+  check("index.html has nav item data-tab=" + tn, htmlText.indexOf('data-tab="' + tn + '"') >= 0);
+}
+checkEq("SUBPAGE_KEYS count is 19", SUBPAGE_KEYS.length, 19);
+for (var ski = 0; ski < SUBPAGE_KEYS.length; ski++) {
+  var sk = SUBPAGE_KEYS[ski];
+  var sm = SUBPAGE_META[sk];
+  check("SUBPAGE_META exists for " + sk, !!sm);
+  check("SUBPAGE_META title/badge valid for " + sk, !!(sm && sm.title && sm.badge && (sm.tab === "charging" || sm.tab === "features" || sm.tab === "diag" || sm.tab === "settings")));
+  check("SUBPAGE_META guide complete for " + sk, !!(sm && sm.guide && sm.guide.what && sm.guide.recommend && sm.guide.effect));
+  check("index.html has subpage entry " + sk, htmlText.indexOf('data-open-subpage="' + sk + '"') >= 0);
+  check("index.html has subpage view " + sk, htmlText.indexOf('data-subpage="' + sk + '"') >= 0);
+}
+check("diag sessions card is expanded directly on diag tab",
+  htmlText.indexOf('id="csvSessionsCard"') >= 0 &&
+  htmlText.indexOf('id="csvChartPreview"') >= 0 &&
+  htmlText.indexOf('id="csvSvg"') >= 0 &&
+  htmlText.indexOf('data-subpage="diag:sessions"') < 0);
+check("maintenanceCard merged into diag:logs",
+  htmlText.indexOf('id="maintenanceCard"') >= 0 &&
+  htmlText.indexOf('data-subpage="settings:maintenance"') < 0);
+check("overview deduplicated battExtCard and status tiles",
+  htmlText.indexOf('id="battExtCard"') < 0 &&
+  htmlText.indexOf('id="stCharge"') < 0 &&
+  htmlText.indexOf('id="tfgTile"') >= 0 &&
+  htmlText.indexOf('id="sohTile"') >= 0 &&
+  htmlText.indexOf('id="cycleTile"') >= 0 &&
+  htmlText.indexOf('id="cutoffItem"') >= 0);
+check("expert subpage cards are collapsible details",
+  htmlText.indexOf('id="expertThermalFold"') >= 0 &&
+  htmlText.indexOf('id="expertHooksFold"') >= 0 &&
+  htmlText.indexOf('id="expertCapsCard"') >= 0 &&
+  htmlText.indexOf('id="expertPidFold"') >= 0 &&
+  htmlText.indexOf('id="expertHvFold"') >= 0);
+var requiredIds3a = [
+  "topbarMain", "topbarSubpage", "subpageBackBtn", "subpageTitle", "subpageGuideBtn",
+  "chargingIndex", "chargingStage", "featuresIndex", "featuresStage",
+  "diagIndex", "diagStage", "settingsIndex", "settingsStage",
+  "presetSheet", "presetSheetTrigger", "dirPresetVal", "shareSheetTrigger",
+  "superPsCard"
+];
+for (var r3i = 0; r3i < requiredIds3a.length; r3i++) {
+  check("index.html has 3A id " + requiredIds3a[r3i], htmlText.indexOf('id="' + requiredIds3a[r3i] + '"') >= 0);
+}
+check("index.html superPsCard title has no 2% prefix", htmlText.indexOf("2% 防超级省电") < 0);
+check("index.html has no standalone zramBuiltinSwitch", htmlText.indexOf('id="zramBuiltinSwitch"') < 0);
+check("tuning handles ZRAM_LZ4KDS_ACTION", tuningText.indexOf("ZRAM_LZ4KDS_ACTION") >= 0);
+
+/* ---- V3.2.0 3C：新版状态主页功能落地总览 + 充电通道 2×2 + 设置首页平铺关于/生态/鸣谢 ---- */
+var requiredIds3c = [
+  "featureOverviewCard", "featureOverviewGrid", "ovSvcPill",
+  "ovLz4kds", "ovPps55w", "ovLimitNight", "ovAppProto", "ovThermalBright", "ovSysQuick",
+  "chargeCard", "adpPowerVal", "thermalCard",
+  "aboutCard", "aboutEcoCard", "aboutCreditsCard", "aboutVersion", "aboutApkLine",
+  "updateCard", "aboutApkVer", "openUpdateBtn",
+  "openGithubBtn", "openQqGroupBtn", "copyQqGroupBtn", "openCoolapkBtn", "openCreditFglBtn", "openCreditWasdBtn"
+];
+for (var r3ci = 0; r3ci < requiredIds3c.length; r3ci++) {
+  check("index.html has 3C id " + requiredIds3c[r3ci], htmlText.indexOf('id="' + requiredIds3c[r3ci] + '"') >= 0);
+}
+check("index.html unwraps overviewExtFold into flat cards", htmlText.indexOf('id="overviewExtFold"') < 0);
+check("about author is menghua-ovo", htmlText.indexOf("<b>menghua-ovo</b>") >= 0);
+check("index.html removed standalone dtboCard and pps55wCard",
+  htmlText.indexOf('id="dtboCard"') < 0 && htmlText.indexOf('id="pps55wCard"') < 0 && htmlText.indexOf('id="ovDisplayOc"') < 0);
+check("FORM_FIELDS BRIGHT_SCREEN_CAP_MAX default 8000", !!formMap.BRIGHT_SCREEN_CAP_MAX && formMap.BRIGHT_SCREEN_CAP_MAX[4] === 8000);
+checkEq("SHARE_DEFAULTS BRIGHT_SCREEN_CAP_MAX", SHARE_DEFAULTS.BRIGHT_SCREEN_CAP_MAX, 8000);
+var p55Dtbo = pps55wViewState({ DTBO_PPS_5A: "1", CFG_PPS_5A_ENABLE: "1" });
+checkEq("pps55wViewState DTBO ready label", p55Dtbo.label, "可以激活");
+check("pps55wViewState DTBO hides impl details", p55Dtbo.label.indexOf("DTBO") < 0 && p55Dtbo.sub.indexOf("KO") < 0);
+var p55KoReady = pps55wViewState({ DTBO_PPS_5A: "0", POLICY_PPS_55W_UNLOCKABLE: "1", CFG_PPS_5A_ENABLE: "1", CFG_PPS_55W_KO_ENABLE: "1" });
+checkEq("pps55wViewState KO ready label", p55KoReady.label, "可以激活");
+var p55KoAct = pps55wViewState({ DTBO_PPS_5A: "0", POLICY_PPS_55W_UNLOCKABLE: "1", CFG_PPS_5A_ENABLE: "1", CFG_PPS_55W_KO_ENABLE: "1", PPS_55W_KO_ACTIVE: "1" });
+checkEq("pps55wViewState KO active label", p55KoAct.label, "已激活");
+var p55Off = pps55wViewState({ DTBO_PPS_5A: "0", POLICY_PPS_55W_UNLOCKABLE: "1", CFG_PPS_5A_ENABLE: "1", CFG_PPS_55W_KO_ENABLE: "0" });
+checkEq("pps55wViewState off label", p55Off.label, "未开启");
+var p55Unavail = pps55wViewState({ DTBO_PPS_5A: "0", POLICY_PPS_55W_UNLOCKABLE: "0", CFG_PPS_5A_ENABLE: "1", CFG_PPS_55W_KO_ENABLE: "1" });
+checkEq("pps55wViewState unavailable label", p55Unavail.label, "暂不可用");
+check("about has Project MHT QQ group 1139289736", htmlText.indexOf("1139289736") >= 0 && htmlText.indexOf("https://qm.qq.com/q/8QIkbbEARG") >= 0);
+check("about has 2 active ecosystem repos and hides archived pps5a-ko",
+  htmlText.indexOf("ace5pro-dtbo-tweaker") >= 0 &&
+  htmlText.indexOf("ace5pro-lz4kds-zram") >= 0 &&
+  htmlText.indexOf("ace5pro-pps5a-ko") < 0);
+check("about credits 枫落1911 and WASD_Destroy GitHub profiles",
+  htmlText.indexOf("https://github.com/aapplle") >= 0 &&
+  htmlText.indexOf("枫落1911") >= 0 &&
+  htmlText.indexOf("https://github.com/WASDDestroy") >= 0 &&
+  htmlText.indexOf("WASD_Destroy") >= 0);
+
+/* ---- V3.2.0 3D：新版 5 步无倒计时引导向导断言 ---- */
+check("index.html has wizardPrev button", htmlText.indexOf('id="wizardPrev"') >= 0);
+check("index.html has no wizardTimer countdown", htmlText.indexOf('id="wizardTimer"') < 0);
+var diagText = readFileSync(join(jsDir, "diag.js"), "utf8");
+check("diag wizard is 5 steps without countdown timer", diagText.indexOf("total: 5") >= 0 && diagText.indexOf("秒后按默认继续") < 0);
+check("diag exports runConflictScan", diagText.indexOf("export async function runConflictScan") >= 0);
+
+/* ---- V3.2.0 3E：自定义模块内壁纸 + APK 壳 V2.5.0 静态门禁 ---- */
+var requiredIds3e = [
+  "settingsIndex", "settingsStage", "dirSettingsAppearanceVal", "dirSettingsShellVal",
+  "dirDiagLogsVal", "dirSettingsUpdateVal", "themePreviewCard",
+  "amoledDarkSwitch", "progBlurSwitch", "wpHighContrastSwitch", "rebootBtn",
+  "wpLayer", "wpLayerImg", "wpLayerScrim", "wallpaperBlock",
+  "wpFileInput", "wpPickBtn", "wpUseSysBtn", "wpClearBtn", "wpAdjustBlock",
+  "wpBlurRange", "wpBlurVal", "wpScrimRange", "wpScrimVal",
+  "wpCardAlphaRange", "wpCardAlphaVal", "wpGlassSwitch", "wpStatusTip",
+  "heroBgLayer", "heroBgImg", "heroBgCard", "heroBgFileInput", "heroBgPickBtn", "heroBgUseSysBtn", "heroBgClearBtn",
+  "heroBgAdjustBlock", "heroStyleGroup", "heroScrimRange", "heroScrimVal", "heroBgStatusTip",
+  "cropModal", "cropCanvas", "cropRatioBadge", "cropZoomRange", "cropZoomVal", "cropResetBtn", "cropCancelBtn", "cropApplyBtn"
+];
+for (var r3ei = 0; r3ei < requiredIds3e.length; r3ei++) {
+  check("index.html has 3E id " + requiredIds3e[r3ei], htmlText.indexOf('id="' + requiredIds3e[r3ei] + '"') >= 0);
+}
+check("index.html wraps sliders with wp-range-fill", htmlText.indexOf('class="wp-range-fill"') >= 0);
+check("wallpaper.js supports stage_sys and clear_sys_stage", readFileSync(join(jsDir, "wallpaper.js"), "utf8").indexOf("stage_sys") >= 0 && readFileSync(join(jsDir, "wallpaper.js"), "utf8").indexOf("clear_sys_stage") >= 0);
+check("ui-core bindSwipe excludes range inputs", uiCoreText.indexOf('input[type="range"]') >= 0);
+var wpText = readFileSync(join(jsDir, "wallpaper.js"), "utf8");
+check("wallpaper.js does not store base64 in localStorage", wpText.indexOf("localStorage") < 0);
+check("wallpaper.js uses chunked upload for bg and hero", wpText.indexOf("chunk_begin") >= 0 && wpText.indexOf("chunk_commit") >= 0 && wpText.indexOf("hero_") >= 0);
+check("wallpaper.js has interactive cropper", wpText.indexOf("exportCroppedJpegBase64") >= 0 && wpText.indexOf("openCropperWithFile") >= 0);
+var mainJava = readFileSync(join(rootDir, "apk", "src", "com", "menghua", "ace5pro", "MainActivity.java"), "utf8");
+check("MainActivity implements onShowFileChooser", mainJava.indexOf("onShowFileChooser") >= 0 && mainJava.indexOf("onActivityResult") >= 0);
+check("MainActivity Java 8 zero lambda", mainJava.indexOf("->") < 0);
+var shellProp = readFileSync(join(rootDir, "apk", "shell.prop"), "utf8");
+check("shell.prop bumped to V2.5.0 / 20500", shellProp.indexOf("versionName=V2.5.0") >= 0 && shellProp.indexOf("versionCode=20500") >= 0);
+
+check("ui-core exports layerBackDropQuiet", uiCoreText.indexOf("export function layerBackDropQuiet") >= 0);
+check("ui-core exposes __menghuaHandleBack", uiCoreText.indexOf("__menghuaHandleBack") >= 0);
+
+/* ---- V3.2.0 终审 UI / 状态归因回归门禁 ---- */
+var styleCss = readFileSync(join(rootDir, "webroot", "style.css"), "utf8");
+check("hero-tags allows natural wrap", /\.hero-tags\s*\{[^}]*flex-wrap:\s*wrap/.test(styleCss));
+var constText = readFileSync(join(jsDir, "constants.js"), "utf8");
+["charge_limit", "app_bypass", "low_temp", "adsp_assist", "failsafe_latched"].forEach(function (ph) {
+  check("PHASE_MAP covers " + ph, constText.indexOf(ph + ":") >= 0);
+});
+var ovText = readFileSync(join(jsDir, "overview.js"), "utf8");
+check("protoConflict checks PROTO_PRESET_ACTIVE", ovText.indexOf("d.PROTO_PRESET_ACTIVE") >= 0 && ovText.indexOf("effUfcsEn") >= 0);
+var mainJsText = readFileSync(join(jsDir, "main.js"), "utf8");
+check("chargeLimitBar handles bright_fcc jump", mainJsText.indexOf('code === "bright_fcc"') >= 0);
+check("resetConf modal reflects 55W default on", mainJsText.indexOf("免 DTBO 内核补丁默认开启") >= 0);
+check("wizard skip toast points to diag logs", diagText.indexOf("诊断 → 日志、诊断包与维护重置") >= 0);
 
 if (failed > 0) {
   console.error("selftest: " + passed + " passed, " + failed + " failed");

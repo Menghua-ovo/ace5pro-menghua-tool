@@ -296,6 +296,10 @@ fn build_zram_lz4kds_report(env: &SysEnv) -> String {
         u8::from(holders.downstream_ok),
         holders.holders.join(",")
     ));
+    out.push_str("\n=== ko_variant_probe ===\n");
+    out.push_str(&crate::zram_lz4kds::describe_ko_variant_probe(Path::new(
+        crate::zram_lz4kds::VENDOR_MODULES_DIR,
+    )));
     out.push_str("\n=== preinit.conf ===\n");
     out.push_str(
         &read_full(
@@ -415,6 +419,11 @@ pub fn export_diag_bundle(
     }
     let adv_txt = crate::adv_info::cmd_adv_info(env, false);
     if write_redacted(&tmp, "02_state/adv_info.txt", &adv_txt) {
+        files += 1;
+    }
+    let conflict_rep = crate::conflicts::scan_conflicts(env);
+    let conflict_txt = crate::conflicts::format_text_report(&conflict_rep);
+    if write_redacted(&tmp, "02_state/conflicts.txt", &conflict_txt) {
         files += 1;
     }
 

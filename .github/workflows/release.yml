@@ -90,6 +90,17 @@ jobs:
           grep -q 'SPDX-License-Identifier: GPL-2.0-only' tools/align_export_crc.py
           grep -q 'SPDX-License-Identifier: GPL-2.0-only' tools/verify_zram_ko.py
           python3 -m json.tool src/zram_lz4kds/pkr110_exports.json >/dev/null
+          python3 -m json.tool src/zram_lz4kds/pkr110_exports_6689.json >/dev/null
+          python3 - <<'PY'
+          import json
+          a = json.load(open('src/zram_lz4kds/pkr110_exports.json', encoding='utf-8'))
+          b = json.load(open('src/zram_lz4kds/pkr110_exports_6689.json', encoding='utf-8'))
+          assert a['abi'] == b['abi'], 'ABI 基线不一致'
+          for k in ('free_zram_is_ok', 'kcompressd_enabled', 'schedule_bio_write'):
+              assert a['required_exports'][k] == b['required_exports'][k], k + ' 导出基线不一致'
+          assert b.get('vermagic_kmi'), '6689 基线缺少 vermagic_kmi（单次 6.6.118 编译自洽）'
+          print('LZ4KDS 双导出基线一致性检查通过')
+          PY
           SYM_CNT=$(grep -vcE '^\s*(#|$)' src/zram_lz4kds/pkr110.symvers)
           echo "pkr110.symvers active entries: $SYM_CNT"
           [ "$SYM_CNT" -ge 299 ]
@@ -152,7 +163,9 @@ jobs:
               if not os.path.isfile(rel):
                   errors.append('缺少阶段 A 源码 ' + rel)
           required_lz4kds = ['src/zram_lz4kds/Makefile', 'src/zram_lz4kds/Kconfig',
-                             'src/zram_lz4kds/pkr110.symvers', 'src/zram_lz4kds/pkr110_exports.json',
+                             'src/zram_lz4kds/pkr110.symvers', 'src/zram_lz4kds/pkr110_6689.symvers',
+                             'src/zram_lz4kds/pkr110_exports.json',
+                             'src/zram_lz4kds/pkr110_exports_6689.json',
                              'tools/gen_zram_symvers.py', 'tools/align_export_crc.py',
                              'tools/verify_zram_ko.py']
           for rel in required_lz4kds:
@@ -284,8 +297,11 @@ jobs:
           name: ko-zram-lz4kds-pkr110
           path: _artifacts/zram
 
-      - name: Verify oplus_bsp_hybridswap_zram.ko checksum
-        run: (cd _artifacts/zram && sha256sum -c oplus_bsp_hybridswap_zram.ko.sha256)
+      - name: Verify oplus_bsp_hybridswap_zram.ko checksums (c17 + c16)
+        run: |
+          cd _artifacts/zram
+          sha256sum -c oplus_bsp_hybridswap_zram_c17.ko.sha256
+          sha256sum -c oplus_bsp_hybridswap_zram_c16.ko.sha256
 
       # ==================== 模块 ZIP ====================
 
@@ -348,9 +364,11 @@ jobs:
           ko_src = os.path.join(BASE, '_artifacts', 'ko', '6.6-android15-8-4k.ko')
           if not os.path.isfile(ko_src):
               raise SystemExit('缺少 build-ko 产物: _artifacts/ko/6.6-android15-8-4k.ko')
-          zram_ko_src = os.path.join(BASE, '_artifacts', 'zram', 'oplus_bsp_hybridswap_zram.ko')
-          if not os.path.isfile(zram_ko_src):
-              raise SystemExit('缺少 build-ko 产物: _artifacts/zram/oplus_bsp_hybridswap_zram.ko')
+          zram_ko_c17 = os.path.join(BASE, '_artifacts', 'zram', 'oplus_bsp_hybridswap_zram_c17.ko')
+          zram_ko_c16 = os.path.join(BASE, '_artifacts', 'zram', 'oplus_bsp_hybridswap_zram_c16.ko')
+          for _p in (zram_ko_c17, zram_ko_c16):
+              if not os.path.isfile(_p):
+                  raise SystemExit('缺少 build-ko 产物: ' + _p)
 
           def add_artifact(zf, arcname, src, mode):
               zi = zipfile.ZipInfo(arcname)
@@ -365,8 +383,10 @@ jobs:
               # V3.0 Rust 主控与 ko_abi=10 .ko
               add_artifact(zf, 'bin/menghua_core', core_src, 0o755)
               add_artifact(zf, 'bin/ko/6.6-android15-8-4k.ko', ko_src, 0o644)
-              # V3.1 内置 LZ4KDS 侧载 KO（仅驻留 lib/zram，默认关闭，不打包 preinit/）
-              add_artifact(zf, 'lib/zram/oplus_bsp_hybridswap_zram.ko', zram_ko_src, 0o644)
+              # V3.2 内置 LZ4KDS 侧载 KO（仅驻留 lib/zram，默认关闭，不打包 preinit/）
+              # c17 = ColorOS 17（6.6.118 导出 CRC 集），c16 = ColorOS 15/16（6.6.89 导出 CRC 集）
+              add_artifact(zf, 'lib/zram/oplus_bsp_hybridswap_zram_c17.ko', zram_ko_c17, 0o644)
+              add_artifact(zf, 'lib/zram/oplus_bsp_hybridswap_zram_c16.ko', zram_ko_c16, 0o644)
               # 内置 APK 壳（首次设置向导里一键安装/更新）
               apk_dir = os.path.join(BASE, 'apk')
               apk_cands = sorted([n for n in os.listdir(apk_dir)
@@ -379,7 +399,7 @@ jobs:
               zf.writestr('apk/version', sv + '\n')
 
           size = os.path.getsize(out_name)
-          print('打包: %.1f KB  条目 %d' % (size / 1024, len(files) + 5))
+          print('打包: %.1f KB  条目 %d' % (size / 1024, len(files) + 6))
 
           # 校验：白名单断言
           with zipfile.ZipFile(out_name) as zf:
@@ -388,7 +408,8 @@ jobs:
               assert not bad, '发现反斜杠路径: %s' % bad[:3]
               allowed = set(ALLOW_FILES) | {'apk/menghua_ace5pro_toolbox.apk', 'apk/version',
                                              'bin/menghua_core', 'bin/ko/6.6-android15-8-4k.ko',
-                                             'lib/zram/oplus_bsp_hybridswap_zram.ko'}
+                                             'lib/zram/oplus_bsp_hybridswap_zram_c17.ko',
+                                             'lib/zram/oplus_bsp_hybridswap_zram_c16.ko'}
               unexpected = [n for n in names
                             if n not in allowed and not any(n.startswith(d) for d in ALLOW_DIRS)]
               assert not unexpected, 'ZIP 包含白名单外文件: %s' % unexpected[:5]
@@ -408,7 +429,8 @@ jobs:
                           'service.sh', 'post-fs-data.sh', 'uninstall.sh', 'customize.sh',
                           'bin/menghua_core', 'bin/menghua_ace5pro_webui.sh',
                           'bin/ko/6.6-android15-8-4k.ko',
-                          'lib/zram/oplus_bsp_hybridswap_zram.ko',
+                          'lib/zram/oplus_bsp_hybridswap_zram_c17.ko',
+                          'lib/zram/oplus_bsp_hybridswap_zram_c16.ko',
                           'META-INF/com/google/android/update-binary',
                           'META-INF/com/google/android/updater-script',
                           'apk/menghua_ace5pro_toolbox.apk', 'apk/version'):
@@ -653,18 +675,19 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      # ---- Step B：oplus_bsp_hybridswap_zram.ko（LZ4KD + SDDC，PKR110 7 重门禁）----
-      - name: Step B - generate symvers & compile oplus_bsp_hybridswap_zram.ko
+      # ---- Step B：oplus_bsp_hybridswap_zram.ko（LZ4KD + SDDC，PKR110 c17 + c16 双变体 7 重门禁）----
+      - name: Step B - generate symvers & compile oplus_bsp_hybridswap_zram.ko (c17 + c16)
         run: |
           set -euo pipefail
           export PATH="${LLVM_BIN}:$PATH"
           KT=/tmp/kt_6.6-android15-8-4k
           STAGE=/tmp/build_mm
-          rm -rf "$STAGE"
-          mkdir -p "$STAGE/thp_zsmalloc" "$STAGE/hybridswap_zram"
+          rm -rf "$STAGE" _zram_artifacts
+          mkdir -p "$STAGE/thp_zsmalloc" "$STAGE/hybridswap_zram" _zram_artifacts
           cp /tmp/op_mods/vendor/oplus/kernel/mm/thp_zsmalloc/zsmalloc.h "$STAGE/thp_zsmalloc/zsmalloc.h"
           cp -a src/zram_lz4kds/. "$STAGE/hybridswap_zram/"
-          # 288 vmlinux + 11 oplus_bsp_zsmalloc 符号 CRC；覆盖自 src/zram_lz4kds/pkr110.symvers
+
+          # --- 1) C17 变体（ColorOS 17 / 6.6.118+，zs_lookup_class_index_oplus）---
           python3 tools/gen_zram_symvers.py "$KT" "$KT/Module.symvers" --override src/zram_lz4kds/pkr110.symvers
           LOCALVERSION="" make -C "$KT" ARCH=arm64 LLVM=1 \
             M="$STAGE/hybridswap_zram" -j"$(nproc)" modules
@@ -672,21 +695,67 @@ jobs:
           ls -lh "$KO"
           grep -q -- '-fsanitize=kcfi' "$STAGE/hybridswap_zram/.zram_drv.o.cmd"
           grep -qE -- '(-mbranch-protection=pac-ret|-fsanitize=shadow-call-stack)' "$STAGE/hybridswap_zram/.zram_drv.o.cmd"
-          echo "ZRAM_KO=$KO" >> "$GITHUB_ENV"
+          cp -f "$KO" _zram_artifacts/oplus_bsp_hybridswap_zram_c17.ko
+          cp -f "$KT/Module.symvers" /tmp/Module.symvers.zram.c17
 
-      - name: Step B - align export CRCs & run Seven-Gate verification
+          # --- 2) C16 变体（ColorOS 15/16 / 6.6.89，无 _oplus 后缀 zs_lookup_class_index）---
+          python3 tools/gen_zram_symvers.py "$KT" "$KT/Module.symvers" --override src/zram_lz4kds/pkr110_6689.symvers
+          rm -f "$STAGE/hybridswap_zram/zram_drv.o" \
+                "$STAGE/hybridswap_zram/.zram_drv.o.cmd" \
+                "$STAGE/hybridswap_zram/oplus_bsp_hybridswap_zram.ko" \
+                "$STAGE/hybridswap_zram/oplus_bsp_hybridswap_zram.o" \
+                "$STAGE/hybridswap_zram/oplus_bsp_hybridswap_zram.mod" \
+                "$STAGE/hybridswap_zram/oplus_bsp_hybridswap_zram.mod.c" \
+                "$STAGE/hybridswap_zram/oplus_bsp_hybridswap_zram.mod.o"
+          LOCALVERSION="" make -C "$KT" ARCH=arm64 LLVM=1 \
+            OPLUS_C16_VARIANT=1 \
+            M="$STAGE/hybridswap_zram" -j"$(nproc)" modules
+          ls -lh "$KO"
+          grep -q -- '-DOPLUS_C16_VARIANT=1' "$STAGE/hybridswap_zram/.zram_drv.o.cmd"
+          grep -q -- '-fsanitize=kcfi' "$STAGE/hybridswap_zram/.zram_drv.o.cmd"
+          cp -f "$KO" _zram_artifacts/oplus_bsp_hybridswap_zram_c16.ko
+          cp -f "$KT/Module.symvers" /tmp/Module.symvers.zram.c16
+
+      - name: Step B - align export CRCs & run Seven-Gate verification (c17 + c16)
         run: |
           set -euo pipefail
-          modinfo "$ZRAM_KO"
-          python3 tools/align_export_crc.py "$ZRAM_KO" --exports src/zram_lz4kds/pkr110_exports.json
-          python3 tools/verify_zram_ko.py "$ZRAM_KO" \
+          modinfo _zram_artifacts/oplus_bsp_hybridswap_zram_c17.ko
+          modinfo _zram_artifacts/oplus_bsp_hybridswap_zram_c16.ko
+
+          # C17 变体（ColorOS 17 / 6.6.118+ 导出 + 导入 CRC 集）
+          python3 tools/align_export_crc.py _zram_artifacts/oplus_bsp_hybridswap_zram_c17.ko \
+            --exports src/zram_lz4kds/pkr110_exports.json
+          python3 tools/verify_zram_ko.py _zram_artifacts/oplus_bsp_hybridswap_zram_c17.ko \
             --exports src/zram_lz4kds/pkr110_exports.json \
             --pkr-symvers src/zram_lz4kds/pkr110.symvers \
-            --build-symvers /tmp/kt_6.6-android15-8-4k/Module.symvers
-          mkdir -p _zram_artifacts
-          cp -f "$ZRAM_KO" _zram_artifacts/oplus_bsp_hybridswap_zram.ko
-          (cd _zram_artifacts && sha256sum oplus_bsp_hybridswap_zram.ko > oplus_bsp_hybridswap_zram.ko.sha256)
-          cat _zram_artifacts/oplus_bsp_hybridswap_zram.ko.sha256
+            --build-symvers /tmp/Module.symvers.zram.c17
+
+          # C16 变体（ColorOS 15/16 / 6.6.89 导出 + 导入 CRC 集）
+          python3 tools/align_export_crc.py _zram_artifacts/oplus_bsp_hybridswap_zram_c16.ko \
+            --exports src/zram_lz4kds/pkr110_exports_6689.json
+          python3 tools/verify_zram_ko.py _zram_artifacts/oplus_bsp_hybridswap_zram_c16.ko \
+            --exports src/zram_lz4kds/pkr110_exports_6689.json \
+            --pkr-symvers src/zram_lz4kds/pkr110_6689.symvers \
+            --build-symvers /tmp/Module.symvers.zram.c16
+
+          # 严格校验双变体 __versions 符号隔离（c17=_oplus, c16=plain）
+          python3 - <<'PY'
+          from pathlib import Path
+          import sys
+          sys.path.insert(0, "tools")
+          from verify_zram_ko import parse_elf64
+          v17 = dict(parse_elf64(Path("_zram_artifacts/oplus_bsp_hybridswap_zram_c17.ko"))["versions"])
+          v16 = dict(parse_elf64(Path("_zram_artifacts/oplus_bsp_hybridswap_zram_c16.ko"))["versions"])
+          assert v17.get("zs_lookup_class_index_oplus") == 0x3fdd185c, f"c17 bad: {v17.get('zs_lookup_class_index_oplus')}"
+          assert "zs_lookup_class_index" not in v17, "c17 must not reference plain zs_lookup_class_index"
+          assert v16.get("zs_lookup_class_index") == 0x5957cddb, f"c16 bad: {v16.get('zs_lookup_class_index')}"
+          assert "zs_lookup_class_index_oplus" not in v16, "c16 must not reference zs_lookup_class_index_oplus"
+          print("Variant __versions isolation verified: c17=zs_lookup_class_index_oplus(0x3fdd185c), c16=zs_lookup_class_index(0x5957cddb)")
+          PY
+
+          (cd _zram_artifacts && sha256sum oplus_bsp_hybridswap_zram_c17.ko > oplus_bsp_hybridswap_zram_c17.ko.sha256)
+          (cd _zram_artifacts && sha256sum oplus_bsp_hybridswap_zram_c16.ko > oplus_bsp_hybridswap_zram_c16.ko.sha256)
+          cat _zram_artifacts/*.sha256
 
       - name: Step B - Upload ko-zram-lz4kds-pkr110 artifact
         uses: actions/upload-artifact@v4

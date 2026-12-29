@@ -8,6 +8,7 @@ var toastTimer = null;
 
 var layerBackStack = [];
 var layerBackPending = null;
+var layerBackQuietSkip = 0;
 export function layerBackPush(id) {
   layerBackStack.push(id);
   try { history.pushState({ mhtLayer: id }, ""); } catch (e) {}
@@ -21,14 +22,36 @@ export function layerBackRequestClose(id) {
   }
   return false;
 }
+/* 静默移除栈顶占位（如在二级页直接点底栏切 Tab 时清理历史槽位，避免 popstate 误关新页） */
+export function layerBackDropQuiet(id) {
+  if (layerBackStack.length && layerBackStack[layerBackStack.length - 1] === id) {
+    layerBackStack.pop();
+    layerBackQuietSkip++;
+    try { history.back(); } catch (e) { layerBackQuietSkip = Math.max(0, layerBackQuietSkip - 1); }
+  }
+}
 export function bindLayerBack(closers) {
   window.addEventListener("popstate", function () {
     layerBackPending = null;
+    if (layerBackQuietSkip > 0) {
+      layerBackQuietSkip--;
+      return;
+    }
     var id = layerBackStack.pop();
     if (!id) return;
     var fn = closers && closers[id];
     if (typeof fn === "function") fn();
   });
+  /* V3.2.0：供 APK 壳返回手势同步查询并消费当前弹层/二级页 */
+  window.__menghuaHandleBack = function () {
+    if (!layerBackStack.length) return false;
+    var top = layerBackStack[layerBackStack.length - 1];
+    if (layerBackRequestClose(top)) return true;
+    var id = layerBackStack.pop();
+    var fn = closers && closers[id];
+    if (typeof fn === "function") fn();
+    return true;
+  };
 }
 
 export function dSvgRect(svg) { try { return svg.getBoundingClientRect(); } catch (e) { return { left: 0, width: 0 }; } }
@@ -52,7 +75,9 @@ var OVERLAY_SHEETS = {
   ruleEditSheet: ".mx-sheet",
   wizardLayer: ".wizard-card",
   shareSheet: ".mx-sheet",
-  optionSheet: ".mx-sheet"
+  presetSheet: ".mx-sheet",
+  optionSheet: ".mx-sheet",
+  cropModal: ".crop-dialog"
 };
 
 function overlayIsOpen(id) {
@@ -315,8 +340,8 @@ export function setSwitch(id, on) {
   el.setAttribute("aria-checked", on ? "true" : "false");
 }
 
-var TAB_NAMES = ["overview", "tuning", "diag", "settings"];
-var TAB_ORDER = { overview: 0, tuning: 1, diag: 2, settings: 3 };
+var TAB_NAMES = ["overview", "charging", "features", "diag", "settings"];
+var TAB_ORDER = { overview: 0, charging: 1, features: 2, diag: 3, settings: 4 };
 var curIdx = 0, baseX = 0, slideTimer = 0, slideListener = null;
 
 function clearSlideWait() {
@@ -398,7 +423,9 @@ export function bindSwipe() {
   function paint() { raf2 = 0; track.style.transform = "translate3d(" + (baseX + dx) + "px,0,0)"; }
   function sched() { if (!raf2) raf2 = requestAnimationFrame(paint); }
   wrap.addEventListener("touchstart", function (e) {
+    if (state.subpage) return;
     if (e.touches.length !== 1) return;
+    if (e.target && e.target.closest && e.target.closest('input[type="range"], [data-no-swipe]')) return;
     sx = e.touches[0].clientX; sy = e.touches[0].clientY;
     dx = 0; axis = null; dragging = true;
     track.classList.add("is-dragging");
@@ -479,6 +506,7 @@ function applyThemeMode(mode, notify) {
   if (notify) {
     toast(next === "auto" ? "已跟随系统外观" : (next === "dark" ? "已切换到暗色主题" : "已切换到亮色主题"));
   }
+  try { window.dispatchEvent(new CustomEvent("mht:appearance-change")); } catch (e) {}
 }
 
 export function initTheme() {
@@ -515,6 +543,7 @@ function applyUiStyle(style, notify) {
   }
 
   if (notify) toast("界面风格：" + UI_STYLE_LABELS[next]);
+  try { window.dispatchEvent(new CustomEvent("mht:appearance-change")); } catch (e) {}
 }
 
 export function initUiStyle() {
@@ -582,6 +611,7 @@ function applyAccent(hex, notify) {
   }
 
   if (notify) toast("强调色已更新：" + next.toUpperCase());
+  try { window.dispatchEvent(new CustomEvent("mht:appearance-change")); } catch (e) {}
 }
 
 function getAccent() {

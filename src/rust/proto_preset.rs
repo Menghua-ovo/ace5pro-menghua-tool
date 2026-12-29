@@ -74,3 +74,26 @@ pub fn resolve_effective_proto_switches(cfg: &Config, preset: ProtoPreset) -> (u
         (u, v, p)
     }
 }
+
+/// 开机/启动已在线时的「不掐断当前协议」守卫：
+/// 当设备已插电在线（`online == true`）、运行态预设为 `Auto`，且当前已握手快充协议
+/// （`15=UFCS` / `14=SVOOC` / `8=PPS`）正好被配置要求禁用时，本轮会话暂缓对该协议写 `*_DISABLE=1`，
+/// 避免把正在运行的高压快充直接打回 5V 涓流死锁；其余非当前协议照常按配置禁用。
+/// 物理拔线后（`online == false`）下一次同步会立即补写完整禁用态。
+pub fn defer_online_conflict_proto(
+    online: bool,
+    preset: ProtoPreset,
+    cur_chgtype: Option<i64>,
+    switches: (u8, u8, u8),
+) -> ((u8, u8, u8), Option<&'static str>) {
+    if !online || preset != ProtoPreset::Auto {
+        return (switches, None);
+    }
+    let (u, v, p) = switches;
+    match cur_chgtype {
+        Some(15) if u == 0 => ((1, v, p), Some("UFCS_DISABLE")),
+        Some(14) if v == 0 => ((u, 1, p), Some("VOOC_DISABLE")),
+        Some(8) if p == 0 => ((u, v, 1), Some("PPS_DISABLE")),
+        _ => (switches, None),
+    }
+}

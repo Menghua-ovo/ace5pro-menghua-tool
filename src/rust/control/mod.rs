@@ -304,6 +304,8 @@ struct HwReconciler {
     last_fv: i64,
     last_gauge: i64,
     last_proto_switches: Option<(u8, u8, u8, u8)>,
+    deferred_online_proto: Option<i64>,
+    deferred_proto_logged: Option<&'static str>,
     last_force_check_ms: u64,
     full_on: bool,
     ladder_on: bool,
@@ -544,10 +546,41 @@ impl HwReconciler {
         }
 
         // 运行态协议互斥预设只覆写硬件协议禁用节点；高温交还原厂路径（apply_proto_switches=false）不受影响。
-        let (eff_u, eff_v, eff_p) = crate::proto_preset::resolve_effective_proto_switches(
+        let preset = crate::proto_preset::proto_preset_read(env);
+        let raw_switches = crate::proto_preset::resolve_effective_proto_switches(
             &engine.cfg,
-            crate::proto_preset::proto_preset_read(env),
+            preset,
         );
+        let live_ct = if engine.batt.wired_online == 1 && engine.batt.charge_type > 0 {
+            if self.deferred_online_proto.is_some()
+                && ActiveProto::from_chgtype(engine.batt.charge_type).is_some()
+                && self.deferred_online_proto != Some(engine.batt.charge_type)
+            {
+                self.deferred_online_proto = None;
+            }
+            Some(engine.batt.charge_type)
+        } else {
+            self.deferred_online_proto
+        };
+        let online_for_defer =
+            engine.batt.wired_online == 1 || self.deferred_online_proto.is_some();
+        let ((eff_u, eff_v, eff_p), deferred_node) =
+            crate::proto_preset::defer_online_conflict_proto(
+                online_for_defer,
+                preset,
+                live_ct,
+                raw_switches,
+            );
+        if deferred_node != self.deferred_proto_logged {
+            if let Some(node) = deferred_node {
+                log_line(&format!(
+                    "BOOT_ONLINE_PROTO_DEFER cur_type={} -> defer {} until unplug",
+                    live_ct.unwrap_or(0),
+                    node
+                ));
+            }
+            self.deferred_proto_logged = deferred_node;
+        }
         let want_switches = (
             eff_u,
             eff_v,
@@ -1086,10 +1119,20 @@ impl Controller {
         }
         let nodes = std::mem::take(&mut self.temp_disabled_nodes);
         if !self.engine.is_high_temp_hold() {
-            let (u, v, p) = crate::proto_preset::resolve_effective_proto_switches(
+            let preset = crate::proto_preset::proto_preset_read(&self.env);
+            let raw = crate::proto_preset::resolve_effective_proto_switches(
                 &self.engine.cfg,
-                crate::proto_preset::proto_preset_read(&self.env),
+                preset,
             );
+            let cur_ct = if self.engine.batt.wired_online == 1 && self.engine.batt.charge_type > 0 {
+                Some(self.engine.batt.charge_type)
+            } else {
+                self.rec.deferred_online_proto
+            };
+            let online =
+                self.engine.batt.wired_online == 1 || self.rec.deferred_online_proto.is_some();
+            let ((u, v, p), _) =
+                crate::proto_preset::defer_online_conflict_proto(online, preset, cur_ct, raw);
             if sync_protocol_disables(&self.env, u, v, p) {
                 true
             } else {
@@ -1569,11 +1612,18 @@ impl Controller {
         );
 
         let (plc_on, plc_status) = plc_bypass_status(&self.env);
+        let startup_batt = read_battery_log(&self.env);
+        if read_trimmed(&self.env.usb_online_file).as_deref() == Some("1") {
+            self.rec.deferred_online_proto = startup_batt
+                .as_ref()
+                .filter(|b| b.wired_online == 1 && ActiveProto::from_chgtype(b.charge_type).is_some())
+                .map(|b| b.charge_type);
+        }
         let (init_hw, init_ev) = self.engine.init_session(&StartupObs {
             now_ms: now_ms(),
             dry_run: self.env.dry_run,
             cvchg_loaded: cvchg_loaded(&self.env),
-            init_temp: read_battery_log(&self.env).map(|b| b.batt_temp),
+            init_temp: startup_batt.as_ref().map(|b| b.batt_temp),
             ht_hold_exists: ht_hold_exists(&self.env),
             plc_on,
             plc_status,

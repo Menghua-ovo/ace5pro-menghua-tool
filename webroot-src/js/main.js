@@ -3,39 +3,87 @@ import { CSV_SERIES_META, DISPLAY_OC_SKIP_TEXT, FORM_FIELDS, POLL_MS, ZRAM_ALGO_
 import { $, enqueueMutation, execAsync, formatCmdError, isCmdOk, isValidCsvName, num, onEl, openExternal, parseKV, sh } from "./bridge.js";
 import { hooks, runtime, setBusy, state } from "./state.js";
 import { afterSlide, bindBackTop, bindLayerBack, bindSwipe, closeModal, closeOptionSheet, dSvgRect, initAccent, initTheme, initUiStyle, isOptionSheetOpen, openModal, openOptionSheet, setDiagActivate, setSwitch, switchTab, toast, tryFullscreen } from "./ui-core.js";
-import { applyConfPairs, closeShareSheet, confirmShareImport, copyShareCode, fmtZramSize, invalidateShareParse, isFormDirty, loadAppChargeRules, openShareSheet, parseShareInput, readNumInput, readShareFromClipboard, renderBrightCap, renderDisplayOc, renderPresets, renderVolumeControls, renderZramControls, requestApplyPreset, restoreAllFieldsFromBaseline, restoreHvFieldsFromBaseline, setDirty, syncFsRecoverMax } from "./tuning.js";
+import { applyConfPairs, closePresetSheet, closeShareSheet, confirmShareImport, copyShareCode, fmtZramSize, invalidateShareParse, isFormDirty, loadAppChargeRules, openPresetSheet, openShareSheet, parseShareInput, readNumInput, readShareFromClipboard, renderBrightCap, renderDisplayOc, renderPresets, renderVolumeControls, renderZramControls, requestApplyPreset, restoreAllFieldsFromBaseline, restoreHvFieldsFromBaseline, setDirty, syncFsRecoverMax } from "./tuning.js";
+import { closeSubpage, closeSubpageDom, exitSubpageQuiet, initSubpages, isSubpageOpen, openSubpage, renderSubpageSummaries } from "./subpages.js";
 import { RULE_EDIT, closeAppPicker, closeRuleEdit, doAppSearch, loadAppNames, loadTouchRules, openAppPicker, renderTouchAuto, renderTouchRate } from "./touch.js";
 import { closeCsvModal, closeCsvSheet, loadCsvData, openCsvModal, openCsvSheet, renderCsvChart, renderCsvDetailChart, requestDeleteCsv, scrubCsvAtClientX, syncSeriesChipsUi, updateCsvScrubVisual } from "./sessions.js";
 import { ackOta, closeHealthSheet, loadStatus, openDtboToolbox, openHealthSheet, renderStatus } from "./overview.js";
-import { bindUpdate, bindWizard, exportDiagBundle, loadAdvInfo, loadDiag, loadLogs, loadNodes, maybeStartWizard, renderLogs, triggerLoadDiag } from "./diag.js";
+import { bindUpdate, bindWizard, exportDiagBundle, loadAdvInfo, loadDiag, loadLogs, loadNodes, maybeStartWizard, renderLogs, runConflictScan, triggerLoadDiag } from "./diag.js";
 import { bindShellIntegration } from "./shell.js";
-import { appChargeProfileLabel, validateNightWindow } from "./strategy.js";
+import { closeCropModal, initWallpaper } from "./wallpaper.js";
+import { appChargeProfileLabel, pps55wViewState, validateNightWindow } from "./strategy.js";
 
-function bindAboutLinks() {
-  var pairs = [
-    ["openGithubBtn", "GitHub"],
-    ["openCoolapkBtn", "酷安"]
-  ];
-  for (var i = 0; i < pairs.length; i++) {
-    (function (id, label) {
-      onEl(id, "click", function () {
-        var scheme = this.getAttribute("data-scheme");
-        var fallback = this.getAttribute("data-fallback");
-        if (!scheme || !fallback) return;
-        openExternal(scheme, fallback, label);
-      });
-    })(pairs[i][0], pairs[i][1]);
-  }
+function copyAboutText(val, label) {
+  var tipOk = "已复制" + (label ? (label + "：") : "：") + val;
+  var fallback = function () {
+    try {
+      var ta = document.createElement("textarea");
+      ta.value = val;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      toast(ok ? tipOk : ((label || "内容") + "：" + val + "（请手动复制）"));
+    } catch (e) {
+      toast((label || "内容") + "：" + val + "（请手动复制）");
+    }
+  };
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(val).then(function () { toast(tipOk); }, fallback);
+      return;
+    }
+  } catch (e) {}
+  fallback();
 }
 
-// 状态页卡片 → 对应详情设置卡片：切页并把目标卡片滚到屏幕垂直居中
-function jumpToCard(tab, cardId) {
+function bindAboutLinks() {
+  var host = $("settingsIndex");
+  if (host) {
+    host.addEventListener("click", function (e) {
+      var copyBtn = e.target && e.target.closest ? e.target.closest("[data-copy]") : null;
+      if (copyBtn && host.contains(copyBtn)) {
+        var val = copyBtn.getAttribute("data-copy");
+        var copyLabel = copyBtn.getAttribute("data-copy-label") || "";
+        if (val) copyAboutText(val, copyLabel);
+        return;
+      }
+      var btn = e.target && e.target.closest ? e.target.closest("[data-fallback]") : null;
+      if (!btn || !host.contains(btn)) return;
+      var scheme = btn.getAttribute("data-scheme") || btn.getAttribute("data-fallback");
+      var fallback = btn.getAttribute("data-fallback");
+      var label = btn.getAttribute("data-label") || "外部链接";
+      if (!fallback) return;
+      openExternal(scheme, fallback, label);
+    });
+  }
+  var apkLabel = "WebUI";
+  try {
+    if (window.ksu && typeof window.ksu.appVersionCode === "function") {
+      var vc = Number(window.ksu.appVersionCode()) || 0;
+      var vn = typeof window.ksu.appVersionName === "function" ? String(window.ksu.appVersionName() || "") : "";
+      if (vc > 0) apkLabel = "APK " + (vn ? (vn + " (" + vc + ")") : vc);
+    }
+  } catch (e) {}
+  if ($("aboutApkVer")) $("aboutApkVer").textContent = apkLabel;
+  if ($("aboutApkLine")) $("aboutApkLine").textContent = apkLabel;
+}
+
+// 状态页标签/卡片 → 目标页（含自动推入二级详情页）：切页、展开并把目标卡片滚到屏幕垂直居中
+function jumpToCard(tab, subpageKey, cardId) {
   var scrollToCard = function () {
+    if (subpageKey) {
+      openSubpage(subpageKey, { noAnim: true });
+    } else if (isSubpageOpen()) {
+      exitSubpageQuiet();
+    }
     var panel = $("tab-" + tab);
-    var card = $(cardId);
+    var card = cardId ? $(cardId) : null;
     if (!panel || !card) return;
-    // 目标卡片若被收纳在折叠的 <details> 内，先展开再滚动
-    var anc = card.parentElement;
+    // 目标卡片本身或其祖先若为折叠 <details>，先展开再滚动
+    var anc = card;
     while (anc) {
       if (anc.tagName === "DETAILS" && anc.open === false) anc.open = true;
       anc = anc.parentElement;
@@ -55,6 +103,7 @@ function jumpToCard(tab, cardId) {
     setTimeout(function () { card.classList.remove("jump-flash"); }, 1800);
   };
   if (state.tab !== tab) {
+    if (!subpageKey && isSubpageOpen()) exitSubpageQuiet();
     switchTab(tab);
     afterSlide(scrollToCard);
   } else {
@@ -62,61 +111,144 @@ function jumpToCard(tab, cardId) {
   }
 }
 
-function bindCardJumps() {
-  var tileJumps = {
-    stCharge: ["tuning", "protoCard"],
-    stTouch: ["tuning", "touchCard"],
-    stVolume: ["tuning", "volumeCard"],
-    stZram: ["tuning", "zramCard"],
-    stService: ["diag", "diagHookCard"]
-  };
-  Object.keys(tileJumps).forEach(function (id) {
-    var el = $(id);
-    if (!el) return;
-    el.classList.add("is-tappable");
+function bindTappableAction(id, handler) {
+  var el = $(id);
+  if (!el) return;
+  el.classList.add("is-tappable");
+  if (el.tagName !== "BUTTON") {
     el.setAttribute("role", "button");
     el.setAttribute("tabindex", "0");
-    el.addEventListener("click", function () {
-      jumpToCard(tileJumps[id][0], tileJumps[id][1]);
-    });
     el.addEventListener("keydown", function (e) {
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
-        jumpToCard(tileJumps[id][0], tileJumps[id][1]);
+        handler(e);
       }
     });
+  }
+  el.addEventListener("click", handler);
+}
+
+function bindCardJumps() {
+  // Hero 实时功率曲线 → 诊断页顶部铺开的充电会话曲线
+  bindTappableAction("liveChartWrap", function () {
+    jumpToCard("diag", null, "csvSessionsCard");
+    if (!state.csvLoaded) triggerLoadDiag(true);
   });
 
-  var cardJumps = [
-    ["chargeCard", "tuning", "protoCard"],
-    ["thermalCard", "tuning", "thermalTargetCard"],
-    ["cutoffItem", "tuning", "jierongCard"]
-  ];
-  cardJumps.forEach(function (item) {
-    var el = $(item[0]);
-    if (!el) return;
-    el.classList.add("is-tappable");
-    el.addEventListener("click", function () {
-      jumpToCard(item[1], item[2]);
-    });
+  // Hero 4 枚状态胶囊全量跳转
+  bindTappableAction("protoChip", function () {
+    var d = state.status || {};
+    if (d.PROTO_PRESET_ACTIVE && d.PROTO_PRESET_ACTIVE !== "auto") {
+      jumpToCard("charging", null, "protoPresetCard");
+    } else {
+      jumpToCard("charging", "charging:proto", "protoCard");
+    }
   });
+  bindTappableAction("socChip", function () { openHealthSheet(); });
+  bindTappableAction("hookChip", function () { jumpToCard("diag", "diag:hooks", "diagHookCard"); });
+  bindTappableAction("svoocChip", function () { jumpToCard("diag", "diag:hooks", "diagHookCard"); });
+
+  // Hero 2×2 实时核心 4 格跳转
+  bindTappableAction("heroTempTile", function () { jumpToCard("charging", "charging:thermal", "thermalTargetCard"); });
+  bindTappableAction("heroIbatTile", function () { jumpToCard("diag", "diag:adv", "advInfoCard"); });
+  bindTappableAction("heroTargetTile", function () { jumpToCard("charging", "charging:expert", "expertCapsCard"); });
+  bindTappableAction("heroThermalCeilTile", function () { jumpToCard("charging", "charging:thermal", "thermalTargetCard"); });
+
+  // 功能落地总览右上角守护运行胶囊 → 诊断·日志与维护重置
+  bindTappableAction("ovSvcPill", function () { jumpToCard("diag", "diag:logs", "maintenanceCard"); });
+
+  // 电池核心 4 格跳转（保护板温度 / 健康度 / 循环次数 / 截止电压）
+  bindTappableAction("tfgTile", function () { jumpToCard("diag", "diag:hooks", "diagHookCard"); });
+  bindTappableAction("sohTile", function () { openHealthSheet(); });
+  bindTappableAction("cycleTile", function () { openHealthSheet(); });
+  bindTappableAction("cutoffItem", function () { jumpToCard("features", "features:jierong", "jierongCard"); });
+
+  // 扩展信息内卡片跳转（充电通道 / 亮屏上限 / 智能温控）
+  bindTappableAction("brightFccItem", function (e) {
+    if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+    jumpToCard("charging", "charging:thermal", "brightCapCard");
+  });
+  bindTappableAction("chargeCard", function () { jumpToCard("charging", "charging:proto", "protoCard"); });
+  bindTappableAction("thermalCard", function () { jumpToCard("charging", "charging:thermal", "thermalTargetCard"); });
+
+  // 诊断页铺开的迷你会话曲线预览点击直接打开多维详细分析弹窗
+  bindTappableAction("csvChartPreview", function () { openCsvModal(); });
+
+  // V3.2.0 3C：新版「状态」页 6 格功能落地总览点击直达对应二级页
+  onEl("ovLz4kds", "click", function () { jumpToCard("features", "features:zram", "zramCard"); });
+  onEl("ovPps55w", "click", function () { jumpToCard("charging", "charging:proto", "protoCard"); });
+  onEl("ovLimitNight", "click", function () {
+    var d = state.status || {};
+    if (d.CFG_CHARGE_LIMIT_ENABLE !== "1" && d.CFG_NIGHT_MODE_ENABLE === "1") {
+      jumpToCard("charging", "charging:night", "nightModeCard");
+    } else {
+      jumpToCard("charging", "charging:limit", "chargeLimitCard");
+    }
+  });
+  onEl("ovAppProto", "click", function () {
+    var d = state.status || {};
+    if (d.PROTO_PRESET_ACTIVE && d.PROTO_PRESET_ACTIVE !== "auto") {
+      jumpToCard("charging", null, "protoPresetCard");
+    } else {
+      jumpToCard("charging", "charging:app", "appChargeCard");
+    }
+  });
+  onEl("ovThermalBright", "click", function () { jumpToCard("charging", "charging:thermal", "thermalTargetCard"); });
+  onEl("ovSysQuick", "click", function () {
+    if (isSubpageOpen()) exitSubpageQuiet();
+    switchTab("features");
+  });
+
+  // 状态页策略归因胶囊点击直达对应充电二级页
+  var reasonBar = $("strategyReasonBar");
+  if (reasonBar) {
+    var reasonMap = {
+      temp_full: ["charging", "charging:limit", "chargeLimitCard"],
+      charge_limit: ["charging", "charging:limit", "chargeLimitCard"],
+      limit: ["charging", "charging:limit", "chargeLimitCard"],
+      night: ["charging", "charging:night", "nightModeCard"],
+      app: ["charging", "charging:app", "appChargeCard"],
+      proto: ["charging", null, "protoPresetCard"]
+    };
+    reasonBar.addEventListener("click", function (e) {
+      var btn = e.target && e.target.closest ? e.target.closest("[data-reason]") : null;
+      if (!btn || !reasonBar.contains(btn)) return;
+      var target = reasonMap[btn.getAttribute("data-reason")];
+      if (target) jumpToCard(target[0], target[1], target[2]);
+    });
+  }
 }
 
 function bindEvents() {
-  // Tab 2 表单输入级事件委托：实时与 formBaseline 比对更新 dirty 状态
+  // 充电/功能页表单输入级事件委托：实时与 formBaseline 比对更新 dirty 状态
   (function bindDirtyDelegation() {
-    var panel = $("tab-tuning");
-    if (!panel) return;
-    function syncDirty() { setDirty(isFormDirty()); renderPresets(state.status || null); }
-    panel.addEventListener("input", syncDirty, true);
-    panel.addEventListener("change", syncDirty, true);
+    function syncDirty() {
+      setDirty(isFormDirty());
+      renderPresets(state.status || null);
+      renderSubpageSummaries(state.status || null);
+    }
+    var panels = [$("tab-charging"), $("tab-features")];
+    for (var p = 0; p < panels.length; p++) {
+      if (!panels[p]) continue;
+      panels[p].addEventListener("input", syncDirty, true);
+      panels[p].addEventListener("change", syncDirty, true);
+    }
   })();
 
-  // 底部导航
+  // 底部导航（二级页内点当前 Tab 退回一级目录；点其他 Tab 静默退出二级页并切过去）
   var navs = document.querySelectorAll(".nav-item");
   for (var i = 0; i < navs.length; i++) {
     navs[i].addEventListener("click", function () {
-      switchTab(this.getAttribute("data-tab"));
+      var target = this.getAttribute("data-tab");
+      if (!target) return;
+      if (isSubpageOpen()) {
+        if (target === state.tab) {
+          closeSubpage();
+          return;
+        }
+        exitSubpageQuiet();
+      }
+      switchTab(target);
     });
   }
 
@@ -125,6 +257,18 @@ function bindEvents() {
     loadStatus(true);
     if (state.tab === "diag") loadDiag(true);
     toast("已刷新");
+  });
+
+  onEl("rebootBtn", "click", function () {
+    openModal("重启手机", "将立即重启设备（用于使 ZRAM 侧载、媒体音量或模块更新生效），确定继续？", function () {
+      enqueueMutation(async function () {
+        toast("正在重启设备…");
+        var res = await execAsync("svc power reboot || reboot", 10000);
+        if (res && res.code !== 0) {
+          toast("重启指令执行失败，请手动重启");
+        }
+      });
+    });
   });
 
   // Tab 2 协议开关（串行化 + 乐观更新 + 失败本地回滚，与表单 dirty 隔离）
@@ -168,18 +312,29 @@ function bindEvents() {
 
   onEl("pps5aSwitch", "click", function () {
     enqueueMutation(async function () {
-      if (!state.status || state.status.KO_FALLBACK === "1") return;
-      var prevVal = state.status.CFG_PPS_5A_ENABLE === "0" ? "0" : "1";
-      var next = prevVal === "1" ? "0" : "1";
-      setSwitch("pps5aSwitch", next === "1");
-      state.status.CFG_PPS_5A_ENABLE = next;
-      await applyConfPairs(["PPS_5A_ENABLE=" + next], {
+      if (!state.status) return;
+      var cur = pps55wViewState(state.status);
+      if (!cur.canActivate) return;
+      var prev5a = state.status.CFG_PPS_5A_ENABLE === "0" ? "0" : "1";
+      var prevKo = state.status.CFG_PPS_55W_KO_ENABLE === "1" ? "1" : "0";
+      var dtbo5a = state.status.DTBO_PPS_5A === "1";
+      var nextOn = !cur.enabled;
+      var pairs = nextOn
+        ? (dtbo5a ? ["PPS_5A_ENABLE=1"] : ["PPS_5A_ENABLE=1", "PPS_55W_KO_ENABLE=1"])
+        : ["PPS_5A_ENABLE=0", "PPS_55W_KO_ENABLE=0"];
+      setSwitch("pps5aSwitch", nextOn);
+      state.status.CFG_PPS_5A_ENABLE = nextOn ? "1" : "0";
+      if (!dtbo5a || !nextOn) state.status.CFG_PPS_55W_KO_ENABLE = nextOn ? "1" : "0";
+      await applyConfPairs(pairs, {
         quiet: true,
         revertOnFail: true,
         keepDirty: true,
         onRollback: function () {
-          if (state.status) state.status.CFG_PPS_5A_ENABLE = prevVal;
-          setSwitch("pps5aSwitch", prevVal === "1");
+          if (state.status) {
+            state.status.CFG_PPS_5A_ENABLE = prev5a;
+            state.status.CFG_PPS_55W_KO_ENABLE = prevKo;
+          }
+          setSwitch("pps5aSwitch", cur.enabled);
         }
       });
     });
@@ -773,6 +928,15 @@ function bindEvents() {
     var algos = raw ? raw.split(/\s+/).filter(Boolean) : [];
     var seen = {};
     var list = [];
+    // V3.2.0 3B：满足 6 项软门禁且无外部冲突时，将内置侧载算法 lz4kds / lz4kd 合并置顶供单开关点选
+    var builtinOk = state.status.ZRAM_LZ4KDS_BUILTIN_SUPPORTED === "1" && state.status.ZRAM_LZ4KDS_CONFLICT !== "1";
+    if (builtinOk) {
+      var builtinAlgos = ["lz4kds", "lz4kd"];
+      for (var bi = 0; bi < builtinAlgos.length; bi++) {
+        seen[builtinAlgos[bi]] = 1;
+        list.push(builtinAlgos[bi]);
+      }
+    }
     for (var i = 0; i < algos.length; i++) {
       if (!algos[i] || seen[algos[i]]) continue;
       seen[algos[i]] = 1;
@@ -782,11 +946,16 @@ function bindEvents() {
     var active = String(state.status.ZRAM_ALGO_ACTIVE || "");
     var options = [];
     for (var j = 0; j < list.length; j++) {
+      var nm = list[j];
+      var isSidecar = nm === "lz4kds" || nm === "lz4kd";
+      var badgeTxt = nm === active ? "当前"
+        : (builtinOk && nm === "lz4kds" ? "内置侧载 · 推荐"
+          : (builtinOk && nm === "lz4kd" ? "内置侧载" : ""));
       options.push({
-        value: list[j],
-        label: list[j],
-        desc: ZRAM_ALGO_DESC[list[j]] || "",
-        badge: list[j] === active ? "当前" : ""
+        value: nm,
+        label: nm,
+        desc: ZRAM_ALGO_DESC[nm] || (isSidecar ? "内置内核侧载算法（需重启生效）" : "本机内核支持算法"),
+        badge: badgeTxt
       });
     }
     if (!seen[cur]) {
@@ -802,35 +971,13 @@ function bindEvents() {
     }
     openOptionSheet({
       title: "ZRAM 压缩算法",
-      subtitle: "来自本机内核支持列表；切换后会立即尝试重建 zram0",
+      subtitle: builtinOk
+        ? "选 lz4kds/lz4kd 自动启用内置侧载（需重启）；选原厂算法即时切换并自动清理侧载"
+        : "来自本机内核支持列表；切换后会立即尝试重建 zram0",
       options: options,
       current: cur,
       triggerId: "zramAlgoTrigger",
       onSelect: function (v) { applyZramAlgo(v); }
-    });
-  });
-
-  // V3.0.1 1D：免改 DTBO 5A PPS（Hook G）开关
-  onEl("pps55wSwitch", "click", function () {
-    if (!state.status) return;
-    var dtbo5a = state.status.DTBO_PPS_5A === "1";
-    var unlockable = state.status.POLICY_PPS_55W_UNLOCKABLE === "1";
-    if (dtbo5a || !unlockable) return;
-    enqueueMutation(async function () {
-      if (!state.status) return;
-      var prev = state.status.CFG_PPS_55W_KO_ENABLE === "1" ? "1" : "0";
-      var next = prev === "1" ? "0" : "1";
-      setSwitch("pps55wSwitch", next === "1");
-      state.status.CFG_PPS_55W_KO_ENABLE = next;
-      var ok = await applyConfPairs(["PPS_55W_KO_ENABLE=" + next], {
-        quiet: true,
-        revertOnFail: true,
-        keepDirty: true
-      });
-      if (!ok && state.status) {
-        state.status.CFG_PPS_55W_KO_ENABLE = prev;
-        setSwitch("pps55wSwitch", prev === "1");
-      }
     });
   });
 
@@ -1022,7 +1169,7 @@ function bindEvents() {
     if (curOn && curPpsSp > 4490) {
       openModal(
         "关闭阶梯末档改写",
-        "当前 PPS_SETPOINT 为 " + curPpsSp + "mV（>4490mV）。关闭阶梯钩子将同步把 PPS_SETPOINT 降至 4480mV 以避开三方 PPS 4500mV 掉压门限，是否继续？",
+        "当前 PPS 恒压目标为 " + curPpsSp + "mV（>4490mV）。关闭阶梯钩子将同步将其降至 4480mV 以避开三方 PPS 4500mV 掉压门限，是否继续？",
         function () {
           enqueueMutation(async function () {
             if (!state.status || state.status.HOOK_LOADED !== "1") return;
@@ -1141,7 +1288,7 @@ function bindEvents() {
 
   onEl("resetConfBtn", "click", function () {
     if (state.busy) return;
-    openModal("恢复默认配置", "将把 menghua_ace5pro.conf 重置为默认参数（一加 Ace 5 Pro 性能档：UFCS 4560mV / PPS 4550mV / 5A PPS 开关开启 / 2.8V 关机 / 温控目标 50.0°C（THERMAL_TARGET）/ 触控 360Hz / 媒体音量 30 阶 / ZRAM 关闭；55W 可由修改版 DTBO 或免 DTBO 内核 55W 补丁实现（后者默认关闭）；无可用 cvchg.ko（ko_abi=10）内核钩子时自动降级为 PPS 4480mV、PPS 封顶 3A、温控 43.0°C；触控 XML 与音量档位变更需重启生效）。确认重置？", function () {
+    openModal("恢复默认配置", "将把配置重置为默认性能档：UFCS 4560mV / PPS 4550mV / 55W PPS（5A 开关与免 DTBO 内核补丁默认开启）/ 亮屏快充 8A / 温控目标 50.0°C / 解容 2800mV / 触控 360Hz / 媒体音量 30 阶 / ZRAM 关闭；无可用 cvchg.ko（ko_abi=10）内核钩子时自动降级为 PPS 4480mV、PPS 封顶 3A、温控 43.0°C；触控 XML 与音量档位变更需重启生效。不会删除已设置的自定义壁纸，确认重置？", function () {
       enqueueMutation(async function () {
         setBusy(true);
         runtime.mutationGen++;
@@ -1245,7 +1392,7 @@ function bindEvents() {
       return;
     }
     if (state.status.CFG_LADDER_HOOK_ENABLE === "0" && vals.PPS_SETPOINT > 4490) {
-      toast("阶梯钩子关闭时 PPS_SETPOINT (" + vals.PPS_SETPOINT + "mV) 不能大于 4490mV");
+      toast("阶梯钩子关闭时 PPS 恒压目标 (" + vals.PPS_SETPOINT + "mV) 不能大于 4490mV");
       return;
     }
 
@@ -1258,18 +1405,28 @@ function bindEvents() {
     enqueueMutation(function () { return applyConfPairs(pairs); });
   });
 
-  // V2.4.1 一键场景预设：点击卡片 → 变更摘要确认 → 一次性 set_conf 原子写入
+  // V2.4.1 / V3.2.0 一键场景预设弹层：点击快捷行打开 sheet，选预设确认写入
+  onEl("presetSheetTrigger", "click", function () {
+    if (state.busy) return;
+    openPresetSheet();
+  });
+  onEl("presetSheet", "click", function (e) {
+    if (e.target && e.target.hasAttribute && e.target.hasAttribute("data-close")) closePresetSheet();
+  });
   onEl("presetGrid", "click", function (e) {
     var btn = e.target && e.target.closest ? e.target.closest("[data-preset]") : null;
     if (!btn || !this.contains(btn)) return;
     requestApplyPreset(btn.getAttribute("data-preset"));
   });
 
-  // V2.4.1 配置分享码：导出复制 / 导入预览 / 确认原子写入
+  // V2.4.1 / V3.2.0 配置分享码：快捷行打开 sheet，顶部切换导出/导入模式
+  onEl("shareSheetTrigger", "click", function () {
+    if (state.busy) return;
+    openShareSheet("export");
+  });
   onEl("shareExportBtn", "click", function () {
     if (state.busy) return;
     openShareSheet("export");
-    copyShareCode();
   });
   onEl("shareImportBtn", "click", function () {
     if (state.busy) return;
@@ -1294,14 +1451,16 @@ function bindEvents() {
       restoreHvFieldsFromBaseline();
       var stillDirty = isFormDirty();
       setDirty(stillDirty);
+      renderSubpageSummaries(state.status);
       toast(stillDirty ? "已锁定高压参数并放弃高压改动（其他未保存改动已保留）" : "已锁定高压参数，未保存的高压改动已放弃");
       return;
     }
-    openModal("解锁高压保护参数", "修改 SETPOINT / PPS_SETPOINT / HARD_RED / FAILSAFE 直接影响电芯过压保护边界，建议保持默认基线。确认解锁编辑？", function () {
+    openModal("解锁高压保护参数", "修改恒压目标、硬红线电压与过压锁存线直接影响电芯过压保护边界，建议保持默认基线。确认解锁编辑？", function () {
       state.hvUnlocked = true;
       setSwitch("unlockHvSwitch", true);
       var hvInputs = $("hvFields").querySelectorAll("input");
       for (var i = 0; i < hvInputs.length; i++) hvInputs[i].disabled = false;
+      renderSubpageSummaries(state.status);
     });
   });
 
@@ -1398,13 +1557,15 @@ function bindEvents() {
 
   document.addEventListener("keydown", function (e) {
     if (e.key === "Escape") {
-      // 按 z-index 从顶到底依次关闭：确认弹窗 -> 电池详情 -> 会话选择器 -> CSV 详情弹窗
+      // 按 z-index 从顶到底依次关闭：确认弹窗 -> 通用弹层 -> 预设/分享/电池/会话弹层 -> CSV 详情 -> 二级页
       if (!$("modalBackdrop").hidden) { closeModal(); return; }
       if (isOptionSheetOpen()) { closeOptionSheet(); return; }
+      if ($("presetSheet") && !$("presetSheet").hidden) { closePresetSheet(); return; }
       if ($("shareSheet") && !$("shareSheet").hidden) { closeShareSheet(); return; }
       if ($("healthSheet") && !$("healthSheet").hidden) { closeHealthSheet(); return; }
       if ($("csvSheet") && !$("csvSheet").hidden) { closeCsvSheet(); return; }
-      if (!$("csvModalBackdrop").hidden) closeCsvModal();
+      if (!$("csvModalBackdrop").hidden) { closeCsvModal(); return; }
+      if (isSubpageOpen()) closeSubpage();
     }
   });
 
@@ -1451,8 +1612,9 @@ function bindEvents() {
     } finally { setBusy(false); }
   });
 
-  // V2.4.2 一键脱敏诊断包
+  // V2.4.2 一键脱敏诊断包 & V3.2.0 冲突模块一键体检
   onEl("exportDiagBundleBtn", "click", function () { exportDiagBundle(); });
+  onEl("conflictScanBtn", "click", function () { runConflictScan(true); });
 
   var fBtns = $("logFilters").querySelectorAll(".chip-btn");
   for (var fi = 0; fi < fBtns.length; fi++) {
@@ -1477,21 +1639,33 @@ function bindEvents() {
     }
   });
 
-  // UI-1：限流原因条点击跳转 / 唤起 DTBO 工具箱
+  // UI-1：限流原因条全码点击跳转 / 唤起 DTBO 工具箱
   onEl("chargeLimitBar", "click", function (e) {
-    var code = state.status && state.status.LIMIT_CODE;
-    if (code === "screen_on") {
-      if (e && typeof e.stopPropagation === "function") e.stopPropagation();
-      jumpToCard("tuning", "brightCapCard");
+    var code = String((state.status && state.status.LIMIT_CODE) || "");
+    if (!code || code === "unplugged") return;
+    if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+    if (code === "bright_fcc" || code === "screen_on") {
+      jumpToCard("charging", "charging:thermal", "brightCapCard");
     } else if (code === "dtbo_3a") {
-      if (e && typeof e.stopPropagation === "function") e.stopPropagation();
-      openDtboToolbox();
+      jumpToCard("charging", "charging:proto", "protoCard");
+    } else if (/thermal|temp|tfg|cool/i.test(code)) {
+      jumpToCard("charging", "charging:thermal", "thermalTargetCard");
+    } else if (code === "app_bypass" || code === "app_charge") {
+      jumpToCard("charging", "charging:app", "appChargeCard");
+    } else if (/limit|bypass|plc|suspend/i.test(code)) {
+      jumpToCard("charging", "charging:limit", "chargeLimitCard");
+    } else if (/night/i.test(code)) {
+      jumpToCard("charging", "charging:night", "nightModeCard");
+    } else if (/failsafe|volt|cv|drop|hard_red|emerg|ko_fallback/i.test(code)) {
+      jumpToCard("diag", "diag:hooks", "diagHookCard");
+    } else {
+      jumpToCard("charging", "charging:proto", "protoCard");
     }
   });
   onEl("chargeLimitBar", "keydown", function (e) {
     if (e.key !== "Enter" && e.key !== " ") return;
     var code = state.status && state.status.LIMIT_CODE;
-    if (code === "screen_on" || code === "dtbo_3a") {
+    if (code && code !== "unplugged") {
       e.preventDefault();
       this.click();
     }
@@ -1719,45 +1893,7 @@ function bindEvents() {
     });
   });
 
-  // ZRAM 内置 LZ4KDS 侧载（参数遵循后端 1:1 运存对齐语义）
-  onEl("zramBuiltinSwitch", "click", function () {
-    if (!state.status) return;
-    var curOn = state.status.ZRAM_LZ4KDS_BUILTIN_ENABLED === "1";
-    if (!curOn) {
-      openModal(
-        "启用 LZ4KDS 内核侧载",
-        "将写入模块 preinit/ 并在重启后生效（不修改原厂 zram 模块）。确定继续？",
-        function () {
-          enqueueMutation(async function () {
-            if (!state.status) return;
-            var cmd = "zram_lz4kds_enable algo=lz4kds";
-            var cfgOn = state.status.CFG_ZRAM_ENABLE === "1";
-            var sz = Math.round(num(state.status.CFG_ZRAM_SIZE_MB, 0));
-            if (cfgOn && sz >= 256 && sz <= 32768) cmd += " size_mb=" + sz;
-            var res = await execAsync(sh(cmd));
-            var kv = parseKV(res.out);
-            if (!isCmdOk(res, kv)) { toast(formatCmdError(res, kv, "启用内置 LZ4KDS 失败")); return; }
-            toast("已写入内置 LZ4KDS 侧载，重启后生效");
-            loadStatus(true);
-          });
-        }
-      );
-    } else {
-      openModal(
-        "关闭 LZ4KDS 内核侧载",
-        "将移除 preinit 配置，重启后还原原厂 zram 模块。确定继续？",
-        function () {
-          enqueueMutation(async function () {
-            var res = await execAsync(sh("zram_lz4kds_disable"));
-            var kv = parseKV(res.out);
-            if (!isCmdOk(res, kv)) { toast(formatCmdError(res, kv, "关闭内置 LZ4KDS 失败")); return; }
-            toast("已关闭内置 LZ4KDS 侧载，重启后还原");
-            loadStatus(true);
-          });
-        }
-      );
-    }
-  });
+  // 外部独立 lz4kds 冲突时一键关闭工具箱 ZRAM 接管
   onEl("zramDisableToolBtn", "click", function () {
     enqueueMutation(async function () {
       await applyConfPairs(["ZRAM_ENABLE=0"], {
@@ -1784,6 +1920,17 @@ document.addEventListener("pointerdown", function once() {
 // 跨模块回调接线：hooks 供 tuning/diag 触发状态刷新，closers 供返回键栈分发
 hooks.loadStatus = loadStatus;
 hooks.loadDiag = loadDiag;
+hooks.onSubpageOpen = function (key) {
+  if (key === "diag:adv") {
+    loadAdvInfo(false).catch(function () {});
+  } else if (key === "diag:hooks") {
+    loadNodes().catch(function () {});
+  } else if (key === "diag:conflicts") {
+    runConflictScan(false).catch(function () {});
+  } else if (key === "diag:logs") {
+    loadLogs().catch(function () {});
+  }
+};
 setDiagActivate(function () {
   if (state.tab !== "diag") return;
   if (state.csvLoaded) {
@@ -1798,6 +1945,8 @@ setDiagActivate(function () {
 initUiStyle();
 initTheme();
 initAccent();
+initWallpaper();
+initSubpages();
 bindEvents();
 bindSwipe();
 bindBackTop();
@@ -1812,7 +1961,10 @@ bindLayerBack({
   appPicker: closeAppPicker,
   ruleEdit: closeRuleEdit,
   shareSheet: closeShareSheet,
-  optionSheet: closeOptionSheet
+  presetSheet: closePresetSheet,
+  optionSheet: closeOptionSheet,
+  cropModal: closeCropModal,
+  subpage: closeSubpageDom
 });
 bindWizard();
 bindShellIntegration();

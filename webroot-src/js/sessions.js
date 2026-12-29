@@ -73,30 +73,35 @@ function svgTrashIcon() {
   return svg;
 }
 
+function renderCsvStatsCells(pairs) {
+  var statsHost = $("csvStats");
+  if (!statsHost) return;
+  statsHost.textContent = "";
+  for (var i = 0; i < pairs.length; i++) {
+    var cell = document.createElement("div");
+    cell.className = "csv-stat-cell";
+    var sp = document.createElement("span");
+    sp.textContent = pairs[i][0];
+    var b = document.createElement("b");
+    b.textContent = pairs[i][1];
+    cell.appendChild(sp);
+    cell.appendChild(b);
+    statsHost.appendChild(cell);
+  }
+}
+
 function resetCsvUiEmpty(msg) {
   csvLoadGen++;
   state.csvDetail = null;
   state.csvPoints = [];
-  var statsHost = $("csvStats");
-  if (statsHost) {
-    statsHost.textContent = "";
-    var placeholders = ["点数 —", "峰值功率 —", "峰值温度 —", "Reset —"];
-    for (var i = 0; i < placeholders.length; i++) {
-      var sp = document.createElement("span");
-      sp.textContent = placeholders[i];
-      statsHost.appendChild(sp);
-    }
-  }
+  renderCsvStatsCells([
+    ["采样点数", "—"],
+    ["峰值功率", "—"],
+    ["峰值温度", "—"],
+    ["协议与计时", "—"]
+  ]);
   if ($("csvSvg")) {
-    var textEl = document.createElementNS("http://www.w3.org/2000/svg", "text");
-    textEl.setAttribute("x", "170");
-    textEl.setAttribute("y", "78");
-    textEl.setAttribute("text-anchor", "middle");
-    textEl.setAttribute("fill", "var(--mx-text-muted)");
-    textEl.setAttribute("font-size", "12");
-    textEl.textContent = msg || "暂无充电会话记录";
-    $("csvSvg").textContent = "";
-    $("csvSvg").appendChild(textEl);
+    svgEmptyText($("csvSvg"), 170, 62, msg || "暂无充电会话记录");
   }
 }
 
@@ -818,23 +823,12 @@ export async function loadCsvData(filename) {
   }
 
   var protoLabel = PROTO_MAP[kv.PROTO] || (kv.PROTO || "—");
-  /* 诊断页已改为会话列表，csvStats 容器不再存在——必须判空，
-     否则这里抛 TypeError 会被外层 catch 成「读取该会话失败」。 */
-  var statsHost = $("csvStats");
-  if (statsHost) {
-    statsHost.textContent = "";
-    var statItems = [
-      "点数 " + (kv.ROWS || 0),
-      "峰值 " + (kv.PEAK_W || 0) + "W",
-      "峰温 " + (kv.PEAK_T || 0) + "°C",
-      protoLabel + " · TR " + (kv.TIMER_DONE || 0)
-    ];
-    for (var sIdx = 0; sIdx < statItems.length; sIdx++) {
-      var sp = document.createElement("span");
-      sp.textContent = statItems[sIdx];
-      statsHost.appendChild(sp);
-    }
-  }
+  renderCsvStatsCells([
+    ["采样点数", String(kv.ROWS || 0) + " 点"],
+    ["峰值功率", String(kv.PEAK_W || "0.0") + " W"],
+    ["峰值温度", String(kv.PEAK_T || "0.0") + " °C"],
+    ["协议与计时", protoLabel + " · 重置 " + String(kv.TIMER_DONE || 0)]
+  ]);
 
   var rows = String(kv._BODY || "").trim().split(/\r?\n/).filter(Boolean);
   var points = parseCsvPoints(rows);
@@ -900,13 +894,12 @@ export function requestDeleteCsv(filename) {
 /* ---------------- 充电会话列表（迷你折线）---------------- */
 export function renderCsvChart(points) {
   var svg = $("csvSvg");
-  // 诊断页已改为按钮入口，内嵌预览图不再存在；保留函数供详细弹窗复用
   if (!svg) return;
   if (!points.length) {
-    svgEmptyText(svg, 170, 78, "该会话暂无有效采样点");
+    svgEmptyText(svg, 170, 62, "该会话暂无有效采样点");
     return;
   }
-  var W = 340, H = 150, padL = 8, padR = 8, padT = 10, padB = 14;
+  var W = 340, H = 120, padL = 8, padR = 8, padT = 10, padB = 12;
   var pwrs = [], vbats = [], temps = [];
   for (var i = 0; i < points.length; i++) {
     pwrs.push(points[i].power);

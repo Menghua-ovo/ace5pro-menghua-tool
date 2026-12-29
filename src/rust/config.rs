@@ -154,7 +154,7 @@ impl Config {
         let engage_max = policy.default_engage_max_temp_01c().0;
         let engage_resume = policy.default_engage_resume_temp_01c().0;
         Self {
-            thermal_target: 450,
+            thermal_target: engage_max.min(THERMAL_TARGET_MAX_01C),
             derate_floor_ma: 910,
             shell_temp_inject: 1,
             shell_temp_inject_val: 360,
@@ -203,8 +203,8 @@ impl Config {
             votable_div: default_div,
             cell_series: 0,
             pps_5a_enable: 1,
-            pps_55w_ko_enable: 0,
-            bright_screen_cap_enable: 0,
+            pps_55w_ko_enable: 1,
+            bright_screen_cap_enable: 1,
             bright_screen_cap_max: 8000,
             screen_off_cap_max: 13700,
             shutdown_enable: 1,
@@ -1693,7 +1693,7 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
     out.push_str(&format!(
         "\n# ---- 梦华独占配置（默认值对齐现网 lib/menghua_ace5pro_common.sh）----\n\
          PPS_5A_ENABLE={pps_5a_enable}\n\
-         # 内核免 DTBO 55W PPS（上游 Hook G，默认 0 关闭；仅原厂 3A DTBO 且内核校验通过时生效；已刷 5A DTBO 自动忽略）\n\
+         # 内核免 DTBO 55W PPS（上游 Hook G，默认开启；仅原厂 3A DTBO 且内核校验通过时生效；已刷 5A DTBO 自动忽略）\n\
          PPS_55W_KO_ENABLE={pps_55w_ko_enable}\n\
          BRIGHT_SCREEN_CAP_ENABLE={bright_screen_cap_enable}\n\
          BRIGHT_SCREEN_CAP_MAX={bright_screen_cap_max}\n\

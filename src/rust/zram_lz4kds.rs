@@ -3,9 +3,9 @@
 //
 // 设计红线：
 //   - 默认关闭，模块 ZIP 根目录绝不包含 preinit/；
-//   - 启用前必须通过 6 项软门禁（Fail-Closed）；
+//   - 启用前必须通过软门禁（Fail-Closed，含本机下游导出 CRC 的 KO 变体路由）；
 //   - 关闭/卸载清理 $MODDIR/preinit/ 与 /metadata/{vold,watchdog,}/ksu/preinit/menghua_ace5pro；
-//   - 仅保留 $MODDIR/lib/zram/oplus_bsp_hybridswap_zram.ko 资产，便于随时重开；
+//   - 仅保留 $MODDIR/lib/zram/ 下的 C17/C16 KO 资产（旧单文件仅作 C17 兼容回退），便于随时重开；
 //   - 全部路径可注入，离线单测不触碰真实 /metadata、/data。
 
 use std::fs;
@@ -18,7 +18,12 @@ use crate::zram::Lz4kdsStatus;
 pub const PREINIT_DIR: &str = "preinit";
 pub const PREINIT_CONF: &str = "preinit.conf";
 pub const PREINIT_KO: &str = "oplus_bsp_hybridswap_zram.ko";
+/// 旧版单文件资产：仅作为 C17 的兼容回退（老版本模块未重新打包时）。
 pub const KO_ASSET_REL: &str = "lib/zram/oplus_bsp_hybridswap_zram.ko";
+pub const KO_ASSET_C17_REL: &str = "lib/zram/oplus_bsp_hybridswap_zram_c17.ko";
+pub const KO_ASSET_C16_REL: &str = "lib/zram/oplus_bsp_hybridswap_zram_c16.ko";
+pub const VENDOR_MODULES_DIR: &str = "/vendor_dlkm/lib/modules";
+pub const STOCK_HYBRIDSWAP_KO: &str = "oplus_bsp_hybridswap_zram.ko";
 pub const STOCK_ZSMALLOC: &str = "/vendor_dlkm/lib/modules/oplus_bsp_zsmalloc.ko";
 pub const KSU_DIR: &str = "/data/adb/ksu";
 pub const KSUD_PATH: &str = "/data/adb/ksu/bin/ksud";
@@ -39,9 +44,277 @@ pub const DOWNSTREAM_MODULES: &[&str] = &[
     "oplus_exit_mm_optimize",
     "oplus_bsp_fg_protect",
 ];
+/// 三代一致的下游公共导出 CRC（`EXPORT_SYMBOL_GPL`）。
+pub const CRC_FREE_ZRAM_IS_OK: u64 = 0x6707_077b;
+/// (符号, C17/6.6.118 CRC, C16/6.6.89 CRC)
+pub const MEMCG_EXPORT_CRCS: [(&str, u32, u32); 4] = [
+    ("get_mem_cgroup_app_name", 0x624f_07cb, 0x1d4a_9ccd),
+    ("get_mem_cgroup_app_uid", 0xd4be_919d, 0xf866_e752),
+    ("get_next_memcg", 0x5479_186f, 0xcd83_0fec),
+    ("get_next_memcg_break", 0x3456_ab52, 0x0442_00e2),
+];
+/// 探测变体时优先读取的下游模块（C16/C17 存在，C15 不存在）。
+pub const PROBE_DOWNSTREAM_MODULES: [&str; 2] = ["oplus_exit_mm_optimize", "oplus_bsp_fg_protect"];
+pub const ZRAM_OPT_MODULE: &str = "oplus_bsp_zram_opt";
+
+/// 内置 KO 变体：C17 = ColorOS 17（6.6.118 导出 CRC 集），C16 = ColorOS 15/16（6.6.89 导出 CRC 集）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KoVariant {
+    C17,
+    C16,
+}
+
+impl KoVariant {
+    pub fn asset_rel(self) -> &'static str {
+        match self {
+            KoVariant::C17 => KO_ASSET_C17_REL,
+            KoVariant::C16 => KO_ASSET_C16_REL,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            KoVariant::C17 => "c17",
+            KoVariant::C16 => "c16",
+        }
+    }
+}
+
+/// 同分支 GKI 6.6 4K KMI：`6.6.<数字>-android15-8-*`（保留末尾 `-`）。
+pub fn kmi_supported(release: &str) -> bool {
+    let Some(rest) = release.strip_prefix("6.6.") else {
+        return false;
+    };
+    let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+    digits > 0 && rest[digits..].starts_with("-android15-8-")
+}
 
 // ---------------------------------------------------------------------------
-// 6 项软门禁
+// 本机下游导出 CRC 自动路由（只读，Fail-Closed）
+// ---------------------------------------------------------------------------
+
+fn read_versions(path: &Path) -> Option<Vec<(String, u64)>> {
+    let data = fs::read(path).ok()?;
+    let elf = crate::ko_elf::Elf64::parse(&data).ok()?;
+    elf.versions()
+        .map(|v| v.into_iter().map(|(s, c)| (s.to_string(), c)).collect())
+}
+
+/// 同组 mem_cgroup 导出 CRC 必须一致；任一命中未知 CRC 或组内互相矛盾 → export_crc_mismatch。
+fn classify_memcg(vs: &[(String, u64)]) -> Result<Option<KoVariant>, String> {
+    let mut got: Option<KoVariant> = None;
+    let mut saw_next = false;
+    for (sym, c17, c16) in MEMCG_EXPORT_CRCS {
+        let Some((_, crc)) = vs.iter().find(|(s, _)| s == sym) else {
+            continue;
+        };
+        if sym == "get_next_memcg" {
+            saw_next = true;
+        }
+        let v = if *crc == c17 as u64 {
+            KoVariant::C17
+        } else if *crc == c16 as u64 {
+            KoVariant::C16
+        } else {
+            return Err("export_crc_mismatch".to_string());
+        };
+        match got {
+            None => got = Some(v),
+            Some(prev) if prev != v => return Err("export_crc_mismatch".to_string()),
+            _ => {}
+        }
+    }
+    if saw_next {
+        Ok(got)
+    } else {
+        Ok(None)
+    }
+}
+
+/// 按 Fail-Closed 优先级探测本机应选用的 KO 变体：
+/// 1. 下游 exit_mm / fg_protect 的 __versions mem_cgroup CRC；
+/// 2. 两类下游均不存在（C15）时核验 zram_opt 的 free_zram_is_ok；
+/// 3. 兜底解析原厂 hybridswap KO 的 __kcrctab_gpl。
+pub fn select_ko_variant_at(vendor_modules_dir: &Path) -> Result<KoVariant, String> {
+    let mut probe_present = false;
+    for m in PROBE_DOWNSTREAM_MODULES {
+        let p = vendor_modules_dir.join(format!("{}.ko", m));
+        if !p.is_file() {
+            continue;
+        }
+        probe_present = true;
+        if let Some(vs) = read_versions(&p) {
+            if let Some(v) = classify_memcg(&vs)? {
+                return Ok(v);
+            }
+        }
+    }
+    if !probe_present {
+        let p = vendor_modules_dir.join(format!("{}.ko", ZRAM_OPT_MODULE));
+        if p.is_file() {
+            if let Some(vs) = read_versions(&p) {
+                if let Some((_, crc)) = vs.iter().find(|(s, _)| s == "free_zram_is_ok") {
+                    if *crc != CRC_FREE_ZRAM_IS_OK {
+                        return Err("export_crc_mismatch".to_string());
+                    }
+                    return Ok(KoVariant::C16);
+                }
+            }
+        }
+    }
+    if let Ok(data) = fs::read(vendor_modules_dir.join(STOCK_HYBRIDSWAP_KO)) {
+        if let Ok(elf) = crate::ko_elf::Elf64::parse(&data) {
+            for (sym, crc) in elf.export_crcs() {
+                if sym == "get_next_memcg" {
+                    return match crc {
+                        0x5479_186f => Ok(KoVariant::C17),
+                        0xcd83_0fec => Ok(KoVariant::C16),
+                        _ => Err("export_crc_mismatch".to_string()),
+                    };
+                }
+            }
+        }
+    }
+    Err("export_crc_mismatch".to_string())
+}
+
+/// 选定变体对应的本机 KO 资产；C17 允许回退旧单文件，C16 只认 `_c16.ko`。
+pub fn resolve_ko_asset(mod_dir: &Path, variant: KoVariant) -> Option<PathBuf> {
+    let primary = mod_dir.join(variant.asset_rel());
+    if primary.is_file() {
+        return Some(primary);
+    }
+    if variant == KoVariant::C17 {
+        let legacy = mod_dir.join(KO_ASSET_REL);
+        if legacy.is_file() {
+            return Some(legacy);
+        }
+    }
+    None
+}
+
+/// `menghua_core zram-ko-asset`：安装脚本用只读选包接口。
+pub fn resolve_install_ko_rel(env: &SysEnv) -> Result<&'static str, String> {
+    resolve_install_ko_rel_at(env, Path::new(VENDOR_MODULES_DIR))
+}
+
+pub fn resolve_install_ko_rel_at(
+    env: &SysEnv,
+    vendor_modules_dir: &Path,
+) -> Result<&'static str, String> {
+    let release = read_trimmed(&env.osrelease_file).unwrap_or_default();
+    if !kmi_supported(&release) {
+        return Err("kmi_mismatch".to_string());
+    }
+    let variant = select_ko_variant_at(vendor_modules_dir)?;
+    let primary = variant.asset_rel();
+    if env.mod_dir.join(primary).is_file() {
+        return Ok(primary);
+    }
+    if variant == KoVariant::C17 && env.mod_dir.join(KO_ASSET_REL).is_file() {
+        return Ok(KO_ASSET_REL);
+    }
+    Err("ko_asset_missing".to_string())
+}
+
+/// 只读诊断：描述本机变体探测的命中 CRC / 缺失原因（供诊断包使用，不参与门禁决策）。
+pub fn describe_ko_variant_probe(vendor_modules_dir: &Path) -> String {
+    let mut out = String::new();
+    let mut probe_present = false;
+    for m in PROBE_DOWNSTREAM_MODULES {
+        let p = vendor_modules_dir.join(format!("{}.ko", m));
+        if !p.is_file() {
+            out.push_str(&format!("{}.ko: absent\n", m));
+            continue;
+        }
+        probe_present = true;
+        match read_versions(&p) {
+            Some(vs) => {
+                let mut any = false;
+                for (sym, c17, c16) in MEMCG_EXPORT_CRCS {
+                    if let Some((_, crc)) = vs.iter().find(|(s, _)| s == sym) {
+                        any = true;
+                        let tag = if *crc == c17 as u64 {
+                            "c17"
+                        } else if *crc == c16 as u64 {
+                            "c16"
+                        } else {
+                            "unknown"
+                        };
+                        out.push_str(&format!(
+                            "{}.ko: {}={:#010x} -> {}\n",
+                            m, sym, crc, tag
+                        ));
+                    }
+                }
+                if !any {
+                    out.push_str(&format!("{}.ko: no mem_cgroup version entries\n", m));
+                }
+            }
+            None => out.push_str(&format!("{}.ko: unreadable or invalid ELF\n", m)),
+        }
+    }
+    if !probe_present {
+        let p = vendor_modules_dir.join(format!("{}.ko", ZRAM_OPT_MODULE));
+        if p.is_file() {
+            match read_versions(&p) {
+                Some(vs) => match vs.iter().find(|(s, _)| s == "free_zram_is_ok") {
+                    Some((_, crc)) => out.push_str(&format!(
+                        "{}.ko: free_zram_is_ok={:#010x} (expect {:#010x})\n",
+                        ZRAM_OPT_MODULE, crc, CRC_FREE_ZRAM_IS_OK
+                    )),
+                    None => out.push_str(&format!("{}.ko: free_zram_is_ok absent\n", ZRAM_OPT_MODULE)),
+                },
+                None => out.push_str(&format!(
+                    "{}.ko: unreadable or invalid ELF\n",
+                    ZRAM_OPT_MODULE
+                )),
+            }
+        } else {
+            out.push_str(&format!("{}.ko: absent\n", ZRAM_OPT_MODULE));
+        }
+    }
+    let stock = vendor_modules_dir.join(STOCK_HYBRIDSWAP_KO);
+    if stock.is_file() {
+        match fs::read(&stock) {
+            Ok(data) => match crate::ko_elf::Elf64::parse(&data) {
+                Ok(elf) => {
+                    let mut found = false;
+                    for (sym, crc) in elf.export_crcs() {
+                        if sym == "get_next_memcg" {
+                            found = true;
+                            out.push_str(&format!(
+                                "stock {}: get_next_memcg={:#010x}\n",
+                                STOCK_HYBRIDSWAP_KO, crc
+                            ));
+                        }
+                    }
+                    if !found {
+                        out.push_str(&format!(
+                            "stock {}: get_next_memcg absent\n",
+                            STOCK_HYBRIDSWAP_KO
+                        ));
+                    }
+                }
+                Err(_) => out.push_str(&format!(
+                    "stock {}: unreadable or invalid ELF\n",
+                    STOCK_HYBRIDSWAP_KO
+                )),
+            },
+            Err(_) => out.push_str(&format!("stock {}: read failed\n", STOCK_HYBRIDSWAP_KO)),
+        }
+    } else {
+        out.push_str(&format!("stock {}: absent\n", STOCK_HYBRIDSWAP_KO));
+    }
+    match select_ko_variant_at(vendor_modules_dir) {
+        Ok(v) => out.push_str(&format!("selected={}\n", v.label())),
+        Err(code) => out.push_str(&format!("selected=error:{}\n", code)),
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// 软门禁（Fail-Closed）
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -53,12 +326,14 @@ pub struct PreinitGateContext {
     pub page_size: u64,
     pub kernel_release: String,
     pub vendor_zsmalloc_exists: bool,
+    /// 本机下游导出 CRC 选定的 KO 变体；None = 无法确认（Fail-Closed）。
+    pub ko_variant: Option<KoVariant>,
     pub ko_asset_exists: bool,
     pub metadata_avail_kb: Option<u64>,
     pub external_module_id: Option<String>,
 }
 
-/// 6 项软门禁纯判定（Fail-Closed）。返回错误码供 WebUI 展示。
+/// 软门禁纯判定（Fail-Closed）。返回错误码供 WebUI 展示。
 pub fn check_preinit_gate(ctx: &PreinitGateContext) -> Result<(), String> {
     if !ctx.ksu_dir_exists || !ctx.ksud_executable {
         return Err("not_ksu".to_string());
@@ -72,11 +347,14 @@ pub fn check_preinit_gate(ctx: &PreinitGateContext) -> Result<(), String> {
     if ctx.page_size != 4096 {
         return Err("bad_pagesize".to_string());
     }
-    if !ctx.kernel_release.starts_with("6.6.118-android15-8-") {
+    if !kmi_supported(&ctx.kernel_release) {
         return Err("kmi_mismatch".to_string());
     }
     if !ctx.vendor_zsmalloc_exists {
         return Err("vendor_zsmalloc_missing".to_string());
+    }
+    if ctx.ko_variant.is_none() {
+        return Err("export_crc_mismatch".to_string());
     }
     if !ctx.ko_asset_exists {
         return Err("ko_asset_missing".to_string());
@@ -179,7 +457,10 @@ pub fn collect_gate_context(env: &SysEnv, status: &Lz4kdsStatus) -> PreinitGateC
         || std::env::var("KSU_RUNTIME_MODE")
             .map(|v| v == "late-load")
             .unwrap_or(false);
-    let ko_asset_exists = env.mod_dir.join(KO_ASSET_REL).is_file();
+    let ko_variant = select_ko_variant_at(Path::new(VENDOR_MODULES_DIR)).ok();
+    let ko_asset_exists = ko_variant
+        .and_then(|v| resolve_ko_asset(&env.mod_dir, v))
+        .is_some();
     let metadata_avail_kb = if !cfg!(test) && ksu_dir_exists && ko_asset_exists {
         metadata_avail_kb(Path::new(METADATA_DIR))
     } else {
@@ -191,8 +472,9 @@ pub fn collect_gate_context(env: &SysEnv, status: &Lz4kdsStatus) -> PreinitGateC
         late_load,
         arch: std::env::consts::ARCH.to_string(),
         page_size: detect_page_size(),
-        kernel_release: read_trimmed(Path::new("/proc/sys/kernel/osrelease")).unwrap_or_default(),
+        kernel_release: read_trimmed(&env.osrelease_file).unwrap_or_default(),
         vendor_zsmalloc_exists: Path::new(STOCK_ZSMALLOC).is_file(),
+        ko_variant,
         ko_asset_exists,
         metadata_avail_kb,
         external_module_id: status.external_module_id.clone(),
@@ -237,6 +519,138 @@ pub fn default_size_mb_from_meminfo(meminfo_text: &str) -> i64 {
 
 pub fn valid_algo(algo: &str) -> bool {
     VALID_ALGOS.contains(&algo)
+}
+
+/// 是否为需要内置 LZ4KDS preinit 内核侧载的压缩算法（V3.2.0 3B 单开关算法驱动）。
+pub fn is_lz4kds_algo(algo: &str) -> bool {
+    matches!(algo, "lz4kds" | "lz4kd")
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PreinitSyncOutcome {
+    pub synced: bool,
+    pub action: &'static str, // "none" | "enabled" | "updated" | "disabled" | "blocked"
+    pub reboot_required: bool,
+    pub block_reason: Option<String>,
+}
+
+/// V3.2.0 3B 单开关算法驱动核心：
+/// - `zram_enable == 1 && is_lz4kds_algo(algo)`：通过软门禁则自动启用或热同步 `preinit/`；
+/// - `zram_enable == 0 || !is_lz4kds_algo(algo)`：若内置 `preinit/` 当前存在则自动清理并刷新 `ksud initrc`；
+/// - 外部独立模块活跃时由门禁拒绝（Fail-Closed），绝不双加载。
+pub fn sync_algo_driven_preinit_with(
+    env: &SysEnv,
+    gate: &PreinitGateContext,
+    zram_enable: u8,
+    zram_size_mb: i64,
+    zram_algo: &str,
+) -> PreinitSyncOutcome {
+    let preinit_dir = env.mod_dir.join(PREINIT_DIR);
+    let preinit_conf = preinit_dir.join(PREINIT_CONF);
+    let had_preinit = preinit_conf.is_file() || preinit_dir.is_dir();
+
+    if zram_enable == 1 && is_lz4kds_algo(zram_algo) {
+        let size = if valid_size_mb(zram_size_mb) {
+            zram_size_mb
+        } else {
+            0
+        };
+        if let Err(reason) = check_preinit_gate(gate) {
+            return PreinitSyncOutcome {
+                synced: false,
+                action: "blocked",
+                reboot_required: false,
+                block_reason: Some(reason),
+            };
+        }
+        if preinit_conf.is_file() {
+            let old = fs::read_to_string(&preinit_conf)
+                .ok()
+                .and_then(|t| parse_preinit_conf(&t));
+            let conf_same = old.as_ref().is_some_and(|(s, a)| *s == size && a == zram_algo);
+            let ko_copied = match ensure_preinit_ko(env, gate) {
+                Ok(copied) => copied,
+                Err(reason) => {
+                    return PreinitSyncOutcome {
+                        synced: false,
+                        action: "blocked",
+                        reboot_required: false,
+                        block_reason: Some(reason),
+                    };
+                }
+            };
+            if conf_same {
+                return PreinitSyncOutcome {
+                    synced: ko_copied,
+                    action: if ko_copied { "updated" } else { "none" },
+                    reboot_required: ko_copied,
+                    block_reason: None,
+                };
+            }
+            if sync_preinit_conf(env, size, zram_algo) {
+                return PreinitSyncOutcome {
+                    synced: true,
+                    action: "updated",
+                    reboot_required: true,
+                    block_reason: None,
+                };
+            }
+            return PreinitSyncOutcome {
+                synced: false,
+                action: "blocked",
+                reboot_required: false,
+                block_reason: Some("conf_write_failed".to_string()),
+            };
+        }
+        match enable_builtin_preinit_with(env, gate, size, zram_algo) {
+            Ok(()) => PreinitSyncOutcome {
+                synced: true,
+                action: "enabled",
+                reboot_required: true,
+                block_reason: None,
+            },
+            Err(reason) => PreinitSyncOutcome {
+                synced: false,
+                action: "blocked",
+                reboot_required: false,
+                block_reason: Some(reason),
+            },
+        }
+    } else if had_preinit {
+        match disable_builtin_preinit(env) {
+            Ok(()) => PreinitSyncOutcome {
+                synced: true,
+                action: "disabled",
+                reboot_required: true,
+                block_reason: None,
+            },
+            Err(reason) => PreinitSyncOutcome {
+                synced: false,
+                action: "blocked",
+                reboot_required: false,
+                block_reason: Some(reason),
+            },
+        }
+    } else {
+        PreinitSyncOutcome {
+            synced: false,
+            action: "none",
+            reboot_required: false,
+            block_reason: None,
+        }
+    }
+}
+
+/// 实机算法驱动联动入口（采集真实 6 项软门禁上下文）。
+pub fn sync_algo_driven_preinit(
+    env: &SysEnv,
+    zram_enable: u8,
+    zram_size_mb: i64,
+    zram_algo: &str,
+) -> PreinitSyncOutcome {
+    let status = crate::zram::detect_lz4kds(env);
+    let gate = collect_gate_context(env, &status);
+    sync_algo_driven_preinit_with(env, &gate, zram_enable, zram_size_mb, zram_algo)
 }
 
 pub fn valid_size_mb(size_mb: i64) -> bool {
@@ -368,6 +782,36 @@ fn write_conf_atomic(dir: &Path, conf: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 选定变体对应的本机 KO 资产路径（门禁已通过，仍做防御性校验）。
+fn install_ko_source(env: &SysEnv, gate: &PreinitGateContext) -> Result<PathBuf, String> {
+    let variant = gate
+        .ko_variant
+        .ok_or_else(|| "export_crc_mismatch".to_string())?;
+    resolve_ko_asset(&env.mod_dir, variant).ok_or_else(|| "ko_asset_missing".to_string())
+}
+
+/// 确保 `preinit/` 内的 KO 与当前选定变体字节一致；返回是否实际重写了 KO。
+fn ensure_preinit_ko(env: &SysEnv, gate: &PreinitGateContext) -> Result<bool, String> {
+    let src = install_ko_source(env, gate)?;
+    let preinit_dir = env.mod_dir.join(PREINIT_DIR);
+    let dst = preinit_dir.join(PREINIT_KO);
+    let want = fs::read(&src).map_err(|_| "ko_copy_failed".to_string())?;
+    if fs::read(&dst).ok().as_deref() == Some(want.as_slice()) {
+        return Ok(false);
+    }
+    fs::create_dir_all(&preinit_dir).map_err(|_| "preinit_dir_failed".to_string())?;
+    set_mode(&preinit_dir, 0o755)?;
+    let tmp = preinit_dir.join(format!("{}.tmp", PREINIT_KO));
+    fs::write(&tmp, &want).map_err(|_| "ko_copy_failed".to_string())?;
+    set_mode(&tmp, 0o644)?;
+    if fs::rename(&tmp, &dst).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return Err("ko_copy_failed".to_string());
+    }
+    chown_root(&dst);
+    Ok(true)
+}
+
 /// 启用内置 preinit（实机采集门禁上下文）。
 pub fn enable_builtin_preinit(env: &SysEnv, size_mb: i64, algo: &str) -> Result<(), String> {
     let status = crate::zram::detect_lz4kds(env);
@@ -385,7 +829,7 @@ pub fn enable_builtin_preinit_with(
     let conf = render_preinit_conf(size_mb, algo).ok_or_else(|| "invalid_arg".to_string())?;
     check_preinit_gate(gate)?;
     let preinit_dir = env.mod_dir.join(PREINIT_DIR);
-    let ko_src = env.mod_dir.join(KO_ASSET_REL);
+    let ko_src = install_ko_source(env, gate)?;
     fs::create_dir_all(&preinit_dir).map_err(|_| "preinit_dir_failed".to_string())?;
     set_mode(&preinit_dir, 0o755)?;
     let ko_dst = preinit_dir.join(PREINIT_KO);
@@ -571,8 +1015,17 @@ pub fn read_module_params(mod_sys_dir: &Path) -> ModuleParams {
     }
 }
 
-/// 读取 `holders/` 目录项排序列表，判定下游 3 模块是否全部挂载。
+/// 读取 `holders/` 目录项排序列表，判定本机实际存在的下游模块是否全部挂载。
 pub fn read_downstream_holders(mod_sys_dir: &Path) -> DownstreamHolders {
+    read_downstream_holders_with(mod_sys_dir, Path::new(VENDOR_MODULES_DIR))
+}
+
+/// 可注入 vendor 模块目录的 holders 判定：只要求 `/vendor_dlkm/lib/modules/<mod>.ko`
+/// 在本机实际存在的下游模块出现在 `holders` 中（C15 仅有 zram_opt，不再误报下游异常）。
+pub fn read_downstream_holders_with(
+    mod_sys_dir: &Path,
+    vendor_modules_dir: &Path,
+) -> DownstreamHolders {
     let mut holders = Vec::new();
     if let Ok(rd) = fs::read_dir(mod_sys_dir.join("holders")) {
         for entry in rd.flatten() {
@@ -584,9 +1037,23 @@ pub fn read_downstream_holders(mod_sys_dir: &Path) -> DownstreamHolders {
     holders.sort();
     let downstream_ok = DOWNSTREAM_MODULES
         .iter()
+        .filter(|m| vendor_modules_dir.join(format!("{}.ko", m)).is_file())
         .all(|m| holders.iter().any(|h| h == m));
     DownstreamHolders {
         holders,
         downstream_ok,
+    }
+}
+
+/// 门禁拒绝 lz4kds/lz4kd 时返回应回写 conf 的安全算法；否则 None。
+pub fn blocked_algo_revert(old_algo: &str, requested_algo: &str, blocked: bool) -> Option<String> {
+    if !blocked || !is_lz4kds_algo(requested_algo) {
+        return None;
+    }
+    let old = old_algo.trim();
+    if !old.is_empty() && !is_lz4kds_algo(old) {
+        Some(old.to_string())
+    } else {
+        Some("zstd".to_string())
     }
 }

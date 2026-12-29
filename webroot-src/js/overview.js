@@ -5,7 +5,8 @@ import { runtime, setBusy, state } from "./state.js";
 import { layerBackPush, layerBackRequestClose, setSwitch, syncScrollLock, toast } from "./ui-core.js";
 import { fillTuningForm, fmtZramSize, jierongAdviceText, ppsUnlockStatText, renderAppChargeControls, renderBrightCap, renderBypassBuckControls, renderChargeLimitControls, renderDisplayOc, renderNightModeControls, renderPresets, renderPps55w, renderProtoPreset, renderShellInjectControls, renderVolumeControls, renderZramControls } from "./tuning.js";
 import { renderTouchAuto, renderTouchRate } from "./touch.js";
-import { buildReasonItems } from "./strategy.js";
+import { appChargeProfileLabel, buildReasonItems, formatMiB, formatZramRatio, pps55wViewState, protoPresetLabel, zramLz4kdsState } from "./strategy.js";
+import { renderSubpageSummaries } from "./subpages.js";
 
 var polling = false;
 var statusGen = 0;
@@ -230,122 +231,99 @@ function renderDiagHookStates(d, hookLoaded) {
   renderKvTwoLine($("ppsUnlockStatState"), ppsUnlockStatText(d.PPS_UNLOCK_STAT), "");
 }
 
-function setStatusTile(id, cls, mainText, subText) {
+function renderModuleStatus(d) {
+  renderFeatureOverview(d);
+}
+
+/* V3.2.0 3C：新版「状态」主页 6 格功能落地总览实时渲染 */
+function setOvTile(id, tone, mainText, subText) {
   var el = $(id);
   if (!el) return;
-  var wide = id === "stService" ? " wide" : "";
-  el.className = "status-tile" + wide + (cls ? " " + cls : "");
+  el.className = "ov-tile" + (tone ? " " + tone : "");
   var m = $(id + "Main"), s = $(id + "Sub");
   if (m) m.textContent = mainText || "—";
   if (s) s.textContent = subText || "";
 }
 
-function renderModuleStatus(d) {
-  var okCount = 0, warnCount = 0;
-
-  var ph = PHASE_MAP[d.CTL_PHASE] || { text: d.CTL_PHASE || "未知", cls: "offline" };
-  var chargeCls = ph.cls === "danger" ? "danger" : (ph.cls || "offline");
-  var chargeSub = d.WIRED_ONLINE === "1"
-    ? ((PROTO_MAP[d.CHARGE_TYPE] || ("协议 " + (d.CHARGE_TYPE || "?"))) + " · " + (d.VBAT_MV || "—") + " mV")
-    : "未接入电源 · 等待插电";
-  if (d.KO_FALLBACK === "1") {
-    chargeCls = "warn";
-    chargeSub += " · 降级";
+function renderFeatureOverview(d) {
+  // 头部守护运行胶囊
+  var svcPill = $("ovSvcPill");
+  if (svcPill) {
+    var svcUp = num(d.SVC_PID, 0) > 0;
+    var zwUp = num(d.ZW_PID, 0) > 0;
+    svcPill.className = "badge is-tappable " + (svcUp ? "ok" : "warn");
+    svcPill.textContent = svcUp ? (zwUp ? "守护活跃 · 控充中 ›" : "守护运行中 ›") : "服务未运行 ›";
   }
-  if (chargeCls === "ok") okCount++; else if (chargeCls === "warn" || chargeCls === "danger") warnCount++;
-  setStatusTile("stCharge", chargeCls, ph.text, chargeSub);
 
-  var touchOn = d.CFG_TOUCH_ENABLE === "1";
-  var touchAvail = d.TOUCH_AVAILABLE === "1";
-  var touchApplied = d.TOUCH_APPLIED === "1";
-  var touchLoop = num(d.TOUCH_LOOP_PID, 0) > 0;
-  var tRate = num(d.TOUCH_RATE, num(d.CFG_TOUCH_RATE, 360));
-  var tAuto = d.CFG_TOUCH_AUTO_SWITCH === "1";
-  var tGlobal = num(d.CFG_TOUCH_RATE_GLOBAL, num(d.CFG_TOUCH_RATE, 360));
-  var tRules = num(state.touchRuleCount, 0);
-  var tCls, tMain, tSub;
-  if (!touchOn) {
-    tCls = "offline"; tMain = "已关闭"; tSub = "原厂 120Hz";
-  } else if (!touchAvail) {
-    tCls = "warn"; tMain = "不可用"; tSub = "缺少 touchHidlTest";
-  } else if (touchApplied && touchLoop) {
-    tCls = "ok";
-    tMain = tRate + " Hz";
-    if (tAuto) {
-      /* 按应用切换：副标题说明当前档由规则决定，并标出全局兜底档 */
-      tSub = "全局 " + tGlobal + " Hz";
-      if (tRules > 0) tSub += " · " + tRules + " 条规则";
-    } else {
-      tSub = "固定档 · 采样率写入中";
-    }
-  } else if (touchLoop) {
-    tCls = "warn"; tMain = "写入异常"; tSub = "采样服务运行中";
+  // 1. LZ4KDS 内存压缩
+  var bState = zramLz4kdsState(d);
+  var ratioTxt = formatZramRatio(d.ZRAM_MM_ORIG_BYTES, d.ZRAM_MM_COMPR_BYTES);
+  var savedTxt = formatMiB(d.ZRAM_SDDC_SAVED_BYTES);
+  if (d.ZRAM_LZ4KDS_CONFLICT === "1") {
+    setOvTile("ovLz4kds", "warn", "外挂接管 · 已让渡", (d.ZRAM_LZ4KDS_EXT_ID || "独立模块") + (ratioTxt !== "—" ? (" · " + ratioTxt) : ""));
+  } else if (bState.key === "active") {
+    var sub1 = (savedTxt !== "—" ? ("省 " + savedTxt) : fmtZramSize(d.ZRAM_SIZE_ACTIVE_MB || d.CFG_ZRAM_SIZE_MB)) + (ratioTxt !== "—" ? (" (" + ratioTxt + ")") : "");
+    setOvTile("ovLz4kds", "ok", "内置生效 · " + (d.ZRAM_ALGO_ACTIVE || "lz4kds"), sub1);
+  } else if (bState.key === "pending") {
+    setOvTile("ovLz4kds", "warn", "已写入 · 待重启", "重启后生效内置 LZ4KDS");
+  } else if (d.CFG_ZRAM_ENABLE === "1") {
+    var algo = String(d.ZRAM_ALGO_ACTIVE || d.CFG_ZRAM_ALGO || "zstd");
+    setOvTile("ovLz4kds", "ok", "原厂 " + algo + (ratioTxt !== "—" ? (" (" + ratioTxt + ")") : ""), fmtZramSize(d.ZRAM_SIZE_ACTIVE_MB || d.CFG_ZRAM_SIZE_MB));
   } else {
-    tCls = "warn"; tMain = "服务未运行"; tSub = "采样循环未启动";
+    setOvTile("ovLz4kds", "offline", "未启用", ratioTxt !== "—" ? ("系统默认 · " + ratioTxt) : "点击配置 ZRAM / LZ4KDS");
   }
-  if (tCls === "ok") okCount++; else if (tCls === "warn") warnCount++;
-  setStatusTile("stTouch", tCls, tMain, tSub);
 
-  var volCfg = Math.round(num(d.CFG_MEDIA_VOLUME_STEPS, 30));
-  var volActive = Math.round(num(d.MEDIA_VOLUME_ACTIVE, 0));
-  var volManaged = d.MEDIA_VOLUME_PROP_MANAGED === "1";
-  var volName = volCfg === 0 ? "原厂" : volCfg === 30 ? "适中" : volCfg === 50 ? "均衡" : volCfg + " 阶";
-  var vCls, vMain, vSub;
-  if (volCfg === 0) {
-    vCls = "offline"; vMain = "原厂"; vSub = "沿用系统默认 15 阶";
-  } else if (volActive === volCfg && volManaged) {
-    vCls = "ok"; vMain = volName;
-    vSub = (volCfg === 30 || volCfg === 50) ? (volCfg + " 阶 · 已生效") : ("已生效 · 属性值 " + (volCfg - 1));
-  } else if (volActive > 0) {
-    vCls = "warn"; vMain = volName; vSub = "当前 " + volActive + " 阶 · 待重启";
+  // 2. 55W PPS（合并展示，不区分底层 DTBO / 内核路径）
+  var p55 = pps55wViewState(d);
+  setOvTile("ovPps55w", p55.tone, p55.label, p55.sub);
+
+  // 3. 自定义停充 / 夜间慢充
+  var limOn = d.CFG_CHARGE_LIMIT_ENABLE === "1";
+  var nightOn = d.CFG_NIGHT_MODE_ENABLE === "1";
+  if (d.TEMP_FULL_ONCE_ACTIVE === "1") {
+    setOvTile("ovLimitNight", "ok", "临时充满 100%", "本次忽略停充 · 拔线还原");
+  } else if (limOn || nightOn) {
+    var parts = [];
+    if (limOn) parts.push("停充 " + Math.round(num(d.CFG_CHARGE_LIMIT_SOC, 85)) + "%");
+    if (nightOn) parts.push("夜间 " + String(d.CFG_NIGHT_START_HM || "23:00"));
+    var actSub = d.CHARGE_LIMIT_ACT_MODE === "suspend_mmi" ? "停充生效中"
+      : (d.CHARGE_LIMIT_ACT_MODE === "plc_passthrough" ? "PLC 旁路让渡中"
+        : (d.NIGHT_MODE_ACTIVE === "1" ? "夜间慢充生效中" : "已就绪 · 按条件触发"));
+    setOvTile("ovLimitNight", "ok", parts.join(" · "), actSub);
   } else {
-    vCls = "warn"; vMain = volName; vSub = "重启后生效";
+    setOvTile("ovLimitNight", "offline", "未开启", "按需配置停充与夜间慢充");
   }
-  if (vCls === "ok") okCount++; else if (vCls === "warn") warnCount++;
-  setStatusTile("stVolume", vCls, vMain, vSub);
 
-  var zramEn = d.CFG_ZRAM_ENABLE === "1";
-  var zramSup = d.ZRAM_SUPPORTED === "1";
-  var zramActive = d.ZRAM_ACTIVE === "1";
-  var zramManaged = d.ZRAM_MANAGED === "1";
-  var zramMb = Math.round(num(d.ZRAM_SIZE_ACTIVE_MB, 0));
-  var zramAlgo = String(d.ZRAM_ALGO_ACTIVE || "");
-  var zCls, zMain, zSub;
-  if (!zramEn) {
-    zCls = "offline"; zMain = "未接管"; zSub = zramActive ? ("系统默认 · " + fmtZramSize(zramMb)) : "系统默认 ZRAM";
-  } else if (!zramSup) {
-    zCls = "warn"; zMain = "内核不支持"; zSub = "未检测到 zram0";
-  } else if (zramActive && zramManaged) {
-    zCls = "ok"; zMain = fmtZramSize(zramMb) + " · " + (zramAlgo || "—"); zSub = "swap 已挂载";
-  } else if (zramActive && d.ZRAM_LZ4KDS_CONFLICT === "1") {
-    zCls = "warn"; zMain = "已让渡给 lz4kds"; zSub = "独立模块接管 · 工具箱跳过重建";
-  } else if (zramActive) {
-    zCls = "warn"; zMain = "待应用"; zSub = "当前 " + fmtZramSize(zramMb) + " · " + (zramAlgo || "—");
+  // 4. 前台联动 / 本次协议预设
+  var preset = String(d.PROTO_PRESET_ACTIVE || "auto");
+  var appOn = d.CFG_APP_CHARGE_ENABLE === "1";
+  var appCnt = Math.round(num(d.APP_CHARGE_RULE_COUNT, 0));
+  if (preset !== "auto") {
+    setOvTile("ovAppProto", "warn", "仅本次 · " + protoPresetLabel(preset), appOn ? ("前台联动 " + appCnt + " 条规则") : "拔线 4s 自动还原");
+  } else if (appOn) {
+    setOvTile("ovAppProto", "ok", d.APP_CHARGE_ACTIVE === "1" ? ("命中 · " + appChargeProfileLabel(d.APP_CHARGE_PROFILE)) : ("前台联动 · " + appCnt + " 条"), "协议协商：自动");
   } else {
-    zCls = "warn"; zMain = "已启用 · 未挂载"; zSub = "等待开机或应用";
+    setOvTile("ovAppProto", "offline", "自动协商", "前台联动未开启");
   }
-  if (zCls === "ok") okCount++; else if (zCls === "warn") warnCount++;
-  setStatusTile("stZram", zCls, zMain, zSub);
 
-  var svcUp = num(d.SVC_PID, 0) > 0;
-  var zwUp = num(d.ZW_PID, 0) > 0;
-  var cwUp = num(d.CW_PID, 0) > 0;
-  var sCls, sMain, sSub;
-  if (svcUp && zwUp) {
-    sCls = "ok"; sMain = "守护运行 · 控制器活跃"; sSub = "service.sh PID " + d.SVC_PID;
-  } else if (svcUp && cwUp) {
-    sCls = "ok"; sMain = "守护运行 · 等待插电"; sSub = "charger_wait 监听中";
-  } else if (svcUp) {
-    sCls = "ok"; sMain = "守护运行 · 控制器空闲"; sSub = "service.sh PID " + d.SVC_PID;
-  } else {
-    sCls = "offline"; sMain = "守护未运行"; sSub = "请重启模块服务";
-  }
-  if (sCls === "ok") okCount++;
-  setStatusTile("stService", sCls, sMain, sSub);
+  // 5. 智能温控 / 亮屏快充
+  var thVal = (num(d.CFG_THERMAL_TARGET, 500) / 10).toFixed(1) + "°C";
+  var brOn = d.CFG_BRIGHT_SCREEN_CAP_ENABLE === "1";
+  var brMa = Math.round(num(d.CFG_BRIGHT_SCREEN_CAP_MAX, 8000));
+  var brLabel = brOn ? ("亮屏 " + (brMa % 1000 === 0 ? (brMa / 1000 + "A") : (brMa + "mA"))) : "亮屏原厂";
+  setOvTile("ovThermalBright", "ok", thVal + " · " + brLabel, "息屏上限 " + Math.round(num(d.CFG_SCREEN_OFF_CAP_MAX, 13700)) + " mA");
 
-  if ($("modSummaryBadge")) {
-    $("modSummaryBadge").textContent = warnCount > 0 ? ("正常 " + okCount + " / 5 · 待处理 " + warnCount) : ("正常 " + okCount + " / 5");
-  }
+  // 6. 系统增强速览
+  var tOn = d.CFG_TOUCH_ENABLE !== "0";
+  var tTxt = tOn ? (Math.round(num(d.CFG_TOUCH_RATE, 360)) + "Hz") : "触控关";
+  var vCfg = Math.round(num(d.CFG_MEDIA_VOLUME_STEPS, 30));
+  var vTxt = vCfg === 0 ? "音量原厂" : ("音量 " + vCfg + "阶");
+  var jOn = d.CFG_SHUTDOWN_ENABLE !== "0";
+  var jTxt = jOn ? ("解容 " + Math.round(num(d.CFG_GAUGE_SHUTDOWN_VOLTAGE, 2800)) + "mV") : "解容关";
+  var pOn = d.CFG_LOW_BATT_HOLD_ENABLE === "1";
+  var pTxt = pOn ? "防省电开" : "防省电关";
+  var anySysOn = tOn || vCfg > 0 || jOn || pOn;
+  setOvTile("ovSysQuick", anySysOn ? "ok" : "offline", tTxt + " · " + vTxt, jTxt + " · " + pTxt);
 }
 
 // puc_stat = "calls patched kprobe_ok poisoned src desc_off skipped reason"
@@ -382,6 +360,7 @@ function renderNotices(d) {
     d.CFG_UFCS_ENABLE || "",
     d.CFG_VOOC_ENABLE || "",
     d.CFG_PPS_ENABLE || "",
+    d.PROTO_PRESET_ACTIVE || "",
     d.WIRED_ONLINE || "",
     d.CHARGE_TYPE || "",
     d.CFG_THERMAL_TARGET || "",
@@ -442,7 +421,7 @@ function renderNotices(d) {
       var effPps = num(d.EFF_PPS_SETPOINT, 4550);
       addNotice("warn", "Ace 5 Pro 已进入用户态安全降级（内核钩子不可用）：温控目标 " + effTh + "°C，PPS 目标 " + effPps + "mV，UFCS 目标 ≤4500mV；满充票拦截/阶梯改写/WARM 扩展关闭。");
     } else if (d.CFG_FULL_HOOK_ENABLE !== "1") {
-      addNotice("warn", "满充票拦截未开启（FULL_HOOK_ENABLE=0），PPS/UFCS 可能在原厂满充阈值附近误判满充而掉回 5V。");
+      addNotice("warn", "满充票拦截未开启，PPS/UFCS 可能在原厂满充阈值附近误判满充而掉回 5V。");
     }
   }
   var hookReason = String(d.HOOK_FAIL_REASON || "none");
@@ -500,17 +479,24 @@ function renderNotices(d) {
   if (d.RUN_MODE === "watchdog" || d.WATCHDOG_ACTIVE === "1") {
     addNotice("danger", d.RUN_MODE_REASON || "看门狗熔断：控制器连续异常退出，已回退原厂并冷却中。");
   }
+  var presetAct = String(d.PROTO_PRESET_ACTIVE || "auto");
+  var effUfcsEn = presetAct === "auto" ? d.CFG_UFCS_ENABLE !== "0" : presetAct === "ufcs";
+  var effVoocEn = presetAct === "auto" ? d.CFG_VOOC_ENABLE !== "0" : presetAct === "svooc";
+  var effPpsEn  = presetAct === "auto" ? d.CFG_PPS_ENABLE  !== "0" : presetAct === "pps";
   var protoConflict = d.WIRED_ONLINE === "1" && (
-    (d.CHARGE_TYPE === "15" && d.CFG_UFCS_ENABLE === "0") ||
-    (d.CHARGE_TYPE === "14" && d.CFG_VOOC_ENABLE === "0") ||
-    (d.CHARGE_TYPE === "8"  && d.CFG_PPS_ENABLE === "0")
+    (d.CHARGE_TYPE === "15" && !effUfcsEn) ||
+    (d.CHARGE_TYPE === "14" && !effVoocEn) ||
+    (d.CHARGE_TYPE === "8"  && !effPpsEn)
   );
   if (protoConflict) {
     var curProtoName = PROTO_MAP[d.CHARGE_TYPE] || ("type=" + d.CHARGE_TYPE);
+    var srcLabel = presetAct !== "auto" ? ("本次协议预设（" + protoPresetLabel(presetAct) + "）") : "配置";
     if (isHt) {
-      addNotice("warn", "当前协议与配置不一致，需重新拔插生效（当前 " + curProtoName + "；高温退回原厂期间配置将在降温恢复后生效）。");
+      addNotice("warn", "当前协议与" + srcLabel + "不一致，需重新拔插生效（当前 " + curProtoName + "；高温退回原厂期间配置将在降温恢复后生效）。");
+    } else if (presetAct === "auto") {
+      addNotice("warn", "当前协议与配置不一致（当前仍为 " + curProtoName + "）；为避免掉回 5V 涓流已暂缓禁用当前协议，重新拔插充电线后按配置切换。");
     } else {
-      addNotice("warn", "当前协议与配置不一致，需重新拔插生效（当前仍为 " + curProtoName + "）。");
+      addNotice("warn", "当前协议与" + srcLabel + "不一致，需重新拔插生效（当前仍为 " + curProtoName + "）。");
     }
   }
 }
@@ -665,7 +651,7 @@ function renderChargeLimit(d) {
     voterEl.textContent = voterText;
     voterEl.hidden = !voterText;
   }
-  var clickable = (code === "screen_on" || code === "dtbo_3a");
+  var clickable = !!code && code !== "unplugged";
   bar.classList.toggle("is-tappable", clickable);
   if (clickable) {
     bar.setAttribute("role", "button");
@@ -688,8 +674,9 @@ function renderStrategyReason(d) {
   }
   for (var i = 0; i < items.length; i++) {
     var it = items[i];
-    var pill = document.createElement("span");
-    pill.className = "reason-pill reason-pill--" + (it.tone || "info");
+    var pill = document.createElement("button");
+    pill.type = "button";
+    pill.className = "reason-pill is-tappable reason-pill--" + (it.tone || "info");
     pill.setAttribute("data-reason", it.key || "");
     var label = document.createElement("span");
     label.className = "reason-pill__label";
@@ -722,51 +709,6 @@ function renderJierongDiag(d) {
   if ($("jierongGuard")) {
     var reason = String(d.UV_GUARD_REASON || "").trim();
     $("jierongGuard").textContent = guardOn ? ("生效中" + (reason ? ("：" + reason) : "")) : "未触发";
-  }
-}
-
-function renderDtboCaps(d) {
-  var pps = String(d.DTBO_PPS_5A || "unknown");
-  var ufcs = String(d.DTBO_UFCS_7A || "unknown");
-  var ocRaw = String(d.DTBO_OC_HZ || "");
-  var ppsEl = $("dtboPpsVal");
-  if (ppsEl) {
-    if (pps === "1") ppsEl.textContent = "已解锁 · 5A";
-    else if (pps === "0") ppsEl.textContent = "未解锁";
-    else ppsEl.textContent = "未知";
-  }
-  var ufcsEl = $("dtboUfcsVal");
-  if (ufcsEl) {
-    if (ufcs === "1") ufcsEl.textContent = "已解锁 · 7A";
-    else if (ufcs === "0") ufcsEl.textContent = "未解锁";
-    else ufcsEl.textContent = "未知";
-  }
-  var ocEl = $("dtboOcVal");
-  if (ocEl) {
-    if (/^[0-9]+$/.test(ocRaw)) {
-      var oc = num(ocRaw, 0);
-      ocEl.textContent = oc > 120 ? (oc + "Hz") : "120Hz";
-    } else {
-      ocEl.textContent = "未知";
-    }
-  }
-  var toolEl = $("dtboToolVal");
-  if (toolEl) toolEl.textContent = d.DTBO_TOOL_INSTALLED === "1" ? "已安装" : "未安装";
-  var badge = $("dtboBadge");
-  if (badge) {
-    badge.className = "badge";
-    if (pps === "1" && ufcs === "1") {
-      badge.classList.add("ok");
-      badge.textContent = "已解锁";
-    } else if (pps === "1" || ufcs === "1") {
-      badge.classList.add("ok");
-      badge.textContent = "部分解锁";
-    } else if (pps === "0" && ufcs === "0") {
-      badge.classList.add("warn");
-      badge.textContent = "未解锁";
-    } else {
-      badge.textContent = "未知";
-    }
   }
 }
 
@@ -895,7 +837,6 @@ export function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "
   renderNotices(d);
   renderChargeLimit(d);
   renderStrategyReason(d);
-  renderDtboCaps(d);
   renderOtaAlert(d);
 
   var rawIbat = num(d.IBAT_MA, 0);
@@ -907,18 +848,18 @@ export function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "
     ? (isDischarging ? "2S 实时包功率 · 净放电" : "2S 实时包功率")
     : (isDischarging ? "未接入电源 · 电池待机放电" : "未接入电源 · 电池待机");
 
-  var protoName = PROTO_MAP[d.CHARGE_TYPE] || ("type=" + d.CHARGE_TYPE);
+  var protoName = PROTO_MAP[d.CHARGE_TYPE] || ("协议 " + d.CHARGE_TYPE);
   $("protoChip").textContent = "协议 " + protoName;
-  $("socChip").textContent = "真实SOC " + (d.BATT_SOC || "—") + "%";
+  $("socChip").textContent = "真实电量 " + (d.BATT_SOC || "—") + "%";
   var svoocActive = d.CHARGE_TYPE === "14" || d.SVOOC_WARM_HOOK === "1" || d.SVOOC_FULL_HOOK === "1";
   var svoocIbus = num(d.SVOOC_IBUS_MA, 0);
   if ($("svoocChip")) {
     var scEl = $("svoocChip");
-    scEl.className = "chip" + (svoocActive ? " accent" : "");
+    scEl.className = "chip is-tappable" + (svoocActive ? " accent" : "");
     scEl.textContent = svoocActive
       ? ("SVOOC " + (svoocIbus > 0 ? svoocIbus + "mA" : "加速"))
       : "SVOOC —";
-    scEl.title = svs.raw || "svooc_stat 为空";
+    scEl.title = svs.raw || "SVOOC 状态为空";
   }
   var hookLoaded0 = d.HOOK_LOADED === "1";
   var koFb0 = d.KO_FALLBACK === "1";
@@ -953,22 +894,25 @@ export function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "
   $("socRing").style.setProperty("--soc", String(uiSoc));
   $("socRingVal").textContent = d.UI_SOC || "—";
 
-  $("vbatVal").textContent = d.VBAT_MV || "—";
+  if ($("vbatVal")) $("vbatVal").textContent = d.VBAT_MV || "—";
   $("ibatVal").textContent = d.IBAT_MA || "—";
   if ($("battSocVal")) $("battSocVal").textContent = d.UI_SOC || "—";
   var bt = (num(d.BATT_TEMP, 0) / 10).toFixed(1);
   var st = (num(d.SHELL_TEMP, 0) / 10).toFixed(1);
-  $("tempVal").textContent = bt + " / " + st;
+  $("tempVal").textContent = bt + "/" + st;
   if ($("tfgVal")) $("tfgVal").textContent = tfgT >= 0 ? (tfgT / 10).toFixed(1) : "—";
-  var adpW = (num(d.ADAPTER_POWER, 0) / 1000).toFixed(1);
+  if ($("tfgTile")) $("tfgTile").classList.toggle("is-warn", tfgT >= 720);
+  var adpMw = num(d.ADAPTER_POWER, 0);
+  var adpW = adpMw > 0 ? (adpMw / 1000).toFixed(1) : "—";
   $("vbusVal").textContent = d.VBUS_MV || "—";
-  $("vbusUnit").textContent = "mV · " + adpW + "W";
+  if ($("vbusUnit")) $("vbusUnit").textContent = "mV";
+  if ($("adpPowerVal")) $("adpPowerVal").textContent = adpW;
 
   var hasDynCeil = d.DYN_CEILING && num(d.DYN_CEILING, 0) > 0;
   var effCeil = hasDynCeil ? d.DYN_CEILING : "—";
   $("capVal").textContent = d.DYN_CAP || "—";
   $("targetVal").textContent = d.LAST_TARGET_MA || "0";
-  $("targetUnit").textContent = "mA";
+  $("targetUnit").textContent = " mA";
 
   // 智能温控（闭环）状态
   $("curveCeilBadge").textContent = hasDynCeil ? ("温限 " + effCeil + " mA") : "温限 —";
@@ -997,28 +941,9 @@ export function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "
   setSwitch("ufcsSwitch", ufcsOn);
   setSwitch("voocSwitch", voocOn);
   setSwitch("ppsSwitch", ppsOn);
-  setSwitch("pps5aSwitch", d.CFG_PPS_5A_ENABLE === "1");
-  if ($("pps5aPill")) {
-    var p55El = $("pps5aPill");
-    p55El.className = "node-pill";
-    if (koFb0) {
-      p55El.classList.add("offline");
-      p55El.textContent = "钩子降级 · 已关闭";
-    } else if (d.CFG_PPS_5A_ENABLE !== "1") {
-      p55El.classList.add("offline");
-      p55El.textContent = "已关闭 · 33W 档";
-    } else if (d.CHARGE_TYPE === "8" && num(d.PPS_CAP_EFF, 0) > 0) {
-      p55El.classList.add(num(d.PPS_CAP_EFF, 0) >= 4000 ? "ok" : "warn");
-      p55El.textContent = "PPS 上限 " + d.PPS_CAP_EFF + " mA";
-    } else {
-      p55El.classList.add("offline");
-      p55El.textContent = "待 PPS 接入";
-    }
-  }
   $("ufcsSwitch").disabled = false;
   $("voocSwitch").disabled = false;
   $("ppsSwitch").disabled = false;
-  $("pps5aSwitch").disabled = koFb0;
   updateProtoRowNodeState("ufcsNodePill", ufcsOn, d.UFCS_DIS_ACTIVE, d.UFCS_DIS_VAL, isHt);
   updateProtoRowNodeState("voocNodePill", voocOn, d.VOOC_DIS_ACTIVE, d.VOOC_DIS_VAL, isHt);
   updateProtoRowNodeState("ppsNodePill",  ppsOn,  d.PPS_DIS_ACTIVE,  d.PPS_DIS_VAL,  isHt);
@@ -1271,11 +1196,15 @@ export function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "
   renderHealth(d);
 
   var activeEl = document.activeElement;
-  var editingTuning = !!(activeEl && activeEl.tagName === "INPUT" && $("tab-tuning") && $("tab-tuning").contains(activeEl));
+  var chgPanel = $("tab-charging");
+  var featPanel = $("tab-features");
+  var editingTuning = !!(activeEl && activeEl.tagName === "INPUT" &&
+    ((chgPanel && chgPanel.contains(activeEl)) || (featPanel && featPanel.contains(activeEl))));
   if (!state.dirty && !editingTuning) {
     fillTuningForm(d);
   }
   renderPresets(d);
+  renderSubpageSummaries(d);
 }
 
 export async function loadStatus(force) {

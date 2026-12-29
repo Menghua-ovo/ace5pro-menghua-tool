@@ -5,7 +5,7 @@ import { hooks, runtime, setBusy, state } from "./state.js";
 import { layerBackPush, layerBackRequestClose, openModal, setSwitch, syncScrollLock, toast } from "./ui-core.js";
 import { buildPresetChanges, matchPreset, presetById, validatePreset } from "./presets.js";
 import { SHARE_FIELD_RULES, collectShareValues, encodeShareValues, formatShareValue, parseShareCode, summarizeShareValues } from "./sharecode.js";
-import { appChargeProfileLabel, formatMiB, formatZramRatio, protoPresetLabel, zramLz4kdsState, zramSelftestOk } from "./strategy.js";
+import { appChargeProfileLabel, formatMiB, formatZramRatio, lz4kdsBlockReasonText, pps55wViewState, protoPresetLabel, zramLz4kdsState, zramSelftestOk } from "./strategy.js";
 import { appLabel } from "./touch.js";
 
 /* V3.0 阶段 E2：关键封顶/壳温字段的 JS 越界边界（不依赖 HTML min/max 属性）。 */
@@ -224,11 +224,6 @@ export function renderZramControls(d) {
       if (disableBtn) disableBtn.hidden = !extId;
     }
   }
-  var bSw = $("zramBuiltinSwitch");
-  if (bSw) {
-    setSwitch("zramBuiltinSwitch", d.ZRAM_LZ4KDS_BUILTIN_ENABLED === "1");
-    bSw.disabled = bState.key === "unsupported" && d.ZRAM_LZ4KDS_BUILTIN_ENABLED !== "1";
-  }
   var bPill = $("zramBuiltinState");
   if (bPill) {
     bPill.className = "node-pill";
@@ -238,13 +233,14 @@ export function renderZramControls(d) {
   var bHint = $("zramBuiltinHint");
   if (bHint) {
     bHint.textContent = bState.key === "unsupported"
-      ? ("不可开启：" + (bState.reason || "条件不满足"))
+      ? ("当前环境不支持内置 LZ4KDS 侧载：" + (bState.reason || "条件不满足") + "，请使用本机内核原厂算法。")
       : (bState.key === "pending"
-        ? "已写入 preinit，重启后生效；关闭同样需重启还原原厂。"
+        ? "已自动写入 preinit，重启后生效；切回原厂算法或关闭 ZRAM 总开关会自动清理并重启还原原厂。"
         : (bState.key === "active"
-          ? "内置 LZ4KDS 内核侧载运行中；容量与算法调整会自动同步到 preinit。"
-          : "开启后写入 preinit 并需重启生效；不修改原厂 zram 模块。"));
+          ? "内置 LZ4KDS 内核侧载运行中；容量与算法调整会自动联动 preinit，关闭或切原厂算法自动清理。"
+          : "本机已通过 6 项软门禁：开启 ZRAM 并选择 lz4kds / lz4kd 即可自动启用侧载（需重启生效）。"));
   }
+  // V3.2.0 3B：mm_stat 压缩比与已用内存全算法常驻；SDDC/自检/下游仅在 LZ4KDS/存在数据时动态展开
   var metrics = $("zramMetrics");
   if (metrics) {
     var ratioTxt = formatZramRatio(d.ZRAM_MM_ORIG_BYTES, d.ZRAM_MM_COMPR_BYTES);
@@ -254,12 +250,16 @@ export function renderZramControls(d) {
     var io = String(d.ZRAM_LZ4KDS_SELFTEST_IO == null ? "" : d.ZRAM_LZ4KDS_SELFTEST_IO).trim();
     var holders = String(d.ZRAM_LZ4KDS_DOWNSTREAM_HOLDERS || "").trim();
     var holderList = holders ? holders.split(",").map(function (s) { return s.trim(); }).filter(Boolean) : [];
-    var anyMetric = ratioTxt !== "—" || savedTxt !== "—" || codec !== "" || io !== "" || holderList.length > 0 ||
-      d.ZRAM_LZ4KDS_DOWNSTREAM_OK === "1" || d.ZRAM_SDDC_PRESENT === "1";
-    metrics.hidden = !anyMetric;
-    if (anyMetric) {
-      if ($("zramRatio")) $("zramRatio").textContent = ratioTxt;
-      if ($("zramUsed")) $("zramUsed").textContent = usedTxt;
+    var hasSddc = d.ZRAM_SDDC_PRESENT === "1" || savedTxt !== "—" || codec !== "" || io !== "" ||
+      holderList.length > 0 || d.ZRAM_LZ4KDS_DOWNSTREAM_OK === "1";
+
+    metrics.hidden = !supported && ratioTxt === "—" && usedTxt === "—";
+    if ($("zramRatio")) $("zramRatio").textContent = ratioTxt;
+    if ($("zramUsed")) $("zramUsed").textContent = usedTxt;
+
+    var sddcBox = $("zramSddcMetrics");
+    if (sddcBox) sddcBox.hidden = !hasSddc;
+    if (hasSddc) {
       if ($("zramSddcSaved")) $("zramSddcSaved").textContent = savedTxt;
       if ($("zramSddcDetail")) $("zramSddcDetail").textContent =
         "别名 " + Math.round(num(d.ZRAM_SDDC_ALIASES, 0)) +
@@ -283,9 +283,9 @@ export function renderZramControls(d) {
       if ($("zramDownstreamHolders") && holderList.length > 0) {
         $("zramDownstreamHolders").textContent = holderList.join(" · ");
       }
-      if ($("zramNodegradeTip")) {
-        $("zramNodegradeTip").hidden = !String(d.ZRAM_LZ4KDS_NODEGRADE || "").trim();
-      }
+    }
+    if ($("zramNodegradeTip")) {
+      $("zramNodegradeTip").hidden = !String(d.ZRAM_LZ4KDS_NODEGRADE || "").trim();
     }
   }
   if ($("zramAlgoTip")) {
@@ -668,17 +668,30 @@ export async function applyConfPairs(pairs, opts) {
         }
         renderPresets(state.status);
       }
+      var lzAction = String(kv.ZRAM_LZ4KDS_ACTION || "");
+      var lzMsg = "";
+      if (lzAction === "enabled") lzMsg = "已自动启用内置 LZ4KDS 内核侧载，重启后生效";
+      else if (lzAction === "updated") lzMsg = "已同步内置 LZ4KDS 侧载参数，重启后生效";
+      else if (lzAction === "disabled") lzMsg = "已自动清理内置 LZ4KDS 侧载，重启后还原原厂";
+      else if (lzAction === "blocked") {
+        var lzReason = lz4kdsBlockReasonText(kv.ZRAM_LZ4KDS_BLOCK_REASON || "") || "条件不满足";
+        lzMsg = "内置 LZ4KDS 门禁未通过（" + lzReason + "）";
+        if (kv.ZRAM_LZ4KDS_ALGO_REVERTED) lzMsg += "，已保持原算法 " + kv.ZRAM_LZ4KDS_ALGO_REVERTED;
+      }
+
       if (opts.successMsg) {
         var okMsg = opts.successMsg;
         if (kv.VOLUME_REBOOT_REQUIRED === "1") okMsg += "；音量阶数需重启生效";
+        if (lzMsg) okMsg += "；" + lzMsg;
         if (kv.ZRAM_APPLY_RC === "7") okMsg += "；检测到独立 lz4kds 模块活跃，已安全跳过工具箱重建";
         else if (kv.ZRAM_CHANGED === "1") okMsg += "；ZRAM 已按新参数重建";
         toast(okMsg);
-      } else if (kv.VOLUME_REBOOT_REQUIRED === "1" || kv.ZRAM_CHANGED === "1") {
+      } else if (kv.VOLUME_REBOOT_REQUIRED === "1" || kv.ZRAM_CHANGED === "1" || lzMsg) {
         var msgs = [];
         if (kv.VOLUME_REBOOT_REQUIRED === "1") {
           msgs.push("媒体音量档位已保存，重启后生效");
         }
+        if (lzMsg) msgs.push(lzMsg);
         if (kv.ZRAM_CHANGED === "1") {
           if (kv.ZRAM_APPLY_RC === "7") {
             msgs.push("检测到独立 lz4kds 模块活跃，已安全跳过工具箱重建");
@@ -717,9 +730,11 @@ export async function applyConfPairs(pairs, opts) {
 /* 根据当前实际配置刷新预设卡片高亮与状态指示；表单有未保存改动时视为「自定义」 */
 export function renderPresets(d) {
   var badge = $("presetCurrent");
+  var dirVal = $("dirPresetVal");
   var btns = document.querySelectorAll("[data-preset]");
   if (!d) {
     if (badge) { badge.className = "badge"; badge.textContent = "—"; }
+    if (dirVal) { dirVal.textContent = "—"; dirVal.classList.remove("is-ok", "is-warn", "is-muted"); }
     for (var n = 0; n < btns.length; n++) {
       btns[n].classList.remove("active");
       btns[n].setAttribute("aria-pressed", "false");
@@ -740,12 +755,62 @@ export function renderPresets(d) {
       badge.textContent = "自定义";
     }
   }
+  if (dirVal) {
+    dirVal.classList.remove("is-ok", "is-warn", "is-muted");
+    if (dirty) { dirVal.textContent = "有未保存更改"; dirVal.classList.add("is-warn"); }
+    else if (matched) { dirVal.textContent = matched.name; dirVal.classList.add("is-ok"); }
+    else { dirVal.textContent = "自定义"; dirVal.classList.add("is-muted"); }
+  }
   for (var i = 0; i < btns.length; i++) {
     var id = btns[i].getAttribute("data-preset");
     var on = !dirty && !!matched && matched.id === id;
     btns[i].classList.toggle("active", on);
     btns[i].setAttribute("aria-pressed", on ? "true" : "false");
   }
+}
+
+export function openPresetSheet() {
+  var layer = $("presetSheet");
+  if (!layer) return;
+  var sheet = layer.querySelector(".mx-sheet");
+  if (!sheet) return;
+  renderPresets(state.status || null);
+  var wasHidden = layer.hidden;
+  layer.classList.remove("is-open");
+  sheet.classList.remove("is-in", "is-out");
+  layer.hidden = false;
+  if (wasHidden) layerBackPush("presetSheet");
+  var trig = $("presetSheetTrigger");
+  if (trig) trig.setAttribute("aria-expanded", "true");
+  syncScrollLock();
+  var started = false;
+  function anim() {
+    if (started) return;
+    started = true;
+    layer.classList.add("is-open");
+    sheet.classList.add("is-in");
+  }
+  requestAnimationFrame(function () { requestAnimationFrame(anim); });
+  setTimeout(anim, 32);
+}
+
+export function closePresetSheet() {
+  var layer = $("presetSheet");
+  if (!layer || layer.hidden) return;
+  if (layerBackRequestClose("presetSheet")) return;
+  var sheet = layer.querySelector(".mx-sheet");
+  if (sheet) {
+    sheet.classList.remove("is-in");
+    sheet.classList.add("is-out");
+  }
+  layer.classList.remove("is-open");
+  var trig = $("presetSheetTrigger");
+  if (trig) trig.setAttribute("aria-expanded", "false");
+  setTimeout(function () {
+    layer.hidden = true;
+    if (sheet) sheet.classList.remove("is-out");
+    syncScrollLock();
+  }, 240);
 }
 
 /* 点击预设：先展示变更摘要，确认后一次性 set_conf 原子写入 */
@@ -772,7 +837,10 @@ export function requestApplyPreset(id) {
     "将一次性原子写入以下参数（不触碰 FAILSAFE / 高温退回 / 过压保护 / 协议开关）：" + parts.join("；"),
     function () {
       enqueueMutation(function () {
-        return applyConfPairs(diff.pairs, { successMsg: "已应用预设：" + preset.name });
+        return applyConfPairs(diff.pairs, { successMsg: "已应用预设：" + preset.name }).then(function (ok) {
+          if (ok) closePresetSheet();
+          return ok;
+        });
       });
     }
   );
@@ -838,6 +906,10 @@ export function openShareSheet(mode) {
   shareState.parsed = null;
   var title = $("shareSheetTitle");
   if (title) title.textContent = m === "import" ? "导入配置分享码" : "导出配置分享码";
+  var tabExp = $("shareExportBtn");
+  var tabImp = $("shareImportBtn");
+  if (tabExp) { tabExp.classList.toggle("active", m === "export"); tabExp.setAttribute("aria-selected", m === "export" ? "true" : "false"); }
+  if (tabImp) { tabImp.classList.toggle("active", m === "import"); tabImp.setAttribute("aria-selected", m === "import" ? "true" : "false"); }
   var exportBox = $("shareExportBox");
   var importBox = $("shareImportBox");
   if (exportBox) exportBox.hidden = m !== "export";
@@ -851,7 +923,7 @@ export function openShareSheet(mode) {
   if (parseBtn) parseBtn.hidden = m !== "import";
   if (confirmBtn) { confirmBtn.hidden = true; confirmBtn.disabled = true; }
   var input = $("shareCodeInput");
-  if (input) input.value = "";
+  if (input && m === "import") input.value = "";
   var out = $("shareCodeOutput");
   if (out) out.value = (m === "export" && state.status) ? encodeShareValues(collectShareValues(state.status)) : "";
   renderShareExportSummary((m === "export" && state.status) ? collectShareValues(state.status) : null);
@@ -859,10 +931,13 @@ export function openShareSheet(mode) {
   resetSharePreview();
   if (m === "export" && !state.status) showShareError("状态尚未加载，无法导出分享码");
   var wasHidden = layer.hidden;
+  if (!wasHidden) return;
   layer.classList.remove("is-open");
   sheet.classList.remove("is-in", "is-out");
   layer.hidden = false;
-  if (wasHidden) layerBackPush("shareSheet");
+  layerBackPush("shareSheet");
+  var trig = $("shareSheetTrigger");
+  if (trig) trig.setAttribute("aria-expanded", "true");
   syncScrollLock();
   var started = false;
   function anim() {
@@ -885,6 +960,8 @@ export function closeShareSheet() {
     sheet.classList.add("is-out");
   }
   layer.classList.remove("is-open");
+  var trig = $("shareSheetTrigger");
+  if (trig) trig.setAttribute("aria-expanded", "false");
   setTimeout(function () {
     layer.hidden = true;
     if (sheet) sheet.classList.remove("is-out");
@@ -1046,71 +1123,30 @@ export function ppsUnlockStatText(raw) {
 }
 
 export function renderPps55w(d) {
-  var dtbo5a = d.DTBO_PPS_5A === "1";
-  var unlockable = d.POLICY_PPS_55W_UNLOCKABLE === "1";
-  var on = d.CFG_PPS_55W_KO_ENABLE === "1";
-  var disabled = dtbo5a || !unlockable;
-  var sw = $("pps55wSwitch");
-  setSwitch("pps55wSwitch", on);
-  if (sw) sw.disabled = disabled;
-  if ($("pps55wCard")) $("pps55wCard").classList.toggle("is-disabled", disabled);
+  var st = pps55wViewState(d);
+  var sw = $("pps5aSwitch");
+  setSwitch("pps5aSwitch", st.enabled);
+  if (sw) sw.disabled = !st.canActivate;
 
-  var hintText = "";
-  if (dtbo5a) {
-    hintText = "已刷 5A DTBO，无需开启内核免刷补丁";
-  } else if (!unlockable) {
-    hintText = "当前设备或 DTBO 暂不满足免 DTBO 55W 准入条件";
-  } else if (on) {
-    hintText = "已开启；仅在原厂 3A DTBO 且 PPS 接管时由内核补丁生效（系统通知可能仍显示 33W，以实际功率为准），不满足条件自动降级 33W";
-  } else {
-    hintText = "默认关闭；开启后仅在原厂 3A DTBO 且满足准入条件时生效";
+  if ($("pps5aPill")) {
+    var pill = $("pps5aPill");
+    pill.className = "node-pill";
+    if (st.tone === "ok") pill.classList.add("ok");
+    else if (st.tone === "warn") pill.classList.add("warn");
+    else pill.classList.add("offline");
+    pill.textContent = st.label;
   }
-  if ($("pps55wHint")) $("pps55wHint").textContent = hintText;
-
-  if ($("pps55wPill")) {
-    var pill = $("pps55wPill");
-    pill.className = "badge";
-    if (dtbo5a) {
-      pill.textContent = "已刷 5A DTBO";
-    } else if (!unlockable) {
-      pill.textContent = "准入未满足";
-    } else if (d.PPS_55W_KO_ACTIVE === "1") {
-      pill.classList.add("ok");
-      pill.textContent = "55W 激活";
-    } else if (on) {
-      pill.classList.add("warn");
-      pill.textContent = "已开启 · 待激活";
+  if ($("pps5awHint")) {
+    if (!st.canActivate) {
+      $("pps5awHint").textContent = "当前环境暂不支持激活 55W PPS，将自动以原厂 3A（约 33W）安全充电。";
+    } else if (st.key === "active") {
+      $("pps5awHint").textContent = "55W PPS 已激活运行中；按温度档自动限流：<41°C 5A / 41–42.9°C 3A / ≥43°C 2A（系统图标可能仍显示 33W，以实际功率为准）。";
+    } else if (st.key === "ready") {
+      $("pps5awHint").textContent = "已开启且可以激活 55W PPS；接入支持 5A 的 PPS 充电器与线材后自动触发，并按温度档安全限流。";
     } else {
-      pill.textContent = "已关闭";
+      $("pps5awHint").textContent = "本机可以激活 55W PPS（约 55W）；当前已关闭，PPS 充电将保持原厂 3A（约 33W）。";
     }
   }
-  if ($("pps55wNodePill")) {
-    var node = $("pps55wNodePill");
-    node.className = "node-pill";
-    if (dtbo5a) {
-      node.classList.add("offline");
-      node.textContent = "无需补丁";
-    } else if (!unlockable) {
-      node.classList.add("offline");
-      node.textContent = "不可用";
-    } else if (d.PPS_55W_KO_ACTIVE === "1") {
-      node.classList.add("ok");
-      node.textContent = "激活中";
-    } else if (on) {
-      node.classList.add("warn");
-      node.textContent = "等待生效";
-    } else {
-      node.classList.add("offline");
-      node.textContent = "已关闭";
-    }
-  }
-  if ($("pps55wBackend")) $("pps55wBackend").textContent = d.PPS_55W_KO_BACKEND || "—";
-  if ($("pps55wActive")) $("pps55wActive").textContent = d.PPS_55W_KO_ACTIVE === "1" ? "1 · 已激活" : "0 · 未激活";
-  if ($("pps55wTarget")) {
-    var tgt = num(d.POLICY_PPS_IBAT_TARGET_MA, 0);
-    $("pps55wTarget").textContent = tgt > 0 ? (tgt + " mA") : "—";
-  }
-  if ($("pps55wStat")) $("pps55wStat").textContent = ppsUnlockStatText(d.PPS_UNLOCK_STAT);
 }
 
 /* ================= V3.0.1 1D：亮屏/解锁自动恢复超频刷新率卡片 ================= */

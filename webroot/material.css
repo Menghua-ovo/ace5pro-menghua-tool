@@ -63,8 +63,8 @@ html[data-ui-style="material"] {
   --mx-nav-border: var(--md-outline-variant);
   --mx-shadow-card: none;
   --mx-shadow-float: 0 4px 12px rgba(0, 0, 0, 0.12);
-  --radius-card: 16px;
-  --radius-inner: 12px;
+  --radius-card: 20px;
+  --radius-inner: 14px;
   --radius-btn: 20px;
 }
 
@@ -157,6 +157,10 @@ html[data-ui-style="material"] .topbar {
   border-bottom: 1px solid var(--md-outline-variant);
   padding: calc(10px + var(--top-inset)) 16px 10px;
   gap: 10px;
+}
+
+html[data-ui-style="material"] #topbarMain {
+  padding: 0 10px 0 16px;
 }
 
 html[data-ui-style="material"] .topbar-left {
@@ -282,9 +286,18 @@ html[data-ui-style="material"] .reason-pill--danger {
   background: var(--md-error-container);
   color: var(--md-error);
 }
+html[data-ui-style="material"] .miuix-card.list-card > .zram-alert {
+  margin: 0 16px 10px;
+}
+html[data-ui-style="material"] .miuix-card.list-card > .zram-metrics {
+  margin: 10px 16px;
+}
+html[data-ui-style="material"] .miuix-card.list-card > .touch-tip {
+  margin: 8px 16px 12px;
+}
 html[data-ui-style="material"] .zram-metric,
 html[data-ui-style="material"] .app-rule-row {
-  border-radius: 12px;
+  border-radius: var(--radius-inner);
   background: var(--md-surface-container-high);
 }
 html[data-ui-style="material"] .zram-metric > span {
@@ -299,7 +312,7 @@ html[data-ui-style="material"] .tab-panel {
 html[data-ui-style="material"] .miuix-card {
   background: var(--md-surface-container-lowest);
   border: 1px solid var(--md-card-border);
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   box-shadow: none;
   padding: 16px;
   margin-bottom: 12px;
@@ -359,7 +372,7 @@ html[data-ui-style="material"] .hero-card {
   background: var(--md-primary-container);
   color: var(--md-on-primary-container);
   border: 0;
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   padding: 20px;
 }
 
@@ -391,21 +404,35 @@ html[data-ui-style="material"] .hero-card .chip.accent {
   color: var(--md-on-primary);
 }
 
-html[data-ui-style="material"] .soc-ring {
-  background: conic-gradient(var(--md-primary) calc(var(--soc, 0) * 1%), rgba(255, 255, 255, 0.42) 0);
-}
-
-html[data-ui-style="material"] .soc-ring-inner {
+html[data-ui-style="material"] .soc-track {
   background: var(--md-primary-container);
 }
-
-html[data-ui-style="material"] .soc-ring-inner b {
+html[data-ui-style="material"] .soc-track-bg {
+  stroke: rgba(255, 255, 255, 0.42);
+}
+html[data-ui-style="material"] .soc-track-fg {
+  stroke: var(--md-primary);
+}
+html[data-ui-style="material"] .soc-track-soc b {
   color: var(--md-on-primary-container);
 }
-
-html[data-ui-style="material"] .soc-ring-inner small {
+html[data-ui-style="material"] .soc-track-soc small {
   color: var(--md-on-primary-container);
-  opacity: 0.65;
+  opacity: 0.72;
+}
+html[data-ui-style="material"] .soc-track .status-pill {
+  height: auto;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+}
+html[data-ui-style="material"][data-theme="dark"] .soc-track-bg {
+  stroke: rgba(255, 255, 255, 0.16);
+}
+@media (prefers-color-scheme: dark) {
+  html[data-ui-style="material"]:not([data-theme="light"]) .soc-track-bg {
+    stroke: rgba(255, 255, 255, 0.16);
+  }
 }
 
 html[data-ui-style="material"] .hero-card .tele-item {
@@ -426,7 +453,7 @@ html[data-ui-style="material"] .hero-card .tele-item b small {
 /* ---------- 实时功率曲线（Material 3：容器色底 + 主色描边） ---------- */
 html[data-ui-style="material"] .live-chart-wrap {
   background: var(--md-surface-container-high);
-  border-radius: 12px;
+  border-radius: var(--radius-inner);
   color: var(--md-primary);
 }
 
@@ -446,31 +473,55 @@ html[data-ui-style="material"] .live-chart-foot {
   color: var(--md-outline);
 }
 
-/* ---------- 遥测格 / KV：方案 B —— 去底色，竖分隔线 ---------- */
+/* ---------- 遥测格 / KV：与 .ov-tile 同源的微边框高可读圆角子卡 ---------- */
 html[data-ui-style="material"] .tele-item {
-  background: transparent;
-  border-radius: 0;
-  border-right: 1px solid var(--md-outline-variant);
-  padding: 8px 10px;
+  background: var(--md-surface-container);
+  border: 1px solid var(--md-card-border);
+  border-radius: 14px;
+  padding: 10px 12px;
 }
 
-html[data-ui-style="material"] .tele-grid .tele-item:nth-child(2n) {
-  border-right: 0;
+html[data-ui-style="material"] .tele-item.is-warn {
+  border-color: color-mix(in srgb, var(--md-warning) 42%, var(--md-card-border));
+}
+html[data-ui-style="material"] .tele-item.is-warn > b {
+  color: var(--md-warning);
 }
 
-html[data-ui-style="material"] .tele-item span {
-  font-size: 12px;
+html[data-ui-style="material"] .tele-item > span {
+  font-size: 11.5px;
+  font-weight: 600;
   color: var(--md-on-surface-variant);
 }
 
-html[data-ui-style="material"] .tele-item b {
-  font-size: 15px;
-  font-weight: 500;
+html[data-ui-style="material"] .tele-item > b {
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--md-on-surface);
+}
+
+html[data-ui-style="material"] .hero-card .tele-item {
+  background: var(--md-hero-tile);
+  border: 1px solid color-mix(in srgb, var(--md-on-primary-container) 12%, transparent);
+  border-radius: 12px;
+  padding: 8px 10px;
+}
+
+html[data-ui-style="material"] .hero-card .tele-item > span {
+  font-size: 11px;
+  color: var(--md-on-primary-container);
+  opacity: 0.78;
+}
+
+html[data-ui-style="material"] .hero-card .tele-item > b {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--md-on-primary-container);
 }
 
 html[data-ui-style="material"] .kv-cell {
   background: var(--md-surface-container);
-  border-radius: 12px;
+  border-radius: var(--radius-inner);
   padding: 12px;
 }
 
@@ -703,22 +754,27 @@ html[data-ui-style="material"] .style-seg-btn.active {
 }
 
 /* ---------- 图表 / 日志 / 节点 ---------- */
-html[data-ui-style="material"] .csv-stats span {
+html[data-ui-style="material"] .csv-stat-cell {
   background: var(--md-surface-container);
-  border-radius: 8px;
+  border-radius: var(--radius-inner);
+}
+html[data-ui-style="material"] .csv-stat-cell > span {
   color: var(--md-on-surface-variant);
+}
+html[data-ui-style="material"] .csv-stat-cell > b {
+  color: var(--md-on-surface);
 }
 
 html[data-ui-style="material"] .csv-chart-wrap,
 html[data-ui-style="material"] .csv-detail-chart-wrap,
 html[data-ui-style="material"] .csv-detail-readout {
   background: var(--md-surface-container);
-  border-radius: 12px;
+  border-radius: var(--radius-inner);
 }
 
 html[data-ui-style="material"] .node-item {
   background: var(--md-surface-container);
-  border-radius: 12px;
+  border-radius: var(--radius-inner);
 }
 
 html[data-ui-style="material"] .node-item.forced {
@@ -731,13 +787,13 @@ html[data-ui-style="material"] .node-item.forced .node-meta b {
 
 html[data-ui-style="material"] .log-pre {
   background: var(--md-surface-container);
-  border-radius: 12px;
+  border-radius: var(--radius-inner);
   font-size: 11.5px;
 }
 
 html[data-ui-style="material"] .mx-row {
   background: var(--md-surface-container);
-  border-radius: 12px;
+  border-radius: var(--radius-inner);
 }
 
 html[data-ui-style="material"] .mx-row__title {
@@ -766,14 +822,14 @@ html[data-ui-style="material"] .floating-nav::after {
 html[data-ui-style="material"] .nav-item {
   border-radius: 999px;
   color: var(--md-on-surface-variant);
-  gap: 4px;
-  font-size: 12px;
+  gap: 2px;
+  font-size: 11px;
   font-weight: 500;
 }
 
 html[data-ui-style="material"] .nav-item svg {
-  width: 24px;
-  height: 24px;
+  width: 20px;
+  height: 20px;
 }
 
 /* 选中药丸：全高圆角，浅底 + 主色字 */
@@ -913,24 +969,23 @@ html[data-ui-style="material"] .busybar span {
 }
 
 /* ---------- 状态模块 / 设置 / 关于 ---------- */
-/* 状态磁贴：方案 B —— 去底色，用左侧色条表示状态 */
+/* 状态磁贴：柔和圆角子格 */
 html[data-ui-style="material"] .status-tile {
-  background: transparent;
-  border-radius: 0;
-  border: 0;
-  border-left: 3px solid var(--md-outline);
+  background: var(--md-surface-container);
+  border-radius: var(--radius-inner);
+  border: 1px solid var(--md-card-border);
 }
 
 html[data-ui-style="material"] .status-tile.ok {
-  border-left-color: var(--md-success);
+  border-color: color-mix(in srgb, var(--md-success) 38%, var(--md-card-border));
 }
 
 html[data-ui-style="material"] .status-tile.warn {
-  border-left-color: var(--md-warning);
+  border-color: color-mix(in srgb, var(--md-warning) 42%, var(--md-card-border));
 }
 
 html[data-ui-style="material"] .status-tile.danger {
-  border-left-color: var(--md-error);
+  border-color: color-mix(in srgb, var(--md-error) 42%, var(--md-card-border));
 }
 
 html[data-ui-style="material"] .status-tile .status-tile-head {
@@ -1067,12 +1122,17 @@ html[data-ui-style="material"] .touch-custom-row .miuix-btn {
 }
 
 /* ---- UI-1 限流归因 / UI-2 OTA 自检 ---- */
-html[data-ui-style="material"] .charge-limit-bar {
-  border-radius: 16px;
-  padding: 12px 14px;
+html[data-ui-style="material"] .hero-card > .charge-limit-bar {
+  border-radius: 999px;
+  padding: 7px 12px;
 }
-html[data-ui-style="material"] .charge-limit-bar.level-info {
-  background: var(--md-surface-container-high);
+html[data-ui-style="material"] .hero-card > .charge-limit-bar.level-info {
+  background: var(--md-hero-tile);
+  color: var(--md-on-primary-container);
+  border-color: transparent;
+}
+html[data-ui-style="material"] .hero-card > .charge-limit-bar.level-info .charge-limit-dot {
+  background: var(--md-on-primary-container);
 }
 html[data-ui-style="material"] .ota-card {
   border-left: 0;
@@ -1152,4 +1212,336 @@ html[data-ui-style="material"] .mx-sheet__sub {
 }
 html[data-ui-style="material"] .mx-opt__badge {
   border-radius: 8px;
+}
+
+/* ---- V3.2.0 3A：Material 3 二级页顶栏、分组目录与指引卡 ---- */
+html[data-ui-style="material"] .subpage-back-btn {
+  border: 0;
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface);
+  font-weight: 500;
+}
+html[data-ui-style="material"] .subpage-back-btn:active {
+  transform: none;
+  background: var(--md-surface-container-highest);
+}
+html[data-ui-style="material"] .subpage-guide-btn {
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+  font-weight: 500;
+}
+html[data-ui-style="material"] .subpage-guide-btn:active {
+  transform: none;
+  filter: brightness(0.95);
+}
+html[data-ui-style="material"] .subpage-title {
+  font-size: 17px;
+  font-weight: 500;
+}
+html[data-ui-style="material"] .dir-row {
+  border-radius: 14px;
+  background: var(--md-surface-container);
+}
+html[data-ui-style="material"] .dir-row .mx-row__title {
+  font-size: 15px;
+  font-weight: 500;
+}
+html[data-ui-style="material"] .dir-ico {
+  border-radius: 12px;
+}
+html[data-ui-style="material"] .dir-ico--primary {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+}
+html[data-ui-style="material"] .dir-ico--green {
+  background: var(--md-success-container);
+  color: var(--md-success);
+}
+html[data-ui-style="material"] .dir-ico--amber {
+  background: var(--md-warning-container);
+  color: var(--md-warning);
+}
+html[data-ui-style="material"] .dir-ico--danger {
+  background: var(--md-error-container);
+  color: var(--md-error);
+}
+html[data-ui-style="material"] .dir-val.is-ok {
+  color: var(--md-primary);
+}
+html[data-ui-style="material"] .guide-card {
+  background: var(--md-surface-container);
+  border-color: var(--md-outline-variant);
+}
+html[data-ui-style="material"] .guide-badge {
+  border-radius: 8px;
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+  font-weight: 500;
+}
+html[data-ui-style="material"] .guide-row {
+  background: var(--md-surface-container-lowest);
+  border-color: var(--md-card-border);
+  border-radius: 12px;
+}
+html[data-ui-style="material"] .guide-row-label {
+  color: var(--md-primary);
+}
+html[data-ui-style="material"] .diag-log-block {
+  border-top-color: var(--md-outline-variant);
+}
+html[data-ui-style="material"] .algo-guide-item,
+html[data-ui-style="material"] .conflict-item {
+  border-radius: 12px;
+  background: var(--md-surface-container);
+}
+html[data-ui-style="material"] .conflict-item.is-high {
+  background: var(--md-error-container);
+  border-left-color: var(--md-error);
+}
+html[data-ui-style="material"] .conflict-item.is-ok {
+  background: var(--md-success-container);
+  border-left-color: var(--md-success);
+}
+html[data-ui-style="material"] .ov-tile {
+  border-radius: 14px;
+  background: var(--md-surface-container);
+  border-color: var(--md-card-border);
+}
+html[data-ui-style="material"] .ov-tile:active {
+  transform: none;
+  background: var(--md-surface-container-high);
+}
+html[data-ui-style="material"] .about-ref-ico {
+  color: var(--md-primary);
+}
+html[data-ui-style="material"] .about-kv-list + .about-action-list,
+html[data-ui-style="material"] .about-ref-foot {
+  border-top-color: var(--md-outline-variant);
+}
+html[data-ui-style="material"] .about-pill-btn {
+  background: var(--md-surface-container);
+  color: var(--md-on-surface-variant);
+}
+html[data-ui-style="material"] .about-pill-btn--accent {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+}
+html[data-ui-style="material"] .about-card-link {
+  border-radius: var(--radius-inner);
+  background: var(--md-surface-container);
+}
+html[data-ui-style="material"] .about-meta > div {
+  border-radius: 12px;
+  background: var(--md-surface-container);
+}
+html[data-ui-style="material"] .about-card-link b {
+  color: var(--md-primary);
+}
+html[data-ui-style="material"] .about-section,
+html[data-ui-style="material"] .about-credits {
+  border-top-color: var(--md-outline-variant);
+}
+html[data-ui-style="material"] .wizard-card {
+  border-radius: 28px;
+  background: var(--md-surface-container-low);
+}
+html[data-ui-style="material"] .wizard-risk-item {
+  border-radius: 12px;
+  background: var(--md-warning-container);
+  border-left-color: var(--md-warning);
+}
+html[data-ui-style="material"] .wizard-risk-item b,
+html[data-ui-style="material"] .wizard-risk-item p {
+  color: var(--md-on-surface);
+}
+
+/* ---- V3.2.0 3E：Material 3 自定义壁纸遮罩与可调半透明容器适配 ---- */
+html[data-ui-style="material"] .wp-layer__scrim {
+  background: rgba(248, 250, 253, var(--wp-scrim, 0.28));
+}
+html[data-ui-style="material"][data-theme="dark"] .wp-layer__scrim {
+  background: rgba(19, 19, 20, var(--wp-scrim, 0.28));
+}
+@media (prefers-color-scheme: dark) {
+  html[data-ui-style="material"]:not([data-theme="light"]) .wp-layer__scrim {
+    background: rgba(19, 19, 20, var(--wp-scrim, 0.28));
+  }
+}
+html[data-ui-style="material"].has-wallpaper {
+  --md-on-surface-variant: rgba(24, 24, 27, 0.80);
+  --md-outline: rgba(24, 24, 27, 0.62);
+}
+html[data-ui-style="material"][data-theme="dark"].has-wallpaper {
+  --md-on-surface-variant: rgba(240, 242, 245, 0.84);
+  --md-outline: rgba(240, 242, 245, 0.64);
+}
+@media (prefers-color-scheme: dark) {
+  html[data-ui-style="material"]:not([data-theme="light"]).has-wallpaper {
+    --md-on-surface-variant: rgba(240, 242, 245, 0.84);
+    --md-outline: rgba(240, 242, 245, 0.64);
+  }
+}
+html[data-ui-style="material"].has-wallpaper body {
+  background: transparent;
+}
+html[data-ui-style="material"].has-wallpaper .topbar {
+  background: color-mix(in srgb, var(--md-surface) 78%, transparent);
+  border-bottom-color: transparent;
+}
+html[data-ui-style="material"].has-wallpaper.prog-blur .topbar {
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--md-surface) 90%, transparent) 0%,
+    color-mix(in srgb, var(--md-surface) 58%, transparent) 72%,
+    transparent 100%);
+}
+html[data-ui-style="material"].wp-glass.prog-blur .topbar {
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+}
+html[data-ui-style="material"].has-wallpaper .miuix-card {
+  background: color-mix(in srgb, var(--md-surface-container-lowest) var(--wp-card-pct, 62%), transparent);
+  border-color: color-mix(in srgb, var(--md-outline-variant) 65%, transparent);
+}
+html[data-ui-style="material"].has-wallpaper .mx-row,
+html[data-ui-style="material"].has-wallpaper .dir-row,
+html[data-ui-style="material"].has-wallpaper .ov-tile,
+html[data-ui-style="material"].has-wallpaper .tele-item,
+html[data-ui-style="material"].has-wallpaper .kv-cell,
+html[data-ui-style="material"].has-wallpaper .live-chart,
+html[data-ui-style="material"].has-wallpaper .live-chart-wrap,
+html[data-ui-style="material"].has-wallpaper .wp-adjust,
+html[data-ui-style="material"].has-wallpaper .guide-card,
+html[data-ui-style="material"].has-wallpaper .about-card-link,
+html[data-ui-style="material"].has-wallpaper .about-meta > div,
+html[data-ui-style="material"].has-wallpaper .about-pill-btn:not(.about-pill-btn--accent),
+html[data-ui-style="material"].has-wallpaper .status-tile,
+html[data-ui-style="material"].has-wallpaper .log-pre {
+  background: color-mix(in srgb, var(--md-surface-container) var(--wp-sub-pct, 36%), transparent);
+}
+html[data-ui-style="material"].has-wallpaper .floating-nav {
+  background: color-mix(in srgb, var(--md-surface-container) var(--wp-nav-pct, 70%), transparent);
+}
+html[data-ui-style="material"].has-wallpaper .status-pill.ok {
+  background: color-mix(in srgb, var(--md-success-container) 84%, transparent);
+  color: var(--md-success);
+}
+html[data-ui-style="material"].has-wallpaper .status-pill.warn {
+  background: color-mix(in srgb, var(--md-warning-container) 84%, transparent);
+  color: var(--md-warning);
+}
+html[data-ui-style="material"].has-wallpaper .status-pill.danger {
+  background: color-mix(in srgb, var(--md-error-container) 84%, transparent);
+  color: var(--md-error);
+}
+html[data-ui-style="material"] .wp-adjust {
+  border-radius: var(--radius-inner);
+  background: var(--md-surface-container);
+}
+html[data-ui-style="material"] .wp-range-wrap {
+  background: color-mix(in srgb, var(--md-primary) 16%, var(--md-outline-variant));
+}
+html[data-ui-style="material"] .wp-range-fill {
+  background: var(--md-primary);
+}
+html[data-ui-style="material"] .wp-slider-row input[type="range"] {
+  background: transparent;
+}
+html[data-ui-style="material"] .wp-slider-row input[type="range"]::-webkit-slider-thumb {
+  background: #ffffff;
+  border-color: color-mix(in srgb, var(--md-primary) 28%, #ffffff);
+}
+html[data-ui-style="material"] .theme-sec-pill {
+  border-radius: var(--radius-inner);
+  background: var(--md-surface-container);
+  border-color: var(--md-outline-variant);
+  color: var(--md-on-surface-variant);
+}
+html[data-ui-style="material"].has-wallpaper .theme-sec-pill {
+  background: color-mix(in srgb, var(--md-surface-container) max(var(--wp-card-pct, 62%), 66%), transparent);
+  color: var(--md-on-surface);
+}
+html[data-ui-style="material"] .theme-sec-pill.active,
+html[data-ui-style="material"].has-wallpaper .theme-sec-pill.active {
+  background: var(--md-primary);
+  border-color: var(--md-primary);
+  color: var(--md-on-primary);
+}
+html[data-ui-style="material"].has-wallpaper .miuix-btn.tinted {
+  background: color-mix(in srgb, var(--md-secondary-container) 88%, transparent);
+  color: var(--md-on-secondary-container);
+}
+html[data-ui-style="material"].has-wallpaper .miuix-btn.neutral {
+  background: color-mix(in srgb, var(--md-surface-container-lowest) 76%, transparent);
+}
+html[data-ui-style="material"].has-wallpaper .style-segmented {
+  background: color-mix(in srgb, var(--md-surface-container) 56%, transparent);
+}
+html[data-ui-style="material"].has-wallpaper.wp-high-contrast {
+  --md-on-surface: #0b0b0d;
+  --md-on-surface-variant: rgba(11, 11, 13, 0.88);
+  --md-outline: rgba(11, 11, 13, 0.74);
+}
+html[data-ui-style="material"].has-wallpaper.wp-high-contrast .miuix-card {
+  background: color-mix(in srgb, var(--md-surface-container-lowest) max(var(--wp-card-pct, 62%), 48%), transparent);
+  border-color: rgba(255, 255, 255, 0.62);
+}
+html[data-ui-style="material"].has-wallpaper.wp-high-contrast .tele-item,
+html[data-ui-style="material"].has-wallpaper.wp-high-contrast .ov-tile,
+html[data-ui-style="material"].has-wallpaper.wp-high-contrast .kv-cell,
+html[data-ui-style="material"].has-wallpaper.wp-high-contrast .dir-row,
+html[data-ui-style="material"].has-wallpaper.wp-high-contrast .mx-row {
+  background: color-mix(in srgb, var(--md-surface-container-lowest) max(var(--wp-sub-pct, 54%), 58%), transparent);
+  border-color: rgba(255, 255, 255, 0.56);
+}
+html[data-ui-style="material"][data-theme="dark"].has-wallpaper.wp-high-contrast {
+  --md-on-surface: #ffffff;
+  --md-on-surface-variant: rgba(255, 255, 255, 0.92);
+  --md-outline: rgba(255, 255, 255, 0.78);
+}
+html[data-ui-style="material"][data-theme="dark"].has-wallpaper.wp-high-contrast .miuix-card {
+  background: color-mix(in srgb, var(--md-surface-container-lowest) max(var(--wp-card-pct, 62%), 52%), transparent);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+html[data-ui-style="material"][data-theme="dark"].has-wallpaper.wp-high-contrast .tele-item,
+html[data-ui-style="material"][data-theme="dark"].has-wallpaper.wp-high-contrast .ov-tile,
+html[data-ui-style="material"][data-theme="dark"].has-wallpaper.wp-high-contrast .kv-cell,
+html[data-ui-style="material"][data-theme="dark"].has-wallpaper.wp-high-contrast .dir-row,
+html[data-ui-style="material"][data-theme="dark"].has-wallpaper.wp-high-contrast .mx-row {
+  background: color-mix(in srgb, var(--md-surface-container) max(var(--wp-sub-pct, 54%), 58%), transparent);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+@media (prefers-color-scheme: dark) {
+  html[data-ui-style="material"]:not([data-theme="light"]).has-wallpaper.wp-high-contrast {
+    --md-on-surface: #ffffff;
+    --md-on-surface-variant: rgba(255, 255, 255, 0.92);
+    --md-outline: rgba(255, 255, 255, 0.78);
+  }
+  html[data-ui-style="material"]:not([data-theme="light"]).has-wallpaper.wp-high-contrast .miuix-card {
+    background: color-mix(in srgb, var(--md-surface-container-lowest) max(var(--wp-card-pct, 62%), 52%), transparent);
+    border-color: rgba(255, 255, 255, 0.22);
+  }
+  html[data-ui-style="material"]:not([data-theme="light"]).has-wallpaper.wp-high-contrast .tele-item,
+  html[data-ui-style="material"]:not([data-theme="light"]).has-wallpaper.wp-high-contrast .ov-tile,
+  html[data-ui-style="material"]:not([data-theme="light"]).has-wallpaper.wp-high-contrast .kv-cell,
+  html[data-ui-style="material"]:not([data-theme="light"]).has-wallpaper.wp-high-contrast .dir-row,
+  html[data-ui-style="material"]:not([data-theme="light"]).has-wallpaper.wp-high-contrast .mx-row {
+    background: color-mix(in srgb, var(--md-surface-container) max(var(--wp-sub-pct, 54%), 58%), transparent);
+    border-color: rgba(255, 255, 255, 0.16);
+  }
+}
+html[data-ui-style="material"] .crop-dialog {
+  background: var(--md-surface-container-high);
+  border-color: var(--md-outline-variant);
+}
+@media (prefers-color-scheme: dark) {
+  html[data-ui-style="material"].amoled-dark:not([data-theme="light"]) {
+    --md-surface: #000000;
+    --md-surface-container-lowest: #0d0e11;
+    --md-surface-container: #15171c;
+  }
+}
+html[data-ui-style="material"].amoled-dark[data-theme="dark"] {
+  --md-surface: #000000;
+  --md-surface-container-lowest: #0d0e11;
+  --md-surface-container: #15171c;
 }

@@ -1894,7 +1894,7 @@ fn test_op13_pjz110_snapshot_zero_regression() {
     assert_eq!(
         cfg.emit_cfg_kv(),
         concat!(
-            "CFG_THERMAL_TARGET=450\n",
+            "CFG_THERMAL_TARGET=495\n",
             "CFG_DERATE_FLOOR_MA=910\n",
             "CFG_SHELL_TEMP_INJECT=1\n",
             "CFG_SHELL_TEMP_INJECT_VAL=360\n",
@@ -1943,8 +1943,8 @@ fn test_op13_pjz110_snapshot_zero_regression() {
             "CFG_VOTABLE_DIV=1\n",
             "CFG_CELL_SERIES=0\n",
             "CFG_PPS_5A_ENABLE=1\n",
-            "CFG_PPS_55W_KO_ENABLE=0\n",
-            "CFG_BRIGHT_SCREEN_CAP_ENABLE=0\n",
+            "CFG_PPS_55W_KO_ENABLE=1\n",
+            "CFG_BRIGHT_SCREEN_CAP_ENABLE=1\n",
             "CFG_BRIGHT_SCREEN_CAP_MAX=8000\n",
             "CFG_SCREEN_OFF_CAP_MAX=13700\n",
             "CFG_SHUTDOWN_ENABLE=1\n",
@@ -2181,7 +2181,7 @@ fn test_op13_pjz110_snapshot_zero_regression() {
     for line in [
         "CFG_CAP_MAX=9100",
         "KO_FALLBACK=0",
-        "EFF_THERMAL_TARGET=450",
+        "EFF_THERMAL_TARGET=495",
         "EFF_SETPOINT=4560",
         "EFF_PPS_SETPOINT=4550",
         "EFF_FV_TARGET=4560",
@@ -6061,6 +6061,7 @@ fn test_tfg_guard_adsp_assist_and_unified_495_temp_bounds() {
         adapter_power: 100_000,
         cpa_power: 100_000,
         cvchg_loaded: true,
+        screen_on: false,
         kernel_safety: KernelSafetyParseResult {
             vote: ks.map(|ma| KernelSafetyVote {
                 voter: "BAD_SUBBOARD_VOTER".to_string(),
@@ -7345,6 +7346,7 @@ fn test_timer_reset_strategy_isolation_fault_guards_and_renego_deadlock_fix() {
         cpa_power: 100_000,
         cvchg_loaded: true,
         svooc_stat: Some(st),
+        screen_on: false,
         batt: Some(BatteryLog {
             charge_type: 14,
             wired_online: 1,
@@ -7420,6 +7422,7 @@ fn test_timer_reset_strategy_isolation_fault_guards_and_renego_deadlock_fix() {
         adapter_power: 100_000,
         cpa_power: 100_000,
         cvchg_loaded: true,
+        screen_on: false,
         kernel_safety: KernelSafetyParseResult {
             vote: ks.map(|(voter, ma)| KernelSafetyVote {
                 voter: voter.to_string(),
@@ -8189,7 +8192,8 @@ fn test_pkr110_cap_max_legacy_alias_and_migration() {
 fn test_dream_exclusive_keys_defaults_parse_and_bounds() {
     let d = Config::default();
     assert_eq!(d.pps_5a_enable, 1);
-    assert_eq!(d.bright_screen_cap_enable, 0);
+    assert_eq!(d.pps_55w_ko_enable, 1);
+    assert_eq!(d.bright_screen_cap_enable, 1);
     assert_eq!(d.bright_screen_cap_max, 8000);
     assert_eq!(d.screen_off_cap_max, 13700);
     assert_eq!(d.shutdown_enable, 1);
@@ -10231,8 +10235,11 @@ fn test_v301_1b_power_cap_respects_user_limit_and_3a_cable() {
 fn test_v301_1b_config_key_alias_and_default_cap_raise() {
     let (base, env) = v301_1b_pkr110_env("v301_1b_conf", Some(3000), Some("DTBO_PPS_5A=0\n"));
     let pol = DevicePolicy::resolve(&env, 0);
-    // default off -> pps_cap_max stays 3000
+    // V3.2.0 默认拉满开启 PPS_55W_KO_ENABLE=1 -> 省略 PPS_CAP_MAX 时默认抬升至 5000
     let c = Config::parse_str_for("", &pol);
+    assert_eq!((c.pps_55w_ko_enable, c.pps_cap_max), (1, 5000));
+    // 显式关闭 -> pps_cap_max 保持 3000
+    let c = Config::parse_str_for("PPS_55W_KO_ENABLE=0\n", &pol);
     assert_eq!((c.pps_55w_ko_enable, c.pps_cap_max), (0, 3000));
     // enabled + PPS_CAP_MAX omitted -> default raised to 5000
     let c = Config::parse_str_for("PPS_55W_KO_ENABLE=1\n", &pol);
@@ -10241,6 +10248,8 @@ fn test_v301_1b_config_key_alias_and_default_cap_raise() {
     let c = Config::parse_str_for("PPS_55W_KO_ENABLE=1\nPPS_CAP_MAX=4000\n", &pol);
     assert_eq!(c.pps_cap_max, 4000);
     // alias inherited when explicit key absent
+    let c = Config::parse_str_for("PPS_55W_UNLOCK=0\n", &pol);
+    assert_eq!((c.pps_55w_ko_enable, c.pps_cap_max), (0, 3000));
     let c = Config::parse_str_for("PPS_55W_UNLOCK=1\n", &pol);
     assert_eq!((c.pps_55w_ko_enable, c.pps_cap_max), (1, 5000));
     // explicit key wins over alias regardless of order
@@ -10430,7 +10439,7 @@ fn test_v301_1b_svooc_canary_skips_kernel_writes_and_recon_status() {
     let (rc, st) = dispatch_webui(&env, &["status".into()]);
     assert_eq!(rc, 0);
     for line in [
-        "CFG_PPS_55W_KO_ENABLE=0\n",
+        "CFG_PPS_55W_KO_ENABLE=1\n",
         "PPS_55W_KO_BACKEND=upstream_hook_g\n",
         "POLICY_PPS_55W_UNLOCKABLE=1\n",
         "POLICY_PPS_IBAT_TARGET_MA=6400\n",
@@ -11342,6 +11351,7 @@ fn zram_lz4kds_gate_ok() -> crate::zram_lz4kds::PreinitGateContext {
         page_size: 4096,
         kernel_release: "6.6.118-android15-8-g9bc34d5b0c79-abogki537459655-4k".to_string(),
         vendor_zsmalloc_exists: true,
+        ko_variant: Some(crate::zram_lz4kds::KoVariant::C17),
         ko_asset_exists: true,
         metadata_avail_kb: Some(10240),
         external_module_id: None,
@@ -11385,6 +11395,13 @@ fn test_2e1_preinit_gate_all_branches() {
     let mut c = ok.clone();
     c.kernel_release = "6.6.118-android15-8".to_string();
     assert_eq!(check_preinit_gate(&c), Err("kmi_mismatch".to_string()));
+
+    let mut c = ok.clone();
+    c.ko_variant = None;
+    assert_eq!(
+        check_preinit_gate(&c),
+        Err("export_crc_mismatch".to_string())
+    );
 
     let mut c = ok.clone();
     c.vendor_zsmalloc_exists = false;
@@ -11699,7 +11716,7 @@ fn test_2e1_sddc_and_mm_stat_parse() {
 
 #[test]
 fn test_2e1_holders_and_module_params() {
-    use crate::zram_lz4kds::{read_downstream_holders, read_module_params};
+    use crate::zram_lz4kds::{read_downstream_holders_with, read_module_params};
     let base = mht_1c_tmp("zram_2e1_holders");
     let sys = base.join("mod_sys");
     let params = sys.join("parameters");
@@ -11721,7 +11738,16 @@ fn test_2e1_holders_and_module_params() {
     ] {
         fs::create_dir_all(holders.join(m)).unwrap();
     }
-    let h = read_downstream_holders(&sys);
+    let vendor = base.join("vendor");
+    fs::create_dir_all(&vendor).unwrap();
+    for m in [
+        "oplus_bsp_fg_protect",
+        "oplus_bsp_zram_opt",
+        "oplus_exit_mm_optimize",
+    ] {
+        fs::write(vendor.join(format!("{}.ko", m)), b"KO").unwrap();
+    }
+    let h = read_downstream_holders_with(&sys, &vendor);
     assert_eq!(
         h.holders,
         vec![
@@ -11732,7 +11758,7 @@ fn test_2e1_holders_and_module_params() {
     );
     assert!(h.downstream_ok);
     fs::remove_dir_all(holders.join("oplus_exit_mm_optimize")).unwrap();
-    let h = read_downstream_holders(&sys);
+    let h = read_downstream_holders_with(&sys, &vendor);
     assert!(!h.downstream_ok);
     let _ = fs::remove_dir_all(&base);
 }
@@ -11889,7 +11915,9 @@ fn test_2e1_set_conf_preinit_sync() {
     let conf_txt = fs::read_to_string(&env.conf_path).unwrap();
     fs::write(
         &env.conf_path,
-        conf_txt.replace("ZRAM_ALGO=zstd", "ZRAM_ALGO=lz4kds"),
+        conf_txt
+            .replace("ZRAM_ENABLE=0", "ZRAM_ENABLE=1")
+            .replace("ZRAM_ALGO=zstd", "ZRAM_ALGO=lz4kds"),
     )
     .unwrap();
     fs::create_dir_all(env.mod_dir.join("preinit")).unwrap();
@@ -11899,9 +11927,10 @@ fn test_2e1_set_conf_preinit_sync() {
         crate::zram_lz4kds::render_preinit_conf(16384, "lz4kds").unwrap(),
     )
     .unwrap();
-    let (rc, out) = dispatch_webui(&env, &["set_conf".into(), "ZRAM_SIZE_MB=8192".into()]);
-    assert_eq!(rc, 0, "set_conf failed: {}", out);
-    assert!(out.contains("ZRAM_LZ4KDS_PREINIT_SYNCED=1\n"), "{}", out);
+    // 单测环境默认无 /data/adb/ksu，此处验证非白名单算法拒绝覆写与底层 sync_preinit_conf 护栏；
+    // 完整 4 象限算法驱动由 test_v320_3b_algo_driven_preinit_quadrants 覆盖。
+    let before = fs::read_to_string(&conf_path).unwrap();
+    assert!(crate::zram_lz4kds::sync_preinit_conf(&env, 8192, "lz4kds"));
     let txt = fs::read_to_string(&conf_path).unwrap();
     assert!(
         txt.contains("zram_size_mb=8192 zram_algo=lz4kds"),
@@ -11910,16 +11939,11 @@ fn test_2e1_set_conf_preinit_sync() {
     );
 
     // 非白名单算法：Fail-Closed 拒绝覆写
-    let before = fs::read_to_string(&conf_path).unwrap();
-    let (rc, out) = dispatch_webui(&env, &["set_conf".into(), "ZRAM_ALGO=evil".into()]);
-    assert_eq!(rc, 0, "set_conf failed: {}", out);
-    assert!(out.contains("ZRAM_LZ4KDS_PREINIT_SYNCED=0\n"), "{}", out);
-    assert_eq!(fs::read_to_string(&conf_path).unwrap(), before);
-
-    // 直接校验 sync_preinit_conf 的白名单拒绝
+    let cur = fs::read_to_string(&conf_path).unwrap();
     assert!(!crate::zram_lz4kds::sync_preinit_conf(&env, 8192, "evil"));
     assert!(!crate::zram_lz4kds::sync_preinit_conf(&env, 100, "lz4kds"));
-    assert_eq!(fs::read_to_string(&conf_path).unwrap(), before);
+    assert_eq!(fs::read_to_string(&conf_path).unwrap(), cur);
+    assert_ne!(before, cur);
     let _ = fs::remove_dir_all(&base);
 }
 
@@ -14307,5 +14331,861 @@ fn test_2b_webui_temp_full_and_status_contract() {
     assert_eq!(rc, 0, "{}", out);
     assert!(!env.temp_full_file().exists());
     assert_eq!(fs::read_to_string(&env.mmi_file).unwrap().trim(), "1");
+    let _ = fs::remove_dir_all(&base);
+}
+
+// ============================================================================
+// V3.2.0 3B 测试：ZRAM 单开关算法驱动 4 象限 + 全链路冲突模块扫描器
+// ============================================================================
+
+#[test]
+fn test_v320_3b_algo_driven_preinit_quadrants() {
+    use crate::zram_lz4kds::{
+        sync_algo_driven_preinit_with, PreinitGateContext, KO_ASSET_REL, PREINIT_CONF, PREINIT_DIR,
+    };
+    let (base, env) = make_temp_env("v320_3b_quad");
+    let ko_asset = env.mod_dir.join(KO_ASSET_REL);
+    fs::create_dir_all(ko_asset.parent().unwrap()).unwrap();
+    fs::write(&ko_asset, b"FAKE_LZ4KDS_KO").unwrap();
+
+    let ok_gate = PreinitGateContext {
+        ksu_dir_exists: true,
+        ksud_executable: true,
+        late_load: false,
+        arch: "aarch64".into(),
+        page_size: 4096,
+        kernel_release: "6.6.118-android15-8-g123456".into(),
+        vendor_zsmalloc_exists: true,
+        ko_variant: Some(crate::zram_lz4kds::KoVariant::C17),
+        ko_asset_exists: true,
+        metadata_avail_kb: Some(65536),
+        external_module_id: None,
+    };
+
+    // 象限 1：ZRAM_ENABLE=1 + lz4kds -> 自动启用 preinit
+    let r1 = sync_algo_driven_preinit_with(&env, &ok_gate, 1, 16384, "lz4kds");
+    assert!(r1.synced && r1.action == "enabled" && r1.reboot_required);
+    let pconf = env.mod_dir.join(PREINIT_DIR).join(PREINIT_CONF);
+    assert!(pconf.is_file());
+    assert!(fs::read_to_string(&pconf).unwrap().contains("zram_size_mb=16384 zram_algo=lz4kds"));
+
+    // 象限 1b：修改容量与切 lz4kd -> 自动热同步 updated
+    let r1b = sync_algo_driven_preinit_with(&env, &ok_gate, 1, 20480, "lz4kd");
+    assert!(r1b.synced && r1b.action == "updated" && r1b.reboot_required);
+    assert!(fs::read_to_string(&pconf).unwrap().contains("zram_size_mb=20480 zram_algo=lz4kd"));
+
+    // 象限 2：ZRAM_ENABLE=1 + 原厂 lz4 -> 自动清理 preinit
+    let r2 = sync_algo_driven_preinit_with(&env, &ok_gate, 1, 16384, "lz4");
+    assert!(r2.synced && r2.action == "disabled" && r2.reboot_required);
+    assert!(!env.mod_dir.join(PREINIT_DIR).exists());
+
+    // 重新开启后再测象限 3：ZRAM_ENABLE=0 -> 自动清理 preinit
+    let _ = sync_algo_driven_preinit_with(&env, &ok_gate, 1, 16384, "lz4kds");
+    assert!(pconf.is_file());
+    let r3 = sync_algo_driven_preinit_with(&env, &ok_gate, 0, 16384, "lz4kds");
+    assert!(r3.synced && r3.action == "disabled" && r3.reboot_required);
+    assert!(!env.mod_dir.join(PREINIT_DIR).exists());
+
+    // 象限 4：外部冲突模块活跃 -> Fail-Closed 禁止双加载
+    let mut ext_gate = ok_gate.clone();
+    ext_gate.external_module_id = Some("ace5pro_lz4kds".into());
+    let r4 = sync_algo_driven_preinit_with(&env, &ext_gate, 1, 16384, "lz4kds");
+    assert!(!r4.synced && r4.action == "blocked");
+    assert_eq!(r4.block_reason.as_deref(), Some("external_conflict:ace5pro_lz4kds"));
+    assert!(!env.mod_dir.join(PREINIT_DIR).exists());
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v320_3b_conflict_scanner_and_cli() {
+    let (base, env) = make_temp_env("v320_3b_conflicts");
+    let root = base.join("mods_root");
+    fs::create_dir_all(root.join("menghua_ace5pro")).unwrap();
+    // 1. 高危充电冲突
+    fs::create_dir_all(root.join("op13-cvchg")).unwrap();
+    fs::write(
+        root.join("op13-cvchg/module.prop"),
+        "id=op13-cvchg\nname=OP13 CVCHG\nversion=v2.5\n",
+    )
+    .unwrap();
+    // 2. 高危 ZRAM 冲突
+    fs::create_dir_all(root.join("my_zram/preinit")).unwrap();
+    fs::write(
+        root.join("my_zram/module.prop"),
+        "id=my_zram\nname=Custom ZRAM\nversion=1.0\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("my_zram/preinit/oplus_bsp_hybridswap_zram.ko"),
+        b"KO",
+    )
+    .unwrap();
+    // 3. 音量重叠提示
+    fs::create_dir_all(root.join("vol_mod")).unwrap();
+    fs::write(root.join("vol_mod/module.prop"), "id=vol_mod\nname=VolMod\nversion=1\n").unwrap();
+    fs::write(root.join("vol_mod/system.prop"), "ro.config.media_vol_steps=29\n").unwrap();
+    // 4. 已禁用模块应忽略冲突
+    fs::create_dir_all(root.join("acc")).unwrap();
+    fs::write(root.join("acc/module.prop"), "id=acc\nname=ACC\nversion=1\n").unwrap();
+    fs::write(root.join("acc/disable"), "").unwrap();
+
+    let rep = crate::conflicts::scan_conflicts_at(&root, "menghua_ace5pro");
+    assert_eq!(rep.scanned_total, 4);
+    assert_eq!(rep.active_total, 3);
+    assert_eq!(rep.conflicts.len(), 3);
+    assert_eq!(rep.conflicts[0].level, "high");
+    assert_eq!(rep.conflicts[1].level, "high");
+    assert_eq!(rep.conflicts[2].level, "warn");
+    assert!(!rep.conflicts.iter().any(|c| c.id == "acc"));
+
+    let kv = crate::conflicts::format_kv(&rep);
+    assert!(kv.contains("CONFLICT_COUNT=3\n"), "{}", kv);
+    assert!(kv.contains("HIGH_COUNT=2\n"), "{}", kv);
+    assert!(kv.contains("WARN_COUNT=1\n"), "{}", kv);
+    let txt = crate::conflicts::format_text_report(&rep);
+    assert!(txt.contains("op13-cvchg") && txt.contains("my_zram") && txt.contains("vol_mod"));
+
+    // WebUI CLI 分发正常
+    let (rc, out) = dispatch_webui(&env, &["conflicts".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    assert!(out.contains("RESULT=ok\n"), "{}", out);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v320_3e_wallpaper_chunk_magic_and_clear() {
+    let (base, env) = make_temp_env("v320_3e_wp");
+    // 初始不存在
+    let (rc, out) = dispatch_webui(&env, &["wallpaper".into(), "status".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    assert!(out.contains("WALLPAPER_EXISTS=0\n"), "{}", out);
+
+    // 构造合法最小 JPEG 头（FF D8 FF E0 + 16 字节负载），标准 base64 编码："/9j/4AAQSkZJRgABAQAA"
+    let b64 = "/9j/4AAQSkZJRgABAQAA";
+    let (p1, p2) = b64.split_at(10);
+    let (rc, out) = dispatch_webui(&env, &["wallpaper".into(), "chunk_begin".into(), p1.into()]);
+    assert_eq!(rc, 0, "{}", out);
+    let (rc, out) = dispatch_webui(&env, &["wallpaper".into(), "chunk_append".into(), p2.into()]);
+    assert_eq!(rc, 0, "{}", out);
+    let (rc, out) = dispatch_webui(&env, &["wallpaper".into(), "chunk_commit".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    assert!(out.contains("WALLPAPER_EXISTS=1\n"), "{}", out);
+    assert!(crate::wallpaper::wallpaper_path(&env).is_file());
+
+    // 首页状态卡独立背景图槽（hero_*）分片上传、status 双槽上报与清理互不干扰
+    let (rc, out) = dispatch_webui(&env, &["wallpaper".into(), "hero_chunk_begin".into(), p1.into()]);
+    assert_eq!(rc, 0, "{}", out);
+    let (rc, out) = dispatch_webui(&env, &["wallpaper".into(), "hero_chunk_append".into(), p2.into()]);
+    assert_eq!(rc, 0, "{}", out);
+    let (rc, out) = dispatch_webui(&env, &["wallpaper".into(), "hero_chunk_commit".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    assert!(out.contains("HERO_BG_EXISTS=1\n"), "{}", out);
+    assert!(crate::wallpaper::hero_bg_path(&env).is_file());
+    let (rc, out) = dispatch_webui(&env, &["wallpaper".into(), "status".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    assert!(out.contains("WALLPAPER_EXISTS=1\n") && out.contains("HERO_BG_EXISTS=1\n"), "{}", out);
+    let (rc, out) = dispatch_webui(&env, &["wallpaper".into(), "hero_clear".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    assert!(out.contains("HERO_BG_EXISTS=0\n"), "{}", out);
+    assert!(crate::wallpaper::wallpaper_path(&env).is_file());
+
+    // 非法魔数拒绝（纯文本 "hello world 1234" 的 base64）
+    let (rc, out) = dispatch_webui(
+        &env,
+        &["wallpaper".into(), "set".into(), "aGVsbG8gd29ybGQgMTIzNA==".into()],
+    );
+    assert_eq!(rc, 1, "{}", out);
+    assert!(out.contains("ERR=unsupported_image_format"), "{}", out);
+
+    // 越权路径拒绝
+    let (rc, out) = dispatch_webui(
+        &env,
+        &["wallpaper".into(), "set_path".into(), "/etc/passwd".into()],
+    );
+    assert_eq!(rc, 1, "{}", out);
+    assert!(out.contains("ERR=invalid_path"), "{}", out);
+
+    // 清理成功
+    let (rc, out) = dispatch_webui(&env, &["wallpaper".into(), "clear".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    assert!(out.contains("WALLPAPER_EXISTS=0\n"), "{}", out);
+    assert!(!crate::wallpaper::wallpaper_path(&env).exists());
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v320_3f_system_wallpaper_stage_and_clear() {
+    use crate::wallpaper::stage_system_wallpaper_from;
+
+    let (base, env) = make_temp_env("v320_3f_syswp");
+    let sys_dir = base.join("sys_user0");
+    let thumb = base.join("oplus_thumb.png");
+    fs::create_dir_all(&sys_dir).unwrap();
+
+    // 1. 无任何系统壁纸 -> 返回 no_system_wallpaper
+    assert_eq!(
+        stage_system_wallpaper_from(&env, &sys_dir, &thumb).err(),
+        Some("no_system_wallpaper")
+    );
+
+    // 2. 静态 WebP 壁纸（模拟 PKR110 /data/system/users/0/wallpaper）
+    let fake_webp = b"RIFF\x24\x00\x00\x00WEBPVP8X\x00\x00\x00\x00";
+    fs::write(sys_dir.join("wallpaper"), fake_webp).unwrap();
+    fs::write(sys_dir.join("wallpaper_info.xml"), b"ABX ImageWallpaper").unwrap();
+    let st = stage_system_wallpaper_from(&env, &sys_dir, &thumb).expect("stage webp");
+    assert_eq!(st.file_name, ".sys_wp_stage.webp");
+    assert_eq!(st.mode, "static");
+    assert_eq!(st.size, fake_webp.len() as u64);
+    assert!(env.mod_dir.join("webroot/.sys_wp_stage.webp").is_file());
+
+    // 3. 动态壁纸静帧回退（移除 wallpaper，提供 wallpaper_screenshot.png 为 JPEG）
+    fs::remove_file(sys_dir.join("wallpaper")).unwrap();
+    fs::write(sys_dir.join("wallpaper_info.xml"), b"ABX ColorfulWallpaperService").unwrap();
+    let fake_jpg = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0x00, 0x01];
+    fs::write(sys_dir.join("wallpaper_screenshot.png"), fake_jpg).unwrap();
+    let st2 = stage_system_wallpaper_from(&env, &sys_dir, &thumb).expect("stage fallback jpg");
+    assert_eq!(st2.file_name, ".sys_wp_stage.jpg");
+    assert_eq!(st2.mode, "live_fallback");
+    assert!(env.mod_dir.join("webroot/.sys_wp_stage.jpg").is_file());
+    // 旧 webp 暂存已被自动替换清理
+    assert!(!env.mod_dir.join("webroot/.sys_wp_stage.webp").exists());
+
+    // 3b. read_sys_chunk 分片 Base64 读取校验与非法路径拦截
+    let (rc, c1) = dispatch_webui(
+        &env,
+        &["wallpaper".into(), "read_sys_chunk".into(), ".sys_wp_stage.jpg".into(), "0".into(), "6".into()],
+    );
+    assert_eq!(rc, 0, "{}", c1);
+    assert!(c1.contains("NEXT_OFFSET=6\n") && c1.contains("EOF=0\n"), "{}", c1);
+    let (rc, c2) = dispatch_webui(
+        &env,
+        &["wallpaper".into(), "read_sys_chunk".into(), ".sys_wp_stage.jpg".into(), "6".into(), "6".into()],
+    );
+    assert_eq!(rc, 0, "{}", c2);
+    assert!(c2.contains("NEXT_OFFSET=12\n") && c2.contains("EOF=1\n"), "{}", c2);
+    let d1 = c1.lines().find_map(|l| l.strip_prefix("DATA=")).unwrap();
+    let d2 = c2.lines().find_map(|l| l.strip_prefix("DATA=")).unwrap();
+    let mut joined = crate::wallpaper::decode_base64_image(d1).unwrap();
+    joined.extend(crate::wallpaper::decode_base64_image(d2).unwrap());
+    assert_eq!(joined.as_slice(), &fake_jpg);
+    let (rc, bad) = dispatch_webui(
+        &env,
+        &["wallpaper".into(), "read_sys_chunk".into(), "../module.prop".into(), "0".into(), "16".into()],
+    );
+    assert_eq!(rc, 1, "{}", bad);
+    assert!(bad.contains("ERR=invalid_path"), "{}", bad);
+
+    // 4. clear_sys_stage 清理全部暂存文件
+    let (rc, out) = dispatch_webui(&env, &["wallpaper".into(), "clear_sys_stage".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    assert!(!env.mod_dir.join("webroot/.sys_wp_stage.jpg").exists());
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+// ============================================================================
+// V3.2.0 变体路由测试：合成最小 ELF64 .ko（__versions / __ksymtab_gpl）
+// ============================================================================
+
+fn fake_ko_place(out: &mut Vec<u8>, data: &[u8]) -> (usize, usize) {
+    while out.len() % 8 != 0 {
+        out.push(0);
+    }
+    let off = out.len();
+    out.extend_from_slice(data);
+    (off, data.len())
+}
+
+/// 合成最小合法 ELF64(LE, AArch64) .ko：
+/// 节 `.shstrtab / __versions / .symtab / .strtab / __ksymtab_gpl / __kcrctab_gpl`。
+fn fake_ko_elf(versions: &[(&str, u64)], exports: &[(&str, u32)]) -> Vec<u8> {
+    let names = [
+        "",
+        ".shstrtab",
+        "__versions",
+        ".symtab",
+        ".strtab",
+        "__ksymtab_gpl",
+        "__kcrctab_gpl",
+    ];
+    let mut shstrtab = Vec::new();
+    let mut name_off = Vec::new();
+    for n in names {
+        name_off.push(shstrtab.len());
+        shstrtab.extend_from_slice(n.as_bytes());
+        shstrtab.push(0);
+    }
+    let mut vers = Vec::new();
+    for (sym, crc) in versions {
+        vers.extend_from_slice(&crc.to_le_bytes());
+        let mut nm = [0u8; 56];
+        let b = sym.as_bytes();
+        let len = b.len().min(55);
+        nm[..len].copy_from_slice(&b[..len]);
+        vers.extend_from_slice(&nm);
+    }
+    let mut strtab = vec![0u8];
+    let mut sym_names: Vec<(u32, u64)> = Vec::new();
+    for (i, (sym, _)) in exports.iter().enumerate() {
+        let nm = format!("__ksymtab_{}", sym);
+        let off = strtab.len() as u32;
+        strtab.extend_from_slice(nm.as_bytes());
+        strtab.push(0);
+        sym_names.push((off, (i * 12) as u64));
+    }
+    let mut symtab = vec![0u8; 24];
+    for (st_name, value) in &sym_names {
+        symtab.extend_from_slice(&st_name.to_le_bytes());
+        symtab.push(0x11);
+        symtab.push(0);
+        symtab.extend_from_slice(&5u16.to_le_bytes());
+        symtab.extend_from_slice(&value.to_le_bytes());
+        symtab.extend_from_slice(&0u64.to_le_bytes());
+    }
+    let ksymtab = vec![0u8; exports.len() * 12];
+    let mut kcrctab = Vec::new();
+    for (_, crc) in exports {
+        kcrctab.extend_from_slice(&crc.to_le_bytes());
+    }
+    let mut out = vec![0u8; 64];
+    let (o_shstr, s_shstr) = fake_ko_place(&mut out, &shstrtab);
+    let (o_ver, s_ver) = fake_ko_place(&mut out, &vers);
+    let (o_sym, s_sym) = fake_ko_place(&mut out, &symtab);
+    let (o_str, s_str) = fake_ko_place(&mut out, &strtab);
+    let (o_ks, s_ks) = fake_ko_place(&mut out, &ksymtab);
+    let (o_kc, s_kc) = fake_ko_place(&mut out, &kcrctab);
+    while out.len() % 8 != 0 {
+        out.push(0);
+    }
+    let shoff = out.len();
+    let secs: [(usize, u32, usize, usize, u32, u64); 7] = [
+        (0, 0, 0, 0, 0, 0),
+        (name_off[1], 3, o_shstr, s_shstr, 0, 0),
+        (name_off[2], 1, o_ver, s_ver, 0, 0),
+        (name_off[3], 2, o_sym, s_sym, 4, 24),
+        (name_off[4], 3, o_str, s_str, 0, 0),
+        (name_off[5], 1, o_ks, s_ks, 0, 0),
+        (name_off[6], 1, o_kc, s_kc, 0, 0),
+    ];
+    for (sh_name, sh_type, sh_off, sh_size, sh_link, sh_entsize) in secs {
+        let mut h = Vec::with_capacity(64);
+        h.extend_from_slice(&(sh_name as u32).to_le_bytes());
+        h.extend_from_slice(&sh_type.to_le_bytes());
+        h.extend_from_slice(&0u64.to_le_bytes());
+        h.extend_from_slice(&0u64.to_le_bytes());
+        h.extend_from_slice(&(sh_off as u64).to_le_bytes());
+        h.extend_from_slice(&(sh_size as u64).to_le_bytes());
+        h.extend_from_slice(&sh_link.to_le_bytes());
+        h.extend_from_slice(&0u32.to_le_bytes());
+        h.extend_from_slice(&8u64.to_le_bytes());
+        h.extend_from_slice(&sh_entsize.to_le_bytes());
+        out.extend_from_slice(&h);
+    }
+    out[0..4].copy_from_slice(b"\x7fELF");
+    out[4] = 2;
+    out[5] = 1;
+    out[6] = 1;
+    out[16..18].copy_from_slice(&3u16.to_le_bytes());
+    out[18..20].copy_from_slice(&183u16.to_le_bytes());
+    out[20..24].copy_from_slice(&1u32.to_le_bytes());
+    out[40..48].copy_from_slice(&(shoff as u64).to_le_bytes());
+    out[52..54].copy_from_slice(&64u16.to_le_bytes());
+    out[58..60].copy_from_slice(&64u16.to_le_bytes());
+    out[60..62].copy_from_slice(&7u16.to_le_bytes());
+    out[62..64].copy_from_slice(&1u16.to_le_bytes());
+    out
+}
+
+fn v320_memcg_versions(c17: bool) -> Vec<(&'static str, u64)> {
+    crate::zram_lz4kds::MEMCG_EXPORT_CRCS
+        .iter()
+        .map(|(s, c17c, c16c)| (*s, if c17 { *c17c as u64 } else { *c16c as u64 }))
+        .collect()
+}
+
+#[test]
+fn test_v320_ko_elf_parser_basic() {
+    use crate::ko_elf::Elf64;
+    let bytes = fake_ko_elf(
+        &[("get_next_memcg", 0xcd83_0fec)],
+        &[("get_next_memcg", 0x5479_186f)],
+    );
+    let elf = Elf64::parse(&bytes).unwrap();
+    assert_eq!(
+        elf.versions().unwrap(),
+        vec![("get_next_memcg", 0xcd83_0fec)]
+    );
+    assert_eq!(elf.export_crcs(), vec![("get_next_memcg", 0x5479_186f)]);
+    // 截断/非 ELF 必须 fail-closed，不得 panic
+    assert!(Elf64::parse(&bytes[..32]).is_err());
+    assert!(Elf64::parse(b"not an elf").is_err());
+    assert!(Elf64::parse(&bytes[..bytes.len() - 40]).is_err());
+}
+
+#[test]
+fn test_v320_ko_variant_routing_cases() {
+    use crate::zram_lz4kds::{select_ko_variant_at, KoVariant, CRC_FREE_ZRAM_IS_OK};
+    let base = mht_1c_tmp("v320_ko_route");
+
+    // C15：只有 zram_opt，free_zram_is_ok 匹配 → C16
+    let d15 = base.join("c15");
+    fs::create_dir_all(&d15).unwrap();
+    fs::write(
+        d15.join("oplus_bsp_zram_opt.ko"),
+        fake_ko_elf(&[("free_zram_is_ok", CRC_FREE_ZRAM_IS_OK)], &[]),
+    )
+    .unwrap();
+    assert_eq!(select_ko_variant_at(&d15), Ok(KoVariant::C16));
+
+    // C16：exit_mm 的 4 个 memcg CRC → C16
+    let d16 = base.join("c16");
+    fs::create_dir_all(&d16).unwrap();
+    fs::write(
+        d16.join("oplus_exit_mm_optimize.ko"),
+        fake_ko_elf(&v320_memcg_versions(false), &[]),
+    )
+    .unwrap();
+    assert_eq!(select_ko_variant_at(&d16), Ok(KoVariant::C16));
+
+    // C17：只有 fg_protect，4 个 memcg CRC → C17
+    let d17 = base.join("c17");
+    fs::create_dir_all(&d17).unwrap();
+    fs::write(
+        d17.join("oplus_bsp_fg_protect.ko"),
+        fake_ko_elf(&v320_memcg_versions(true), &[]),
+    )
+    .unwrap();
+    assert_eq!(select_ko_variant_at(&d17), Ok(KoVariant::C17));
+
+    // 未知 CRC → export_crc_mismatch
+    let dbad = base.join("bad");
+    fs::create_dir_all(&dbad).unwrap();
+    fs::write(
+        dbad.join("oplus_exit_mm_optimize.ko"),
+        fake_ko_elf(&[("get_next_memcg", 0x1234_5678)], &[]),
+    )
+    .unwrap();
+    assert_eq!(
+        select_ko_variant_at(&dbad),
+        Err("export_crc_mismatch".to_string())
+    );
+
+    // 组内矛盾（C17 + C16 混用）→ export_crc_mismatch
+    let dmix = base.join("mix");
+    fs::create_dir_all(&dmix).unwrap();
+    fs::write(
+        dmix.join("oplus_exit_mm_optimize.ko"),
+        fake_ko_elf(
+            &[
+                ("get_next_memcg", 0x5479_186f),
+                ("get_next_memcg_break", 0x0442_00e2),
+            ],
+            &[],
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        select_ko_variant_at(&dmix),
+        Err("export_crc_mismatch".to_string())
+    );
+
+    // 原厂 KO 兜底：下游缺失，stock __kcrctab_gpl get_next_memcg=0xcd830fec → C16
+    let dstock = base.join("stock");
+    fs::create_dir_all(&dstock).unwrap();
+    fs::write(
+        dstock.join("oplus_bsp_hybridswap_zram.ko"),
+        fake_ko_elf(&[], &[("get_next_memcg", 0xcd83_0fec)]),
+    )
+    .unwrap();
+    assert_eq!(select_ko_variant_at(&dstock), Ok(KoVariant::C16));
+
+    // 无任何文件 → Fail-Closed
+    let dempty = base.join("empty");
+    fs::create_dir_all(&dempty).unwrap();
+    assert_eq!(
+        select_ko_variant_at(&dempty),
+        Err("export_crc_mismatch".to_string())
+    );
+
+    // 诊断串包含实际 CRC 与选中结果
+    let diag = crate::zram_lz4kds::describe_ko_variant_probe(&d16);
+    assert!(diag.contains("get_next_memcg=0xcd830fec"), "{}", diag);
+    assert!(diag.contains("selected=c16"), "{}", diag);
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v320_kmi_family_gate() {
+    use crate::zram_lz4kds::{check_preinit_gate, kmi_supported};
+    assert!(kmi_supported("6.6.30-android15-8-o-4k"));
+    assert!(kmi_supported("6.6.89-android15-8-g123-ab-4k"));
+    assert!(kmi_supported(
+        "6.6.118-android15-8-g9bc34d5b0c79-abogki537459655-4k"
+    ));
+    assert!(!kmi_supported("6.6.118-android15-16-gabc-4k"));
+    assert!(!kmi_supported("6.6.118-android15-8"));
+    assert!(!kmi_supported("6.7.1-android15-8-gabc-4k"));
+    assert!(!kmi_supported("5.15.118-android15-8-gabc-4k"));
+
+    let mut c = zram_lz4kds_gate_ok();
+    c.kernel_release = "6.6.30-android15-8-o-4k".to_string();
+    assert_eq!(check_preinit_gate(&c), Ok(()));
+    c.kernel_release = "6.6.89-android15-8-o-4k".to_string();
+    assert_eq!(check_preinit_gate(&c), Ok(()));
+    c.kernel_release = "6.6.118-android15-16-gabc-4k".to_string();
+    assert_eq!(check_preinit_gate(&c), Err("kmi_mismatch".to_string()));
+}
+
+#[test]
+fn test_v320_gate_variant_and_asset() {
+    use crate::zram_lz4kds::{check_preinit_gate, KoVariant};
+    let ok = zram_lz4kds_gate_ok();
+    let mut c = ok.clone();
+    c.ko_variant = None;
+    assert_eq!(
+        check_preinit_gate(&c),
+        Err("export_crc_mismatch".to_string())
+    );
+    let mut c = ok.clone();
+    c.ko_variant = Some(KoVariant::C16);
+    c.ko_asset_exists = false;
+    assert_eq!(check_preinit_gate(&c), Err("ko_asset_missing".to_string()));
+}
+
+#[test]
+fn test_v320_c15_holders_single_module() {
+    use crate::zram_lz4kds::read_downstream_holders_with;
+    let base = mht_1c_tmp("v320_holders_c15");
+    let sys = base.join("mod_sys");
+    let vendor = base.join("vendor");
+    fs::create_dir_all(sys.join("holders/oplus_bsp_zram_opt")).unwrap();
+    fs::create_dir_all(&vendor).unwrap();
+    fs::write(vendor.join("oplus_bsp_zram_opt.ko"), b"KO").unwrap();
+    let h = read_downstream_holders_with(&sys, &vendor);
+    assert!(h.downstream_ok, "C15 仅 zram_opt 且已挂载应判正常");
+    fs::remove_dir_all(sys.join("holders/oplus_bsp_zram_opt")).unwrap();
+    let h = read_downstream_holders_with(&sys, &vendor);
+    assert!(!h.downstream_ok, "zram_opt 存在但未挂载应判异常");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v320_blocked_algo_not_persisted() {
+    use crate::zram_lz4kds::{blocked_algo_revert, sync_algo_driven_preinit_with};
+    assert_eq!(
+        blocked_algo_revert("zstd", "lz4kds", true),
+        Some("zstd".to_string())
+    );
+    assert_eq!(
+        blocked_algo_revert("lz4", "lz4kd", true),
+        Some("lz4".to_string())
+    );
+    assert_eq!(
+        blocked_algo_revert("lz4kds", "lz4kds", true),
+        Some("zstd".to_string())
+    );
+    assert_eq!(blocked_algo_revert("zstd", "lz4kds", false), None);
+    assert_eq!(blocked_algo_revert("zstd", "zstd", true), None);
+
+    // 门禁 blocked（ko_variant=None → export_crc_mismatch）后按 helper 回滚 conf
+    let (base, env) = make_temp_env("v320_blocked_conf");
+    let mut gate = zram_lz4kds_gate_ok();
+    gate.ko_variant = None;
+    let r = sync_algo_driven_preinit_with(&env, &gate, 1, 16384, "lz4kds");
+    assert_eq!(r.action, "blocked");
+    assert_eq!(r.block_reason.as_deref(), Some("export_crc_mismatch"));
+    let _ = crate::config::conf_update_keys(&env, &["ZRAM_ALGO=lz4kds".to_string()], false);
+    let fallback = blocked_algo_revert("zstd", "lz4kds", r.action == "blocked").unwrap();
+    let _ = crate::config::conf_update_keys(&env, &[format!("ZRAM_ALGO={}", fallback)], false);
+    let conf = fs::read_to_string(&env.conf_path).unwrap();
+    assert!(conf.contains("ZRAM_ALGO=zstd"), "{}", conf);
+    assert!(!conf.contains("ZRAM_ALGO=lz4kds"), "{}", conf);
+
+    // 端到端：单测环境无 KSU → set_conf 被门禁拒绝后 conf 不保留 lz4kds
+    let (rc, out) = dispatch_webui(
+        &env,
+        &[
+            "set_conf".into(),
+            "ZRAM_ENABLE=1".into(),
+            "ZRAM_ALGO=lz4kds".into(),
+        ],
+    );
+    assert_eq!(rc, 0, "{}", out);
+    assert!(out.contains("ZRAM_LZ4KDS_ACTION=blocked"), "{}", out);
+    assert!(out.contains("ZRAM_LZ4KDS_BLOCK_REASON=not_ksu"), "{}", out);
+    assert!(
+        out.contains("ZRAM_LZ4KDS_ALGO_REVERTED=zstd"),
+        "{}",
+        out
+    );
+    let conf = fs::read_to_string(&env.conf_path).unwrap();
+    assert!(conf.contains("ZRAM_ALGO=zstd"), "{}", conf);
+    assert!(!conf.contains("ZRAM_ALGO=lz4kds"), "{}", conf);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v320_resolve_install_ko_rel() {
+    use crate::zram_lz4kds::{
+        resolve_install_ko_rel_at, CRC_FREE_ZRAM_IS_OK, KO_ASSET_C16_REL, KO_ASSET_C17_REL,
+        KO_ASSET_REL,
+    };
+    let (base, env) = make_temp_env("v320_install_ko");
+    let vendor_c15 = base.join("vendor_c15");
+    fs::create_dir_all(&vendor_c15).unwrap();
+    fs::write(
+        vendor_c15.join("oplus_bsp_zram_opt.ko"),
+        fake_ko_elf(&[("free_zram_is_ok", CRC_FREE_ZRAM_IS_OK)], &[]),
+    )
+    .unwrap();
+    // 只有旧单文件时 C16 必须拒绝（不猜测）
+    let legacy = env.mod_dir.join(KO_ASSET_REL);
+    fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+    fs::write(&legacy, b"C17KO").unwrap();
+    assert_eq!(
+        resolve_install_ko_rel_at(&env, &vendor_c15),
+        Err("ko_asset_missing".to_string())
+    );
+    // 放入 c16 资产后选中 c16
+    fs::write(env.mod_dir.join(KO_ASSET_C16_REL), b"C16KO").unwrap();
+    assert_eq!(
+        resolve_install_ko_rel_at(&env, &vendor_c15),
+        Ok(KO_ASSET_C16_REL)
+    );
+
+    // C17：仅旧单文件 → 回退 legacy；有 c17 文件时优先 c17
+    let vendor_c17 = base.join("vendor_c17");
+    fs::create_dir_all(&vendor_c17).unwrap();
+    fs::write(
+        vendor_c17.join("oplus_bsp_fg_protect.ko"),
+        fake_ko_elf(&v320_memcg_versions(true), &[]),
+    )
+    .unwrap();
+    assert_eq!(
+        resolve_install_ko_rel_at(&env, &vendor_c17),
+        Ok(KO_ASSET_REL)
+    );
+    fs::write(env.mod_dir.join(KO_ASSET_C17_REL), b"C17KO").unwrap();
+    assert_eq!(
+        resolve_install_ko_rel_at(&env, &vendor_c17),
+        Ok(KO_ASSET_C17_REL)
+    );
+
+    // 非 6.6-android15-8 内核 → kmi_mismatch
+    fs::write(&env.osrelease_file, "6.12.1-android16-8-gabc-4k\n").unwrap();
+    assert_eq!(
+        resolve_install_ko_rel_at(&env, &vendor_c17),
+        Err("kmi_mismatch".to_string())
+    );
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v320_preinit_ko_refresh_on_variant_change() {
+    use crate::zram_lz4kds::{
+        sync_algo_driven_preinit_with, KoVariant, KO_ASSET_C16_REL, PREINIT_DIR, PREINIT_KO,
+    };
+    let (base, env) = make_temp_env("v320_ko_refresh");
+    let c16 = env.mod_dir.join(KO_ASSET_C16_REL);
+    fs::create_dir_all(c16.parent().unwrap()).unwrap();
+    fs::write(&c16, b"C16KO").unwrap();
+    let mut gate = zram_lz4kds_gate_ok();
+    gate.ko_variant = Some(KoVariant::C16);
+
+    let r1 = sync_algo_driven_preinit_with(&env, &gate, 1, 16384, "lz4kds");
+    assert!(r1.synced && r1.action == "enabled" && r1.reboot_required);
+    let preinit_ko = env.mod_dir.join(PREINIT_DIR).join(PREINIT_KO);
+    assert_eq!(fs::read(&preinit_ko).unwrap(), b"C16KO");
+
+    // 内容不变 → none
+    let r2 = sync_algo_driven_preinit_with(&env, &gate, 1, 16384, "lz4kds");
+    assert_eq!(r2.action, "none");
+
+    // 资产更新 → updated 并重写 preinit KO
+    fs::write(&c16, b"C16KO_V2").unwrap();
+    let r3 = sync_algo_driven_preinit_with(&env, &gate, 1, 16384, "lz4kds");
+    assert!(r3.synced && r3.action == "updated" && r3.reboot_required);
+    assert_eq!(fs::read(&preinit_ko).unwrap(), b"C16KO_V2");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v320_limit_attribution_svooc_engaged_and_hold_states() {
+    use crate::control::engine::{ChargePhase, HoldState};
+    use crate::control::thresholds::SvoocStat;
+    let (base, env) = make_temp_env("v320_limit_attr");
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    ctl.engine.batt.wired_online = 1;
+    ctl.engine.batt.charge_type = 14;
+    ctl.engine.batt.wired_vbus_mv = 9200;
+    ctl.engine.batt.vbat_mv = 4350;
+    ctl.engine.batt.batt_temp = 320;
+    ctl.engine.batt.ui_soc = 50;
+    ctl.engine.last_cvchg_loaded = true;
+    ctl.engine.caps.has_ap_voocphy = true;
+    ctl.engine.cfg.vooc_enable = 1;
+    ctl.engine.cfg.svooc_cv_enable = 1;
+
+    // 未接管（Idle）仍回报 stock_auto（不误称模块完全不接管）
+    let idle_lim = ctl.engine.limit_attribution();
+    assert_eq!(idle_lim.code, "stock_auto");
+    assert!(!idle_lim.text.contains("模块不接管"), "{}", idle_lim.text);
+
+    // 真实 step_tick 进入 SVOOC Active 接管后，绝不能被 stock_auto 截胡
+    let sv_ok = Some(SvoocStat {
+        curr_ok: true,
+        full_ok: true,
+        warm_ok: true,
+        ap_seen: 12,
+        txbuff_ok: true,
+        ..Default::default()
+    });
+    let _ = ctl.engine.step_tick(&TickObs {
+        now_ms: 1000,
+        usb_online: Some(true),
+        adapter_power: 100_000,
+        cpa_power: 100_000,
+        cvchg_loaded: true,
+        svooc_stat: sv_ok,
+        batt: Some(BatteryLog {
+            wired_online: 1,
+            charge_type: 14,
+            wired_vbus_mv: 9200,
+            vbat_mv: 4350,
+            ibat_ma: 4500,
+            batt_temp: 320,
+            ui_soc: 50,
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    assert!(ctl.engine.is_engaged(), "SVOOC should enter Active phase");
+    // V3.2.0 默认开启亮屏快充且 TickObs::default().screen_on=true -> 准确归因为 bright_fcc 且不暴露裸 voter
+    let bf_lim = ctl.engine.limit_attribution();
+    assert_eq!(bf_lim.code, "bright_fcc", "got: {:?}", bf_lim);
+    assert_eq!(bf_lim.voter, "");
+
+    // 关闭亮屏快充后 -> 准确归因为 normal_fast（不再被 stock_auto 截胡）
+    ctl.engine.cfg.bright_screen_cap_enable = 0;
+    let act_lim = ctl.engine.limit_attribution();
+    assert_eq!(act_lim.code, "normal_fast", "got: {:?}", act_lim);
+
+    // 进入高电量 CV 阶段应准确归因为 cv_stage
+    ctl.engine.batt.ui_soc = 91;
+    let cv_lim = ctl.engine.limit_attribution();
+    assert_eq!(cv_lim.code, "cv_stage", "got: {:?}", cv_lim);
+
+    // ChargeLimit / AppChargeBypass / LowTemp / DropLatched 均准确归因
+    ctl.engine.phase = ChargePhase::Hold(HoldState::ChargeLimit { mode_tag: "suspend_mmi" });
+    assert_eq!(ctl.engine.limit_attribution().code, "charge_limit");
+    ctl.engine.phase = ChargePhase::Hold(HoldState::AppChargeBypass);
+    assert_eq!(ctl.engine.limit_attribution().code, "app_bypass");
+    ctl.engine.phase = ChargePhase::Hold(HoldState::LowTemp);
+    assert_eq!(ctl.engine.limit_attribution().code, "low_temp");
+    ctl.engine.phase = ChargePhase::Hold(HoldState::DropLatched);
+    assert_eq!(ctl.engine.limit_attribution().code, "drop_latched");
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v320_defer_online_conflict_proto_prevents_5v_drop() {
+    use crate::control::TickOutput;
+    use crate::proto_preset::{defer_online_conflict_proto, ProtoPreset};
+    use crate::sys::read_trimmed;
+
+    // 1. 纯函数边界覆盖
+    assert_eq!(
+        defer_online_conflict_proto(true, ProtoPreset::Auto, Some(15), (0, 1, 0)),
+        ((1, 1, 0), Some("UFCS_DISABLE"))
+    );
+    assert_eq!(
+        defer_online_conflict_proto(true, ProtoPreset::Auto, Some(14), (1, 0, 1)),
+        ((1, 1, 1), Some("VOOC_DISABLE"))
+    );
+    assert_eq!(
+        defer_online_conflict_proto(true, ProtoPreset::Auto, Some(8), (1, 1, 0)),
+        ((1, 1, 1), Some("PPS_DISABLE"))
+    );
+    // 未插电 / 非 Auto 预设 / 协议一致时不暂缓
+    assert_eq!(
+        defer_online_conflict_proto(false, ProtoPreset::Auto, Some(15), (0, 1, 0)),
+        ((0, 1, 0), None)
+    );
+    assert_eq!(
+        defer_online_conflict_proto(true, ProtoPreset::Svooc, Some(15), (0, 1, 0)),
+        ((0, 1, 0), None)
+    );
+    assert_eq!(
+        defer_online_conflict_proto(true, ProtoPreset::Auto, Some(14), (0, 1, 0)),
+        ((0, 1, 0), None)
+    );
+
+    // 2. 模拟关机充电开机（usb_online=1 且 battery_log 已握手 UFCS type=15，但配置 UFCS_ENABLE=0 VOOC_ENABLE=1 PPS_ENABLE=0）
+    let (base, env) = make_temp_env("v320_defer_online_proto");
+    fs::write(
+        &env.conf_path,
+        "UFCS_ENABLE=0\nVOOC_ENABLE=1\nPPS_ENABLE=0\n",
+    )
+    .unwrap();
+    fs::write(&env.usb_online_file, "1\n").unwrap();
+    let log = env.log_file();
+    let _ = crate::service::apply_protocol_modes(&env, &log);
+    // 必须暂缓写 UFCS_DISABLE=1（保住 UFCS 快充不掉 5V），同时照常写入 PPS_DISABLE=1
+    assert_eq!(
+        read_trimmed(&env.vot_dir.join("UFCS_DISABLE/force_val")).as_deref(),
+        Some("0")
+    );
+    assert_eq!(
+        read_trimmed(&env.vot_dir.join("PPS_DISABLE/force_val")).as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        read_trimmed(&env.vot_dir.join("VOOC_DISABLE/force_val")).as_deref(),
+        Some("0")
+    );
+    let log_txt = fs::read_to_string(&log).unwrap();
+    assert!(
+        log_txt.contains("BOOT_ONLINE_PROTO_DEFER cur_type=15 -> defer UFCS_DISABLE"),
+        "{}",
+        log_txt
+    );
+
+    // 3. Reconciler 运行期同样不掐断当前在线的 UFCS=15
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    ctl.engine.batt.wired_online = 1;
+    ctl.engine.batt.charge_type = 15;
+    ctl.apply_tick_output(TickOutput {
+        hw: mk_release_hw(true, false),
+        events: vec![],
+        sleep_ms: 0,
+        exit_code: None,
+    });
+    assert_eq!(
+        read_trimmed(&env.vot_dir.join("UFCS_DISABLE/force_val")).as_deref(),
+        Some("0")
+    );
+    assert_eq!(
+        read_trimmed(&env.vot_dir.join("PPS_DISABLE/force_val")).as_deref(),
+        Some("1")
+    );
+
+    // 4. 物理拔线后（usb_online=0）再次同步，立即补写完整 UFCS_DISABLE=1
+    fs::write(&env.usb_online_file, "0\n").unwrap();
+    let _ = crate::service::apply_protocol_modes(&env, &log);
+    assert_eq!(
+        read_trimmed(&env.vot_dir.join("UFCS_DISABLE/force_val")).as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        read_trimmed(&env.vot_dir.join("PPS_DISABLE/force_val")).as_deref(),
+        Some("1")
+    );
+
     let _ = fs::remove_dir_all(&base);
 }

@@ -1165,6 +1165,10 @@ pub fn cmd_status(env: &SysEnv) -> String {
         "ZRAM_LZ4KDS_BUILTIN_BLOCK_REASON={}\n",
         gate_res.err().unwrap_or_default()
     ));
+    out.push_str(&format!(
+        "ZRAM_LZ4KDS_KO_VARIANT={}\n",
+        gate_ctx.ko_variant.map(|v| v.label()).unwrap_or("")
+    ));
     let builtin_enabled = lz4kds.builtin_preinit_enabled;
     out.push_str(&format!(
         "ZRAM_LZ4KDS_BUILTIN_ENABLED={}\n",
@@ -1591,10 +1595,18 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
         if ht_hold {
             deferred_ht = 1;
         } else if pids.ctl_pid == 0 {
-            let (eu, ev, ep) = crate::proto_preset::resolve_effective_proto_switches(
-                &cfg,
-                crate::proto_preset::proto_preset_read(env),
-            );
+            let preset = crate::proto_preset::proto_preset_read(env);
+            let raw = crate::proto_preset::resolve_effective_proto_switches(&cfg, preset);
+            let online = read_trimmed(&env.usb_online_file).as_deref() == Some("1");
+            let cur_ct = if online {
+                read_battery_log(env)
+                    .filter(|b| b.wired_online == 1 && b.charge_type > 0)
+                    .map(|b| b.charge_type)
+            } else {
+                None
+            };
+            let ((eu, ev, ep), _) =
+                crate::proto_preset::defer_online_conflict_proto(online, preset, cur_ct, raw);
             let _ = sync_protocol_disables_unlocked(env, eu, ev, ep);
         }
         if read_trimmed(&env.usb_online_file).as_deref() == Some("1") {
@@ -1644,11 +1656,38 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
         vol_changed = 1;
         let _ = crate::volume::sync_media_volume_prop(env, cfg.media_volume_steps);
     }
-    if cfg.zram_enable == 1
-        && (cfg.zram_enable != old_zram_en
-            || cfg.zram_algo != old_zram_algo
-            || cfg.zram_size_mb != old_zram_size)
-    {
+    let zram_touched = cfg.zram_enable != old_zram_en
+        || cfg.zram_algo != old_zram_algo
+        || cfg.zram_size_mb != old_zram_size;
+    let mut preinit_res = crate::zram_lz4kds::PreinitSyncOutcome::default();
+    if zram_touched {
+        preinit_res = crate::zram_lz4kds::sync_algo_driven_preinit(
+            env,
+            cfg.zram_enable,
+            cfg.zram_size_mb,
+            &cfg.zram_algo,
+        );
+    }
+    // V3.2.0：门禁拒绝 lz4kds/lz4kd 时不得把被拒算法留在 conf（避免误导性黄条）
+    let mut lz4kds_algo_reverted = String::new();
+    if let Some(fallback) = crate::zram_lz4kds::blocked_algo_revert(
+        &old_zram_algo,
+        &cfg.zram_algo,
+        preinit_res.action == "blocked",
+    ) {
+        if cfg.zram_algo != fallback {
+            cfg.zram_algo = fallback.clone();
+            let _ = conf_update_keys(env, &[format!("ZRAM_ALGO={}", fallback)], true);
+        }
+        lz4kds_algo_reverted = fallback;
+    }
+    let pending_lz4kds_reboot = crate::zram_lz4kds::is_lz4kds_algo(&cfg.zram_algo)
+        && matches!(preinit_res.action, "enabled" | "updated")
+        && !crate::zram::available_algos(Path::new(crate::zram::ZRAM_ROOT))
+            .iter()
+            .any(|a| a == &cfg.zram_algo);
+
+    if cfg.zram_enable == 1 && zram_touched && !pending_lz4kds_reboot {
         zram_changed = 1;
         zram_rc = crate::zram::apply_guarded(
             env,
@@ -1661,7 +1700,9 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
             let applied = crate::zram::active_algo(Path::new(crate::zram::ZRAM_ROOT));
             if !applied.is_empty() {
                 zram_applied_algo = applied;
-                if zram_applied_algo != cfg.zram_algo {
+                if zram_applied_algo != cfg.zram_algo
+                    && !matches!(preinit_res.action, "enabled" | "updated" | "disabled")
+                {
                     zram_fallback = 1;
                     let _ = conf_update_keys(
                         env,
@@ -1672,19 +1713,10 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
             }
         }
     }
-    let mut preinit_synced = 0u8;
-    if (cfg.zram_size_mb != old_zram_size || cfg.zram_algo != old_zram_algo)
-        && env
-            .mod_dir
-            .join(crate::zram_lz4kds::PREINIT_DIR)
-            .join(crate::zram_lz4kds::PREINIT_CONF)
-            .is_file()
-        && crate::zram_lz4kds::valid_size_mb(cfg.zram_size_mb)
-        && crate::zram_lz4kds::valid_algo(&cfg.zram_algo)
-        && crate::zram_lz4kds::sync_preinit_conf(env, cfg.zram_size_mb, &cfg.zram_algo)
-    {
-        preinit_synced = 1;
-    }
+    let preinit_synced = u8::from(preinit_res.synced);
+    let preinit_reboot = u8::from(preinit_res.reboot_required);
+    let preinit_action = preinit_res.action;
+    let preinit_block = preinit_res.block_reason.unwrap_or_default();
     if cfg.low_batt_hold_enable != old_low_batt || cfg.low_batt_hold_mode != old_low_batt_mode {
         if cfg.low_batt_hold_enable != 1 {
             let _ = Command::new(find_cmd("dumpsys"))
@@ -1715,7 +1747,7 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
     (
         0,
         format!(
-            "RESULT=ok\nCODE=ok\nREPLUG_REQUIRED={}\nDEFERRED_HIGH_TEMP={}\nVOLUME_REBOOT_REQUIRED={}\nZRAM_CHANGED={}\nZRAM_APPLY_RC={}\nZRAM_APPLIED_MB={}\nZRAM_APPLIED_ALGO={}\nZRAM_FALLBACK={}\nZRAM_LZ4KDS_PREINIT_SYNCED={}\n",
+            "RESULT=ok\nCODE=ok\nREPLUG_REQUIRED={}\nDEFERRED_HIGH_TEMP={}\nVOLUME_REBOOT_REQUIRED={}\nZRAM_CHANGED={}\nZRAM_APPLY_RC={}\nZRAM_APPLIED_MB={}\nZRAM_APPLIED_ALGO={}\nZRAM_FALLBACK={}\nZRAM_LZ4KDS_PREINIT_SYNCED={}\nZRAM_LZ4KDS_REBOOT_REQUIRED={}\nZRAM_LZ4KDS_ACTION={}\nZRAM_LZ4KDS_BLOCK_REASON={}\nZRAM_LZ4KDS_ALGO_REVERTED={}\n",
             replug,
             deferred_ht,
             vol_changed,
@@ -1724,7 +1756,11 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
             zram_applied_mb,
             zram_applied_algo,
             zram_fallback,
-            preinit_synced
+            preinit_synced,
+            preinit_reboot,
+            preinit_action,
+            preinit_block,
+            lz4kds_algo_reverted
         ),
     )
 }
@@ -3450,6 +3486,8 @@ pub fn dispatch_webui(env: &SysEnv, args: &[String]) -> (i32, String) {
         "app_charge_rules" => cmd_app_charge_rules(env, rest),
         "proto_preset" => cmd_proto_preset(env, rest),
         "diag_bundle" => cmd_diag_bundle(env, rest),
+        "conflicts" => (0, crate::conflicts::format_kv(&crate::conflicts::scan_conflicts(env))),
+        "wallpaper" => crate::wallpaper::cmd_wallpaper(env, rest),
         "display_oc_kick" => cmd_display_oc_kick(env),
         "display_oc_probe" => cmd_display_oc_probe(env),
         _ => (1, err_out("unknown_cmd", Some(sub))),

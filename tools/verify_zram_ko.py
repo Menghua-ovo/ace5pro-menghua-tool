@@ -5,7 +5,7 @@
 Zero third-party dependencies (pure Python stdlib). Read-only verification; exits non-zero on any failure.
 
 Seven mandatory gates:
-  1. ELF64 AArch64 + vermagic KMI (6.6.118-android15-8 / mod_unload / modversions / aarch64) + GPL license
+  1. ELF64 AArch64 + vermagic KMI (vermagic_kmi, default kmi / mod_unload / modversions / aarch64) + GPL license
   2. ABI struct layout: .gnu.linkonce.this_module == 0x600, init_module == 0x188, cleanup_module == 0x5b8
   3. Security instrumentation: init_module kCFI hash == 0x36b1c5a6, .note.gnu.property PAC=1,
      stack canary offset == 1568
@@ -26,6 +26,7 @@ Usage:
 
 import argparse
 import json
+import re
 import struct
 import sys
 from pathlib import Path
@@ -300,7 +301,13 @@ def main(argv: list[str]) -> int:
         fail("missing vermagic in .modinfo")
     vm = vermagics[0]
     kmi = spec["kmi"]
-    for token in (kmi, "mod_unload", "modversions", "aarch64"):
+    # 单次编译产物仍是 6.6.118 树；6689 基线用 vermagic_kmi 声明构建树 token，
+    # kmi 字段保留运行时目标 KMI（两者都必须是同分支 6.6-android15-8）。
+    vermagic_kmi = spec.get("vermagic_kmi", kmi)
+    for label, value in (("kmi", kmi), ("vermagic_kmi", vermagic_kmi)):
+        if not re.fullmatch(r"6\.6\.\d+-android15-8", value):
+            fail(f"{label} '{value}' is not a 6.6-android15-8 KMI")
+    for token in (vermagic_kmi, "mod_unload", "modversions", "aarch64"):
         if token not in vm:
             fail(f"vermagic '{vm}' missing required token '{token}'")
     lic = mi.get("license", [""])[0]

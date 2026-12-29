@@ -4,6 +4,8 @@ import { $ } from "./bridge.js";
 export var state = {
   appNames: {},
   tab: "overview",
+  subpage: null,
+  subpageScroll: { charging: 0, features: 0, diag: 0, settings: 0 },
   status: null,
   formBaseline: null,
   dirty: false,
@@ -40,7 +42,8 @@ export var runtime = {
 /* 跨模块回调注入：main.js 初始化时挂上 overview/diag 的加载函数，避免模块循环依赖 */
 export var hooks = {
   loadStatus: null,
-  loadDiag: null
+  loadDiag: null,
+  onSubpageOpen: null
 };
 
 /* UI 偏好读写（localStorage 不可用时静默回退） */
