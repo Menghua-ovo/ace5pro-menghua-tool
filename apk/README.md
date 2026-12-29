@@ -24,9 +24,11 @@ APK **不参与任何控制逻辑**，所有实际执行均由 Rust 静态主控
 
 | 文件 | 职责 |
 |---|---|
-| `MainActivity.java` | WebView 宿主、资源复制、系统栏 insets、返回键接管、外链跳转 |
+| `MainActivity.java` | WebView 宿主、资源复制与自定义/系统壁纸热同步、系统栏 insets、`onShowFileChooser` 选图、返回键联动二级页与弹层、外链跳转 |
 | `ShellExecutor.java` | 常驻 `su` 进程封装，哨兵分隔输出与退出码，看门狗超时 |
-| `KsuBridge.java` | 注入 `window.ksu`（`exec` / `moduleInfo`），供 WebUI 零改动调用 |
+| `KsuBridge.java` | 注入 `window.ksu`（`exec` / `moduleInfo` / 壳特性与磁贴/通知桥接），供 WebUI 零改动调用 |
+| `ChargingNotifyService.java` | 插电态实时常驻通知服务（拔线自动销毁） |
+| `QuickToggleTileService.java` | 下拉通知栏快捷磁贴服务 |
 | `build.py` | 跨平台构建脚本，无 Gradle |
 
 ### 关键实现点
@@ -138,7 +140,7 @@ c50117aa4ad341b5153c4fd34cad24597d2e6c411c2f55c84156e98b46f18c5d
 | 必须有 root | SukiSU 的 root 隐藏会让未授权应用看不到 `su`，需先在管理器授权 |
 | 依赖模块本体 | 模块未安装或未重启时提示「未检测到模块」 |
 | 不支持低于 API 29 | `minSdk=29`，WebView 特性依赖较新版本 |
-| webroot 按模块版本缓存 | 模块 `version`/`versionCode` 与 `index.html` / `app.js` / `style.css` / `material.css` 时间戳未变时跳过删拷；模块更新后首次打开会自动重新复制 |
+| webroot 按模块版本缓存 | 模块 `version`/`versionCode` 与 `index.html` / `app.js` / `style.css` / `material.css` / `custom_wallpaper.jpg` / `custom_hero_bg.jpg` 时间戳未变时跳过删拷；`V2.5.0+` 支持运行期自定义壁纸、首页状态卡背景图与系统桌面壁纸暂存文件免重启热同步 |
 
 ---
 

@@ -6,7 +6,7 @@ schemaVersion: 1
 
 id: menghua_ace5pro
 name: Menghua Tool for Ace 5 Pro
-summary: 一加 Ace 5 Pro 充电与系统调优工具箱：适配 ColorOS 15–17，同 KMI 自动加载内核钩子；恒压充电、5A PPS（支持修改版 DTBO 与免 DTBO 内核补丁可选）、亮屏快充、亮屏自动恢复超频刷新率、解容、触控按应用切换、ZRAM 与多页 WebUI
+summary: 一加 Ace 5 Pro ColorOS 15–17 综合调优工具箱：恒压快充、55W PPS 自动适配、停充护电、内置 LZ4KDS、高刷恢复、触控解容与五页壁纸 WebUI
 description: README.md
 license: GPL-2.0
 homepage: https://github.com/Menghua-ovo/ace5pro-menghua-tool

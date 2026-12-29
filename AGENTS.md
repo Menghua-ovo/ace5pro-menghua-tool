@@ -106,7 +106,7 @@ python3 -m json.tool update.json >/dev/null
 - **`aapt2` 不认非 ASCII 路径**：必须在纯 ASCII 临时目录里编译 APK。
 - **`sort -h` 在 Android toybox 上不支持**：用 `du -sm | sort -rn`。
 - **PowerShell 坑**：`gh api --jq` 会拆参数（用 `ConvertFrom-Json` 或 `-F`/`-f`）；双引号里的 `$var` 会被展开（写脚本或用单引号）。
-- **WebView 文件选择器**：APK 壳暂未实现 `setWebChromeClient / onShowFileChooser`，`<input type="file">` 点了没反应（已知限制）。
+- **WebView 文件选择器**：APK 壳 `V2.5.0+` 已实现 `setWebChromeClient / onShowFileChooser`（旧版壳仍不支持）。
 - **KSU 门户**：不是 PR 制，在 `https://developers.kernelsu.org` 提交；首次审核通过后新 release 自动收录。
 - **配对 DTBO 提醒**：刷入修改版 DTBO 后严禁回锁 Bootloader（会因 AVB hash 校验失败变砖）。
 

@@ -4,7 +4,7 @@
 
 <p><b>Menghua Tool for Ace 5 Pro · MHT</b></p>
 
-<p>一加 Ace 5 Pro（PKR110）的 KernelSU / Magisk 模块：UFCS / PPS / SuperVOOC 恒压控充、5A PPS（支持修改版 DTBO 与免改 DTBO 内核 Hook G 可选）、公版 UFCS 7A、亮屏快充、解容、亮屏/解锁自动恢复超频刷新率、触控采样率、媒体音量、ZRAM（含 <code>lz4kds</code> 友好共存）与 2% 防超级省电，附带四页 WebUI 与可选 APK 外壳。</p>
+<p>一加 Ace 5 Pro（PKR110）的 KernelSU / Magisk 模块：UFCS / PPS / SuperVOOC 恒压控充、5A PPS（支持修改版 DTBO 与免改 DTBO 内核 Hook G 自动适配）、公版 UFCS 7A、自定义停充与夜间慢充、前台应用联动、本次协议互斥预设、亮屏 8A 快充、解容、亮屏/解锁自动恢复超频刷新率、触控采样率、媒体音量、ZRAM（含零侵入内置 <code>lz4kds</code> 单开关侧载）与防超级省电，附带五页分级 WebUI（支持自定义与系统桌面壁纸）及可选 APK 外壳。</p>
 
 <!-- 第一排：动态实时徽章 -->
 <p>
@@ -64,7 +64,7 @@
 > 与 byby 等电池 / 充电类模块、上游 `op13-cvchg` 模块冲突（内核模块内部名同为 `cvchg`），请二选一，不要同时启用。`service.sh` 检测到 `/data/adb/modules/cvchg` 并存时会在日志中告警。
 
 > [!IMPORTANT]
-> 5A PPS 现同时支持**配套 [ace5pro-dtbo-tweaker](https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker) 修改版 DTBO** 与 **`V3.0.1` 免改 DTBO 内核 Hook G（默认关闭可选）**两条路线；公版 UFCS 7A 与屏幕刷新率超频档位注入仍需修改版 DTBO（本模块同步提供亮屏/解锁自动跳板恢复超频刷新率，通吃 DTBO OC 与 KO OC）。官方 100W 私有 UFCS 走 `oplus` 路径，不受影响、也不需要改 DTBO。
+> 5A PPS 现同时支持**配套 [ace5pro-dtbo-tweaker](https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker) 修改版 DTBO** 与 **免改 DTBO 内核 Hook G（`V3.2.0` 起默认开启自动适配，已刷 5A DTBO 自动跳过）**两条路线；公版 UFCS 7A 与屏幕刷新率超频档位注入仍需修改版 DTBO（本模块同步提供亮屏/解锁自动跳板恢复超频刷新率，通吃 DTBO OC 与 KO OC）。官方 100W 私有 UFCS 走 `oplus` 路径，不受影响、也不需要改 DTBO。
 
 ## 核心功能
 
@@ -74,23 +74,24 @@
 | ⚡ 充电 | 闭环恒压充电 | `SETPOINT` 4300–4585 mV，PID 三参可调；支持 `UFCS BASE_MAX_VOTER` 与 `TrThrottleTracker` 加固 | 默认开启 |
 | | SuperVOOC 协同控充 | V3.0+ 已接管 SuperVOOC（AP 侧 `VOOC_CURR` 温控 PI + `T_FG` 保护 + 49.5°C WARM 温区，保留原厂电压曲线） | 默认开启（`SVOOC_CV_ENABLE=1`） |
 | | 5A PPS（DTBO 路线） | 配合修改版 DTBO 将 PPS 从原机 3A / 约 33W 放开至 5A / 约 55W | 需修改版 DTBO，`PPS_5A_ENABLE=1` |
-| | 免改 DTBO 5A PPS（Hook G） | 原厂 3A DTBO 运行期对齐电芯 OCP（6400 mA），实测峰值 **44.40 W / `ibat=5042 mA`**，释放原子归位 `4400 mA` | 默认关闭（`PPS_55W_KO_ENABLE=0`）；已刷 5A DTBO 自动灰化跳过 |
+| | 免改 DTBO 5A PPS（Hook G） | 原厂 3A DTBO 运行期对齐电芯 OCP（6400 mA），实测峰值 **44.40 W / `ibat=5042 mA`**，释放原子归位 `4400 mA`；前端统一呈现 55W PPS 激活状态 | 默认开启（`PPS_55W_KO_ENABLE=1`）；已刷 5A DTBO 自动走原生路线 |
 | | 公版 UFCS 7A | third 路径 7000 mA 起，阈值 7500 mA | 需修改版 DTBO |
-| | 亮屏快充 | 接管 `WIRED_FCC`，亮屏 / 息屏上限可调 | 默认关闭 |
+| | 亮屏快充 | 接管 `WIRED_FCC`，亮屏（默认 `8000 mA`）/ 息屏（默认 `13700 mA`）上限可调 | 默认开启（`BRIGHT_SCREEN_CAP_ENABLE=1`） |
 | | 闭环温控 | 目标 30.0–49.5°C 可调（填 50.0°C 自动钳制至 49.5°C）；统一高温交还门限默认 **49.5°C**，≤48.0°C 滞回恢复，保留 51.0°C+ 原厂过温硬杀 | 默认开启 |
 | | 过压三重保护 | `VOLT_MAX` → `HARD_RED` → `FAILSAFE` 锁存 `CHG_DISABLE` | 内置 |
-| | 协议独立开关 | UFCS / VOOC / PPS 可单独关闭（「一键互斥单选 + 拔线还原」排期 `V3.1.0`） | 不可全关 |
+| | 自定义停充 / 夜间慢充 / 前台联动 | 支持 70–95% 停充（优先 PLC 旁路或 `mmi_charging_enable=0`）+ 本次临时充满 100%、跨午夜夜间慢充调度、前台应用联动充电档位 | 按需开启 |
+| | 协议独立开关与本次互斥预设 | UFCS / VOOC / PPS 可单独开关，并支持「本次协议互斥预设」（仅本次生效、拔线 ≥4 秒自动还原，不污染配置文件） | 不可全关 |
 | 🔋 电源 | 解容 | 默认只改软件关机电压（2800 mV），含 50 mV 低电压防关机拦截、DDRC 实时档与 `uvctl` 让渡；电量计截止电压为高级选项 | `SHUTDOWN_ENABLE=1` |
-| | 防超级省电 | native 原生策略 / dumpsys 电量伪装（≤2% 时） | 默认关闭 |
+| | 防超级省电 | native 原生策略 / dumpsys 电量伪装（极低电量时） | 默认关闭 |
 | 🖥️ 显示 | 亮屏恢复超频刷新率 | 运行期动态解析 `DISPLAY_MAX_HZ` 与 0-based 模式索引，息屏重亮/解锁自动多级阶梯跳板爬升（如 `130 → 141 → 144 Hz`）恢复超频高刷（通吃 DTBO OC 与 KO OC；支持开机只读预填、息屏直按屏下指纹秒解锁防漏触发、WebUI 立即重踢/刷新档位） | 默认关闭（`DISPLAY_OC_RESTORE_ENABLE=0`）；默认 800 ms 延迟避指纹 |
 | 👆 触控 | 采样率 | 120 / 240 / 360 Hz 快捷 + 60–1000 Hz 自定义 | 采样率约 2 秒内实时生效；XML 挂载开关切换后需重启 |
 | | 按应用切换 | 全局档 + 应用规则，可增删改 | `TOUCH_AUTO_SWITCH` |
 | 🔊 音频 | 媒体音量 | 原厂 / 适中（30）/ 均衡（50）/ 自定义 5–100 阶 | 写 `system.prop`，重启生效 |
-| 🧠 内存 | ZRAM | 算法自动检测（内核具备 `lz4kds` 算法时可直接识别选用），容量 256–32768 MB；同时精准识别第三方独立 `lz4kds`（LZ4KD + SDDC）模块（绝不误报原厂 `lz4kd`），独立模块活跃时自动让渡防双重建（`ZRAM_APPLY_RC=7`） | 默认关闭，开机一次性应用 |
-| 🎨 界面 | WebUI | 状态 / 配置 / 诊断 / 设置四页，MIUIX / Material 3 双风格；全站自绘 `mx-sheet` 底部弹层（零可见原生 `<select>`，零 `innerHTML`）；状态页支持 `waiting_hv`、`BATT_REAL_FCC`、`BATT_CYCLE`、`DEEP_DISCHG_COUNTS` 与解容 UV 保护状态 | 内置 |
-| 📱 外壳 | APK | 可选桌面入口，启动时复制 `webroot/` 并注入 `window.ksu` 等价实现 | 需在管理器授权 root |
+| 🧠 内存 | ZRAM 与内置 `lz4kds` | 单开关算法驱动一体化：开启 ZRAM 选 `lz4kds` / `lz4kd` 自动写入 KSU `preinit` 侧载（安装包根绝不含 `preinit/`），内置 ColorOS 17（`c17`）与 ColorOS 15/16（`c16`）双变体 KO 按机内下游 CRC 自动选包，切回原厂算法或关闭开关自动清理还原原厂；全算法常驻压缩比、`sddc_stat` 省内存与算法对比指南；检测到外部独立 `lz4kds` 模块活跃时自动让渡防双加载（`rc=7`） | 默认关闭，按需开启 |
+| 🎨 界面 | 五页分级 WebUI 与主题中心 | 状态 / 充电 / 功能 / 诊断 / 设置五页 + 19 个推入式二级详情页与「如何设置」指引（状态页单行紧凑 Hero 遥测 + 平铺充电通道 2×2 / 智能温控 2×2 高可读子卡，诊断页铺开充电会话曲线，设置页平铺关于/生态/鸣谢三卡并独立「检查更新」二级页）；MIUIX / Material 3 双设计语言 × 浅 / 深 / 纯黑 AMOLED；支持自定义全局壁纸、首页状态卡背景图、交互式 Canvas 裁剪与「使用系统桌面壁纸」一键导入；全站自绘 `mx-sheet`（零可见 `<select>`，零 `innerHTML`） | 内置 |
+| 📱 外壳 | APK（`V2.5.0`） | 可选桌面入口，注入 `window.ksu` 等价实现，支持快捷磁贴、充电实时通知、文件选图（`onShowFileChooser`）、返回键联动二级页与壁纸热同步 | 需在管理器授权 root |
 | 🧩 DTBO | 开机能力自动检测 | 读取设备树判定 5A PPS / 公版 UFCS 7A / 激活面板刷新率，写 `logs/.dtbo_caps` 并静默刷新 `logs/.ota_baseline` | 需修改版 DTBO 才解锁 |
-| 🩺 诊断 | 运行模式 / 限流归因 / OTA 自检 / 快照导出 / 脱敏诊断包 | 区分内核钩子、用户态降级、FAILSAFE、看门狗熔断；支持 `KO_LAST_ERR` / `SVOOC_CANARY` 红色告警与 `stock_tail` 尾段 CSV；诊断包含 `status` / `probe` / 配置 / 日志 / 最近 CSV | 内置 |
+| 🩺 诊断 | 握手阻抗 / 冲突体检 / 脱敏诊断包 | 诊断页分层聚合：历史充电会话曲线、`adv_info` 多协议握手与链路阻抗、进程/钩子/Votable 节点、冲突模块一键只读体检、日志快照与自动脱敏 `.tar.gz` 诊断包 | 内置 |
 
 ## 5A PPS 路线对比
 
@@ -111,7 +112,7 @@
 flowchart LR
   L1["DTBO 硬件层 (可选解锁 5A PPS / 7A UFCS / 高刷档位)"] --> L2["内核层 (cvchg.ko ko_abi=10 · 七钩子 + 双金丝雀 · 11 符号白名单)"]
   L2 --> L3["Rust 静态主控 (menghua_core · 闭环恒压/温控/解容/亮屏跳板高刷/触控/ZRAM)"]
-  L3 --> L4["交互层 (四页 WebUI 双风格 · 自绘 mx-sheet + 可选 APK 壳)"]
+  L3 --> L4["交互层 (五页分级 WebUI 双风格 · 主题壁纸中心 + 可选 APK 壳 V2.5.0)"]
 ```
 
 ## 界面预览
@@ -139,7 +140,7 @@ flowchart LR
   </tr>
 </table>
 
-> 注：以上预览图基于 V3.0 界面拍摄；`V3.0.1` 新增免 DTBO 55W PPS、亮屏恢复超频刷新率、第三方 `lz4kds` 兼容提示与全站自绘 `mx-sheet` 底部弹层，将于封版后按需补充更新截图。
+> 注：以上预览图基于 V3.0 界面拍摄；`V3.2.0` 已升级为五页分级导航（状态 / 充电 / 功能 / 诊断 / 设置 + 19 个二级详情页：状态页单行紧凑 Hero 遥测并平铺充电通道/智能温控 2×2 卡片，诊断首页铺开充电会话曲线，设置页解耦独立「检查更新」二级页并平铺关于/生态/鸣谢三卡）、独立「外观与主题」壁纸中心、单开关算法驱动内置 `lz4kds`（ColorOS 15/16/17 自动选包）与冲突体检，后续将按需补拍新版截图。
 
 ## 环境要求
 
@@ -156,7 +157,7 @@ flowchart LR
 
 1. 前往 [Releases](https://github.com/Menghua-ovo/ace5pro-menghua-tool/releases/latest) 下载模块包 `ace5pro-menghua-tool-<版本>.zip`（不要下载自动生成的 `Source code` 源码包）。
 2. 在 KernelSU / Magisk 中刷入并重启；也可在 WebUI / APK 设置页点「检查更新」一键下载安装（管理器 `updateJson` 也会提示）。
-3. 首次打开 WebUI 会进入设置向导（每项 15 秒，不选按默认继续）；模块包已内置 APK 壳，可在向导里一键安装 / 更新（独立资产：`menghua-ace5pro-toolbox-<版本>.apk`）。
+3. 首次打开 WebUI 会进入新版 5 步设置向导（无倒计时催促，支持上一步/下一步/跳过与风险红线说明）；模块包已内置 APK 壳（`V2.5.0`），可在向导里一键安装 / 更新（独立资产：`menghua-ace5pro-toolbox-<版本>.apk`）。
 4. 需要公版 UFCS 7A / 满血 5A PPS / 刷新率超频时，可先按配套 DTBO 工具箱生成并刷入修改版 DTBO；如果只想免改分区体验 5A PPS，也可直接在配置页按需开启「免改 DTBO 5A PPS（Hook G）」（已刷 5A DTBO 会自动识别并跳过）。
 5. 验证是否生效：
    - `uname -r` 确认内核 KMI；
@@ -189,7 +190,7 @@ flowchart LR
 | 会和 byby 的电池 / 充电模块冲突吗？ | 会，都改充电 votable / 温控，二选一 |
 | 会和上游 `op13-cvchg` 模块冲突吗？ | 会。两者内核模块内部名同为 `cvchg`（`/sys/module/cvchg`），不要同时刷入或加载；安装脚本会迁移旧 `cvchg` 模块，`service.sh` 若检测到并存会在日志里告警 |
 | 需要元模块吗？ | 不需要，普通 KernelSU / Magisk 模块直接刷 |
-| 亮屏快充怎么开？ | 配置页往下滑 →「亮屏快充」；默认亮屏上限 8000 mA、息屏 13700 mA |
+| 亮屏快充怎么开？ | `V3.2.0+` 默认已开启（亮屏上限 `8000 mA`、息屏 `13700 mA`），可在底栏「充电 → 智能温控与亮屏快充」按需调整 |
 | 解容到底改哪两个电压？ | 默认只改软件关机电压（2800 mV）；打开「高级：同时修改电量计截止电压」才同时改电量计截止电压（TERM）。范围 2600–3100 mV |
 | 媒体音量怎么恢复原厂？ | 选「原厂」= `MEDIA_VOLUME_STEPS=0`，不做修改，沿用系统默认 15 阶 |
 | 触控和游戏助手打架？ | 模块全局 / 按应用规则都会写采样率，和游戏助手同时写时后写生效；建议关掉游戏助手的触控优化，用模块统一管理 |
@@ -197,9 +198,9 @@ flowchart LR
 | 80% 以后变慢正常吗？ | 正常。进入恒压阶段电流自然收；85% 后模块只降不升，统一高温交还门限默认 49.5°C |
 | 低温和 SuperVOOC 充得慢，是模块限流吗？ | 不是。V3.0+ 已通过 `cvchg.ko` 接管 SuperVOOC 温控与恒压策略（`SVOOC_CV_ENABLE=1`，仅 PD 让渡原厂）；低温下电池内阻升高、恒压点提前，电流会自然回落 |
 | 免改 DTBO 5A PPS（Hook G）和刷修改版 DTBO 有什么区别？该选哪个？ | Hook G 不改任何分区、卸载即还原，在 PKR110 原厂 3A DTBO 上实测可达 44.40 W（`ibat=5042 mA`；因刻意不改 CPA 展示功率表，系统通知可能仍显示 `PublicPPS 33W`，以实际功率为准）；修改版 DTBO 则可同时放开 5A PPS、公版 UFCS 7A 与刷新率超频。只求免刷机用 5A PPS 选 Hook G，需要 UFCS 7A 或高刷超频选 DTBO 工具箱。作者前期已在 [`ace5pro-pps5a-ko`](https://github.com/Menghua-ovo/ace5pro-pps5a-ko) 独立跑通可逆写入 PoC 并取得实测成果，此后上游 `v2.5.0` 更新了动态反解单点 OCP 对齐方案，为避免双实现分叉与后续兼容性问题，主线工具箱 `V3.0.1` 沿用上游统一方案 |
-| 为什么没把第三方 `lz4kds` ZRAM 模块打包进来？同时装会冲突吗？ | `lz4kds` 需在 KSU `preinit` 阶段替换厂商核心 ZRAM 驱动且牵连多个下游内存模块，为保持职责解耦与跨 OTA 稳定性，本工具箱不将其打包合并；若内核已具备 `lz4kds` 算法可直接识别选用，同时模块以纯用户态精准识别独立 `lz4kds` 模块（绝不误报原厂 `lz4kd`），检测到其活跃时会自动安全让渡（`ZRAM_APPLY_RC=7`），不会触发 ZRAM 双重建冲突 |
+| 内置 `lz4kds` ZRAM 会和第三方独立模块冲突吗？ | 不会。安装包根目录绝不含 `preinit/`、默认关闭；仅在开启 ZRAM 并选择 `lz4kds` / `lz4kd` 且通过 6 项软门禁时写入 `$MODDIR/preinit/`，切回原厂算法、关闭或卸载自动清理 100% 还原原厂；若已安装第三方独立 `lz4kds` 模块，工具箱自动让渡并拦截双加载（`ZRAM_APPLY_RC=7`） |
 | 亮屏自动恢复超频刷新率会影响指纹解锁或锁死触控吗？ | 不会。默认延迟 800 ms 避开屏下指纹识别窗，支持息屏直按屏下指纹秒解锁防漏触发；实测触控 124.8 Hz 零锁死，且运行期绝不调用无效 `-1` 索引 |
-| 可以自选当前充电协议吗？ | `V3.0.1` 已支持在配置页独立开关 UFCS / VOOC / PPS 三协议；「一键互斥单选 + 仅本次生效（拔线防抖自动还原）」计划在 `V3.1.0` 上线 |
+| 可以自选当前充电协议吗？ | 支持。在「充电 → 协议开关与 55W PPS」可独立开关三协议；在「充电」一级页顶部还提供「本次协议互斥预设」（仅 UFCS / 仅 PPS / 仅 SuperVOOC，仅本次生效且拔线 ≥4 秒自动还原，不污染配置） |
 | 官方 100W 9.1A 和公版 7A UFCS 是一回事吗？ | 不是。官方走私有 UFCS（oplus 路径，原厂 9100 mA）；公版 7A 走 third 路径，要工具箱改 dtbo（阈值 7500 mA、阶梯 7000 mA 起） |
 | 别人发的 c17 dtbo 能直接刷吗？ | 不推荐。实测拆包：entry 0 还是 33W/3A，entry 1 改了阶梯但 third 阈值仍是 5400 mA、PPS 阈值仍是 4400 mA；建议用工具箱按本机读取后生成 |
 | 刷了 dtbo 会不会影响官方 100W？ | 不会，工具不动 oplus 路径 |
@@ -218,15 +219,18 @@ WebUI 修改后 1–2 秒热重载；协议开关需重新拔插。
 | 键名 | 默认 | 说明 |
 | :--- | :--- | :--- |
 | `PPS_5A_ENABLE` | `1` | 开启 5A PPS（需修改版 dtbo）；`0` 封顶 3000 mA |
-| `PPS_55W_KO_ENABLE` | `0` | 免改 DTBO 5A PPS 内核 Hook G 开关（已刷 5A DTBO 自动跳过） |
+| `PPS_55W_KO_ENABLE` | `1` | 免改 DTBO 5A PPS 内核 Hook G 开关（`V3.2.0` 起默认开启；已刷 5A DTBO 自动跳过） |
 | `PPS_CAP_MAX` | `5000` | PPS 请求上限（mA） |
 | `UFCS_CAP_MAX` | `13700` | UFCS / 全局电流上限（兼容旧键 `CAP_MAX`） |
 | `SVOOC_CAP_MAX` | `9100` | SuperVOOC 电流上限（PKR110 默认 `9100`，上限 `12700 mA`） |
 | `SETPOINT` / `PPS_SETPOINT` | `4560` / `4550` | 恒压目标（单芯 mV） |
 | `THERMAL_TARGET` | `500` | 温控目标（0.1°C，有效范围 30.0–49.5°C，默认 500 运行期钳制至 49.5°C） |
 | `ENGAGE_MAX_TEMP` / `ENGAGE_RESUME_TEMP` | `495` / `480` | 统一高温交还（49.5°C 上限钳制）/ 恢复门限（48.0°C） |
-| `BRIGHT_SCREEN_CAP_ENABLE` | `0` | 亮屏快充开关 |
-| `BRIGHT_SCREEN_CAP_MAX` / `SCREEN_OFF_CAP_MAX` | `8000` / `13700` | 亮屏 / 息屏上限 |
+| `BRIGHT_SCREEN_CAP_ENABLE` | `1` | 亮屏快充开关（`V3.2.0` 起默认开启） |
+| `BRIGHT_SCREEN_CAP_MAX` / `SCREEN_OFF_CAP_MAX` | `8000` / `13700` | 亮屏 / 息屏上限（默认亮屏 8A） |
+| `CHARGE_LIMIT_ENABLE` / `_SOC` / `_HYST` / `_MODE` | `0` / `85` / `3` / `plc_or_suspend` | 自定义停充开关 / 目标电量（70–95%）/ 回差（1–10%）/ 旁路优先模式 |
+| `NIGHT_MODE_ENABLE` / `_START_HM` / `_END_HM` | `0` / `23:00` / `07:00` | 分时段 / 夜间慢充开关与窗口（支持跨午夜） |
+| `APP_CHARGE_ENABLE` | `0` | 前台应用联动充电策略开关（按应用配置 `default`/`gentle`/`cap`/`bypass`） |
 | `SHUTDOWN_ENABLE` | `1` | 解容开关（含 50 mV 低电压防关机拦截与 `uvctl` 让渡） |
 | `GAUGE_SHUTDOWN_VOLTAGE` | `2800` | 软件关机电压（2600–3100） |
 | `SHUTDOWN_TERM_ENABLE` | `0` | 高级：同时改电量计截止电压 |
@@ -237,7 +241,7 @@ WebUI 修改后 1–2 秒热重载；协议开关需重新拔插。
 | `DISPLAY_OC_TRIGGER` / `_DELAY_MS` / `_STEP_GAP_MS` | `unlock` / `800` / `200` | 触发边沿（`unlock`/`wake`）/ 防指纹延迟（ms）/ 跳板间隔（ms） |
 | `TOUCH_ENABLE` / `TOUCH_RATE` | `1` / `360` | 触控开关 / 基础采样率 |
 | `MEDIA_VOLUME_STEPS` | `30` | 媒体音量档数（0=原厂） |
-| `ZRAM_ENABLE` | `0` | ZRAM 接管开关（检测到独立 `lz4kds` 活跃时自动让渡） |
+| `ZRAM_ENABLE` / `ZRAM_ALGO` | `0` / `zstd` | ZRAM 单开关算法驱动一体化：选 `lz4kds`/`lz4kd` 自动写入 KSU `preinit`，切回原厂算法或关闭自动清理还原；检测到外部独立 `lz4kds` 活跃时自动让渡（`rc=7`） |
 
 5A PPS 温度档：`<41°C` 5000 mA、`41–42.9°C` 3000 mA、`>=43°C` 2000 mA。
 
@@ -269,9 +273,9 @@ WebUI 修改后 1–2 秒热重载；协议开关需重新拔插。
 
 - **触控**：4 个 XML 开机 bind mount，严格 fail-closed——显式 `chmod 0644` / `chown 0:0` / `chcon u:object_r:vendor_configs_file:s0` 并 `ls -Z` 回读校验，任一失败即不挂载、保留原厂 XML（已移除 overlayfs 回退），结果写入 `.touch_overlay`；每 2 秒写采样率；按应用规则切换。
 - **媒体音量**：写 `system.prop` 的 `ro.config.media_vol_steps = 档数 − 1`，需重启生效；`0` 不生成。
-- **ZRAM**：开机一次性应用；算法从本机 `comp_algorithm` 实时读取；卸载恢复默认。
+- **ZRAM**：单开关算法驱动一体化——安装包根目录绝不含 `preinit/`，CI 同树双变体编译 `c17`（ColorOS 17 / `6.6.118+`，绑定 `zs_lookup_class_index_oplus`）与 `c16`（ColorOS 15/16 / `6.6.89`，绑定 `zs_lookup_class_index`）两套独立导入/导出 CRC 变体 KO（均过七重门禁与 `__versions` 隔离校验），运行时按本机原厂下游模块符号 CRC 自动选包，无法确认即 Fail-Closed 拒绝；开启 ZRAM 并选 `lz4kds`/`lz4kd` 且通过软门禁后自动写入 `$MODDIR/preinit/` 并刷新 `ksud initrc`，切回原厂算法、关闭或卸载自动清理还原原厂；检测到外部独立 `lz4kds` 模块（如 `ace5pro-lz4kds-zram`）活跃时自动让渡防双加载（`rc=7`）。
 - **防超级省电**：默认关闭；WebUI 有「备份 / 恢复原厂」；卸载时恢复原厂策略。
-- **APK 外壳**：可选；启动时复制 `webroot/` 并注入 `window.ksu` 等价实现；需在管理器给「梦华工具箱」授权 root。壳版本独立（`apk/shell.prop`），模块更新不会触发 APK 更新提示。
+- **APK 外壳（`V2.5.0`）**：可选；启动时复制 `webroot/` 并注入 `window.ksu` 等价实现，支持快捷磁贴、充电实时通知、文件选图（`onShowFileChooser`）、返回键联动二级页与壁纸运行期热同步；需在管理器给「梦华工具箱」授权 root。壳版本独立（`apk/shell.prop`），仅壳代码变更时更新。
 - **诊断**：显示运行模式与保护触发次数；「导出快照」把版本、KMI、配置、节点状态与最近日志打包到 Download。
 - **发布**：推 `V*` tag 触发 `.github/workflows/release.yml`：预检 + 编译 KO（GKI 6.6 + ELF/ABI/CRC 门禁）与 Rust 静态主控 + 构建 APK + 白名单打包模块 ZIP + 发布 Release，并回写 `update.json` 与 `SHA256SUMS.txt`；`push` 到 `main` 或手动 `workflow_dispatch` 跑至构建/打包上传测试产物（不发 Release）；PR 跑预检与 KO / Rust 编译门禁。模块 ZIP 采用白名单打包并断言清单。
 
@@ -282,6 +286,8 @@ WebUI 修改后 1–2 秒热重载；协议开关需重新拔插。
 
 > 完整记录见 [CHANGELOG.md](CHANGELOG.md) 与 [Releases](https://github.com/Menghua-ovo/ace5pro-menghua-tool/releases)。
 
+- **V3.2.0**（2026-12-29，APK 壳同步升 `V2.5.0` / `20500`）：底栏升级为「状态 / 充电 / 功能 / 诊断 / 设置」五页分级导航 + 19 个推入式二级详情页与「如何设置」白话指引（状态页单行紧凑 Hero 遥测、平铺充电通道 2×2 / 智能温控 2×2 高可读子卡并对齐顶栏，充电/功能按领域分块且专家调参 7 项全折叠，诊断页铺开充电会话曲线并合并日志/诊断包与维护重置，设置页解耦独立「检查更新」二级页并平铺关于/生态/鸣谢三卡）；新增独立「外观与主题」中心（自定义全局壁纸与首页状态卡独立背景图、交互式 Canvas 裁剪、一键「使用系统桌面壁纸」、纯黑 AMOLED 与高对比度文字）；ZRAM 升级为单开关算法驱动一体化内置 `lz4kds` 且扩展至 ColorOS 15/16/17 全系官包（双变体独立导入/导出 CRC 编译并通过 ColorOS 16 真机实证），修复 `NODEGRADE` 回切原厂配置覆写；默认开启亮屏 8A 快充与 55W PPS 自动适配；新增冲突模块一键只读体检与 5 步无倒计时引导向导；APK 壳补齐文件选图、返回键二级页联动与壁纸热同步。
+- **V3.1.0**（2026-12-29）：首次内置零侵入纯源码 CI 编译 `lz4kds` ZRAM 侧载（默认关闭、6 项软门禁、`sddc_stat` 实时监控、独立仓自动让渡 `rc=7`）；新增自定义停充阈值 + PLC 旁路让渡 + 本次临时充满 100%、跨午夜夜间慢充调度、前台应用联动充电策略、本次协议互斥单选预设，以及 `adv_info` 多协议握手与链路阻抗诊断。
 - **V3.0.1**（2026-12-28）：内核模块升级 `ko_abi=10`（同步上游 `v2.5.0` 七钩子，新增 Hook G 免改 DTBO 5A PPS 可选、双金丝雀巡检）；新增亮屏/解锁自动多级阶梯跳板恢复超频刷新率（通吃 DTBO OC 与 KO OC、息屏指纹秒解锁防漏触发）、第三方 `lz4kds` ZRAM 算法直选与独立模块自动让渡（`rc=7`）、临时 Root 安装脚本兜底、解容低电压防关机拦截与 `uvctl` 让渡、`stock_tail` 尾段 CSV；WebUI 全站统一自绘 `mx-sheet` 底部弹层（MIUIX 悬浮 + Material 3 贴底圆角，零可见原生 `<select>`），补齐电池扩展状态与 `KO_LAST_ERR` / `SVOOC_CANARY` 诊断告警。
 - **V3.0.0**（2026-12-26）：主控迁移为纯 `std` Rust 静态二进制 `menghua_core`（aarch64-musl）；KO 升 `ko_abi=7` 并由 CI 编译 `bin/ko/6.6-android15-8-4k.ko`；开机自动检测 DTBO 能力并静默刷新 OTA 基线；诊断包双出口 + 统一脱敏 + 修复中文乱码 + 新增 `probe.txt`；触控 XML overlay 改 fail-closed；CSV 新旧双前缀兼容；APK 壳保持 V2.4.2（20402）不变。
 - **V2.4.2**（2026-12-25）：一键脱敏诊断包（`diag_bundle` + 诊断页导出）；APK 壳下拉快捷磁贴（亮屏快充 / 4 档预设）与充电实时常驻通知；`WebChromeClient` logcat 转发与原生剪贴板桥接；温度越界提示美化；APK 壳更新至 V2.4.2（20402），V2.x 最终功能封版。
@@ -308,26 +314,30 @@ WebUI 修改后 1–2 秒热重载；协议开关需重新拔插。
 
 ## 关联项目
 
-| 仓库 | 说明 |
-| :--- | :--- |
-| [`ace5pro-dtbo-tweaker`](https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker) | 修改 DTBO：5A PPS / 公版 UFCS 7A 阈值与阶梯、刷新率 OC。修改后会重建 FDT 并把 vbmeta 重摆到 4096 对齐位置，当前 PKR110 固件下无需禁用 AVB |
-| [`ace5pro-pps5a-ko`](https://github.com/Menghua-ovo/ace5pro-pps5a-ko) | 研究归档：PKR110 原厂 3A DTBO 免改 DTBO 5A PPS 前期独立可逆写入 PoC 成果（因上游 `v2.5.0` 更新了统一方案，为防兼容性分叉本模块 `V3.0.1+` 沿用上游 Hook G） |
-| [`Ace5Pro-Touch-Module`](https://github.com/Menghua-ovo/Ace5Pro-Touch-Module) | 已归档：触控功能已并入本仓库 |
-| [`ace5pro-dtbo-charging-tweaker`](https://github.com/Menghua-ovo/ace5pro-dtbo-charging-tweaker) | 已归档：已停止更新，请使用 `ace5pro-dtbo-tweaker` |
+一加 Ace 5 Pro（`PKR110`）系列 6 个开源仓库生态分工一览（选谁不踩坑）：
+
+| 仓库 | 定位与版本 | 说明 / 协作与互斥规则 |
+| :--- | :--- | :--- |
+| [**`ace5pro-menghua-tool`**](https://github.com/Menghua-ovo/ace5pro-menghua-tool)（本仓） | **综合主入口** · `V3.2.0`（APK `V2.5.0`） | 一站式主力模块：Rust 静态主控 + `cvchg.ko`（`ko_abi=10`）+ 五页分级 WebUI 与壁纸中心；闭环控充、亮屏 8A、免 DTBO 55W PPS、停充/夜间慢充/前台联动/协议互斥、高刷恢复、触控/音量、**单开关内置 `lz4kds`** 与冲突体检 |
+| [**`ace5pro-dtbo-tweaker`**](https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker) | **离线分区工具** · `v1.1.0` | 硬件级修改 DTBO：解锁满血 5A PPS、公版 UFCS 7A、SuperVOOC 阶梯与 30–200 Hz 刷新率超频；解锁态免禁 AVB。**与本仓深度协同**（DTBO 放开硬件上限，本仓接管闭环控流与高刷恢复）；**刷后严禁回锁 BL** |
+| [**`ace5pro-lz4kds-zram`**](https://github.com/Menghua-ovo/ace5pro-lz4kds-zram) | **独立 ZRAM 侧载仓** · `v1.1.0` | 纯源码 CI 编译 GPL-2.0 `LZ4KDS + SDDC` KSU `preinit` 模块（ColorOS 15/16/17 双变体 CRC 自动选包）；面向**不需要整套工具箱、仅需轻量独立 ZRAM 压缩**的用户。与本仓内置单开关 `lz4kds` **自动互斥让渡（`rc=7` 不双加载）** |
+| [**`ace5pro-pps5a-ko`**](https://github.com/Menghua-ovo/ace5pro-pps5a-ko) | **公开研究归档** · `v0.4` | 原厂 3A DTBO 免改分区 5A PPS 早期 25 项可逆写入 PoC 实证归档（日常请直接用本仓 Hook G）；**严禁与本仓 `cvchg.ko` 或上游 `op13-cvchg` 同时加载** |
+| [`Ace5Pro-Touch-Module`](https://github.com/Menghua-ovo/Ace5Pro-Touch-Module) | **历史归档**（停更） | 早期独立触控采样率模块，全部功能已并入本仓 |
+| [`ace5pro-dtbo-charging-tweaker`](https://github.com/Menghua-ovo/ace5pro-dtbo-charging-tweaker) | **历史归档**（停更） | 早期仅充电 DTBO 修改工具，已由 `ace5pro-dtbo-tweaker` 取代 |
 
 - **官方 100W 私有 UFCS**（`ufcs_charge_oplus_strategy`）：原厂 9100 mA / 阈值 10500 mA，约 11V/9.1A，**不需要改 dtbo**。
 - **公版 / 第三方 UFCS**（`ufcs_charge_third_strategy`）：原厂阈值 5400 mA、阶梯 3000 mA 起，工具箱改为阈值 7500 mA、阶梯 7000 mA 起。两条路径独立，工具箱只改 third，不碰 oplus。
 
 更多文档：[apk/README.md](apk/README.md)（APK 外壳架构、构建与已知限制）· [dtbo/README.md](dtbo/README.md)（DTBO 说明与 AVB 风险）· [CHANGELOG.md](CHANGELOG.md) · [AGENTS.md](AGENTS.md)（开发约定与红线）
 
-**致谢**：恒压充电部分基于 [`aapplle/op13-cvchg`](https://github.com/aapplle/op13-cvchg)（GPL-2.0）适配，内置 KO 亦同步自上游；感谢上游项目及其作者 **枫落1911** 在内核方案评审与问题指正上提供的支持与帮助。
+**致谢**：恒压充电部分基于 [`aapplle/op13-cvchg`](https://github.com/aapplle/op13-cvchg)（GPL-2.0）适配，内置 KO 亦同步自上游；感谢 [**枫落1911**](https://github.com/aapplle) 与 [**WASD_Destroy**](https://github.com/WASDDestroy) 在内核方案评审、技术支持与思路启发上提供的帮助。
 
 ## 开源协议
 
 本项目基于 [GNU GPL-2.0](./LICENSE) 开源。
 
-## 反馈
+## 反馈与交流
 
-提 Issue 请附带：机型与 ColorOS 版本、`uname -r`、`cat /sys/module/cvchg/parameters/puc_stat`、`/data/adb/modules/menghua_ace5pro/logs/menghua_ace5pro.log` 与同目录 CSV、诊断页「导出快照」压缩包，以及问题复现步骤。
-
-开源交流群：QQ 群 [**Project MHT**](https://qm.qq.com/q/8QIkbbEARG)（群号 `1139289736`），欢迎反馈问题、交流使用经验；提 Issue 仍是首选的反馈方式。
+- **开发与维护**：GitHub [**@Menghua-ovo**](https://github.com/Menghua-ovo) / 酷安 [**@使一颗心免于哀伤_**](https://www.coolapk.com/u/2890594)。
+- **提 Issue（首选）**：请附带机型与 ColorOS 版本、`uname -r`、`cat /sys/module/cvchg/parameters/puc_stat`、`/data/adb/modules/menghua_ace5pro/logs/menghua_ace5pro.log` 与同目录 CSV、诊断页「导出诊断包 / 快照」压缩包，以及问题复现步骤。
+- **开源交流群**：QQ 群 [**Project MHT**](https://qm.qq.com/q/8QIkbbEARG)（群号 `1139289736`），欢迎反馈问题、交流使用经验。

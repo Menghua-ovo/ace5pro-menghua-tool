@@ -1,8 +1,8 @@
 id=menghua_ace5pro
 name=梦华 Ace 5 Pro 工具箱
-version=V3.1.0
-versionCode=30100
+version=V3.2.0
+versionCode=30200
 updateJson=https://raw.githubusercontent.com/Menghua-ovo/ace5pro-menghua-tool/main/update.json
 author=酷安@使一颗心免于哀伤_ / GitHub@Menghua-ovo
-description=梦华工具箱😋为一加 Ace 5 Pro PKR110 提供各种功能：适配 ColorOS 15–17，同 KMI 自动加载内核钩子；Rust 静态核心 menghua_core 与 cvchg.ko ko_abi=10；恒压充电、修改版 dtbo 或免 dtbo 内核可选 5A PPS、SuperVOOC 与 UFCS 温控接管、自定义停充与临时充满、夜间慢充、前台应用联动、本次协议互斥预设、多协议握手与阻抗诊断、亮屏快充、解容双电压保护、亮屏解锁自动恢复超频刷新率、触控采样率、媒体音量阶数、ZRAM 与零侵入内置 lz4kds 侧载、2% 防超级省电、双风格自绘 WebUI
+description=梦华工具箱😋适配 Ace 5 Pro ColorOS 15–17，集恒压快充、55W PPS、LZ4KDS、高刷恢复与触控解容于一体
 banner=banner_custom.jpg
