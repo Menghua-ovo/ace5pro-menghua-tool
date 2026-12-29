@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::device::{parse_kmi_key, PlatformCaps, ProtoDisableMode};
 
-pub const MODULE_VERSION: &str = "v3.0.1";
+pub const MODULE_VERSION: &str = "v3.1.0";
 /// Monotonic kernel module ABI version; must match `CVCHG_KO_ABI` in `src/cvchg.c`.
 /// Bumped whenever hooks/params change so soft-reboot/in-place upgrades hot-replace stale `cvchg.ko`.
 pub const EXPECTED_KO_ABI: i64 = 10;
