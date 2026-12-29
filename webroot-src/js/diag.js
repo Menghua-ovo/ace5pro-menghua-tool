@@ -2,7 +2,7 @@
 import { UPDATE_ERR, UPDATE_HOSTS, UPDATE_URLS } from "./constants.js";
 import { $, execAsync, formatCmdError, hasKsu, isCmdOk, moduleDir, onEl, openExternal, parseKV, sh, shQuote } from "./bridge.js";
 import { hooks, setBusy, state } from "./state.js";
-import { toast } from "./ui-core.js";
+import { openModal, toast } from "./ui-core.js";
 import { loadCsvData, renderCsvSelectFromLines } from "./sessions.js";
 
 function renderNodesFromLines(lines) {
@@ -84,6 +84,30 @@ export async function loadDiag(includeCsvChart) {
 
 /* V3.2.0 3B：冲突模块一键只读体检（结果同时附带在脱敏诊断包 02_state/conflicts.txt） */
 var conflictBusy = false;
+var CONFLICT_DOMAIN_LABELS = {
+  charging: "充电控流",
+  shell_temp: "门控壳温注入",
+  zram: "ZRAM / LZ4KDS",
+  touch: "触控采样率",
+  jierong: "电池解容",
+  volume: "媒体音量"
+};
+
+async function resolveConflict(action, id, domains) {
+  var res = await execAsync(sh("conflict_resolve " + action + " " + shQuote(id) + " " + shQuote(domains)));
+  var kv = parseKV(res.out);
+  if (!isCmdOk(res, kv)) {
+    toast(formatCmdError(res, kv, "冲突裁决失败"));
+    return false;
+  }
+  toast(kv.REBOOT_REQUIRED === "1" ? "已保存，重启后生效" : "已生效");
+  await runConflictScan(false);
+  if (hooks && typeof hooks.loadStatus === "function") {
+    try { await hooks.loadStatus(true); } catch (e) {}
+  }
+  return true;
+}
+
 function renderConflictReport(kv) {
   var badge = $("conflictBadge");
   var list = $("conflictList");
@@ -140,6 +164,9 @@ function renderConflictReport(kv) {
     var ver = String((kv && kv["CONFLICT_" + i + "_VERSION"]) || "").trim();
     var level = String((kv && kv["CONFLICT_" + i + "_LEVEL"]) || "warn").trim();
     var reason = String((kv && kv["CONFLICT_" + i + "_REASON"]) || "存在潜在功能重叠").trim();
+    var domains = String((kv && kv["CONFLICT_" + i + "_DOMAINS"]) || "").trim();
+    var yielded = String((kv && kv["CONFLICT_" + i + "_OUR_YIELDED"]) || "0") === "1";
+    var acked = String((kv && kv["CONFLICT_" + i + "_ACKED"]) || "0") === "1";
     if (!id) continue;
     var row = document.createElement("div");
     row.className = "conflict-item" + (level === "high" ? " is-high" : "");
@@ -149,13 +176,63 @@ function renderConflictReport(kv) {
     title.textContent = name + (name !== id ? (" (" + id + ")") : "") + (ver ? (" " + ver) : "");
     var pill = document.createElement("span");
     pill.className = "node-pill " + (level === "high" ? "warn" : "offline");
-    pill.textContent = level === "high" ? "高危冲突" : "重叠提醒";
+    if (acked) {
+      pill.className = "node-pill offline";
+      pill.textContent = "已确认保留对方";
+    } else if (yielded) {
+      pill.className = "node-pill warn";
+      pill.textContent = "已自动避让";
+    } else {
+      pill.textContent = level === "high" ? "高危冲突" : "重叠提醒";
+    }
     head.appendChild(title);
     head.appendChild(pill);
     var desc = document.createElement("p");
     desc.textContent = reason;
     row.appendChild(head);
     row.appendChild(desc);
+    if (domains) {
+      var domBox = document.createElement("div");
+      domBox.className = "conflict-domains";
+      var dl = domains.split(",");
+      var domLabels = [];
+      for (var di = 0; di < dl.length; di++) {
+        var dk = String(dl[di] || "").trim();
+        if (!dk) continue;
+        var label = CONFLICT_DOMAIN_LABELS[dk] || dk;
+        domLabels.push(label);
+        var b = document.createElement("span");
+        b.className = "conflict-domain-badge";
+        b.textContent = label;
+        domBox.appendChild(b);
+      }
+      row.appendChild(domBox);
+      var actBox = document.createElement("div");
+      actBox.className = "conflict-actions";
+      var btnDel = document.createElement("button");
+      btnDel.type = "button";
+      btnDel.className = "miuix-btn primary small";
+      btnDel.textContent = "标记卸载该模块并启用本功能";
+      btnDel.addEventListener("click", function (idv, domv, namev) {
+        return function () {
+          openModal(
+            "确认标记卸载冲突模块",
+            "仅为该模块写入 disable + remove 标记（绝不删除其文件），重启后由管理器调用其 uninstall.sh 正规卸载；同时开启本模块对应功能：" + namev + "。",
+            function () { resolveConflict("uninstall_theirs", idv, domv); }
+          );
+        };
+      }(id, domains, domLabels.join(" / ") || domains));
+      var btnKeep = document.createElement("button");
+      btnKeep.type = "button";
+      btnKeep.className = "miuix-btn neutral small";
+      btnKeep.textContent = "保留该模块（停用本模块冲突项）";
+      btnKeep.addEventListener("click", function (idv, domv) {
+        return function () { resolveConflict("keep_theirs", idv, domv); };
+      }(id, domains));
+      actBox.appendChild(btnDel);
+      actBox.appendChild(btnKeep);
+      row.appendChild(actBox);
+    }
     list.appendChild(row);
   }
 }

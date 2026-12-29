@@ -347,7 +347,13 @@ function bindEvents() {
       var next = prevVal === "1" ? "0" : "1";
       setSwitch("shutdownSwitch", next === "1");
       state.status.CFG_SHUTDOWN_ENABLE = next;
-      await applyConfPairs(["SHUTDOWN_ENABLE=" + next, "GAUGE_SHUTDOWN_VOLTAGE=2800", "GAUGE_TERM_VOLTAGE=2800"], {
+      // 仅提交开关本身，绝不覆盖用户已保存的自定义解容电压；仅当电压非法/缺失时回退默认 2800。
+      var pairs = ["SHUTDOWN_ENABLE=" + next];
+      var sdRaw = Number(state.status.CFG_GAUGE_SHUTDOWN_VOLTAGE);
+      var tmRaw = Number(state.status.CFG_GAUGE_TERM_VOLTAGE);
+      if (!isFinite(sdRaw) || sdRaw < 2600 || sdRaw > 3100) pairs.push("GAUGE_SHUTDOWN_VOLTAGE=2800");
+      if (!isFinite(tmRaw) || tmRaw < 2600 || tmRaw > 3100) pairs.push("GAUGE_TERM_VOLTAGE=2800");
+      await applyConfPairs(pairs, {
         quiet: true,
         revertOnFail: true,
         keepDirty: true,
@@ -356,6 +362,31 @@ function bindEvents() {
           setSwitch("shutdownSwitch", prevVal === "1");
         }
       });
+    });
+  });
+
+  // 充电接管总开关：关闭仅停用充电控流与 cvchg.ko，ZRAM / 触控 / 高刷 / 解容等独立功能不受影响。
+  onEl("chargeEnableSwitch", "click", function () {
+    enqueueMutation(async function () {
+      if (!state.status) return;
+      var prevVal = state.status.CFG_CHARGE_ENABLE === "0" ? "0" : "1";
+      var next = prevVal === "1" ? "0" : "1";
+      setSwitch("chargeEnableSwitch", next === "1");
+      state.status.CFG_CHARGE_ENABLE = next;
+      var ok = await applyConfPairs(["CHARGE_ENABLE=" + next], {
+        quiet: true,
+        revertOnFail: true,
+        keepDirty: true,
+        onRollback: function () {
+          if (state.status) state.status.CFG_CHARGE_ENABLE = prevVal;
+          setSwitch("chargeEnableSwitch", prevVal === "1");
+        }
+      });
+      if (ok) {
+        toast(next === "1"
+          ? "已启用充电接管控制（约 3 秒内恢复接管）"
+          : "已关闭充电接管控制：仅停用充电控流与 cvchg.ko，ZRAM / 触控 / 高刷 / 解容等独立功能不受影响");
+      }
     });
   });
 

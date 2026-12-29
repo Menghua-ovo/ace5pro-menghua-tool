@@ -3311,6 +3311,31 @@ html.has-hero-bg .hero-card > .charge-limit-bar .charge-limit-label {
   color: var(--mx-text-sec);
 }
 
+/* V3.2.0 3G：冲突功能域徽章与二选一裁决按钮 */
+.conflict-domains {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.conflict-domain-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.6;
+  background: var(--mx-surface);
+  border: 1px solid var(--mx-border);
+  color: var(--mx-text);
+}
+.conflict-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
 /* ---- V3.2.0 3C：功能落地总览 2 列点击直达网格、扩展信息折叠与关于页生态 ---- */
 .ov-grid {
   display: grid;
@@ -4283,13 +4308,25 @@ html.has-hero-bg.hero-immersive .hero-card .live-chart-wrap {
   background: rgba(0, 0, 0, 0.16);
   border-color: transparent;
 }
-html.has-hero-bg.hero-immersive .hero-card .soc-ring-inner {
-  background: rgba(0, 0, 0, 0.46);
-  color: #ffffff;
+/* V3.2.0 3G：沉浸状态卡改用真实 DOM 类名 .soc-track / .soc-track-soc */
+html.has-hero-bg.hero-immersive .hero-card .soc-track {
+  background: rgba(0, 0, 0, 0.20);
+  border: 1px solid rgba(255, 255, 255, 0.18);
 }
-html.has-hero-bg.hero-immersive .hero-card .soc-ring-inner b,
-html.has-hero-bg.hero-immersive .hero-card .soc-ring-inner small {
+html.has-hero-bg.hero-immersive .hero-card .soc-track-soc b,
+html.has-hero-bg.hero-immersive .hero-card .soc-track-soc small {
   color: #ffffff;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+html.has-hero-bg.hero-immersive .hero-card .tele-item {
+  background: rgba(0, 0, 0, 0.20);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+html.has-hero-bg.hero-immersive .hero-card .tele-item > span,
+html.has-hero-bg.hero-immersive .hero-card .tele-item > b,
+html.has-hero-bg.hero-immersive .hero-card .tele-item > b small {
+  color: #ffffff;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
 }
 
 /* 交互式按比例 Canvas 裁剪弹窗 */

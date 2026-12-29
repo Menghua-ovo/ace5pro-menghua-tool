@@ -386,14 +386,19 @@ export function renderSubpageSummaries(d) {
   if ($("protoPresetValue")) $("protoPresetValue").textContent = protoPresetLabel(curPreset);
 
   // 诊断页：进程与内核钩子实时摘要
-  if (d.HOOK_LOADED === "1") {
-    setDirVal("dirDiagHooksVal", "KO 钩子就绪", "ok");
-  } else if (d.RUN_MODE === "user_fallback") {
-    setDirVal("dirDiagHooksVal", "用户态降级", "warn");
+  // 严格优先级：disabled → failsafe → watchdog → user_fallback → ko_ready / ko → 兜底 HOOK_LOADED
+  if (d.RUN_MODE === "disabled") {
+    setDirVal("dirDiagHooksVal", "充电接管已停用", "muted");
   } else if (d.RUN_MODE === "failsafe") {
     setDirVal("dirDiagHooksVal", "过压锁存", "warn");
   } else if (d.RUN_MODE === "watchdog") {
     setDirVal("dirDiagHooksVal", "看门狗熔断", "warn");
+  } else if (d.RUN_MODE === "user_fallback") {
+    setDirVal("dirDiagHooksVal", "用户态降级", "warn");
+  } else if (d.RUN_MODE === "ko_ready" || d.RUN_MODE === "ko") {
+    setDirVal("dirDiagHooksVal", "KO 钩子就绪", "ok");
+  } else if (d.HOOK_LOADED === "1") {
+    setDirVal("dirDiagHooksVal", "KO 钩子就绪", "ok");
   } else if (d.RUN_MODE) {
     setDirVal("dirDiagHooksVal", String(d.RUN_MODE), "");
   }

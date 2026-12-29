@@ -13,6 +13,11 @@ export var FORM_LIMITS = {
   UFCS_CAP_MAX: { min: 500, max: 13700 },
   PPS_CAP_MAX: { min: 500, max: 6000 },
   SVOOC_CAP_MAX: { min: 500, max: 12700 },
+  ENGAGE_MAX_TEMP: { min: 350, max: 495 },
+  ENGAGE_RESUME_TEMP: { min: 300, max: 494 },
+  FULL_HOOK_MAX_TEMP: { min: 300, max: 495 },
+  GAUGE_SHUTDOWN_VOLTAGE: { min: 2600, max: 3100 },
+  GAUGE_TERM_VOLTAGE: { min: 2600, max: 3100 },
   SHELL_TEMP_INJECT_VAL: { min: 350, max: 450 },
   DISPLAY_OC_DELAY_MS: { min: 200, max: 3000 },
   DISPLAY_OC_STEP_GAP_MS: { min: 50, max: 1000 },
@@ -46,7 +51,10 @@ export function readNumInput(id, label, scale, confKey) {
   var lim = confKey && FORM_LIMITS[confKey];
   if (lim) {
     if (val < lim.min || val > lim.max) {
-      toast(label + " 超出允许范围 (" + lim.min + "–" + lim.max + ")");
+      var rangeTxt = (scale === 10)
+        ? ((lim.min / 10).toFixed(1) + "–" + (lim.max / 10).toFixed(1) + "°C")
+        : (lim.min + "–" + lim.max);
+      toast(label + " 超出允许范围 (" + rangeTxt + ")");
       try { el.focus(); } catch (e) {}
       return null;
     }

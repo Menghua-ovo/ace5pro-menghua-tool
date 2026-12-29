@@ -3,6 +3,7 @@ package com.menghua.ace5pro;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
@@ -69,11 +70,21 @@ public final class MainActivity extends Activity {
 
         webrootDir = new File(getFilesDir(), "webroot");
         root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#F7F7FA"));
+        root.setBackgroundColor(bgColor());
         setContentView(root);
 
         showLoading();
         prepareAsync();
+    }
+
+    /** 当前系统是否处于深色模式（夜间用纯黑窗口底，避免冷启动闪白屏）。 */
+    private boolean isNightMode() {
+        int mode = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        return mode == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    private int bgColor() {
+        return isNightMode() ? Color.BLACK : Color.parseColor("#F7F7FA");
     }
 
     // ==================== 启动流程 ====================
@@ -116,9 +127,10 @@ public final class MainActivity extends Activity {
                         + "stat -c %Y " + KsuBridge.MODULE_DIR + "/webroot/index.html "
                         + KsuBridge.MODULE_DIR + "/webroot/app.js "
                         + KsuBridge.MODULE_DIR + "/webroot/style.css "
-                        + KsuBridge.MODULE_DIR + "/webroot/material.css "
-                        + KsuBridge.MODULE_DIR + "/webroot/custom_wallpaper.jpg "
-                        + KsuBridge.MODULE_DIR + "/webroot/custom_hero_bg.jpg 2>/dev/null; true");
+                        + KsuBridge.MODULE_DIR + "/webroot/material.css && "
+                        + "for _wp in custom_wallpaper.jpg custom_hero_bg.jpg; do "
+                        + "[ -f " + KsuBridge.MODULE_DIR + "/webroot/$_wp ] "
+                        + "&& stat -c %Y " + KsuBridge.MODULE_DIR + "/webroot/$_wp || echo 0; done");
         String modVer = verRes.out.trim();
         android.content.SharedPreferences prefs = getSharedPreferences("menghua_apk", MODE_PRIVATE);
         boolean needCopy = verRes.code != 0
@@ -137,7 +149,12 @@ public final class MainActivity extends Activity {
             // 以 root 复制后必须把属主改回本应用，否则 700 权限下应用自己读不到
             int uid = android.os.Process.myUid();
             ShellExecutor.Result cp = shell.exec(
-                    "cp -rf " + KsuBridge.MODULE_DIR + "/webroot/. '" + dst + "'"
+                    "for _f in " + KsuBridge.MODULE_DIR + "/webroot/* " + KsuBridge.MODULE_DIR + "/webroot/.*; do "
+                            + "[ -e \"$_f\" ] || continue; "
+                            + "_b=${_f##*/}; "
+                            + "case \"$_b\" in .|..|.sys_wp_stage*) continue ;; esac; "
+                            + "cp -rf \"$_f\" '" + dst + "' || exit 1; "
+                            + "done"
                             + " && chown -R " + uid + ":" + uid + " '" + dst + "'"
                             + " && chmod -R 700 '" + dst + "'"
                             + " && echo __COPIED__");
@@ -186,7 +203,7 @@ public final class MainActivity extends Activity {
         webView = new WebView(this);
         webView.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        webView.setBackgroundColor(Color.parseColor("#F7F7FA"));
+        webView.setBackgroundColor(bgColor());
 
         WebSettings s = webView.getSettings();
         s.setJavaScriptEnabled(true);
@@ -363,8 +380,9 @@ public final class MainActivity extends Activity {
             }
             Map<String, String> headers = new HashMap<String, String>();
             headers.put("Cache-Control", "no-store");
+            String mime = mimeOf(path);
             return new WebResourceResponse(
-                    mimeOf(path), "UTF-8", 200, "OK", headers, new FileInputStream(f));
+                    mime, isTextMime(mime) ? "UTF-8" : null, 200, "OK", headers, new FileInputStream(f));
         } catch (Exception e) {
             return notFound();
         }
@@ -382,15 +400,15 @@ public final class MainActivity extends Activity {
         String src = KsuBridge.MODULE_DIR + "/webroot/" + fileName;
         String dst = dstFile.getAbsolutePath();
         int uid = android.os.Process.myUid();
-        ShellExecutor.Result r = shell.exec(
+        // 独立短生命周期 su -c 执行，避免与 KsuBridge 长任务争抢 shell 全局锁
+        String r = runSuShort(
                 "if [ -f '" + src + "' ]; then "
                         + "cp -f '" + src + "' '" + dst + "'"
                         + " && chown " + uid + ":" + uid + " '" + dst + "'"
                         + " && chmod 600 '" + dst + "'"
                         + " && echo __WP_OK__; "
-                        + "else rm -f '" + dst + "'; echo __WP_NONE__; fi",
-                8000L);
-        if (r != null && (r.out.contains("__WP_OK__") || r.out.contains("__WP_NONE__"))) {
+                        + "else rm -f '" + dst + "'; echo __WP_NONE__; fi");
+        if (r.contains("__WP_OK__") || r.contains("__WP_NONE__")) {
             if (slotKind == 1) {
                 lastHeroBgQuery = key;
             } else if (slotKind == 2) {
@@ -410,6 +428,87 @@ public final class MainActivity extends Activity {
                 .getBytes();
         return new WebResourceResponse("text/html", "UTF-8", 404, "Not Found",
                 headers, new ByteArrayInputStream(body));
+    }
+
+    /** 文本类 MIME 才传 UTF-8；二进制图片/字体必须传 null，避免解码错乱。 */
+    private static boolean isTextMime(String mime) {
+        if (mime == null) {
+            return false;
+        }
+        return mime.startsWith("text/")
+                || "application/javascript".equals(mime)
+                || "application/json".equals(mime)
+                || "image/svg+xml".equals(mime);
+    }
+
+    private static final String[] SU_SHORT_CANDIDATES = {
+            "/system/bin/su",
+            "/debug_ramdisk/su",
+            "/sbin/su",
+            "/data/adb/ksu/bin/su",
+            "/system/xbin/su",
+            "su"
+    };
+    private static final int SU_SHORT_MAX_BYTES = 65536;
+    private static final long SU_SHORT_TIMEOUT_SEC = 5L;
+
+    /** 独立短生命周期 su -c 执行（不经过 ShellExecutor 全局锁，带多路径回退与 5s 超时），返回合并输出。 */
+    private static String runSuShort(String cmd) {
+        Process p = null;
+        for (int i = 0; i < SU_SHORT_CANDIDATES.length; i++) {
+            String bin = SU_SHORT_CANDIDATES[i];
+            if (!"su".equals(bin) && !new File(bin).exists()) {
+                continue;
+            }
+            try {
+                p = new ProcessBuilder(bin, "-c", cmd).redirectErrorStream(true).start();
+                break;
+            } catch (Exception ignored) {
+                p = null;
+            }
+        }
+        if (p == null) {
+            return "";
+        }
+        final java.io.InputStream in = p.getInputStream();
+        final java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+        Thread reader = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                byte[] buf = new byte[512];
+                int total = 0;
+                try {
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        int allow = Math.min(n, SU_SHORT_MAX_BYTES - total);
+                        if (allow > 0) {
+                            bos.write(buf, 0, allow);
+                            total += allow;
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }, "mh-su-short");
+        reader.setDaemon(true);
+        reader.start();
+        try {
+            boolean done = p.waitFor(SU_SHORT_TIMEOUT_SEC, java.util.concurrent.TimeUnit.SECONDS);
+            if (!done) {
+                p.destroyForcibly();
+                try {
+                    reader.join(300L);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+                return "";
+            }
+            reader.join(500L);
+            return new String(bos.toByteArray(), "UTF-8");
+        } catch (Exception e) {
+            p.destroyForcibly();
+            return "";
+        }
     }
 
     private static String mimeOf(String path) {
@@ -495,7 +594,7 @@ public final class MainActivity extends Activity {
 
         TextView tv = new TextView(this);
         tv.setText("正在启动…");
-        tv.setTextColor(Color.parseColor("#6B6B70"));
+        tv.setTextColor(isNightMode() ? Color.parseColor("#B0B3B8") : Color.parseColor("#6B6B70"));
         tv.setTextSize(14f);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -520,13 +619,13 @@ public final class MainActivity extends Activity {
         TextView title = new TextView(this);
         title.setText("无法启动");
         title.setTextSize(20f);
-        title.setTextColor(Color.parseColor("#1F1F22"));
+        title.setTextColor(isNightMode() ? Color.WHITE : Color.parseColor("#1F1F22"));
         box.addView(title);
 
         TextView body = new TextView(this);
         body.setText(message);
         body.setTextSize(14f);
-        body.setTextColor(Color.parseColor("#6B6B70"));
+        body.setTextColor(isNightMode() ? Color.parseColor("#B0B3B8") : Color.parseColor("#6B6B70"));
         body.setLineSpacing(dp(4), 1f);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -666,7 +765,9 @@ public final class MainActivity extends Activity {
         }
         String probe = "(function(){"
                 + "var w=document.getElementById('wizardLayer');"
-                + "if(w && !w.hidden){var ws=document.getElementById('wizardSkip');if(ws){ws.click();return 'closed';}}"
+                + "if(w && !w.hidden){var wp=document.getElementById('wizardPrev');"
+                + "if(wp && !wp.hidden && !wp.disabled){wp.click();return 'back';}"
+                + "var ws=document.getElementById('wizardSkip');if(ws){ws.click();return 'closed';}}"
                 + "var l=document.querySelector('.mx-sheet-layer.is-open');"
                 + "if(l){var d=l.querySelector('[data-close]');if(d){d.click();return 'closed';}}"
                 + "var m=document.querySelector('.csv-modal-backdrop:not([hidden])');"

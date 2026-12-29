@@ -216,6 +216,34 @@ fn err_out(code: &str, detail: Option<&str>) -> String {
     s
 }
 
+/// `RUN_MODE` 严格优先级状态机：
+/// `disabled`（充电接管总开关关闭）→ `failsafe`（含 `failsafe_latched`）→ `watchdog`
+/// → `user_fallback`（KO 未加载 / 阶梯钩子未就绪）→ `ko_ready`。
+pub fn decide_run_mode(
+    charge_enable: u8,
+    ctl_phase: &str,
+    watchdog_active: u8,
+    hook_ld: u8,
+    ko_fb: u8,
+) -> (&'static str, &'static str) {
+    if charge_enable == 0 {
+        ("disabled", "充电接管总开关已关闭（仅运行独立功能）")
+    } else if ctl_phase == "failsafe" || ctl_phase == "failsafe_latched" {
+        ("failsafe", "FAILSAFE 锁存：CHG_DISABLE=1，等待重新插拔")
+    } else if watchdog_active == 1 {
+        (
+            "watchdog",
+            "内核钩子连续异常触发看门狗冷却，当前临时降级用户态控制",
+        )
+    } else if hook_ld == 0 {
+        ("user_fallback", "KO 未加载，当前运行在用户态基础降级模式")
+    } else if ko_fb == 1 {
+        ("user_fallback", "KO 阶梯钩子未就绪，当前运行在保守安全降级模式")
+    } else {
+        ("ko_ready", "内核钩子与主控协同就绪")
+    }
+}
+
 /// Distinguish active 5V OEM trickle (e.g. high-SOC/cold UFCS where OEM declined HV CP)
 /// from generic `idle` so WebUI never misleads users with "待机" while charging on 5V.
 pub(crate) fn classify_idle_phase(online: i64, chgtype: i64, vbus_mv: i64) -> &'static str {
@@ -1050,18 +1078,13 @@ pub fn cmd_status(env: &SysEnv) -> String {
         }
     }
 
-    let (run_mode, run_reason) = if ko_fb == 1 {
-        ("user_fallback", "内核钩子不可用，已降级用户态控流")
-    } else if ctl_phase == "failsafe" || ctl_phase == "failsafe_latched" {
-        ("failsafe", "FAILSAFE 锁存：CHG_DISABLE=1，等待重新插拔")
-    } else if hook_ld == 1 {
-        ("ko", "内核钩子已加载（KMI 匹配）")
-    } else {
-        (
-            "user_fallback",
-            "KO 未加载（KMI 不匹配或加载失败），已降级用户态控流",
-        )
-    };
+    let (run_mode, run_reason) = decide_run_mode(
+        cfg.charge_enable,
+        &ctl_phase,
+        watchdog_active,
+        hook_ld,
+        ko_fb,
+    );
     let tfg_temp = tfg_stat
         .split_whitespace()
         .nth(1)
@@ -1302,6 +1325,10 @@ pub fn cmd_status(env: &SysEnv) -> String {
     out.push_str(&format!("BYPASS_FORCE_BUCK={}\n", plc_buck_act));
     out.push_str(&format!("KMI_STATUS={}\n", kmi_status));
     out.push_str(&format!("HOOK_FAIL_REASON={}\n", hook_fail_reason));
+    out.push_str(&format!(
+        "CONFLICT_PENDING_COUNT={}\n",
+        crate::conflicts::pending_conflict_count(env)
+    ));
     let ko_last_err = read_trimmed(&env.log_dir.join(".ko_last_err")).unwrap_or_default();
     out.push_str(&format!("KO_LAST_ERR={}\n", ko_last_err));
     let ddrc = crate::ddrc::probe_ddrc_summary(env);
@@ -1532,12 +1559,34 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
     if args.is_empty() {
         return (1, err_out("invalid_arg", Some("empty_args")));
     }
+    // `UV_FORCE=1` 是解容事务放行开关，绝不落盘（否则 check-conf 会报 unknown_key）。
+    let mut uv_force = std::env::var("UV_FORCE").ok().as_deref() == Some("1");
+    let mut conf_pairs: Vec<String> = Vec::new();
+    for a in args {
+        if let Some((k, v)) = a.split_once('=') {
+            if k == "UV_FORCE" {
+                if v == "1" {
+                    uv_force = true;
+                }
+                continue;
+            }
+        }
+        conf_pairs.push(a.clone());
+    }
+    if conf_pairs.is_empty() {
+        return (1, err_out("invalid_arg", Some("empty_args")));
+    }
     let _lock = match DirLock::acquire(env.conf_lock_dir(), 40) {
         Some(l) => l,
         None => return (1, err_out("lock_busy", None)),
     };
 
     let (mut cfg, mut policy) = load_config_and_policy(env);
+    let old_charge_enable = cfg.charge_enable;
+    let old_shutdown_enable = cfg.shutdown_enable;
+    let old_shutdown_term_enable = cfg.shutdown_term_enable;
+    let old_gauge_shutdown = cfg.gauge_shutdown_voltage;
+    let old_gauge_term = cfg.gauge_term_voltage;
     let old_ufcs = cfg.ufcs_enable;
     let old_vooc = cfg.vooc_enable;
     let old_pps = cfg.pps_enable;
@@ -1562,9 +1611,9 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
     let old_doc_delay = cfg.display_oc_delay_ms;
     let old_doc_gap = cfg.display_oc_step_gap_ms;
 
-    for arg in args {
+    for arg in &conf_pairs {
         let Some((k, v)) = arg.split_once('=') else {
-            return (1, err_out("invalid_arg", Some(arg)));
+            return (1, err_out("invalid_arg", Some(arg.as_str())));
         };
         if let Err(e) = cfg.set_var(k, v) {
             return (1, err_out(e.code, Some(&e.detail)));
@@ -1579,8 +1628,133 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
         return (1, err_out(e.code, Some(&e.detail)));
     }
 
-    if !conf_update_keys(env, args, true) {
+    // ---- 解容事务：写盘之前完成 50mV 低压校验与节点热同步（失败绝不改写磁盘）----
+    let shutdown_touched = conf_pairs.iter().any(|a| {
+        a.starts_with("SHUTDOWN_ENABLE=")
+            || a.starts_with("SHUTDOWN_TERM_ENABLE=")
+            || a.starts_with("GAUGE_SHUTDOWN_VOLTAGE=")
+            || a.starts_with("GAUGE_TERM_VOLTAGE=")
+            || a.starts_with("SHUTDOWN_VOLTAGE=")
+    });
+    let shutdown_changed = shutdown_touched
+        || cfg.shutdown_enable != old_shutdown_enable
+        || cfg.shutdown_term_enable != old_shutdown_term_enable
+        || cfg.gauge_shutdown_voltage != old_gauge_shutdown
+        || cfg.gauge_term_voltage != old_gauge_term;
+    let cell_series = policy.cell_series;
+    if shutdown_changed {
+        let uv_conf = crate::ddrc::uv_conflict(env);
+        if uv_conf != "none" {
+            return (1, err_out("uv_conflict", Some(uv_conf)));
+        }
+        let restore_target = crate::ddrc::effective_restore_target_mv(
+            env,
+            &crate::ddrc::probe_ddrc_summary(env),
+        );
+        let old_eff = if old_shutdown_enable == 1 {
+            old_gauge_shutdown
+        } else {
+            restore_target
+        };
+        let new_eff = if cfg.shutdown_enable == 1 {
+            cfg.gauge_shutdown_voltage
+        } else {
+            restore_target
+        };
+        let old_term_eff = if old_shutdown_enable == 1 && old_shutdown_term_enable == 1 {
+            old_gauge_term
+        } else {
+            restore_target
+        };
+        let new_term_eff = if cfg.shutdown_enable == 1 && cfg.shutdown_term_enable == 1 {
+            cfg.gauge_term_voltage
+        } else {
+            restore_target
+        };
+        let disabling = old_shutdown_enable == 1 && cfg.shutdown_enable == 0;
+        let mut target = 0i64;
+        if disabling || new_eff > old_eff {
+            target = target.max(new_eff);
+        }
+        if (disabling && old_shutdown_term_enable == 1) || new_term_eff > old_term_eff {
+            target = target.max(new_term_eff);
+        }
+        if target > 0 && !uv_force {
+            let vbat = crate::ddrc::read_live_vbat_cell_mv(env, cell_series);
+            let blocked = match vbat {
+                Some(v) => v <= target + crate::ddrc::UV_LOW_VBAT_GUARD_MARGIN_MV,
+                None => true,
+            };
+            if blocked {
+                let detail = format!(
+                    "vbat_cell_mv={};target_mv={}",
+                    vbat.map(|v| v.to_string())
+                        .unwrap_or_else(|| "unavailable".to_string()),
+                    target
+                );
+                return (1, err_out("uv_low_vbat", Some(&detail)));
+            }
+        }
+        // 校验通过：先热同步 4 个内核节点（透传 uv_force=true 避免 1mV 边界差二次拦截）。
+        let _ = crate::service::sync_shutdown_voltage_with_opts(
+            env,
+            cfg.shutdown_enable,
+            cfg.gauge_shutdown_voltage,
+            cfg.gauge_term_voltage,
+            cfg.shutdown_term_enable,
+            cell_series,
+            true,
+        );
+    }
+
+    if !conf_update_keys(env, &conf_pairs, true) {
+        if shutdown_changed {
+            let _ = crate::service::sync_shutdown_voltage_with_opts(
+                env,
+                old_shutdown_enable,
+                old_gauge_shutdown,
+                old_gauge_term,
+                old_shutdown_term_enable,
+                cell_series,
+                true,
+            );
+        }
         return (1, err_out("write_failed", None));
+    }
+
+    // ---- 充电接管总开关热切换（1->0 精准停控充释节点；0->1 拉起 service-daemon）----
+    if cfg.charge_enable != old_charge_enable {
+        if cfg.charge_enable == 0 {
+            let pids = find_module_pids_fast(env);
+            for pid in [pids.ctl_pid, pids.wait_pid] {
+                if pid > 0 {
+                    let _ = Command::new(find_cmd("kill"))
+                        .args(["-TERM", &pid.to_string()])
+                        .output();
+                }
+            }
+            clear_kernel_hooks(env);
+            shell_temp_inject_clear(env);
+            clear_all_forces(env, false);
+            let _ = sync_plc_force_buck(env, false);
+            let _ = crate::sys::mmi_set_enable(env, true);
+            if !cfg!(test) && cvchg_loaded(env) {
+                let _ = Command::new(find_cmd("rmmod")).arg("cvchg").output();
+            }
+        } else if !cfg!(test) {
+            let pids = find_module_pids_fast(env);
+            if pids.svc_pid == 0 {
+                let self_exe = std::env::current_exe()
+                    .unwrap_or_else(|_| env.mod_dir.join("bin/menghua_core"));
+                let _ = Command::new(self_exe)
+                    .arg("service-daemon")
+                    .env("MODDIR", &env.mod_dir)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn();
+            }
+        }
     }
 
     let pids = find_module_pids_fast(env);
@@ -1775,6 +1949,25 @@ pub fn cmd_reset_conf(env: &SysEnv) -> (i32, String) {
         return (1, err_out("write_failed", None));
     }
     let (cfg, policy) = load_config_and_policy(env);
+    // V3.2.0 3G：恢复默认后同步清理内置 LZ4KDS preinit 与一次性暂存标记。
+    let _ = crate::zram_lz4kds::disable_builtin_preinit(env);
+    let _ = fs::remove_file(env.log_dir.join(".temp_full_once"));
+    let _ = fs::remove_file(env.log_dir.join(".proto_preset_once"));
+    // 充电接管总开关由 0 恢复为默认 1 时，若无 service 则拉起守护（主循环 3s 内接管加载 KO）。
+    if old.charge_enable == 0 && cfg.charge_enable == 1 && !cfg!(test) {
+        let pids = find_module_pids_fast(env);
+        if pids.svc_pid == 0 {
+            let self_exe = std::env::current_exe()
+                .unwrap_or_else(|_| env.mod_dir.join("bin/menghua_core"));
+            let _ = Command::new(self_exe)
+                .arg("service-daemon")
+                .env("MODDIR", &env.mod_dir)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
+    }
     let pids = find_module_pids_fast(env);
     let ht_active = read_ht_active_fast(env, pids.ctl_pid);
     let ht_hold = ht_hold_status(env, &cfg, &policy, None, None, pids.ctl_pid, ht_active);
@@ -2494,7 +2687,7 @@ pub fn cmd_export(env: &SysEnv, kind: &str, args: &[String]) -> (i32, String) {
             }
             let out = env
                 .export_dir
-                .join(format!("cvchg-{}.log", format_compact_ts()));
+                .join(format!("menghua_ace5pro-{}.log", format_compact_ts()));
             if fs::copy(&src, &out).is_err() {
                 return (1, err_out("copy_failed", None));
             }
@@ -2945,9 +3138,15 @@ pub fn cmd_snapshot(env: &SysEnv) -> (i32, String) {
         cmd_status(env),
         cmd_nodes(env)
     );
-    let _ = fs::write(tmp.join("summary.txt"), summary);
+    let _ = fs::write(
+        tmp.join("summary.txt"),
+        crate::bundle::redact_text(&summary),
+    );
     if let Some(log) = read_tail_text(&env.log_file(), 400) {
-        let _ = fs::write(tmp.join("log-tail.txt"), log);
+        let _ = fs::write(
+            tmp.join("log-tail.txt"),
+            crate::bundle::redact_text(&log),
+        );
     }
     for (src, dst) in [
         (env.state_file(), "state.txt"),
@@ -2957,7 +3156,9 @@ pub fn cmd_snapshot(env: &SysEnv) -> (i32, String) {
         (env.conf_path.clone(), "menghua_ace5pro.conf"),
     ] {
         if src.is_file() {
-            let _ = fs::copy(&src, tmp.join(dst));
+            if let Some(txt) = read_full(&src) {
+                let _ = fs::write(tmp.join(dst), crate::bundle::redact_text(&txt));
+            }
         }
     }
     let name = format!("menghua_ace5pro-snapshot-{}.tar.gz", format_compact_ts());
@@ -3124,6 +3325,8 @@ pub fn cmd_csv_sessions(env: &SysEnv, args: &[String]) -> (i32, String) {
         .unwrap_or(10)
         .clamp(1, 50);
     let files = list_csv_files_sorted(&env.log_dir, false);
+    let (_, policy) = load_config_and_policy(env);
+    let series_f = f64::from(policy.cell_series.as_u8());
     let mut out = String::from("RESULT=ok\n");
     let mut idx = 0usize;
     for (bn, path, _, _) in files.iter().take(limit) {
@@ -3157,7 +3360,7 @@ pub fn cmd_csv_sessions(env: &SysEnv, args: &[String]) -> (i32, String) {
             soc1 = soc;
             ep1 = ep;
             n += 1;
-            let pw = (2.0 * (vb / 1000.0) * (ib / 1000.0)).abs();
+            let pw = (series_f * (vb / 1000.0) * (ib / 1000.0)).abs();
             if pw > pwmax {
                 pwmax = pw;
             }
@@ -3394,6 +3597,43 @@ fn cmd_app_charge_rules(env: &SysEnv, args: &[String]) -> (i32, String) {
     }
 }
 
+/// `cmd_proto_preset` 切回 `Auto` 的同步策略（纯函数，便于单测覆盖全部优先级）：
+/// 返回 `(skip_sync, deferred, switches)`。
+/// - 控充运行中（`ctl_running`）且 `Auto`：仅删一次性标记交由主控下一拍平滑接管（`skip_sync=true`）；
+/// - 高温保持：`deferred=true` 不写节点；
+/// - 否则：在线且无控充进程时套用在线防毛刺守卫（避免当场把当前握手协议写 `*_DISABLE=1`）。
+pub fn proto_preset_sync_plan(
+    preset_is_auto: bool,
+    ctl_running: bool,
+    ht_hold: bool,
+    online: bool,
+    cur_ct: Option<i64>,
+    raw: (u8, u8, u8),
+) -> (bool, bool, (u8, u8, u8)) {
+    if preset_is_auto && ctl_running {
+        return (true, false, raw);
+    }
+    if ht_hold {
+        return (false, true, raw);
+    }
+    if online && !ctl_running {
+        let preset = if preset_is_auto {
+            crate::proto_preset::ProtoPreset::Auto
+        } else {
+            // 非 Auto 预设不做在线守卫（显式选择即刻生效）
+            return (false, false, raw);
+        };
+        let (sw, _) = crate::proto_preset::defer_online_conflict_proto(
+            online,
+            preset,
+            cur_ct,
+            raw,
+        );
+        return (false, false, sw);
+    }
+    (false, false, raw)
+}
+
 fn cmd_proto_preset(env: &SysEnv, args: &[String]) -> (i32, String) {
     let act = args.first().map(|s| s.as_str()).unwrap_or("get");
     let preset = match act {
@@ -3421,13 +3661,31 @@ fn cmd_proto_preset(env: &SysEnv, args: &[String]) -> (i32, String) {
     }
     let (cfg, _) = load_config_and_policy(env);
     let (u, v, p) = crate::proto_preset::resolve_effective_proto_switches(&cfg, preset);
-    let deferred = if crate::sys::ht_hold_exists(env) {
-        1u8
+    let online_flag = read_trimmed(&env.usb_online_file).as_deref() == Some("1");
+    let online = u8::from(online_flag);
+    let pids = find_module_pids_fast(env);
+    let cur_ct = if online_flag {
+        read_battery_log(env)
+            .filter(|b| b.wired_online == 1 && b.charge_type > 0)
+            .map(|b| b.charge_type)
     } else {
-        let _ = crate::sys::sync_protocol_disables(env, u, v, p);
-        0u8
+        None
     };
-    let online = u8::from(read_trimmed(&env.usb_online_file).as_deref() == Some("1"));
+    let (skip_sync, deferred_flag, (eu, ev, ep)) = proto_preset_sync_plan(
+        preset == crate::proto_preset::ProtoPreset::Auto,
+        pids.ctl_pid != 0,
+        crate::sys::ht_hold_exists(env),
+        online_flag,
+        cur_ct,
+        (u, v, p),
+    );
+    let deferred = u8::from(deferred_flag);
+    if skip_sync {
+        // 控充运行中切回 Auto：仅删一次性标记，交由主控下一拍平滑接管，避免当场断流。
+        let _ = fs::remove_file(env.log_dir.join(".proto_preset_once"));
+    } else if deferred == 0 {
+        let _ = crate::sys::sync_protocol_disables(env, eu, ev, ep);
+    }
     (
         0,
         format!(
@@ -3435,6 +3693,295 @@ fn cmd_proto_preset(env: &SysEnv, args: &[String]) -> (i32, String) {
             preset.as_str(),
             online,
             deferred
+        ),
+    )
+}
+
+fn valid_conflict_module_id(id: &str) -> bool {
+    if id.is_empty() || id.len() > 64 || id.starts_with('.') || id.contains("..") {
+        return false;
+    }
+    if id == "menghua_ace5pro" {
+        return false;
+    }
+    id.chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+fn parse_conflict_domains(csv: &str) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    for raw in csv.split(',') {
+        let d = raw.trim();
+        if d.is_empty() {
+            continue;
+        }
+        let Some(known) = crate::conflicts::DOMAINS.iter().find(|x| **x == d) else {
+            return Vec::new();
+        };
+        if !out.contains(known) {
+            out.push(*known);
+        }
+    }
+    out
+}
+
+fn conflict_module_roots(env: &SysEnv) -> Vec<PathBuf> {
+    if cfg!(test) {
+        return env
+            .mod_dir
+            .parent()
+            .map(|p| vec![p.to_path_buf()])
+            .unwrap_or_default();
+    }
+    let mut v = Vec::new();
+    for r in ["/data/adb/modules", "/data/adb/modules_update"] {
+        if Path::new(r).is_dir() {
+            v.push(PathBuf::from(r));
+        }
+    }
+    if v.is_empty() {
+        if let Some(p) = env.mod_dir.parent() {
+            v.push(p.to_path_buf());
+        }
+    }
+    v
+}
+
+fn locate_conflict_module_dirs(env: &SysEnv, id: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for root in conflict_module_roots(env) {
+        let d = root.join(id);
+        if d.is_dir() && !out.contains(&d) {
+            out.push(d);
+        }
+    }
+    out
+}
+
+fn rewrite_lines_removing_id(path: &Path, remove: impl Fn(&str) -> bool) {
+    let Ok(txt) = fs::read_to_string(path) else {
+        return;
+    };
+    let kept: Vec<&str> = txt
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !remove(l))
+        .collect();
+    let mut body = String::new();
+    for l in kept {
+        body.push_str(l);
+        body.push('\n');
+    }
+    let _ = fs::write(path, body);
+}
+
+fn refresh_conflict_cache(env: &SysEnv) {
+    let rep = crate::conflicts::scan_conflicts(env);
+    let _ = crate::conflicts::refresh_pending_cache(env, &rep);
+}
+
+/// WebUI 冲突二选一裁决：
+/// - `uninstall_theirs`：仅对目标模块打 `disable`+`remove`（绝不 `rm -rf`），重开我方域；
+/// - `keep_theirs`：停用我方冲突域并立即热释放，写 `conflict_decisions.conf`。
+fn cmd_conflict_resolve(env: &SysEnv, args: &[String]) -> (i32, String) {
+    let action = args.first().map(|s| s.as_str()).unwrap_or("");
+    let target_id = args.get(1).map(|s| s.as_str()).unwrap_or("");
+    let domains_csv = args.get(2).map(|s| s.as_str()).unwrap_or("");
+    if action != "uninstall_theirs" && action != "keep_theirs" {
+        return (1, err_out("invalid_arg", Some("action")));
+    }
+    if !valid_conflict_module_id(target_id) {
+        return (1, err_out("invalid_module_id", Some(target_id)));
+    }
+    let domains = parse_conflict_domains(domains_csv);
+    if domains.is_empty() {
+        return (1, err_out("invalid_domains", Some(domains_csv)));
+    }
+    let target_dirs = locate_conflict_module_dirs(env, target_id);
+    if target_dirs.is_empty() {
+        return (1, err_out("module_not_found", Some(target_id)));
+    }
+    let _lock = match DirLock::acquire(env.conf_lock_dir(), 40) {
+        Some(l) => l,
+        None => return (1, err_out("lock_busy", None)),
+    };
+    let decisions_path = env.log_dir.join("conflict_decisions.conf");
+    let yields_path = env.log_dir.join("install_yields.conf");
+    let id_owned = target_id.to_string();
+    if action == "uninstall_theirs" {
+        for target_dir in &target_dirs {
+            let _ = fs::write(target_dir.join("disable"), "");
+            let _ = fs::write(target_dir.join("remove"), "");
+        }
+        if !cfg!(test) {
+            let roots: Vec<PathBuf> = [
+                "/metadata/vold/ksu/preinit",
+                "/metadata/watchdog/ksu/preinit",
+                "/metadata/ksu/preinit",
+            ]
+            .iter()
+            .map(|p| PathBuf::from(p).join(target_id))
+            .collect();
+            let _ = crate::zram_lz4kds::cleanup_at(
+                &PathBuf::from("/nonexistent-menghua-preinit"),
+                &roots,
+                Path::new(crate::zram_lz4kds::KSUD_PATH),
+                true,
+            );
+        }
+        let mut pairs: Vec<String> = Vec::new();
+        for d in &domains {
+            match *d {
+                "charging" => pairs.push("CHARGE_ENABLE=1".to_string()),
+                "shell_temp" => pairs.push("SHELL_TEMP_INJECT=1".to_string()),
+                "touch" => pairs.push("TOUCH_ENABLE=1".to_string()),
+                "jierong" => pairs.push("SHUTDOWN_ENABLE=1".to_string()),
+                "volume" => pairs.push("MEDIA_VOLUME_STEPS=30".to_string()),
+                "zram" => pairs.push("ZRAM_ENABLE=1".to_string()),
+                _ => {}
+            }
+        }
+        if !pairs.is_empty() && !conf_update_keys(env, &pairs, true) {
+            return (1, err_out("write_failed", None));
+        }
+        let (cfg, policy) = load_config_and_policy(env);
+        if domains.contains(&"volume") {
+            let _ = crate::volume::sync_media_volume_prop(env, cfg.media_volume_steps);
+        }
+        if domains.contains(&"zram") {
+            let _ = crate::zram_lz4kds::sync_algo_driven_preinit(
+                env,
+                cfg.zram_enable,
+                cfg.zram_size_mb,
+                &cfg.zram_algo,
+            );
+        }
+        if domains.contains(&"touch") && cfg.touch_enable == 1 {
+            let _ = crate::touch::apply_once(env);
+        }
+        if domains.contains(&"jierong") && cfg.shutdown_enable == 1 {
+            let _ = crate::service::sync_shutdown_voltage_with_opts(
+                env,
+                cfg.shutdown_enable,
+                cfg.gauge_shutdown_voltage,
+                cfg.gauge_term_voltage,
+                cfg.shutdown_term_enable,
+                policy.cell_series,
+                false,
+            );
+        }
+        if domains.contains(&"charging") && cfg.charge_enable == 1 && !cfg!(test) {
+            let pids = find_module_pids_fast(env);
+            if pids.svc_pid == 0 {
+                let self_exe = std::env::current_exe()
+                    .unwrap_or_else(|_| env.mod_dir.join("bin/menghua_core"));
+                let _ = Command::new(self_exe)
+                    .arg("service-daemon")
+                    .env("MODDIR", &env.mod_dir)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn();
+            }
+        }
+        rewrite_lines_removing_id(&decisions_path, |l| {
+            l.split_once('=').is_some_and(|(k, _)| k.trim() == id_owned)
+        });
+        rewrite_lines_removing_id(&yields_path, |l| {
+            l.split('\t').nth(1).is_some_and(|id| id.trim() == id_owned)
+        });
+        refresh_conflict_cache(env);
+        return (
+            0,
+            "RESULT=ok\nCODE=ok\nACTION=uninstall_theirs\nREBOOT_REQUIRED=1\n".to_string(),
+        );
+    }
+
+    // keep_theirs：置 0 我方冲突域并立即热释放
+    let mut pairs: Vec<String> = Vec::new();
+    for d in &domains {
+        match *d {
+            "charging" => pairs.push("CHARGE_ENABLE=0".to_string()),
+            "shell_temp" => pairs.push("SHELL_TEMP_INJECT=0".to_string()),
+            "touch" => {
+                pairs.push("TOUCH_ENABLE=0".to_string());
+                pairs.push("TOUCH_AUTO_SWITCH=0".to_string());
+            }
+            "jierong" => {
+                pairs.push("SHUTDOWN_ENABLE=0".to_string());
+                pairs.push("SHUTDOWN_TERM_ENABLE=0".to_string());
+            }
+            "volume" => pairs.push("MEDIA_VOLUME_STEPS=0".to_string()),
+            "zram" => pairs.push("ZRAM_ENABLE=0".to_string()),
+            _ => {}
+        }
+    }
+    if !pairs.is_empty() && !conf_update_keys(env, &pairs, true) {
+        return (1, err_out("write_failed", None));
+    }
+    let (cfg, _) = load_config_and_policy(env);
+    let mut reboot = 0u8;
+    if domains.contains(&"charging") && cfg.charge_enable == 0 {
+        let pids = find_module_pids_fast(env);
+        for pid in [pids.ctl_pid, pids.wait_pid] {
+            if pid > 0 {
+                let _ = Command::new(find_cmd("kill"))
+                    .args(["-TERM", &pid.to_string()])
+                    .output();
+            }
+        }
+        clear_kernel_hooks(env);
+        shell_temp_inject_clear(env);
+        clear_all_forces(env, false);
+        let _ = sync_plc_force_buck(env, false);
+        let _ = crate::sys::mmi_set_enable(env, true);
+        if !cfg!(test) && cvchg_loaded(env) {
+            let _ = Command::new(find_cmd("rmmod")).arg("cvchg").output();
+        }
+    }
+    if domains.contains(&"shell_temp") && cfg.shell_temp_inject == 0 {
+        shell_temp_inject_clear(env);
+    }
+    if domains.contains(&"touch") {
+        let _ = crate::touch::restore(env);
+    }
+    if domains.contains(&"jierong") {
+        let restore =
+            crate::ddrc::effective_restore_target_mv(env, &crate::ddrc::probe_ddrc_summary(env));
+        let _ = crate::service::sync_shutdown_voltage(env, 0, restore, restore, 0);
+    }
+    if domains.contains(&"volume") {
+        let _ = crate::volume::sync_media_volume_prop(env, cfg.media_volume_steps);
+        reboot = 1;
+    }
+    if domains.contains(&"zram") {
+        let _ = crate::zram_lz4kds::disable_builtin_preinit(env);
+        let _ = crate::zram_lz4kds::sync_algo_driven_preinit(
+            env,
+            0,
+            cfg.zram_size_mb,
+            &cfg.zram_algo,
+        );
+        reboot = 1;
+    }
+    // 写裁决记录（先去重同模块历史行，避免重复点击叠加多行）
+    rewrite_lines_removing_id(&decisions_path, |l| {
+        l.split_once('=').is_some_and(|(k, _)| k.trim() == id_owned)
+    });
+    let mut decisions = fs::read_to_string(&decisions_path).unwrap_or_default();
+    if !decisions.ends_with('\n') && !decisions.is_empty() {
+        decisions.push('\n');
+    }
+    decisions.push_str(&format!("{}={}\n", target_id, domains_csv));
+    let _ = fs::write(&decisions_path, decisions);
+    rewrite_lines_removing_id(&yields_path, |l| {
+        l.split('\t').nth(1).is_some_and(|id| id.trim() == id_owned)
+    });
+    refresh_conflict_cache(env);
+    (
+        0,
+        format!(
+            "RESULT=ok\nCODE=ok\nACTION=keep_theirs\nREBOOT_REQUIRED={}\n",
+            reboot
         ),
     )
 }
@@ -3486,7 +4033,12 @@ pub fn dispatch_webui(env: &SysEnv, args: &[String]) -> (i32, String) {
         "app_charge_rules" => cmd_app_charge_rules(env, rest),
         "proto_preset" => cmd_proto_preset(env, rest),
         "diag_bundle" => cmd_diag_bundle(env, rest),
-        "conflicts" => (0, crate::conflicts::format_kv(&crate::conflicts::scan_conflicts(env))),
+        "conflicts" => {
+            let rep = crate::conflicts::scan_conflicts(env);
+            let _ = crate::conflicts::refresh_pending_cache(env, &rep);
+            (0, crate::conflicts::format_kv(&rep))
+        }
+        "conflict_resolve" => cmd_conflict_resolve(env, rest),
         "wallpaper" => crate::wallpaper::cmd_wallpaper(env, rest),
         "display_oc_kick" => cmd_display_oc_kick(env),
         "display_oc_probe" => cmd_display_oc_probe(env),

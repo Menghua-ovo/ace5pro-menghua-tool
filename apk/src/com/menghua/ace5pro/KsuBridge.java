@@ -6,6 +6,9 @@ import android.content.Context;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowInsetsController;
 import android.webkit.JavascriptInterface;
 
 import org.json.JSONObject;
@@ -20,8 +23,8 @@ import java.util.concurrent.TimeUnit;
  * 向 WebView 注入 window.ksu 的等价实现。
  *
  * WebUI 前端原本依赖 KernelSU 提供的：
- *   window.ksu.exec(cmd, callbackName)  -> 执行后回调 window[callbackName](errno, stdout, stderr)
- *   window.ksu.moduleInfo()             -> { moduleDir: "..." }
+ *   window.ksu.exec(cmd, callbackName)  执行后回调 window[callbackName](errno, stdout, stderr)
+ *   window.ksu.moduleInfo()             { moduleDir: "..." }
  *
  * 这里用 su 实现同样语义，前端代码零改动。
  */
@@ -100,6 +103,51 @@ public final class KsuBridge {
     @JavascriptInterface
     public String moduleInfo() {
         return "{\"moduleDir\":\"" + MODULE_DIR + "\"}";
+    }
+
+    /**
+     * 同步系统状态栏 / 导航栏底色与亮暗图标（由前端主题/纯黑 AMOLED 切换调用）。
+     * 严格 Java 8 匿名内部类（无 lambda / 方法引用）。
+     */
+    @JavascriptInterface
+    public void syncSystemBars(final boolean isDark, final boolean isAmoled) {
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Window window = activity.getWindow();
+                    if (window == null) {
+                        return;
+                    }
+                    int color = isDark ? (isAmoled ? 0xFF000000 : 0xFF131314) : 0xFFF7F7F7;
+                    window.setStatusBarColor(color);
+                    window.setNavigationBarColor(color);
+                    int flags = window.getDecorView().getSystemUiVisibility();
+                    int light = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                    int lightNav = View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                    if (isDark) {
+                        flags = flags & ~light & ~lightNav;
+                    } else {
+                        flags = flags | light | lightNav;
+                    }
+                    window.getDecorView().setSystemUiVisibility(flags);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        WindowInsetsController c = window.getInsetsController();
+                        if (c != null) {
+                            int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                                    | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                            if (isDark) {
+                                c.setSystemBarsAppearance(0, mask);
+                            } else {
+                                c.setSystemBarsAppearance(mask, mask);
+                            }
+                        }
+                    }
+                } catch (Exception e) {
+                    // 旧版或特殊 ROM 可能不支持动态改色，静默降级
+                }
+            }
+        });
     }
 
     /** APK 自身版本号（供前端判断是否需要提示更新 APK）。 */

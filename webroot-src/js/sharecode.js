@@ -10,8 +10,8 @@ export var SHARE_MAX_LEN = 1024;
 export var SHARE_FIELD_RULES = {
   THERMAL_TARGET:        { code: "T",  kind: "int",  min: 300,   max: 500,   label: "目标平衡温度", unit: "°C", scale: 10 },
   DERATE_FLOOR_MA:       { code: "DF", kind: "int",  min: 300,   max: 2000,  label: "温控最低电流", unit: "mA" },
-  ENGAGE_MAX_TEMP:       { code: "TX", kind: "int",  min: 350,   max: 500,   label: "高温退回阈值", unit: "°C", scale: 10 },
-  ENGAGE_RESUME_TEMP:    { code: "TR", kind: "int",  min: 300,   max: 499,   label: "高温恢复阈值", unit: "°C", scale: 10 },
+  ENGAGE_MAX_TEMP:       { code: "TX", kind: "int",  min: 350,   max: 495,   label: "高温退回阈值", unit: "°C", scale: 10 },
+  ENGAGE_RESUME_TEMP:    { code: "TR", kind: "int",  min: 300,   max: 494,   label: "高温恢复阈值", unit: "°C", scale: 10 },
   UFCS_CAP_MAX:          { code: "C",  kind: "int",  min: 500,   max: 13700, label: "UFCS 电流封顶", unit: "mA" },
   PPS_CAP_MAX:           { code: "P",  kind: "int",  min: 500,   max: 6000,  label: "PPS 电流封顶", unit: "mA" },
   SVOOC_CAP_MAX:         { code: "SV", kind: "int",  min: 500,   max: 12700, label: "SVOOC 电流封顶", unit: "mA" },
@@ -24,7 +24,7 @@ export var SHARE_FIELD_RULES = {
   TERM_CURR:             { code: "TI", kind: "int",  min: 100,   max: 3000,  label: "截止电流", unit: "mA" },
   TERM_SOC:              { code: "TS", kind: "int",  min: 90,    max: 100,   label: "截止 SOC", unit: "%" },
   TERM_COUNT:            { code: "TN", kind: "int",  min: 1,     max: 10,    label: "连续确认次数" },
-  FULL_HOOK_MAX_TEMP:    { code: "FT", kind: "int",  min: 300,   max: 500,   label: "满充票温度阀", unit: "°C", scale: 10 },
+  FULL_HOOK_MAX_TEMP:    { code: "FT", kind: "int",  min: 300,   max: 495,   label: "满充票温度阀", unit: "°C", scale: 10 },
   LADDER_MV_MARGIN:      { code: "LV", kind: "int",  min: 0,     max: 40,    label: "阶梯抬压余量", unit: "mV" },
   RAMP_COARSE_MA:        { code: "RC", kind: "int",  min: 0,     max: 2000,  label: "粗调步长", unit: "mA" },
   RAMP_COARSE_BELOW_PCT: { code: "RP", kind: "int",  min: 0,     max: 100,   label: "粗调启用阈值", unit: "%cap" },
@@ -68,7 +68,7 @@ export var SHARE_ORDER = [
 export var SHARE_DEFAULTS = {
   THERMAL_TARGET: 500,
   DERATE_FLOOR_MA: 910,
-  ENGAGE_MAX_TEMP: 500,
+  ENGAGE_MAX_TEMP: 495,
   ENGAGE_RESUME_TEMP: 480,
   UFCS_CAP_MAX: 13700,
   PPS_CAP_MAX: 5000,
@@ -103,7 +103,7 @@ export var SHARE_DEFAULTS = {
   TERM_CURR: 1100,
   TERM_SOC: 100,
   TERM_COUNT: 3,
-  FULL_HOOK_MAX_TEMP: 500,
+  FULL_HOOK_MAX_TEMP: 495,
   LADDER_MV_MARGIN: 15,
   GAUGE_RATE: 1000,
   VOTABLE_DIV: 1
@@ -111,6 +111,7 @@ export var SHARE_DEFAULTS = {
 
 /* 明确禁止导出/导入的高危或设备专属字段（即使出现在分享码里也只会被忽略） */
 export var SHARE_RESTRICTED_FIELDS = {
+  CHARGE_ENABLE: 1,
   GAUGE_TERM_VOLTAGE: 1,
   SHUTDOWN_TERM_ENABLE: 1,
   GAUGE_SHUTDOWN_VOLTAGE: 1,

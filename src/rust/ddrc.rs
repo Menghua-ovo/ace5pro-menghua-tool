@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::sys::{parse_i64_strict, read_trimmed, SysEnv};
+use crate::units::CellSeries;
 
 /// Fallback factory shutdown voltage when no `ddrc_strategy` table is available (mV).
 pub const DD_DEFAULT_ORIG_MV: i64 = 3000;
@@ -270,4 +271,29 @@ pub fn uv_conflict(env: &SysEnv) -> &'static str {
 /// has at least 50 mV headroom (or is unavailable -> fail-closed for raising/restore directions).
 pub fn low_vbat_guard_allow(vbat_mv: i64, target_eff_mv: i64) -> bool {
     vbat_mv > 0 && vbat_mv >= target_eff_mv + UV_LOW_VBAT_GUARD_MARGIN_MV
+}
+
+/// Read live single-cell battery voltage (mV).
+/// Priority: `power_supply/battery/voltage_now` (2S pack disambiguation: `4701..=9400 mV`
+/// halved for `S2`), fallback `battery_log.vbat_mv`. Result clamped to `2000..=4700 mV`.
+pub fn read_live_vbat_cell_mv(env: &SysEnv, cell_series: CellSeries) -> Option<i64> {
+    if let Some(raw) = read_trimmed(&env.ps_batt_dir.join("voltage_now"))
+        .and_then(|s| parse_i64_strict(&s))
+        .filter(|&v| v > 0)
+    {
+        let mv = if raw > 20_000 { raw / 1000 } else { raw };
+        let cell_mv = if mv <= 4700 {
+            Some(mv)
+        } else if cell_series == CellSeries::S2 && mv <= 9400 {
+            Some(mv / 2)
+        } else {
+            None
+        };
+        if let Some(v) = cell_mv.filter(|&v| (2000..=4700).contains(&v)) {
+            return Some(v);
+        }
+    }
+    crate::sys::read_battery_log(env)
+        .map(|b| b.vbat_mv)
+        .filter(|&v| (2000..=4700).contains(&v))
 }

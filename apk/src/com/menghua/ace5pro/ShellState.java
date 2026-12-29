@@ -36,8 +36,9 @@ public final class ShellState {
     public static final String[] PRESET_FIELDS = {
             "THERMAL_TARGET",
             "DERATE_FLOOR_MA",
-            "CAP_MAX",
+            "UFCS_CAP_MAX",
             "PPS_CAP_MAX",
+            "SVOOC_CAP_MAX",
             "RAMP_COARSE_MA",
             "RAMP_COARSE_BELOW_PCT",
             "BRIGHT_SCREEN_CAP_ENABLE",
@@ -46,10 +47,10 @@ public final class ShellState {
     };
     /** 与 webroot-src/js/presets.js 逐项一致；顺序对应 PRESET_IDS。 */
     private static final int[][] PRESET_VALUES = {
-            {450, 910, 13700, 5000, 500, 85, 0, 8000, 13700},
-            {480, 910, 13700, 5000, 800, 90, 0, 8000, 13700},
-            {400, 910, 8000, 4000, 300, 80, 0, 8000, 13700},
-            {420, 910, 12000, 4500, 400, 85, 1, 6000, 13700}
+            {500, 910, 13700, 5000, 9100, 500, 85, 1, 8000, 13700},
+            {500, 910, 13700, 5000, 10000, 700, 90, 1, 10000, 13700},
+            {410, 910, 8000, 4000, 6000, 300, 80, 1, 4500, 13700},
+            {390, 910, 12000, 4500, 7000, 400, 85, 1, 3500, 13700}
     };
 
     private ShellState() {
@@ -105,13 +106,16 @@ public final class ShellState {
         return out;
     }
 
-    /** 当前配置的 9 个 CFG_* 字段是否与该预设完全一致。 */
+    /** 当前配置的 10 个 CFG_* 字段是否与该预设完全一致（UFCS_CAP_MAX 兼容回退 CFG_CAP_MAX）。 */
     public static boolean matchesPreset(int idx, Map<String, String> cfg) {
         if (idx < 0 || idx >= PRESET_IDS.length || cfg == null) {
             return false;
         }
         for (int i = 0; i < PRESET_FIELDS.length; i++) {
             String raw = cfg.get("CFG_" + PRESET_FIELDS[i]);
+            if ((raw == null || raw.length() == 0) && "UFCS_CAP_MAX".equals(PRESET_FIELDS[i])) {
+                raw = cfg.get("CFG_CAP_MAX");
+            }
             if (raw == null || raw.length() == 0) {
                 return false;
             }

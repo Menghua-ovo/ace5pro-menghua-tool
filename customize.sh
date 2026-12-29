@@ -22,7 +22,7 @@ ui_print "- touch: 触控 XML 覆盖 + 120/240/360Hz 或 60–1000Hz 自定义�
 ui_print "- media_volume: 媒体音量 原厂(不做修改)/适中(30，默认)/均衡(50) 或 5–100 自定义总档位（重启生效）"
 ui_print "- zram: 开机按配置重建 zram0，容量 10–24G 预设/自定义，算法自动检测内核支持"
 ui_print "- webui_config: KernelSU/Magisk WebUI 配置、状态与监控"
-ui_print "- 5A PPS 的硬前提是已刷入修改版 dtbo；未刷时 5A 请求会被原厂过流/满充判据打断"
+ui_print "- 5A PPS 默认走免 DTBO 55W PPS 自动适配（Hook G）；已刷 5A 修改版 DTBO 则原生满血协同"
 ui_print "- 内置 bin/ko/6.6-android15-8-4k.ko（ko_abi=10，GKI 6.6 KMI）已在一加 Ace 5 Pro 内核实测可加载；启动时按 KMI 自动判断并用 puc_stat 校验钩子，不可用时降级用户态控充"
 
 # ---- 兼容性检测摘要（只读，不修改配置）----
@@ -241,19 +241,34 @@ if [ -n "$_modpath_norm" ] && [ "$_modpath_norm" != "/data/adb/modules/menghua_a
               "$MODPATH/logs/.temp_full_once" \
               "$MODPATH/logs/.thermal.tmp."* \
               "$MODPATH/logs/.state.tmp."* 2>/dev/null
+        # 安装期避让记录每次重扫；用户二选一裁决记录必须保留
+        rm -f "$MODPATH/logs/install_yields.conf" 2>/dev/null
     fi
 fi
 # ---- 覆盖升级：按本机导出 CRC 选包刷新内置 LZ4KDS preinit（零侵入，默认不创建）----
 _old_mod=/data/adb/modules/menghua_ace5pro
 _old_preinit_conf="$_old_mod/preinit/preinit.conf"
 _ext_conflict=0
-for _id in ace5pro_lz4kds lz4kds lz4kds_sidecar op13_zram_extend; do
-    if [ -d "/data/adb/modules/$_id" ] && \
-       [ ! -f "/data/adb/modules/$_id/disable" ] && \
-       [ ! -f "/data/adb/modules/$_id/remove" ]; then
-        _ext_conflict=1
-    fi
+for _root in /data/adb/modules /data/adb/modules_update; do
+    for _id in lz4kds lz4kds_sidecar op13_zram_extend ace5pro_lz4kds Easy_ZRAM; do
+        if [ -d "$_root/$_id" ] && \
+           [ ! -f "/data/adb/modules/$_id/disable" ] && \
+           [ ! -f "/data/adb/modules/$_id/remove" ] && \
+           [ ! -f "/data/adb/modules_update/$_id/disable" ] && \
+           [ ! -f "/data/adb/modules_update/$_id/remove" ]; then
+            _ext_conflict=1
+        fi
+    done
 done
+# 仅清理本模块自己在 KSU metadata 下的 preinit 副本（绝不触碰其他模块）
+_mh_clear_our_preinit_meta() {
+    rm -rf /metadata/vold/ksu/preinit/menghua_ace5pro \
+           /metadata/watchdog/ksu/preinit/menghua_ace5pro \
+           /metadata/ksu/preinit/menghua_ace5pro 2>/dev/null
+    if [ -x /data/adb/ksu/bin/ksud ]; then
+        /data/adb/ksu/bin/ksud initrc refresh 2>/dev/null
+    fi
+}
 if [ -f "$_old_preinit_conf" ] && [ "$_ext_conflict" = "0" ]; then
     _ko_rel=""
     if [ -f "$MODPATH/bin/menghua_core" ]; then
@@ -274,10 +289,15 @@ if [ -f "$_old_preinit_conf" ] && [ "$_ext_conflict" = "0" ]; then
         ui_print "- 已按本机内核导出 CRC 刷新内置 LZ4KDS KO（$_ko_rel）"
     else
         rm -rf "$MODPATH/preinit"
-        ui_print "- 警告: 无法确认本机可用的 LZ4KDS KO 变体（内核/导出 CRC 不匹配或资产缺失），已清理 preinit/，请开机后在 WebUI 重新开启"
+        _mh_clear_our_preinit_meta
+        ui_print "- 警告: 无法确认本机可用的 LZ4KDS KO 变体（内核/导出 CRC 不匹配或资产缺失），已清理 preinit/ 与 KSU metadata 副本，请开机后在 WebUI 重新开启"
     fi
 else
     rm -rf "$MODPATH/preinit"
+    if [ "$_ext_conflict" = "1" ]; then
+        _mh_clear_our_preinit_meta
+        ui_print "- 检测到外部 ZRAM/LZ4KDS 模块活跃，本模块已自动避让并清理自身 preinit 与 metadata 副本（原模块文件完整保留）"
+    fi
 fi
 # ---- 从旧 pkr110_menghuaovo 模块迁移配置、日志与 CSV ----
 _old=/data/adb/modules/pkr110_menghuaovo
@@ -317,174 +337,15 @@ if [ -d "$_old" ] && [ "$_old" != "$_modpath_norm" ]; then
     fi
 fi
 
-# ---- 从更早的 cvchg 模块迁移（仅在没有更新配置时）----
-_old=/data/adb/modules/cvchg
-if [ -d "$_old" ] && [ "$_old" != "$_modpath_norm" ]; then
-    ui_print "- 检测到旧 cvchg 模块，迁移配置与历史记录"
-    if [ "$_have_conf" = "0" ] && [ -f "$_old/cvchg.conf" ]; then
-        cp -af "$_old/cvchg.conf" "$_new_conf"
-        _have_conf=1
-        sed -i 's/^PPS_CAP_MAX=.*/PPS_CAP_MAX=5000/' "$_new_conf" 2>/dev/null || true
-        grep -q '^PPS_CAP_MAX=' "$_new_conf" 2>/dev/null || echo 'PPS_CAP_MAX=5000' >> "$_new_conf"
-        sed -i 's/^SHUTDOWN_VOLTAGE=.*/SHUTDOWN_VOLTAGE=2800/' "$_new_conf" 2>/dev/null || true
-        grep -q '^SHUTDOWN_VOLTAGE=' "$_new_conf" 2>/dev/null || echo 'SHUTDOWN_VOLTAGE=2800' >> "$_new_conf"
-        ui_print "- 已迁移旧配置: cvchg.conf -> menghua_ace5pro.conf"
-    fi
-    if [ -d "$_old/logs" ]; then
-        mkdir -p "$MODPATH/logs"
-        for f in "$_old"/logs/cvchg.log*; do
-            [ -f "$f" ] || continue
-            case "${f##*/}" in
-                cvchg.log)   _dst="$MODPATH/logs/menghua_ace5pro.log" ;;
-                cvchg.log.*) _dst="$MODPATH/logs/menghua_ace5pro.log.${f##*.}" ;;
-                *) continue ;;
-            esac
-            [ -e "$_dst" ] || cp -af "$f" "$_dst"
-        done
-        for f in "$_old"/logs/cvchg-run-*.csv*; do
-            [ -f "$f" ] || continue
-            _b=${f##*/}
-            _b=${_b#cvchg-run-}
-            _dst="$MODPATH/logs/menghua_ace5pro-run-$_b"
-            [ -e "$_dst" ] || cp -af "$f" "$_dst"
-        done
-        ui_print "- 已迁移历史日志与 CSV"
-    fi
-    touch "$_old/disable" "$_old/remove" 2>/dev/null
-    rm -rf "$_old" 2>/dev/null
-    if [ -d "$_old" ]; then
-        ui_print "- 警告: 旧 cvchg 目录未能完全删除，已标记 disable/remove（重启后不再加载）"
-    else
-        ui_print "- 已移除旧 cvchg 模块目录"
-    fi
-fi
-
+# 注：V3.2.0 3G 起不再收编/删除任何外部充电/触控/音量/ZRAM 模块（含历史 cvchg），
+# 统一交由下方 `_mh_scan_and_yield_conflicts` 只关闭本模块对应域，外部模块文件零触碰。
 # V3.0 兼容提示：旧键 CAP_MAX 原样保留（由 Rust config.rs 平滑映射到 UFCS_CAP_MAX，不改写不删除）
 if [ -f "$_new_conf" ] && grep -q '^[[:space:]]*CAP_MAX[[:space:]]*=' "$_new_conf" 2>/dev/null; then
     ui_print "- 检测到旧键 CAP_MAX：V3.0 自动兼容为 UFCS_CAP_MAX（保留原键，可无损回退 V2.4.2）"
 fi
 
-# ---- 接管独立触控模块 OPlusTouchOptimize_ACE5P 的配置并移除，避免双写 ----
-_touch_old=/data/adb/modules/OPlusTouchOptimize_ACE5P
-if [ -d "$_touch_old" ] && [ "$_touch_old" != "$_modpath_norm" ]; then
-    ui_print "- 检测到独立触控模块，正在合并其采样率设置"
-    _ten=1
-    _tr=360
-    if [ -f "$_touch_old/touch.conf" ]; then
-        while IFS='=' read -r _k _v || [ -n "$_k" ]; do
-            case "$_k" in
-                enabled) case "$_v" in 0|1) _ten=$_v ;; esac ;;
-                rate)    case "$_v" in ''|*[!0-9]*) ;; *) _tr=$_v ;; esac ;;
-            esac
-        done < "$_touch_old/touch.conf"
-    fi
-    case "$_tr" in ''|*[!0-9]*) _tr=360 ;; esac
-    [ "$_tr" -lt 60 ] && _tr=360
-    [ "$_tr" -gt 1000 ] && _tr=360
-    if [ -f "$_new_conf" ]; then
-        if grep -q '^TOUCH_ENABLE=' "$_new_conf" 2>/dev/null; then
-            sed -i "s/^TOUCH_ENABLE=.*/TOUCH_ENABLE=$_ten/" "$_new_conf" 2>/dev/null || true
-        else
-            printf '\n# ---- 触控优化 ----\nTOUCH_ENABLE=%s\n' "$_ten" >> "$_new_conf"
-        fi
-        if grep -q '^TOUCH_RATE=' "$_new_conf" 2>/dev/null; then
-            sed -i "s/^TOUCH_RATE=.*/TOUCH_RATE=$_tr/" "$_new_conf" 2>/dev/null || true
-        else
-            printf 'TOUCH_RATE=%s\n' "$_tr" >> "$_new_conf"
-        fi
-    fi
-    ui_print "- 已合并触控配置: TOUCH_ENABLE=$_ten TOUCH_RATE=${_tr}Hz"
-    touch "$_touch_old/disable" "$_touch_old/remove" 2>/dev/null
-    pkill -f "$_touch_old/service.sh" 2>/dev/null
-    pkill -f "httpd -p 127.0.0.1:18080" 2>/dev/null
-    rm -rf "$_touch_old" 2>/dev/null
-    if [ -d "$_touch_old" ]; then
-        ui_print "- 警告: 独立触控模块未能完全删除，已标记 remove（重启后不再加载）"
-    else
-        ui_print "- 已移除独立触控模块，触控功能由 menghua_core 接管"
-    fi
-fi
-
-# ---- 合并独立音量模块 ACDH（30阶音量）的档位并移除，避免两个模块写同一属性 ----
-_acdh_old=/data/adb/modules/ACDH
-if [ -d "$_acdh_old" ] && [ "$_acdh_old" != "$_modpath_norm" ]; then
-    _acdh_steps=0
-    _acdh_raw=""
-    if [ -f "$_acdh_old/system.prop" ]; then
-        _acdh_raw=$(awk -F= '
-            /^[[:space:]]*ro\.config\.media_vol_steps[[:space:]]*=/ {
-                v=$2; gsub(/[[:space:]\r]/, "", v); print v; exit
-            }
-        ' "$_acdh_old/system.prop" 2>/dev/null)
-    fi
-    if [ -z "$_acdh_raw" ] && command -v getprop >/dev/null 2>&1; then
-        _acdh_raw=$(getprop ro.config.media_vol_steps 2>/dev/null | tr -d '\r ')
-    fi
-    case "$_acdh_raw" in
-        ''|*[!0-9]*) _acdh_steps=0 ;;
-        *) _acdh_steps=$((_acdh_raw + 1)) ;;
-    esac
-    if [ "$_acdh_steps" -lt 5 ] || [ "$_acdh_steps" -gt 100 ]; then
-        _acdh_steps=0
-    fi
-    if [ -f "$_new_conf" ] && [ "$_acdh_steps" -ge 5 ]; then
-        _set_conf_key MEDIA_VOLUME_STEPS "$_acdh_steps" "$_new_conf"
-        ui_print "- 已合并音量档位: ${_acdh_steps} 阶（属性值 $((_acdh_steps - 1))，重启后生效）"
-    fi
-    touch "$_acdh_old/disable" "$_acdh_old/remove" 2>/dev/null
-    rm -rf "$_acdh_old" 2>/dev/null
-    if [ -d "$_acdh_old" ]; then
-        ui_print "- 警告: 独立音量模块未能完全删除，已标记 remove（重启后不再加载）"
-    else
-        ui_print "- 已移除独立音量模块，媒体音量由本模块统一接管"
-    fi
-fi
-
-# ---- 合并独立 ZRAM 模块 Easy_ZRAM 的容量/算法并移除，避免开机双重建 zram0 ----
-_zram_old=/data/adb/modules/Easy_ZRAM
-if [ -d "$_zram_old" ] && [ "$_zram_old" != "$_modpath_norm" ]; then
-    _zram_active=1
-    [ -f "$_zram_old/disable" ] && _zram_active=0
-    _zram_algo=""
-    _zram_size_mb=0
-    if [ -f "$_zram_old/service.sh" ]; then
-        _zram_algo=$(sed -n 's/^[[:space:]]*ZRAM_ALGO=["'\'']*\([A-Za-z0-9_-][A-Za-z0-9_-]*\)["'\'']*.*/\1/p' "$_zram_old/service.sh" 2>/dev/null | head -n 1)
-        _zram_size_raw=$(sed -n 's/^[[:space:]]*ZRAM_SIZE=["'\'']*\([0-9][0-9]*[GgMm]\)["'\'']*.*/\1/p' "$_zram_old/service.sh" 2>/dev/null | head -n 1)
-        if [ -n "$_zram_size_raw" ]; then
-            _zram_size_num=${_zram_size_raw%?}
-            _zram_size_unit=${_zram_size_raw#"$_zram_size_num"}
-            case "$_zram_size_unit" in
-                G|g) _zram_size_mb=$((_zram_size_num * 1024)) ;;
-                M|m) _zram_size_mb=$_zram_size_num ;;
-            esac
-        fi
-    fi
-    [ -n "$_zram_algo" ] || _zram_algo=zstd
-    case "$_zram_algo" in
-        *[!A-Za-z0-9_-]*) _zram_algo=zstd ;;
-    esac
-    [ "${#_zram_algo}" -le 24 ] || _zram_algo=zstd
-    if [ "$_zram_size_mb" -lt 256 ] || [ "$_zram_size_mb" -gt 32768 ]; then
-        _zram_size_mb=16384
-    fi
-    if [ -f "$_new_conf" ] && [ "$_zram_active" = "1" ]; then
-        _set_conf_key ZRAM_ENABLE 1 "$_new_conf"
-        _set_conf_key ZRAM_ALGO "$_zram_algo" "$_new_conf"
-        _set_conf_key ZRAM_SIZE_MB "$_zram_size_mb" "$_new_conf"
-        ui_print "- 已合并 ZRAM 配置: ${_zram_size_mb}MB / ${_zram_algo}，开机由本模块接管"
-    elif [ "$_zram_active" != "1" ]; then
-        ui_print "- 独立 ZRAM 模块处于禁用状态，仅移除模块，ZRAM 继续保持关闭"
-    fi
-    touch "$_zram_old/disable" "$_zram_old/remove" 2>/dev/null
-    pkill -f "$_zram_old/service.sh" 2>/dev/null
-    rm -rf "$_zram_old" 2>/dev/null
-    if [ -d "$_zram_old" ]; then
-        ui_print "- 警告: 独立 ZRAM 模块未能完全删除，已标记 remove（重启后不再加载）"
-    else
-        ui_print "- 已移除独立 ZRAM 模块，ZRAM 由本模块统一接管"
-    fi
-fi
-
+# 注：V3.2.0 3G 起不再自动删除/禁用/杀进程任何独立触控、音量、ZRAM 模块，
+# 统一由 `_mh_scan_and_yield_conflicts` 关闭本模块对应功能域（外部模块零触碰）。
 # 清理历史配置中的 NUL 填充与 CR，避免 grep/sed 将配置识别为二进制
 if [ -f "$_new_conf" ] && command -v tr >/dev/null 2>&1; then
     if tr -d '\000\r' < "$_new_conf" > "$_new_conf.clean" 2>/dev/null; then
@@ -496,6 +357,10 @@ fi
 
 # 旧配置补齐触控键（V1.1.0 新增）
 if [ -f "$_new_conf" ]; then
+    # V3.2.0 3G：充电接管总开关（1=接管充电控流与 cvchg.ko；0=仅停用充电控流，独立功能不受影响）
+    grep -q '^CHARGE_ENABLE=' "$_new_conf" 2>/dev/null || {
+        printf '\n# ---- 充电接管总开关（1=接管充电控流与 cvchg.ko；0=仅停用充电控流）----\nCHARGE_ENABLE=1\n' >> "$_new_conf"
+    }
     grep -q '^TOUCH_ENABLE=' "$_new_conf" 2>/dev/null || {
         printf '\n# ---- 触控优化 ----\nTOUCH_ENABLE=1\n' >> "$_new_conf"
     }
@@ -600,87 +465,213 @@ if [ -f "$_new_conf" ]; then
     }
 fi
 
-# ---- 合并解容辅助 DTBO（dtbo_desc_module）的 2% 防省电开关并移除，避免双份 dumpsys 伪装 ----
-# 该模块的 service.sh 常驻循环用 dumpsys battery set level 2 防止超级省电，
-# 与本模块 LOW_BATT_HOLD_ENABLE 功能重复。这里读取它的启用状态合并为开关值后移除。
-# 注意：该模块的 deep_dischg 复位与 bcc_current 放开不搬入（会与智能温控冲突）。
-_dtbo_old=/data/adb/modules/dtbo_desc_module
-if [ -d "$_dtbo_old" ] && [ "$_dtbo_old" != "$_modpath_norm" ]; then
-    _dtbo_active=1
-    [ -f "$_dtbo_old/disable" ] && _dtbo_active=0
-    # 只有当对方确实在跑 2% 伪装时才把本模块开关打开
-    _dtbo_has_fake=0
-    if [ -f "$_dtbo_old/service.sh" ] && grep -q 'dumpsys battery set level' "$_dtbo_old/service.sh" 2>/dev/null; then
-        _dtbo_has_fake=1
-    fi
-    if [ -f "$_new_conf" ] && [ "$_dtbo_active" = "1" ] && [ "$_dtbo_has_fake" = "1" ]; then
-        _set_conf_key LOW_BATT_HOLD_ENABLE 1 "$_new_conf"
-        ui_print "- 已合并 2% 防省电开关：开启（原解容辅助模块正在伪装电量）"
-    elif [ "$_dtbo_active" != "1" ]; then
-        ui_print "- 解容辅助 DTBO 处于禁用状态，仅移除模块，2% 防省电保持关闭"
-    fi
-    touch "$_dtbo_old/disable" "$_dtbo_old/remove" 2>/dev/null
-    pkill -f "$_dtbo_old/service.sh" 2>/dev/null
-    rm -rf "$_dtbo_old" 2>/dev/null
-    if [ -d "$_dtbo_old" ]; then
-        ui_print "- 警告: 解容辅助 DTBO 未能完全删除，已标记 remove（重启后不再加载）"
-    else
-        ui_print "- 已移除解容辅助 DTBO，防超级省电由本模块统一接管"
-    fi
-fi
+# 注：V3.2.0 3G 起不再合并/移除 dtbo_desc_module，统一由 `_mh_scan_and_yield_conflicts`
+# 按域（jierong + 必要时 low_batt）只关闭本模块对应功能，外部模块零触碰。
+# ---- V3.2.0 3G 安装期轻量粗扫 + 我方分域自动避让（绝不触碰任何外部模块）----
+# 命中后只关闭本模块对应功能域，外部模块文件/状态零修改；开机后可在 WebUI 二选一裁决。
+_mh_yield_note() {
+    printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$MODPATH/logs/install_yields.conf" 2>/dev/null
+    ui_print "- [自动避让] $3 ($2) [$1] → 已关闭本模块对应功能，原模块文件完整保留"
+}
 
-# ---- V3.2.0 安装时只读冲突模块扫描（绝不擅自删除第三方模块，仅清晰提示）----
-_mh_scan_conflicts() {
-    local _m _id _name _hit=0 _lvl _reason
-    [ -d /data/adb/modules ] || return 0
-    for _m in /data/adb/modules/*; do
-        [ -d "$_m" ] || continue
-        _id=${_m##*/}
-        case "$_id" in menghua_ace5pro|.*) continue ;; esac
-        [ -f "$_m/disable" ] && continue
-        [ -f "$_m/remove" ] && continue
-        _name=""
-        if [ -f "$_m/module.prop" ]; then
-            _name=$(awk -F= '$1=="name"{print $2; exit}' "$_m/module.prop" 2>/dev/null | tr -d '\r')
-        fi
-        [ -n "$_name" ] || _name="$_id"
-        _lvl=""
-        _reason=""
-        case "$_id" in
-            cvchg|op13-cvchg|op13_cvchg|acc|acca|BatteryChargeLimit|charge_controller|oplus_chg_unlock)
-                _lvl="高危"; _reason="充电控制/cvchg 冲突" ;;
-            ace5pro_lz4kds|lz4kds|lz4kds_sidecar|op13_zram_extend|Easy_ZRAM)
-                _lvl="高危"; _reason="ZRAM / LZ4KDS 接管冲突（工具箱会自动让渡）" ;;
-            uvctl|uv2800)
-                _lvl="提示"; _reason="电池解容节点重叠" ;;
-        esac
-        if [ -z "$_lvl" ] && [ -f "$_m/preinit/oplus_bsp_hybridswap_zram.ko" ]; then
-            _lvl="高危"; _reason="含 ZRAM preinit 内核侧载"
-        fi
-        if [ -z "$_lvl" ] && grep -qE '(/sys/module/cvchg|UFCS_IBUS|WIRED_FCC|mmi_charging_enable|bcc_current)' "$_m/service.sh" "$_m/post-fs-data.sh" 2>/dev/null; then
-            _lvl="高危"; _reason="脚本写入充电强控节点"
-        fi
-        if [ -z "$_lvl" ] && grep -qE '(/sys/block/zram0/comp_algorithm|/sys/block/zram0/disksize)' "$_m/service.sh" "$_m/post-fs-data.sh" 2>/dev/null; then
-            _lvl="提示"; _reason="脚本修改 zram0 配置"
-        fi
-        if [ -z "$_lvl" ] && grep -q 'ro.config.media_vol_steps' "$_m/system.prop" 2>/dev/null; then
-            _lvl="提示"; _reason="修改媒体音量总阶数属性"
-        fi
-        if [ -z "$_lvl" ] && grep -q 'touchHidlTest' "$_m/service.sh" "$_m/post-fs-data.sh" 2>/dev/null; then
-            _lvl="提示"; _reason="修改触控采样率"
-        fi
-        if [ -n "$_lvl" ]; then
-            _hit=$((_hit + 1))
-            ui_print "- [冲突检测][${_lvl}] ${_name} (${_id}): ${_reason}"
-        fi
+_mh_upgrade_conflict_note() {
+    ui_print "- [冲突提醒] $3 ($2) [$1] → 覆盖升级保留已有开关，开机后可在 WebUI 诊断页确认处理"
+}
+
+_mh_scan_and_yield_conflicts() {
+    local _root _m _id _idlow _name _namelow _meta _payload _blob _action _exact _d _f _seen_ids _dec_file
+    [ -f "$_new_conf" ] || return 0
+    mkdir -p "$MODPATH/logs" 2>/dev/null
+    : > "$MODPATH/logs/install_yields.conf" 2>/dev/null
+    _dec_file="$MODPATH/logs/conflict_decisions.conf"
+    _seen_ids="|"
+    # 先扫 modules_update 再扫 modules，双根同 ID 去重；任一根存在 disable/remove 均视为非活跃
+    for _root in /data/adb/modules_update /data/adb/modules; do
+        [ -d "$_root" ] || continue
+        for _m in "$_root"/*; do
+            [ -d "$_m" ] || continue
+            _id=${_m##*/}
+            case "$_id" in menghua_ace5pro|pkr110_menghuaovo|.*) continue ;; esac
+            case "$_seen_ids" in *"|$_id|"*) continue ;; esac
+            _seen_ids="${_seen_ids}${_id}|"
+            if [ -f "/data/adb/modules/$_id/disable" ] || [ -f "/data/adb/modules/$_id/remove" ] || \
+               [ -f "/data/adb/modules_update/$_id/disable" ] || [ -f "/data/adb/modules_update/$_id/remove" ]; then
+                continue
+            fi
+            # 已在 WebUI 裁决过的模块跨升级尊重用户决定，不再重复拍回开关
+            if [ -f "$_dec_file" ] && awk -F= -v id="$_id" '$1==id{f=1; exit} END{exit !f}' "$_dec_file" 2>/dev/null; then
+                continue
+            fi
+            _idlow=$(printf '%s' "$_id" | tr 'A-Z' 'a-z')
+            case "$_idlow" in
+                magic_mount*|zygisk*|lsposed*|shamiko*|tricky_store*|playintegrity*|oh_my_keymint|device_faker|universal_display_oc|coloros_game_refresh|cosa_injector)
+                    continue ;;
+            esac
+            _name=""
+            if [ -f "$_m/module.prop" ]; then
+                _name=$(awk -F= '$1=="name"{print $2; exit}' "$_m/module.prop" 2>/dev/null | tr -d '\r')
+            fi
+            [ -n "$_name" ] || _name="$_id"
+            _namelow=$(printf '%s' "$_name" | tr 'A-Z' 'a-z')
+            _meta="$_idlow $_namelow"
+            # 载荷检测：脚本 / system.prop / sepolicy / preinit / bin / *.ko / tp 固件
+            _payload=0
+            for _f in service.sh post-fs-data.sh boot-completed.sh action.sh system.prop sepolicy.rule; do
+                [ -f "$_m/$_f" ] && _payload=1
+            done
+            [ -d "$_m/preinit" ] && _payload=1
+            [ -d "$_m/bin" ] && _payload=1
+            [ -d "$_m/system/odm/firmware/tp" ] && _payload=1
+            [ -d "$_m/odm/firmware/tp" ] && _payload=1
+            for _f in "$_m"/*.ko; do
+                [ -f "$_f" ] && _payload=1
+            done
+            # 精确高危 ID（不受纯静态 overlay 豁免）
+            _exact=0
+            case "$_idlow" in
+                cvchg|op13-cvchg|op13_cvchg|acc|acca|batterychargelimit|charge_controller|oplus_chg_unlock|byby|lz4kds|lz4kds_sidecar|op13_zram_extend|ace5pro_lz4kds|easy_zram|uvctl|uv2800|dtbo_desc_module)
+                    _exact=1 ;;
+            esac
+            if [ "$_exact" != "1" ] && [ "$_payload" != "1" ]; then
+                continue   # 纯静态 UI 美化 overlay 豁免（状态栏电池图标/动画等）
+            fi
+            _blob=""
+            for _f in service.sh post-fs-data.sh boot-completed.sh system.prop; do
+                [ -f "$_m/$_f" ] && _blob="$_blob$(cat "$_m/$_f" 2>/dev/null)"
+            done
+            _action=""
+            [ -f "$_m/action.sh" ] && _action=$(cat "$_m/action.sh" 2>/dev/null)
+
+            # 1) charging
+            _d=""
+            case "$_idlow" in
+                cvchg|op13-cvchg|op13_cvchg|acc|acca|batterychargelimit|charge_controller|oplus_chg_unlock|byby)
+                    _d="charging" ;;
+            esac
+            if [ -z "$_d" ]; then
+                case "$_meta" in
+                    *charging*|*charge*|*battery*|*fastchg*|*supervooc*|*svooc*|*ufcs*|*快充*|*充电*|*控充*|*停充*|*旁路*)
+                        _d="charging" ;;
+                esac
+            fi
+            if [ -z "$_d" ] && printf '%s' "$_meta" | grep -Eiq '((^|[^a-z0-9])(pps|vooc|acc|acca|chg|batt|byby)($|[^a-z0-9]))'; then
+                _d="charging"
+            fi
+            if [ -z "$_d" ] && printf '%s' "$_blob" | grep -qE '(/sys/module/cvchg|UFCS_IBUS|UFCS_CURR|PPS_CURR|VOOC_CURR|WIRED_FCC|WIRED_ICL|mmi_charging_enable|bcc_current|/proc/oplus-votable|/sys/class/oplus_chg)'; then
+                _d="charging"
+            fi
+            if [ -n "$_d" ]; then
+                if [ "$_have_conf" = "1" ]; then
+                    _mh_upgrade_conflict_note charging "$_id" "$_name"
+                else
+                    _set_conf_key CHARGE_ENABLE 0 "$_new_conf"
+                    _mh_yield_note charging "$_id" "$_name"
+                fi
+            fi
+
+            # 2) shell_temp（含 action.sh 按需遮蔽 mmi_charging_enable / cool_down）
+            _d=""
+            if printf '%s' "$_blob" | grep -qE '(/proc/shell-temp|dumpsys horae)'; then _d="shell_temp"; fi
+            if printf '%s' "$_action" | grep -qE '(/proc/shell-temp|dumpsys horae)'; then _d="shell_temp"; fi
+            if printf '%s' "$_action" | grep -qE '(mount --bind|mount -o bind)' && \
+               printf '%s' "$_action" | grep -qE '(mmi_charging_enable|cool_down)'; then
+                _d="shell_temp"
+            fi
+            if [ -n "$_d" ]; then
+                if [ "$_have_conf" = "1" ]; then
+                    _mh_upgrade_conflict_note shell_temp "$_id" "$_name"
+                else
+                    _set_conf_key SHELL_TEMP_INJECT 0 "$_new_conf"
+                    _mh_yield_note shell_temp "$_id" "$_name"
+                fi
+            fi
+
+            # 3) zram（含 ace5pro_lz4kds / Easy_ZRAM）
+            _d=""
+            case "$_meta" in
+                *zram*|*lz4k*|*hybridswap*|*内存压缩*) _d="zram" ;;
+            esac
+            [ -f "$_m/preinit/oplus_bsp_hybridswap_zram.ko" ] && _d="zram"
+            if [ -z "$_d" ] && printf '%s' "$_blob" | grep -qE '(/sys/block/zram0|oplus_bsp_hybridswap_zram)'; then
+                _d="zram"
+            fi
+            if [ -n "$_d" ]; then
+                # 双 preinit ZRAM KO 无论首次安装还是升级都必须防碰撞
+                if [ -f "$_m/preinit/oplus_bsp_hybridswap_zram.ko" ]; then
+                    rm -rf "$MODPATH/preinit"
+                    _mh_clear_our_preinit_meta
+                fi
+                if [ "$_have_conf" = "1" ]; then
+                    _mh_upgrade_conflict_note zram "$_id" "$_name"
+                else
+                    _set_conf_key ZRAM_ENABLE 0 "$_new_conf"
+                    rm -rf "$MODPATH/preinit"
+                    _mh_clear_our_preinit_meta
+                    _mh_yield_note zram "$_id" "$_name"
+                fi
+            fi
+
+            # 4) touch（含 OPlusTouchOptimize_ACE5P）
+            _d=""
+            case "$_meta" in
+                *touch*|*触控*|*采样率*|*oplustouchoptimize*) _d="touch" ;;
+            esac
+            if [ -z "$_d" ] && printf '%s' "$_blob" | grep -qE '(touchHidlTest|tp_fw_update)'; then
+                _d="touch"
+            fi
+            [ -d "$_m/system/odm/firmware/tp" ] && _d="touch"
+            [ -d "$_m/odm/firmware/tp" ] && _d="touch"
+            if [ -n "$_d" ]; then
+                if [ "$_have_conf" = "1" ]; then
+                    _mh_upgrade_conflict_note touch "$_id" "$_name"
+                else
+                    _set_conf_key TOUCH_ENABLE 0 "$_new_conf"
+                    _set_conf_key TOUCH_AUTO_SWITCH 0 "$_new_conf"
+                    _mh_yield_note touch "$_id" "$_name"
+                fi
+            fi
+
+            # 5) jierong（含 uvctl / uv2800 / dtbo_desc_module）
+            _d=""
+            case "$_idlow" in uvctl|uv2800|dtbo_desc_module) _d="jierong" ;; esac
+            case "$_meta" in *解容*) _d="jierong" ;; esac
+            if [ -z "$_d" ] && printf '%s' "$_blob" | grep -qE '(GAUGE_SHUTDOWN_VOLTAGE|TARGET_SHUTDOWN_VOLTAGE|TARGET_TERM_VOLTAGE)'; then
+                _d="jierong"
+            fi
+            if [ -n "$_d" ]; then
+                if [ "$_have_conf" = "1" ]; then
+                    _mh_upgrade_conflict_note jierong "$_id" "$_name"
+                else
+                    _set_conf_key SHUTDOWN_ENABLE 0 "$_new_conf"
+                    _set_conf_key SHUTDOWN_TERM_ENABLE 0 "$_new_conf"
+                    if [ "$_idlow" = "dtbo_desc_module" ] && printf '%s' "$_blob" | grep -q 'dumpsys battery set level'; then
+                        _set_conf_key LOW_BATT_HOLD_ENABLE 0 "$_new_conf"
+                    fi
+                    _mh_yield_note jierong "$_id" "$_name"
+                fi
+            fi
+
+            # 6) volume（含 ACDH / ro.config.media_vol_steps）
+            _d=""
+            [ "$_idlow" = "acdh" ] && _d="volume"
+            if [ -z "$_d" ] && [ -f "$_m/system.prop" ] && grep -q 'ro.config.media_vol_steps' "$_m/system.prop" 2>/dev/null; then
+                _d="volume"
+            fi
+            if [ -n "$_d" ]; then
+                if [ "$_have_conf" = "1" ]; then
+                    _mh_upgrade_conflict_note volume "$_id" "$_name"
+                else
+                    _set_conf_key MEDIA_VOLUME_STEPS 0 "$_new_conf"
+                    _mh_yield_note volume "$_id" "$_name"
+                fi
+            fi
+        done
     done
-    if [ "$_hit" -eq 0 ]; then
-        ui_print "- [冲突检测] 未发现明显冲突模块"
-    else
-        ui_print "- [冲突检测] 共发现 ${_hit} 个潜在冲突模块，可在 WebUI 诊断页复检并导出诊断包排查"
+    if [ -s "$MODPATH/logs/install_yields.conf" ]; then
+        ui_print "- [自动避让] 已按域暂关本模块冲突功能；开机后可在 WebUI 诊断页二选一裁决（保留对方 / 卸载对方并启用本功能）"
     fi
 }
-_mh_scan_conflicts
+_mh_scan_and_yield_conflicts
 
 # 生成模块 system.prop（resetprop 在开机时写入只读属性 ro.config.media_vol_steps）
 # 属性值 = 总档位 - 1；0 表示不覆盖系统默认值，不生成 system.prop。
@@ -737,4 +728,6 @@ fi
 set_perm "$MODPATH/service.sh" 0 0 0755
 set_perm "$MODPATH/post-fs-data.sh" 0 0 0755
 [ -f "$MODPATH/uninstall.sh" ] && set_perm "$MODPATH/uninstall.sh" 0 0 0755
+[ -f "$MODPATH/action.sh" ] && set_perm "$MODPATH/action.sh" 0 0 0755
+[ -d "$MODPATH/apk" ] && set_perm_recursive "$MODPATH/apk" 0 0 0755 0644
 set_perm "$_new_conf" 0 0 0644

@@ -10,6 +10,7 @@ export var PRESET_FIELDS = [
   "DERATE_FLOOR_MA",
   "UFCS_CAP_MAX",
   "PPS_CAP_MAX",
+  "SVOOC_CAP_MAX",
   "RAMP_COARSE_MA",
   "RAMP_COARSE_BELOW_PCT",
   "BRIGHT_SCREEN_CAP_ENABLE",
@@ -24,13 +25,14 @@ export var PRESETS = [
     tag: "默认",
     desc: "平衡充电速度与机身温度，常规温控目标与平滑斜坡",
     values: {
-      THERMAL_TARGET: 450,
+      THERMAL_TARGET: 500,
       DERATE_FLOOR_MA: 910,
       UFCS_CAP_MAX: 13700,
       PPS_CAP_MAX: 5000,
+      SVOOC_CAP_MAX: 9100,
       RAMP_COARSE_MA: 500,
       RAMP_COARSE_BELOW_PCT: 85,
-      BRIGHT_SCREEN_CAP_ENABLE: 0,
+      BRIGHT_SCREEN_CAP_ENABLE: 1,
       BRIGHT_SCREEN_CAP_MAX: 8000,
       SCREEN_OFF_CAP_MAX: 13700
     }
@@ -41,14 +43,15 @@ export var PRESETS = [
     tag: "应急",
     desc: "在安全红线内适度放宽温控目标与电流上限，缩短 0–80% 时间",
     values: {
-      THERMAL_TARGET: 480,
+      THERMAL_TARGET: 500,
       DERATE_FLOOR_MA: 910,
       UFCS_CAP_MAX: 13700,
       PPS_CAP_MAX: 5000,
-      RAMP_COARSE_MA: 800,
+      SVOOC_CAP_MAX: 10000,
+      RAMP_COARSE_MA: 700,
       RAMP_COARSE_BELOW_PCT: 90,
-      BRIGHT_SCREEN_CAP_ENABLE: 0,
-      BRIGHT_SCREEN_CAP_MAX: 8000,
+      BRIGHT_SCREEN_CAP_ENABLE: 1,
+      BRIGHT_SCREEN_CAP_MAX: 10000,
       SCREEN_OFF_CAP_MAX: 13700
     }
   },
@@ -58,14 +61,15 @@ export var PRESETS = [
     tag: "护电池",
     desc: "收紧温控目标与最大充电电流，降低电芯高热损耗",
     values: {
-      THERMAL_TARGET: 400,
+      THERMAL_TARGET: 410,
       DERATE_FLOOR_MA: 910,
       UFCS_CAP_MAX: 8000,
       PPS_CAP_MAX: 4000,
+      SVOOC_CAP_MAX: 6000,
       RAMP_COARSE_MA: 300,
       RAMP_COARSE_BELOW_PCT: 80,
-      BRIGHT_SCREEN_CAP_ENABLE: 0,
-      BRIGHT_SCREEN_CAP_MAX: 8000,
+      BRIGHT_SCREEN_CAP_ENABLE: 1,
+      BRIGHT_SCREEN_CAP_MAX: 4500,
       SCREEN_OFF_CAP_MAX: 13700
     }
   },
@@ -75,14 +79,15 @@ export var PRESETS = [
     tag: "游戏",
     desc: "开启温和亮屏快充上限并配合偏低温控目标，兼顾控温与保电",
     values: {
-      THERMAL_TARGET: 420,
+      THERMAL_TARGET: 390,
       DERATE_FLOOR_MA: 910,
       UFCS_CAP_MAX: 12000,
       PPS_CAP_MAX: 4500,
+      SVOOC_CAP_MAX: 7000,
       RAMP_COARSE_MA: 400,
       RAMP_COARSE_BELOW_PCT: 85,
       BRIGHT_SCREEN_CAP_ENABLE: 1,
-      BRIGHT_SCREEN_CAP_MAX: 6000,
+      BRIGHT_SCREEN_CAP_MAX: 3500,
       SCREEN_OFF_CAP_MAX: 13700
     }
   }

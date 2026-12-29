@@ -75,7 +75,12 @@ export var ERR_MAP = {
   controller_running: "充电中请先停止接管",
   no_system_wallpaper: "未检测到系统静态桌面壁纸（动态壁纸不支持直接读取），请从相册手动选择图片",
   unsupported_image_format: "不支持的图片格式，请选用 JPG / PNG / WebP",
-  image_too_large: "图片体积超过安全限制，请换一张分辨率更适中的图片"
+  image_too_large: "图片体积超过安全限制，请换一张分辨率更适中的图片",
+  uv_low_vbat: "电池电压过低，为防止直接关机已拒绝本次解容变更（可先在低功耗下充电后再改，或确认风险后带 UV_FORCE=1）",
+  uv_conflict: "检测到外部解容模块（uvctl / uv2800）正在接管关机电压，本模块已自动让渡",
+  invalid_module_id: "目标模块 ID 不合法",
+  module_not_found: "未找到目标模块目录",
+  invalid_domains: "冲突功能域参数无效"
 };
 
 export var CSV_SERIES_META = [
@@ -90,7 +95,7 @@ export var CSV_SERIES_META = [
 export var FORM_FIELDS = [
   ["THERMAL_TARGET",          "inThermalTarget",    "目标平衡温度",             10, 500,   false],
   ["DERATE_FLOOR_MA",         "inThermalFloor",     "温控最低电流",             1,  910,   false],
-  ["ENGAGE_MAX_TEMP",         "inEngageMaxTemp",    "退回温度阈值",             10, 500,   false],
+  ["ENGAGE_MAX_TEMP",         "inEngageMaxTemp",    "退回温度阈值",             10, 495,   false],
   ["ENGAGE_RESUME_TEMP",      "inEngageResumeTemp", "恢复接管温度",             10, 480,   false],
   ["UFCS_CAP_MAX",            "inCapMax",           "UFCS 电流上限",            1,  13700, false],
   ["PPS_CAP_MAX",             "inPpsCapMax",        "PPS 电流封顶",             1,  5000,  false],
@@ -103,7 +108,7 @@ export var FORM_FIELDS = [
   ["KD",                      "inKd",               "微分增益",                 1,  6,     false],
   ["TERM_CURR",               "inTermCurr",         "满充截止电流",             1,  1100,  false],
   ["TERM_SOC",                "inTermSoc",          "满充截止电量",             1,  100,   false],
-  ["FULL_HOOK_MAX_TEMP",      "inFullHookTemp",     "满充票拦截温限",           10, 500,   false],
+  ["FULL_HOOK_MAX_TEMP",      "inFullHookTemp",     "满充票拦截温限",           10, 495,   false],
   ["LADDER_MV_MARGIN",        "inLadderMargin",     "阶梯抬压余量",             1,  15,    false],
   ["RAMP_COARSE_MA",          "inRampCoarse",       "粗调步长",                 1,  500,   false],
   ["RAMP_COARSE_BELOW_PCT",   "inRampPct",          "粗调启用阈值",             1,  85,    false],

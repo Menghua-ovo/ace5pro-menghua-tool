@@ -63,7 +63,7 @@ var baseCfg = {
   CFG_UFCS_ENABLE: "1",
   CFG_VOOC_ENABLE: "1",
   CFG_PPS_ENABLE: "1",
-  CFG_ENGAGE_MAX_TEMP: "500",
+  CFG_ENGAGE_MAX_TEMP: "495",
   CFG_ENGAGE_RESUME_TEMP: "480",
   CFG_LADDER_HOOK_ENABLE: "1",
   CFG_PPS_SETPOINT: "4550",
@@ -71,7 +71,7 @@ var baseCfg = {
   CFG_DERATE_FLOOR_MA: "910",
   CFG_RAMP_COARSE_MA: "500",
   CFG_RAMP_COARSE_BELOW_PCT: "85",
-  CFG_BRIGHT_SCREEN_CAP_ENABLE: "0",
+  CFG_BRIGHT_SCREEN_CAP_ENABLE: "1",
   CFG_BRIGHT_SCREEN_CAP_MAX: "8000",
   CFG_SCREEN_OFF_CAP_MAX: "13700"
 };
@@ -641,6 +641,103 @@ var mainJsText = readFileSync(join(jsDir, "main.js"), "utf8");
 check("chargeLimitBar handles bright_fcc jump", mainJsText.indexOf('code === "bright_fcc"') >= 0);
 check("resetConf modal reflects 55W default on", mainJsText.indexOf("免 DTBO 内核补丁默认开启") >= 0);
 check("wizard skip toast points to diag logs", diagText.indexOf("诊断 → 日志、诊断包与维护重置") >= 0);
+
+/* ---- V3.2.0 阶段 3G 回归门禁 ---- */
+// 1) 49.5°C 温度边界（TX / FT / TR）与分享码默认值
+checkEq("SHARE_DEFAULTS ENGAGE_MAX_TEMP 495", SHARE_DEFAULTS.ENGAGE_MAX_TEMP, 495);
+checkEq("SHARE_DEFAULTS FULL_HOOK_MAX_TEMP 495", SHARE_DEFAULTS.FULL_HOOK_MAX_TEMP, 495);
+checkEq("TX max 495", SHARE_FIELD_RULES.ENGAGE_MAX_TEMP.max, 495);
+checkEq("TR max 494", SHARE_FIELD_RULES.ENGAGE_RESUME_TEMP.max, 494);
+checkEq("FT max 495", SHARE_FIELD_RULES.FULL_HOOK_MAX_TEMP.max, 495);
+var tx495 = parseShareCode("MHT1:TX49.5", baseCfg);
+check("TX49.5 parses", tx495.ok, tx495.error);
+checkEq("TX49.5 zero delta vs 495", tx495.changes && tx495.changes.length, 0);
+checkEq("TX49.5 value", tx495.values && tx495.values.ENGAGE_MAX_TEMP, 495);
+check("TX50 rejected", !parseShareCode("MHT1:TX50", baseCfg).ok);
+check("TR49.5 rejected", !parseShareCode("MHT1:TR49.5", baseCfg).ok);
+check("TR49.4 accepted", parseShareCode("MHT1:TR49.4", baseCfg).ok);
+check("CHARGE_ENABLE is restricted", !!SHARE_RESTRICTED_FIELDS.CHARGE_ENABLE);
+var ceIgnored = parseShareCode("MHT1:T45,CHARGE_ENABLE=0", baseCfg);
+check("CHARGE_ENABLE in share code is ignored", ceIgnored.ok && ceIgnored.ignored && ceIgnored.ignored.some(function (x) { return x.key === "CHARGE_ENABLE"; }));
+
+// 2) 4 档预设 10 字段与开箱默认对齐（daily 命中默认配置）
+checkEq("PRESET_FIELDS has 10 fields", PRESET_FIELDS.length, 10);
+check("PRESET_FIELDS has SVOOC_CAP_MAX", PRESET_FIELDS.indexOf("SVOOC_CAP_MAX") >= 0);
+var defaultCfg = {};
+Object.keys(SHARE_DEFAULTS).forEach(function (k) { defaultCfg["CFG_" + k] = String(SHARE_DEFAULTS[k]); });
+defaultCfg.CFG_CAP_MAX = String(SHARE_DEFAULTS.UFCS_CAP_MAX);
+var dailyMatched = matchPreset(defaultCfg);
+check("daily preset matches V3.2.0 default config", !!dailyMatched && dailyMatched.id === "daily");
+checkEq("daily THERMAL_TARGET 500", PRESETS[0].values.THERMAL_TARGET, 500);
+checkEq("daily bright screen on", PRESETS[0].values.BRIGHT_SCREEN_CAP_ENABLE, 1);
+checkEq("turbo bright cap 10000", PRESETS[1].values.BRIGHT_SCREEN_CAP_MAX, 10000);
+checkEq("gentle thermal 410", PRESETS[2].values.THERMAL_TARGET, 410);
+checkEq("gaming bright cap 3500", PRESETS[3].values.BRIGHT_SCREEN_CAP_MAX, 3500);
+
+// 3) 冲突引擎前端契约（域徽章、二选一裁决、待确认提示）
+check("constants ERR_MAP has uv_low_vbat", constText.indexOf("uv_low_vbat") >= 0);
+check("constants ERR_MAP has uv_conflict", constText.indexOf("uv_conflict") >= 0);
+check("diag.js resolves conflicts", diagText.indexOf("conflict_resolve") >= 0 && diagText.indexOf("uninstall_theirs") >= 0 && diagText.indexOf("keep_theirs") >= 0);
+check("diag.js joins multi-domain modal labels with slash", diagText.indexOf('domLabels.join(" / ")') >= 0 && diagText.indexOf("domBox.textContent") < 0);
+check("overview.js shows CONFLICT_PENDING_COUNT", ovText.indexOf("CONFLICT_PENDING_COUNT") >= 0);
+check("overview.js has ko_ready mapping", ovText.indexOf("ko_ready") >= 0 && ovText.indexOf("disabled") >= 0);
+check("subpages.js prioritizes disabled/failsafe/watchdog", (function () {
+  var sp = readFileSync(join(jsDir, "subpages.js"), "utf8");
+  var iDis = sp.indexOf('d.RUN_MODE === "disabled"');
+  var iFs = sp.indexOf('d.RUN_MODE === "failsafe"');
+  var iWd = sp.indexOf('d.RUN_MODE === "watchdog"');
+  var iUf = sp.indexOf('d.RUN_MODE === "user_fallback"');
+  var iKo = sp.indexOf('d.RUN_MODE === "ko_ready"');
+  return iDis >= 0 && iDis < iFs && iFs < iWd && iWd < iUf && iUf < iKo;
+})());
+check("index.html has chargeEnableSwitch", htmlText.indexOf('id="chargeEnableSwitch"') >= 0);
+check("index.html thresholds 49.5/49.4", htmlText.indexOf('max="49.5"') >= 0 && htmlText.indexOf('max="49.4"') >= 0);
+check("style.css replaces soc-ring-inner with soc-track", styleCss.indexOf(".soc-ring-inner") < 0 && styleCss.indexOf("hero-immersive .hero-card .soc-track") >= 0);
+var materialCss = readFileSync(join(rootDir, "webroot", "material.css"), "utf8");
+check("material.css has has-hero-bg override", materialCss.indexOf('html[data-ui-style="material"].has-hero-bg .hero-card') >= 0);
+check("material.css hero-bg soc-track-bg uses stroke not fill", /\.has-hero-bg\s+\.hero-card\s+\.soc-track-bg[\s\S]{0,180}stroke:/.test(materialCss) && !/\.has-hero-bg\s+\.hero-card\s+\.soc-track-bg\s*\{[^}]*fill:/.test(materialCss));
+check("overview.js lastNoticeKey tracks CONFLICT_PENDING_COUNT and CFG_CHARGE_ENABLE", /lastNoticeKey[\s\S]{0,2200}d\.CFG_CHARGE_ENABLE[\s\S]{0,120}d\.CONFLICT_PENDING_COUNT/.test(ovText) || /d\.CFG_CHARGE_ENABLE \|\| ""[\s\S]{0,120}d\.CONFLICT_PENDING_COUNT \|\| ""/.test(ovText));
+check("overview.js guards fallback notice on CFG_CHARGE_ENABLE !== 0", ovText.indexOf('d.CFG_CHARGE_ENABLE !== "0" && !isHt && fastProtoOn') >= 0);
+check("overview.js ht fallback default is 495", ovText.indexOf("num(d.CFG_ENGAGE_MAX_TEMP, 495)") >= 0);
+check("ui-core syncs native system bars", uiCoreText.indexOf("syncNativeSystemBars") >= 0 && uiCoreText.indexOf("syncSystemBars") >= 0);
+
+// 4) APK 壳 Java 红线：零 lambda / 零方法引用；新增特性存在
+var apkJavaDir = join(rootDir, "apk", "src", "com", "menghua", "ace5pro");
+var apkJavaFiles = readdirSync(apkJavaDir).filter(function (n) { return n.endsWith(".java"); });
+var javaLambda = [];
+var javaMethodRef = [];
+for (var ji = 0; ji < apkJavaFiles.length; ji++) {
+  var jt = readFileSync(join(apkJavaDir, apkJavaFiles[ji]), "utf8");
+  if (jt.indexOf("->") >= 0) javaLambda.push(apkJavaFiles[ji]);
+  if (jt.indexOf("::") >= 0) javaMethodRef.push(apkJavaFiles[ji]);
+}
+check("all apk java zero lambda", javaLambda.length === 0, javaLambda.join(","));
+check("all apk java zero method reference", javaMethodRef.length === 0, javaMethodRef.join(","));
+var ksuJava = readFileSync(join(apkJavaDir, "KsuBridge.java"), "utf8");
+check("KsuBridge exposes syncSystemBars", ksuJava.indexOf("syncSystemBars") >= 0);
+var notifyJava = readFileSync(join(apkJavaDir, "ChargingNotifyService.java"), "utf8");
+["charge_limit", "app_bypass", "failsafe_latched", "low_temp", "adsp_assist", "waiting_hv"].forEach(function (ph) {
+  check("ChargingNotifyService phase " + ph, notifyJava.indexOf('"' + ph + '"') >= 0);
+});
+var shellStateJava = readFileSync(join(apkJavaDir, "ShellState.java"), "utf8");
+check("ShellState presets use UFCS_CAP_MAX and SVOOC_CAP_MAX", shellStateJava.indexOf('"UFCS_CAP_MAX"') >= 0 && shellStateJava.indexOf('"SVOOC_CAP_MAX"') >= 0);
+var manifestXml = readFileSync(join(rootDir, "apk", "AndroidManifest.xml"), "utf8");
+check("AndroidManifest version 20500 / V2.5.0", manifestXml.indexOf('android:versionCode="20500"') >= 0 && manifestXml.indexOf('android:versionName="V2.5.0"') >= 0);
+var nightTheme = readFileSync(join(rootDir, "apk", "res", "values-night", "themes.xml"), "utf8");
+check("values-night theme disables light status bar", nightTheme.indexOf("windowLightStatusBar") >= 0 && nightTheme.indexOf("false") >= 0);
+
+// 5) action.sh 存在、LF 行尾、仅用 echo/printf、流式装 APK
+var actionSh = readFileSync(join(rootDir, "action.sh"), "utf8");
+check("action.sh uses echo not ui_print", actionSh.indexOf("ui_print") < 0 && actionSh.indexOf("echo") >= 0);
+check("action.sh has no CR", actionSh.indexOf("\r") < 0);
+check("action.sh passes MODDIR and uses streaming APK install", actionSh.indexOf('MODDIR="$MODDIR" "$CORE" webui install_apk') >= 0 && actionSh.indexOf('pm install -r "$_apk"') < 0);
+check("action.sh launches MainActivity", actionSh.indexOf("am start") >= 0 && actionSh.indexOf("MainActivity") >= 0);
+
+// 6) changelog/V3.2.0.md 与 customize.sh 覆盖升级/双根保护
+var clText = readFileSync(join(rootDir, "changelog", "V3.2.0.md"), "utf8");
+check("changelog V3.2.0 covers 3G highlights", clText.indexOf("CHARGE_ENABLE") >= 0 && clText.indexOf("action.sh") >= 0 && clText.indexOf("二选一裁决") >= 0 && clText.indexOf("防白闪") >= 0);
+var custSh = readFileSync(join(rootDir, "customize.sh"), "utf8");
+check("customize.sh skips decided modules and preserves config on upgrade", custSh.indexOf("conflict_decisions.conf") >= 0 && custSh.indexOf('_have_conf" = "1"') >= 0 && custSh.indexOf("/data/adb/modules/$_id/disable") >= 0 && custSh.indexOf("/data/adb/modules_update/$_id/disable") >= 0);
 
 if (failed > 0) {
   console.error("selftest: " + passed + " passed, " + failed + " failed");

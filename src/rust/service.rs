@@ -502,6 +502,28 @@ pub fn sync_shutdown_voltage(
     term_mv: i64,
     term_enable: u8,
 ) -> bool {
+    sync_shutdown_voltage_with_opts(
+        env,
+        enable,
+        shutdown_mv,
+        term_mv,
+        term_enable,
+        crate::units::CellSeries::S2,
+        false,
+    )
+}
+
+/// 解容双电压安全应用（可注入电芯串联数与 `uv_force`；`cmd_set_conf` 事务校验通过后透传
+/// `uv_force=true` 以避免 1mV 边界差导致二次拦截）。
+pub fn sync_shutdown_voltage_with_opts(
+    env: &SysEnv,
+    enable: u8,
+    shutdown_mv: i64,
+    term_mv: i64,
+    term_enable: u8,
+    cell_series: crate::units::CellSeries,
+    uv_force: bool,
+) -> bool {
     if env.dry_run {
         return true;
     }
@@ -518,7 +540,7 @@ pub fn sync_shutdown_voltage(
     let conflict = crate::ddrc::uv_conflict(env);
     let restore_target =
         crate::ddrc::effective_restore_target_mv(env, &crate::ddrc::probe_ddrc_summary(env));
-    let vbat_mv = read_battery_log(env).map(|b| b.vbat_mv).unwrap_or(0);
+    let vbat_mv = crate::ddrc::read_live_vbat_cell_mv(env, cell_series).unwrap_or(0);
     let guard_file = env.log_dir.join(".uv_guard");
     let mut ok = true;
     let mut guard_blocked = false;
@@ -553,6 +575,7 @@ pub fn sync_shutdown_voltage(
         };
         if !is_term
             && need_guard
+            && !uv_force
             && !crate::ddrc::low_vbat_guard_allow(vbat_mv, target_eff)
         {
             guard_blocked = true;
@@ -1152,6 +1175,113 @@ fn detach_android_cgroups() -> Option<String> {
     }
 }
 
+/// 加载/热替换 `cvchg.ko`（多 KMI 路由 + 崩溃回环保护），返回 hook 失败原因。
+fn ensure_ko_loaded(
+    env: &SysEnv,
+    log_path: &Path,
+    osrel: &str,
+    kmi_status: &str,
+) -> &'static str {
+    let ko_guard = env.ko_guard_file();
+    if let Some(reason) = kmi_gate_decision(kmi_status, false) {
+        append_log(
+            log_path,
+            &format!(
+                "KMI_GATE reject insmod: kmi_status={} reason={} osrel={} (fail-closed userspace-only)",
+                kmi_status, reason, osrel
+            ),
+        );
+        return reason;
+    }
+    match plan_ko_load(env, osrel, controller_running(env)) {
+        KoLoadPlan::AlreadyCurrent(abi) => {
+            let _ = fs::remove_file(&ko_guard);
+            append_log(log_path, &format!("cvchg.ko already loaded (abi={})", abi));
+            "none"
+        }
+        KoLoadPlan::KeepStale { loaded_abi, reason } => {
+            append_log(
+                log_path,
+                &format!(
+                    "stale cvchg.ko kept (loaded_abi={:?} want={} reason={})",
+                    loaded_abi, EXPECTED_KO_ABI, reason
+                ),
+            );
+            if reason == "insmod_guard" {
+                "insmod_pending_guard"
+            } else {
+                "none"
+            }
+        }
+        KoLoadPlan::HotReplace {
+            loaded_abi,
+            selection,
+        } => {
+            service_clear_hooks(env);
+            if try_rmmod_cvchg(env, log_path) {
+                append_log(
+                    log_path,
+                    &format!(
+                        "stale cvchg.ko unloaded (loaded_abi={:?} -> want={}); hot-loading replacement",
+                        loaded_abi, EXPECTED_KO_ABI
+                    ),
+                );
+                insmod_selected_ko(env, log_path, osrel, selection)
+            } else {
+                append_log(
+                    log_path,
+                    &format!(
+                        "stale cvchg.ko rmmod failed (loaded_abi={:?} want={}); keeping existing ko (full reboot recommended)",
+                        loaded_abi, EXPECTED_KO_ABI
+                    ),
+                );
+                "kprobe_register_failed"
+            }
+        }
+        KoLoadPlan::FreshLoad(selection) => insmod_selected_ko(env, log_path, osrel, selection),
+    }
+}
+
+/// 插拔电瞬间后台唤醒/停止 APK 实时充电通知服务（零常驻，Root `am` 特权跨进程拉起）。
+/// 仅当用户已开启 `live_notify_enabled` 时才执行；短线程 `status()` 完整回收子进程（无僵尸）。
+fn notify_charging_service(env: &SysEnv, start: bool) {
+    if cfg!(test) || env.dry_run {
+        return;
+    }
+    const PREFS: &str = "/data/data/com.menghua.ace5pro/shared_prefs/menghua_shell_prefs.xml";
+    let Ok(txt) = fs::read_to_string(PREFS) else {
+        return;
+    };
+    let enabled = txt
+        .lines()
+        .any(|l| l.contains("live_notify_enabled") && l.contains("value=\"true\""));
+    if !enabled {
+        return;
+    }
+    let am = find_cmd("am");
+    let args: Vec<&'static str> = if start {
+        vec![
+            "start-foreground-service",
+            "-n",
+            "com.menghua.ace5pro/.ChargingNotifyService",
+        ]
+    } else {
+        vec![
+            "stopservice",
+            "-n",
+            "com.menghua.ace5pro/.ChargingNotifyService",
+        ]
+    };
+    let _ = thread::spawn(move || {
+        let _ = Command::new(am)
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    });
+}
+
 pub fn run_service(mut env: SysEnv) -> i32 {
     init_service_process(true);
     let detached_cgroups = detach_android_cgroups();
@@ -1311,81 +1441,30 @@ pub fn run_service(mut env: SysEnv) -> i32 {
         );
     }
 
-    // Load kernel helper module with multi-KMI routing, stale-ABI hot-replace & crash-loop guard:
-    // 1. Prefer `bin/ko/<kmi>.ko` matching running kernel's GKI KMI;
-    // 2. Fallback to legacy `bin/cvchg.ko` only if major.minor matches;
-    // 3. If an older `cvchg.ko` (missing `ko_abi` or mismatched ABI) survived soft-reboot,
-    //    safely clear hooks, `rmmod cvchg`, and `insmod` the new `.ko`;
-    // 4. If a previous boot panicked inside insmod for this exact (size:mtime:osrelease),
-    //    skip insmod and degrade safely to userspace-only mode.
+    // 充电接管总开关：必须先于 insmod cvchg.ko 读取，关闭时零踩踏第三方充电模块。
+    let (cfg0, policy0) = load_config_and_policy(&env);
     let osrel = read_trimmed(&env.osrelease_file).unwrap_or_default();
-    let ko_guard = env.ko_guard_file();
     // IDEA-05：uname -r 与 /proc/version 交叉核验；疑似 SuSFS 伪装/非标 KMI 时严禁盲插 .ko。
     let proc_version = fs::read_to_string("/proc/version").unwrap_or_default();
     let kmi_status = detect_kmi_status(&osrel, &proc_version);
     let mut hook_fail_reason: &'static str = "none";
-    if let Some(reason) = kmi_gate_decision(kmi_status, false) {
+    if cfg0.charge_enable == 1 {
+        // Load kernel helper module with multi-KMI routing, stale-ABI hot-replace & crash-loop guard:
+        // 1. Prefer `bin/ko/<kmi>.ko` matching running kernel's GKI KMI;
+        // 2. Fallback to legacy `bin/cvchg.ko` only if major.minor matches;
+        // 3. If an older `cvchg.ko` (missing `ko_abi` or mismatched ABI) survived soft-reboot,
+        //    safely clear hooks, `rmmod cvchg`, and `insmod` the new `.ko`;
+        // 4. If a previous boot panicked inside insmod for this exact (size:mtime:osrelease),
+        //    skip insmod and degrade safely to userspace-only mode.
+        hook_fail_reason = ensure_ko_loaded(&env, &log_path, &osrel, kmi_status);
+        env.write_kmi_gate(kmi_status, hook_fail_reason);
+        service_clear_hooks(&env);
+    } else {
         append_log(
             &log_path,
-            &format!(
-                "KMI_GATE reject insmod: kmi_status={} reason={} osrel={} (fail-closed userspace-only)",
-                kmi_status, reason, osrel
-            ),
+            "CHARGE_ENABLE=0 -> skip cvchg.ko insmod & charging node takeover (independent features continue)",
         );
-        hook_fail_reason = reason;
-    } else {
-        match plan_ko_load(&env, &osrel, controller_running(&env)) {
-            KoLoadPlan::AlreadyCurrent(abi) => {
-                let _ = fs::remove_file(&ko_guard);
-                append_log(&log_path, &format!("cvchg.ko already loaded (abi={})", abi));
-            }
-            KoLoadPlan::KeepStale { loaded_abi, reason } => {
-                append_log(
-                    &log_path,
-                    &format!(
-                        "stale cvchg.ko kept (loaded_abi={:?} want={} reason={})",
-                        loaded_abi, EXPECTED_KO_ABI, reason
-                    ),
-                );
-                if reason == "insmod_guard" {
-                    hook_fail_reason = "insmod_pending_guard";
-                }
-            }
-            KoLoadPlan::HotReplace {
-                loaded_abi,
-                selection,
-            } => {
-                service_clear_hooks(&env);
-                if try_rmmod_cvchg(&env, &log_path) {
-                    append_log(
-                        &log_path,
-                        &format!(
-                            "stale cvchg.ko unloaded (loaded_abi={:?} -> want={}); hot-loading replacement",
-                            loaded_abi, EXPECTED_KO_ABI
-                        ),
-                    );
-                    hook_fail_reason = insmod_selected_ko(&env, &log_path, &osrel, selection);
-                } else {
-                    append_log(
-                        &log_path,
-                        &format!(
-                            "stale cvchg.ko rmmod failed (loaded_abi={:?} want={}); keeping existing ko (full reboot recommended)",
-                            loaded_abi, EXPECTED_KO_ABI
-                        ),
-                    );
-                    hook_fail_reason = "kprobe_register_failed";
-                }
-            }
-            KoLoadPlan::FreshLoad(selection) => {
-                hook_fail_reason = insmod_selected_ko(&env, &log_path, &osrel, selection);
-            }
-        }
     }
-    env.write_kmi_gate(kmi_status, hook_fail_reason);
-
-    service_clear_hooks(&env);
-
-    let (cfg0, policy0) = load_config_and_policy(&env);
     // 梦华独占：解容双电压安全应用（对齐 Shell `sync_shutdown_voltage`）。
     let _ = sync_shutdown_voltage(
         &env,
@@ -1448,7 +1527,10 @@ pub fn run_service(mut env: SysEnv) -> i32 {
     let boot_bt = boot_batt.as_ref().map(|b| b.batt_temp);
     let boot_ct = boot_batt.as_ref().map(|b| b.charge_type).filter(|&ct| ct > 0);
     let tb0 = read_effective_temp_bounds(&env, &cfg0, &policy0, boot_ct);
-    if ht_hold_is_active(&env, boot_bt, tb0.engage_max.0, tb0.engage_resume.0) {
+    if cfg0.charge_enable == 0 {
+        // 充电接管已关闭：绝不触碰任何充电相关内核节点（零踩踏第三方充电模块）。
+        ht_hold_clear(&env);
+    } else if ht_hold_is_active(&env, boot_bt, tb0.engage_max.0, tb0.engage_resume.0) {
         ht_hold_set(&env);
         let _ = sync_plc_force_buck(&env, false);
         clear_all_forces(&env, false);
@@ -1504,9 +1586,14 @@ pub fn run_service(mut env: SysEnv) -> i32 {
 
     let self_exe = std::env::current_exe().unwrap_or_else(|_| env.mod_dir.join("bin/cvchg"));
 
+    // V3.2.0 3G：启动初始化末尾刷新轻量冲突待确认缓存（供 cmd_status O(1) 读取）。
+    let conflict_report = crate::conflicts::scan_conflicts(&env);
+    let _ = crate::conflicts::refresh_pending_cache(&env, &conflict_report);
+
     let mut wd_streak: i64 = 0;
     let mut wd_last_ts: i64 = 0;
     let _ = fs::remove_file(env.log_dir.join(".watchdog"));
+    let mut charge_disabled = cfg0.charge_enable == 0;
 
     loop {
         if SVC_STOP.load(Ordering::Relaxed) {
@@ -1515,6 +1602,21 @@ pub fn run_service(mut env: SysEnv) -> i32 {
         let _ = touch::ensure(&env);
         let _ = low_batt::ensure(&env, &low_batt::policy_xml());
         let _ = display_oc::ensure_from_service(&env, std::process::id());
+        // 每拍重读充电接管总开关：关闭时只维护独立子系统，不跑 wait/run 与任何充电节点写入。
+        let (cfg_loop, _) = load_config_and_policy(&env);
+        if cfg_loop.charge_enable == 0 {
+            charge_disabled = true;
+            sleep_stop_aware(3000);
+            continue;
+        }
+        if charge_disabled {
+            charge_disabled = false;
+            let reason = ensure_ko_loaded(&env, &log_path, &osrel, kmi_status);
+            append_log(
+                &log_path,
+                &format!("CHARGE_ENABLE 0->1 -> hot ko load ({})", reason),
+            );
+        }
         if controller_running(&env) {
             append_log(
                 &log_path,
@@ -1627,6 +1729,7 @@ pub fn run_service(mut env: SysEnv) -> i32 {
         }
 
         append_log(&log_path, "charger online -> start cvchg run");
+        notify_charging_service(&env, true);
         let log_out = OpenOptions::new().create(true).append(true).open(&log_path);
         let rc = match log_out {
             Ok(f) => {
@@ -1698,6 +1801,7 @@ pub fn run_service(mut env: SysEnv) -> i32 {
                 break;
             }
             append_log(&log_path, "FAILSAFE_LATCH_ENDED -> release forces");
+            notify_charging_service(&env, false);
             let _ = fs::remove_file(env.session_adv_file());
             let _ = service_sync_lifecycle(&env, &log_path, true);
             rotate_log_if_large(&log_path);
@@ -1738,6 +1842,7 @@ pub fn run_service(mut env: SysEnv) -> i32 {
 
         if read_trimmed(&env.usb_online_file).as_deref() != Some("1") {
             let _ = fs::remove_file(env.session_adv_file());
+            notify_charging_service(&env, false);
         }
         let _ = service_sync_lifecycle(&env, &log_path, true);
         rotate_log_if_large(&log_path);
@@ -1755,12 +1860,18 @@ pub fn run_post_fs_data(env: SysEnv) -> i32 {
     if !cfg!(test) {
         kill_module_procs(&env, true);
     }
-    clear_all_forces(&env, false);
-    let _ = mmi_set_enable(&env, true);
-    let _ = sync_plc_force_buck(&env, false);
-    clear_kernel_hooks(&env);
-    shell_temp_inject_clear(&env);
-    ht_hold_clear(&env);
+    let (cfg, _) = load_config_and_policy(&env);
+    if cfg.charge_enable == 1 {
+        clear_all_forces(&env, false);
+        let _ = mmi_set_enable(&env, true);
+        let _ = sync_plc_force_buck(&env, false);
+        clear_kernel_hooks(&env);
+        shell_temp_inject_clear(&env);
+        ht_hold_clear(&env);
+    } else {
+        // 充电接管已关闭：绝不破坏第三方充电模块节点，仅清理自身锁文件并挂载触控。
+        ht_hold_clear(&env);
+    }
     // NOTE: do NOT delete .ko_insmod_pending here; service.rs checks it after reboot!
     cleanup_transient_files(&env, false);
     let _ = touch::apply_post_fs_data_mount(&env);
@@ -1798,6 +1909,12 @@ pub fn run_uninstall(env: SysEnv) -> i32 {
     let _ = mmi_set_enable(&env, true);
     let _ = sync_plc_force_buck(&env, false);
     ht_hold_clear(&env);
+    // 卸载时显式释放解容投票（恢复原厂关机/截止门槛）。
+    let restore_mv = crate::ddrc::effective_restore_target_mv(
+        &env,
+        &crate::ddrc::probe_ddrc_summary(&env),
+    );
+    let _ = sync_shutdown_voltage(&env, 0, restore_mv, restore_mv, 0);
     let _ = touch::restore(&env);
     let _ = crate::zram_lz4kds::cleanup_preinit_and_metadata(&env);
     let _ = zram::reset(&env, Path::new(zram::ZRAM_ROOT), Path::new(zram::ZRAM_DEV));
@@ -1846,6 +1963,28 @@ pub(crate) fn cleanup_transient_files(env: &SysEnv, include_ko_guard: bool) {
                 } else {
                     let _ = fs::remove_file(&p);
                 }
+            }
+        }
+    }
+    // V3.2.0 3G：清理遗留的首页暂存大图与上传临时文件。
+    if let Ok(entries) = fs::read_dir(env.mod_dir.join("webroot")) {
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with(".sys_wp_stage.") {
+                let p = e.path();
+                if p.is_dir() {
+                    let _ = fs::remove_dir_all(&p);
+                } else {
+                    let _ = fs::remove_file(&p);
+                }
+            }
+        }
+    }
+    if let Ok(entries) = fs::read_dir(&logs) {
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with(".wp_") && name.ends_with("_upload.b64") {
+                let _ = fs::remove_file(e.path());
             }
         }
     }

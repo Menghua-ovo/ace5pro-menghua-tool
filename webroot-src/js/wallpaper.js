@@ -7,7 +7,7 @@
  */
 import { $, execAsync, formatCmdError, isCmdOk, onEl, parseKV, sh } from "./bridge.js";
 import { readUiPref, setBusy, writeUiPref } from "./state.js";
-import { layerBackPush, layerBackRequestClose, setSwitch, syncScrollLock, toast } from "./ui-core.js";
+import { layerBackPush, layerBackRequestClose, setSwitch, syncNativeSystemBars, syncScrollLock, toast } from "./ui-core.js";
 
 var WP_BLUR_KEY = "mht_wp_blur";
 var WP_SCRIM_KEY = "mht_wp_scrim";
@@ -128,6 +128,7 @@ function applyVisualVars() {
   root.classList.toggle("has-wallpaper", !!wpState.exists);
   root.classList.toggle("wp-glass", !!wpState.exists && !!wpState.glass);
   root.classList.toggle("amoled-dark", !!wpState.amoled);
+  syncNativeSystemBars();
   root.classList.toggle("prog-blur", !!wpState.progBlur);
   root.classList.toggle("wp-high-contrast", !!wpState.exists && !!wpState.highContrast);
   root.classList.toggle("has-hero-bg", !!wpState.heroExists);

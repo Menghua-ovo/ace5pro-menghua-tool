@@ -308,7 +308,18 @@ function fmtDuration(sec) {
   return r + "s";
 }
 
-function parseCsvPoints(rows) {
+/* 功率换算的电芯串联数：优先 csv_read 返回的 CELL_SERIES，其次 state.status.CELL_SERIES，缺失回退 2S */
+function resolveCsvSeries(kv) {
+  var cand = kv && kv.CELL_SERIES;
+  if (cand === undefined || cand === null || cand === "") {
+    cand = state.status && state.status.CELL_SERIES;
+  }
+  var n = Number(cand);
+  return (n === 1 || n === 2) ? n : 2;
+}
+
+function parseCsvPoints(rows, series) {
+  var s = (series === 1 || series === 2) ? series : 2;
   var out = [];
   for (var i = 0; i < rows.length; i++) {
     var c = rows[i].split(",");
@@ -327,7 +338,7 @@ function parseCsvPoints(rows) {
       chgtype: String(c[6] || "").trim(),
       target: num(c[7], 0),
       note: c.length > 8 ? c.slice(8).join(",").trim() : "",
-      power: (2 * vb * ib) / 1000000
+      power: (s * vb * ib) / 1000000
     });
   }
   return out;
@@ -831,7 +842,7 @@ export async function loadCsvData(filename) {
   ]);
 
   var rows = String(kv._BODY || "").trim().split(/\r?\n/).filter(Boolean);
-  var points = parseCsvPoints(rows);
+  var points = parseCsvPoints(rows, resolveCsvSeries(kv));
   state.csvDetail = { file: filename, kv: kv, points: points };
   state.csvPoints = points;
   renderCsvChart(points);

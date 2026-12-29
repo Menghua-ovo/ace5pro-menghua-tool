@@ -2,7 +2,10 @@
  * 仅当 APK 壳暴露 getShellFeaturesJson 且支持磁贴 / 实时通知时展示原生控制项；
  * KSU WebUI 或旧版 20306 壳下优雅降级为单行只读提示，零控制台报错。 */
 import { $, getShellFeatures, setShellLiveNotify, setShellTileBinding } from "./bridge.js";
-import { openOptionSheet, setSwitch, toast } from "./ui-core.js";
+import { openOptionSheet, setSwitch, syncNativeSystemBars, toast } from "./ui-core.js";
+
+// APK 壳系统状态栏/导航栏实时同步（ui-core 实现，供主题切换调用方复用）
+export { syncNativeSystemBars };
 
 var TILE_BINDINGS = {
   "bright_cap": "亮屏快充开关",

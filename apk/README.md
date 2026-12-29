@@ -28,7 +28,7 @@ APK **不参与任何控制逻辑**，所有实际执行均由 Rust 静态主控
 | `ShellExecutor.java` | 常驻 `su` 进程封装，哨兵分隔输出与退出码，看门狗超时 |
 | `KsuBridge.java` | 注入 `window.ksu`（`exec` / `moduleInfo` / 壳特性与磁贴/通知桥接），供 WebUI 零改动调用 |
 | `ChargingNotifyService.java` | 插电态实时常驻通知服务（拔线自动销毁） |
-| `QuickToggleTileService.java` | 下拉通知栏快捷磁贴服务 |
+| `QuickTileService.java` | 下拉通知栏快捷磁贴服务 |
 | `build.py` | 跨平台构建脚本，无 Gradle |
 
 ### 关键实现点

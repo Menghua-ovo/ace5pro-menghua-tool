@@ -314,6 +314,24 @@
     <!-- TAB 2: 充电（一级分组目录 + 推入式二级详情页） -->
     <main class="tab-panel" id="tab-charging">
       <div class="subpage-index" id="chargingIndex" data-subpage-index="charging">
+        <section class="miuix-card" id="chargeEnableCard">
+          <div class="card-head">
+            <div>
+              <h2>启用充电接管控制</h2>
+              <p>关闭仅停用充电控流与 cvchg.ko，ZRAM / 触控 / 高刷 / 解容等独立功能不受影响</p>
+            </div>
+          </div>
+          <div class="miuix-row compact">
+            <div class="row-text">
+              <div class="row-title-line">
+                <b>充电接管总开关</b>
+                <small class="node-pill" id="chargeEnablePill">—</small>
+              </div>
+              <span id="chargeEnableHint">关闭后自动释放充电节点并停止 cvchg.ko，可随时重新开启</span>
+            </div>
+            <button class="miuix-switch" id="chargeEnableSwitch" type="button" role="switch" aria-checked="true"><span></span></button>
+          </div>
+        </section>
         <div class="settings-group-label">快捷场景与临时切换</div>
         <section class="miuix-card dir-quick-card dir-card" id="protoPresetCard">
           <div class="card-head dir-quick-head">
@@ -781,12 +799,12 @@
               </summary>
               <div class="form-grid accordion-body">
                 <label class="field">
-                  <span>退回温度阈值 (°C, 35–50)</span>
-                  <input id="inEngageMaxTemp" type="number" step="0.5" min="35" max="50">
+                <span>退回温度阈值 (°C, 35–49.5)</span>
+                <input id="inEngageMaxTemp" type="number" step="0.5" min="35" max="49.5">
                 </label>
                 <label class="field">
-                  <span>恢复接管温度 (°C, 30–49.9)</span>
-                  <input id="inEngageResumeTemp" type="number" step="0.1" min="30" max="49.9">
+                <span>恢复接管温度 (°C, 30–49.4)</span>
+                <input id="inEngageResumeTemp" type="number" step="0.1" min="30" max="49.4">
                 </label>
               </div>
             </details>
@@ -965,8 +983,8 @@
                   <input id="inTermSoc" type="number" step="1" min="90" max="100">
                 </label>
                 <label class="field">
-                  <span>满充票拦截温限 (°C, 30–50)</span>
-                  <input id="inFullHookTemp" type="number" step="0.5" min="30" max="50">
+                <span>满充票拦截温限 (°C, 30–49.5)</span>
+                <input id="inFullHookTemp" type="number" step="0.5" min="30" max="49.5">
                 </label>
                 <label class="field">
                   <span>阶梯抬压余量 (mV, 0–40)</span>
@@ -1875,7 +1893,7 @@
         <div class="card-head">
           <div>
             <h2>冲突模块一键体检</h2>
-            <p>只读扫描已安装模块中可能抢占充电、ZRAM、解容、触控或音量的活跃模块；导出脱敏诊断包时自动附带</p>
+            <p>扫描已安装模块中可能抢占充电、ZRAM、解容、触控或音量的活跃模块；检测到冲突时本模块自动避让对应功能，可在此二选一裁决（保留对方 / 标记卸载对方并启用本功能）</p>
           </div>
           <span class="badge" id="conflictBadge">待检测</span>
         </div>

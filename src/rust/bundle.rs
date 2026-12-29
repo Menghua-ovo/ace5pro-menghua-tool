@@ -448,7 +448,12 @@ pub fn export_diag_bundle(
     }
 
     let mut vot = String::new();
-    for node in crate::sys::VOT_NODES {
+    let vot_nodes: Vec<&str> = crate::sys::VOT_NODES
+        .iter()
+        .copied()
+        .chain(["VOOC_CURR", "WIRED_FCC"])
+        .collect();
+    for node in vot_nodes {
         for f in ["force_active", "force_val", "status"] {
             if let Some(v) = read_trimmed(&env.vot_dir.join(node).join(f)) {
                 vot.push_str(&format!("{}/{}={}\n", node, f, v));
@@ -473,6 +478,10 @@ pub fn export_diag_bundle(
         (
             env.mod_dir.join("touch_rules.conf"),
             "04_config/touch_rules.conf",
+        ),
+        (
+            env.mod_dir.join("app_charge_rules.conf"),
+            "04_config/app_charge_rules.conf",
         ),
         (
             env.mod_dir.join("app_names.conf"),

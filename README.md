@@ -164,12 +164,16 @@ flowchart LR
    - `cat /sys/module/cvchg/parameters/puc_stat` 应为 `kprobe_ok=1` 且 `poisoned=0`；
    - WebUI 诊断页「运行模式」显示内核钩子即全功能；显示用户态降级 / FAILSAFE / 看门狗熔断时按提示排查；
    - 日志在 `/data/adb/modules/menghua_ace5pro/logs/menghua_ace5pro.log`。
+6. 在 KernelSU / APatch / Magisk 的模块卡片点击「操作」按钮（`action.sh`）可一键输出实时充电体检摘要，并自动拉起已安装的梦华工具箱 App（未安装时会尝试补装模块内置 APK）。
 
 > [!NOTE]
 > 在线更新的 SHA-256 与下载地址来自同一份 `update.json`，可防传输 / CDN 篡改，但不能防仓库账号被攻破；介意的话请只信任官方 Release 并自行核对 SHA-256（根目录 [SHA256SUMS.txt](SHA256SUMS.txt) 记录当前版本的模块包与 APK 校验值）。
 
 > [!TIP]
-> 覆盖升级会保留 `menghua_ace5pro.conf` 与 `logs/`，安装脚本会自动迁移旧 `PKR110-menghuaovo` / `cvchg` 配置并合并旧触控模块。首次使用建议先在诊断页「导出快照」，出问题时可对照回看。
+> 覆盖升级会保留 `menghua_ace5pro.conf` 与 `logs/`，安装脚本只迁移本模块旧前身 `PKR110-menghuaovo` 的配置与历史记录。检测到外部充电 / ZRAM / 触控 / 音量 / 解容模块时，安装脚本**绝不触碰对方模块文件**，只自动关闭本模块对应功能域避让，开机后可在 WebUI 诊断页二选一裁决（保留对方 / 标记卸载对方并启用本功能）。首次使用建议先在诊断页「导出快照」，出问题时可对照回看。
+
+> [!NOTE]
+> 「充电」页顶部提供**充电接管总开关**（`CHARGE_ENABLE`，默认开启）。关闭后仅停用充电控流与 `cvchg.ko` 并释放充电节点，ZRAM / 触控 / 高刷 / 解容等独立功能不受影响，可随时重新开启（约 3 秒内恢复接管）。
 
 ### 卸载与回滚
 

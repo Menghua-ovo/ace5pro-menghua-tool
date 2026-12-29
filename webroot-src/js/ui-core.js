@@ -506,13 +506,37 @@ function applyThemeMode(mode, notify) {
   if (notify) {
     toast(next === "auto" ? "已跟随系统外观" : (next === "dark" ? "已切换到暗色主题" : "已切换到亮色主题"));
   }
+  syncNativeSystemBars();
   try { window.dispatchEvent(new CustomEvent("mht:appearance-change")); } catch (e) {}
+}
+
+/* APK 壳系统状态栏/导航栏底色与亮暗图标实时同步（特性探测；KSU 原生 WebUI 无此接口时静默跳过） */
+export function syncNativeSystemBars() {
+  try {
+    var ksu = window.ksu;
+    if (!ksu || typeof ksu.syncSystemBars !== "function") return;
+    var root = document.documentElement;
+    var mode = root.getAttribute("data-theme") || "auto";
+    var prefersDark = !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    var isDark = mode === "dark" || (mode !== "light" && prefersDark);
+    var isAmoled = root.classList.contains("amoled-dark");
+    ksu.syncSystemBars(!!isDark, !!isAmoled);
+  } catch (e) {}
 }
 
 export function initTheme() {
   var saved = "auto";
   saved = readUiPref(UI_THEME_KEY, "auto");
   applyThemeMode(saved, false);
+  try {
+    if (window.matchMedia) {
+      var mq = window.matchMedia("(prefers-color-scheme: dark)");
+      var onScheme = function () { syncNativeSystemBars(); };
+      if (mq.addEventListener) mq.addEventListener("change", onScheme);
+      else if (mq.addListener) mq.addListener(onScheme);
+    }
+    window.addEventListener("mht:appearance-change", function () { syncNativeSystemBars(); });
+  } catch (e) {}
 
   var segs = document.querySelectorAll(".theme-seg-btn");
   for (var i = 0; i < segs.length; i++) {
@@ -543,6 +567,7 @@ function applyUiStyle(style, notify) {
   }
 
   if (notify) toast("界面风格：" + UI_STYLE_LABELS[next]);
+  syncNativeSystemBars();
   try { window.dispatchEvent(new CustomEvent("mht:appearance-change")); } catch (e) {}
 }
 

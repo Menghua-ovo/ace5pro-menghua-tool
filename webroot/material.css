@@ -1545,3 +1545,95 @@ html[data-ui-style="material"].amoled-dark[data-theme="dark"] {
   --md-surface-container-lowest: #0d0e11;
   --md-surface-container: #15171c;
 }
+
+/* ---- V3.2.0 3G：Material 3 亮/暗色下开启首页状态卡背景图时的沉浸高对比适配 ---- */
+html[data-ui-style="material"].has-hero-bg .hero-card,
+html[data-ui-style="material"].has-hero-bg.hero-immersive .hero-card {
+  color: #ffffff;
+}
+html[data-ui-style="material"].has-hero-bg .hero-card .hero-kicker,
+html[data-ui-style="material"].has-hero-bg .hero-card .hero-num,
+html[data-ui-style="material"].has-hero-bg .hero-card .hero-unit,
+html[data-ui-style="material"].has-hero-bg .hero-card h2,
+html[data-ui-style="material"].has-hero-bg .hero-card h3,
+html[data-ui-style="material"].has-hero-bg .hero-card p,
+html[data-ui-style="material"].has-hero-bg .hero-card b,
+html[data-ui-style="material"].has-hero-bg .hero-card span,
+html[data-ui-style="material"].has-hero-bg .hero-card small,
+html[data-ui-style="material"].has-hero-bg .hero-card label {
+  color: #ffffff;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+html[data-ui-style="material"].has-hero-bg .hero-card .chip {
+  background: rgba(0, 0, 0, 0.34);
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.24);
+}
+html[data-ui-style="material"].has-hero-bg .hero-card .chip.accent {
+  background: color-mix(in srgb, var(--mx-primary) 78%, rgba(0, 0, 0, 0.25));
+  color: #ffffff;
+}
+html[data-ui-style="material"].has-hero-bg .hero-card .soc-track {
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+}
+html[data-ui-style="material"].has-hero-bg .hero-card .soc-track-bg,
+html[data-ui-style="material"][data-theme="dark"].has-hero-bg .hero-card .soc-track-bg {
+  stroke: rgba(255, 255, 255, 0.28);
+}
+@media (prefers-color-scheme: dark) {
+  html[data-ui-style="material"]:not([data-theme="light"]).has-hero-bg .hero-card .soc-track-bg {
+    stroke: rgba(255, 255, 255, 0.28);
+  }
+}
+html[data-ui-style="material"].has-hero-bg .hero-card .soc-track-soc b,
+html[data-ui-style="material"].has-hero-bg .hero-card .soc-track-soc small {
+  color: #ffffff;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+html[data-ui-style="material"].has-hero-bg .hero-card .soc-track .status-pill {
+  color: #ffffff;
+}
+html[data-ui-style="material"].has-hero-bg .hero-card .live-chart-wrap {
+  background: rgba(0, 0, 0, 0.26);
+  border-color: rgba(255, 255, 255, 0.18);
+}
+html[data-ui-style="material"].has-hero-bg .hero-card .live-chart-title,
+html[data-ui-style="material"].has-hero-bg .hero-card .live-chart-now,
+html[data-ui-style="material"].has-hero-bg .hero-card .live-chart-foot {
+  color: #ffffff;
+}
+html[data-ui-style="material"].has-hero-bg .hero-card .charge-limit-bar {
+  background: rgba(0, 0, 0, 0.30);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
+html[data-ui-style="material"].has-hero-bg .hero-card .tele-item {
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+html[data-ui-style="material"].has-hero-bg .hero-card .tele-item > span,
+html[data-ui-style="material"].has-hero-bg .hero-card .tele-item > b,
+html[data-ui-style="material"].has-hero-bg .hero-card .tele-item > b small {
+  color: #ffffff;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+html[data-ui-style="material"].has-hero-bg.hero-immersive .hero-card .tele-item {
+  background: rgba(0, 0, 0, 0.20);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+html[data-ui-style="material"].has-hero-bg.hero-immersive .hero-card .live-chart-wrap {
+  background: rgba(0, 0, 0, 0.16);
+  border-color: transparent;
+}
+html[data-ui-style="material"].has-hero-bg .conflict-item {
+  color: inherit;
+}
+html[data-ui-style="material"] .conflict-domain-badge {
+  background: var(--md-surface-container-high);
+  border-color: var(--md-outline-variant);
+  color: var(--md-on-surface);
+}
+html[data-ui-style="material"] .conflict-actions .miuix-btn {
+  border-radius: 12px;
+}

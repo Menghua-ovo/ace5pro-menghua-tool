@@ -187,7 +187,7 @@ public final class ShellExecutor {
 
             // 轻量探针：确认 su 真能执行命令并返回输出，再锁定为可用路径
             if (!probeShell(r, w)) {
-                String em = path + " -> probe_failed";
+            String em = path + " → probe_failed";
                 lastError = lastError.isEmpty() ? em : (lastError + "\n" + em);
                 Log.w(TAG, "su 探针失败: " + path);
                 try { w.close(); } catch (Exception ignored) {
@@ -206,7 +206,7 @@ public final class ShellExecutor {
             return true;
 
         } catch (Exception e) {
-            String em = path + " -> " + e.getClass().getSimpleName() + ": " + e.getMessage();
+            String em = path + " → " + e.getClass().getSimpleName() + ": " + e.getMessage();
             lastError = lastError.isEmpty() ? em : (lastError + "\n" + em);
             Log.w(TAG, "启动失败 " + em);
             if (w != null) {

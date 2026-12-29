@@ -30,6 +30,7 @@ use crate::device::{
 };
 use crate::netlink::uevent_is_power_supply;
 use crate::power::{cap_for_proto_with_imax, cap_from_power};
+use std::process::Command;
 use crate::service::{
     cgroup_needs_detach, classify_insmod_failure, kmi_gate_decision, ko_guard_signature,
     plan_ko_load, should_skip_insmod, sync_shutdown_voltage, wait_child_interruptible, KoLoadPlan,
@@ -37,7 +38,7 @@ use crate::service::{
 use crate::sys::{
     classify_module_argv, clear_all_forces, clear_control_forces, find_shell_back_tz,
     detect_kmi_status, get_device_model, has_other_service_in_tree, is_valid_cell_vbat_mv, normalize_dir,
-    parse_tz_offset_hhmm, plc_bypass_status, read_adapter_imax, read_battery_log,
+    parse_tz_offset_hhmm, plc_bypass_status, read_adapter_imax, read_battery_log, read_trimmed,
     set_disable_node, sync_protocol_disables, unix_to_civil_with_offset, BatteryLog, SysEnv,
     SysEnvOverrides, CONTROL_VOT_NODES, EXPECTED_KO_ABI, PROTO_DISABLE_NODES, VOT_NODES,
 };
@@ -1975,6 +1976,7 @@ fn test_op13_pjz110_snapshot_zero_regression() {
             "CFG_APP_CHARGE_GENTLE_THERMAL=390\n",
             "CFG_APP_CHARGE_CAP_MA=3000\n",
             "CFG_APP_CHARGE_BYPASS_MIN_SOC=20\n",
+            "CFG_CHARGE_ENABLE=1\n",
             "CFG_LOW_BATT_HOLD_MODE=native\n",
             "CFG_ZRAM_ALGO=zstd\n",
             "CFG_DISPLAY_OC_TRIGGER=unlock\n",
@@ -2189,7 +2191,7 @@ fn test_op13_pjz110_snapshot_zero_regression() {
         "EFF_GAUGE_TERM_VOLTAGE=2800",
         "EFF_SHUTDOWN_ENABLE=1",
         "PPS_5A_ENABLE=1",
-        "RUN_MODE=ko",
+        "RUN_MODE=ko_ready",
         "LIMIT_CODE=stock_auto",
         "LIMIT_LEVEL=info",
         "DTBO_PPS_5A=unknown",
@@ -15187,5 +15189,755 @@ fn test_v320_defer_online_conflict_proto_prevents_5v_drop() {
         Some("1")
     );
 
+    let _ = fs::remove_dir_all(&base);
+}
+
+// ============================================================================
+// V3.2.0 阶段 3G 新增单测（解容事务 / CHARGE_ENABLE / RUN_MODE / 冲突引擎 / 裁决）
+// ============================================================================
+
+#[test]
+fn test_v320_3g_uv_low_vbat_blocks_and_uv_force_not_persisted() {
+    let (base, env) = make_temp_env("v320_3g_uv_low");
+    // 低电压：单芯 2820mV（优先 voltage_now，而非 battery_log 的 4420mV）
+    fs::write(env.ps_batt_dir.join("voltage_now"), "2820000\n").unwrap();
+    let conf_before = fs::read_to_string(&env.conf_path).unwrap();
+
+    // 1) 关闭解容 1->0（恢复目标 3000mV，2820 <= 3050）→ 拦截且不改写磁盘
+    let (rc, out) = dispatch_webui(&env, &["set_conf".into(), "SHUTDOWN_ENABLE=0".into()]);
+    assert_eq!(rc, 1, "{}", out);
+    assert!(out.contains("CODE=uv_low_vbat"), "{}", out);
+    assert_eq!(fs::read_to_string(&env.conf_path).unwrap(), conf_before);
+
+    // 2) 抬高门槛 2800->3050（2820 <= 3100）→ 拦截
+    let (rc, out) = dispatch_webui(
+        &env,
+        &["set_conf".into(), "GAUGE_SHUTDOWN_VOLTAGE=3050".into()],
+    );
+    assert_eq!(rc, 1, "{}", out);
+    assert!(out.contains("CODE=uv_low_vbat"), "{}", out);
+
+    // 3) 下调门槛 2800->2700：不需要 50mV 裕量 → 放行
+    let (rc, out) = dispatch_webui(
+        &env,
+        &["set_conf".into(), "GAUGE_SHUTDOWN_VOLTAGE=2700".into()],
+    );
+    assert_eq!(rc, 0, "{}", out);
+
+    // 4) UV_FORCE=1 放行关闭解容，且 UV_FORCE 绝不落盘
+    let (rc, out) = dispatch_webui(
+        &env,
+        &[
+            "set_conf".into(),
+            "SHUTDOWN_ENABLE=0".into(),
+            "UV_FORCE=1".into(),
+        ],
+    );
+    assert_eq!(rc, 0, "{}", out);
+    let conf_after = fs::read_to_string(&env.conf_path).unwrap();
+    assert!(!conf_after.contains("UV_FORCE"), "{}", conf_after);
+    assert!(conf_after.contains("SHUTDOWN_ENABLE=0"), "{}", conf_after);
+    let (chk_rc, chk_out) = check_conf_file(&env);
+    assert_eq!(chk_rc, 0, "{}", chk_out);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v320_3g_read_live_vbat_2s_disambiguation() {
+    let (base, env) = make_temp_env("v320_3g_vbat2s");
+    // 2S 深放包压 5100mV → 单芯 2550
+    fs::write(env.ps_batt_dir.join("voltage_now"), "5100000\n").unwrap();
+    assert_eq!(
+        crate::ddrc::read_live_vbat_cell_mv(&env, CellSeries::S2),
+        Some(2550)
+    );
+    // 1S 下 5100mV 非单芯 → 弃用该读数，回退 battery_log.vbat_mv
+    assert_eq!(
+        crate::ddrc::read_live_vbat_cell_mv(&env, CellSeries::S1),
+        Some(4420)
+    );
+    // 单芯 <=4700mV 不折半
+    fs::write(env.ps_batt_dir.join("voltage_now"), "4400000\n").unwrap();
+    assert_eq!(
+        crate::ddrc::read_live_vbat_cell_mv(&env, CellSeries::S2),
+        Some(4400)
+    );
+    // >9400mV 非法 → 回退 battery_log
+    fs::write(env.ps_batt_dir.join("voltage_now"), "9900000\n").unwrap();
+    assert_eq!(
+        crate::ddrc::read_live_vbat_cell_mv(&env, CellSeries::S2),
+        Some(4420)
+    );
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v320_3g_uv_hot_sync_rollback_and_uninstall_release() {
+    let (base, env) = make_temp_env("v320_3g_uv_sync");
+    fs::write(env.ps_batt_dir.join("voltage_now"), "4200000\n").unwrap();
+    for node in [
+        "GAUGE_SHUTDOWN_VOLTAGE",
+        "GAUGE_TERM_VOLTAGE",
+        "TARGET_SHUTDOWN_VOLTAGE",
+        "TARGET_TERM_VOLTAGE",
+    ] {
+        let d = env.vot_dir.join(node);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("force_active"), "0\n").unwrap();
+        fs::write(d.join("force_val"), "0\n").unwrap();
+        fs::write(d.join("status"), format!("{}: effective=0\n", node)).unwrap();
+    }
+
+    // 1) 热同步：写盘前已把 4 个节点同步为 2700/1
+    let (rc, out) = dispatch_webui(
+        &env,
+        &["set_conf".into(), "GAUGE_SHUTDOWN_VOLTAGE=2700".into()],
+    );
+    assert_eq!(rc, 0, "{}", out);
+    for node in ["GAUGE_SHUTDOWN_VOLTAGE", "TARGET_SHUTDOWN_VOLTAGE"] {
+        assert_eq!(
+            read_trimmed(&env.vot_dir.join(node).join("force_active")).as_deref(),
+            Some("1"),
+            "{}",
+            node
+        );
+        assert_eq!(
+            read_trimmed(&env.vot_dir.join(node).join("force_val")).as_deref(),
+            Some("2700"),
+            "{}",
+            node
+        );
+    }
+
+    // 2) 写盘失败 → 回滚旧节点状态（conf 路径被目录占位导致原子写失败；读不到 conf 时旧值=默认 2800/1）
+    fs::remove_file(&env.conf_path).unwrap();
+    fs::create_dir_all(&env.conf_path).unwrap();
+    let (rc, out) = dispatch_webui(
+        &env,
+        &[
+            "set_conf".into(),
+            "SHUTDOWN_ENABLE=0".into(),
+            "UV_FORCE=1".into(),
+        ],
+    );
+    assert_eq!(rc, 1, "{}", out);
+    assert!(out.contains("CODE=write_failed"), "{}", out);
+    assert_eq!(
+        read_trimmed(&env.vot_dir.join("GAUGE_SHUTDOWN_VOLTAGE/force_active")).as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        read_trimmed(&env.vot_dir.join("GAUGE_SHUTDOWN_VOLTAGE/force_val")).as_deref(),
+        Some("2800")
+    );
+    let _ = fs::remove_dir_all(&env.conf_path);
+
+    // 3) 卸载释放解容投票
+    assert_eq!(crate::service::run_uninstall(env.clone()), 0);
+    for node in [
+        "GAUGE_SHUTDOWN_VOLTAGE",
+        "GAUGE_TERM_VOLTAGE",
+        "TARGET_SHUTDOWN_VOLTAGE",
+        "TARGET_TERM_VOLTAGE",
+    ] {
+        assert_eq!(
+            read_trimmed(&env.vot_dir.join(node).join("force_active")).as_deref(),
+            Some("0"),
+            "{}",
+            node
+        );
+    }
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v320_3g_reset_conf_clears_preinit_and_once_flags() {
+    let (base, env) = make_temp_env("v320_3g_reset");
+    let pre = env.mod_dir.join("preinit");
+    fs::create_dir_all(&pre).unwrap();
+    fs::write(pre.join("preinit.conf"), "x\n").unwrap();
+    fs::write(env.log_dir.join(".temp_full_once"), "").unwrap();
+    fs::write(env.log_dir.join(".proto_preset_once"), "pps\n").unwrap();
+    let _ = conf_update_keys(
+        &env,
+        &["ZRAM_ENABLE=1".to_string(), "ZRAM_ALGO=lz4kds".to_string()],
+        false,
+    );
+    let (rc, out) = dispatch_webui(&env, &["reset_conf".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    assert!(!pre.exists(), "reset_conf must remove preinit/");
+    assert!(!env.log_dir.join(".temp_full_once").exists());
+    assert!(!env.log_dir.join(".proto_preset_once").exists());
+    let (cfg, _) = load_config_and_policy(&env);
+    assert_eq!(cfg.zram_enable, 0);
+    assert_eq!(cfg.zram_algo, "zstd");
+    assert_eq!(cfg.charge_enable, 1);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v320_3g_cleanup_at_metadata_and_mock_ksud() {
+    let (base, env) = make_temp_env("v320_3g_meta");
+    let roots: Vec<PathBuf> = ["meta_vold", "meta_watchdog", "meta_ksu"]
+        .iter()
+        .map(|r| {
+            let p = base.join(r).join("preinit/menghua_ace5pro");
+            fs::create_dir_all(&p).unwrap();
+            fs::write(p.join("preinit.conf"), "x\n").unwrap();
+            p
+        })
+        .collect();
+    let preinit = env.mod_dir.join("preinit");
+    fs::create_dir_all(&preinit).unwrap();
+    let ksud_args = base.join("ksud_args.txt");
+    let mock = base.join("ksud_mock.sh");
+    fs::write(
+        &mock,
+        format!("#!/bin/sh\necho \"$@\" > {}\n", ksud_args.display()),
+    )
+    .unwrap();
+    let mut perms = fs::metadata(&mock).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&mock, perms).unwrap();
+    crate::zram_lz4kds::cleanup_at(&preinit, &roots, &mock, true).unwrap();
+    assert!(!preinit.exists());
+    for r in &roots {
+        assert!(!r.exists(), "{}", r.display());
+    }
+    assert_eq!(
+        fs::read_to_string(&ksud_args).unwrap().trim(),
+        "initrc refresh"
+    );
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v320_3g_run_mode_precedence() {
+    use crate::webui::decide_run_mode;
+    // disabled 最高优先
+    assert_eq!(
+        decide_run_mode(0, "failsafe_latched", 1, 0, 1).0,
+        "disabled"
+    );
+    // failsafe 优先于 watchdog / 钩子状态
+    assert_eq!(
+        decide_run_mode(1, "failsafe_latched", 1, 1, 0).0,
+        "failsafe"
+    );
+    assert_eq!(decide_run_mode(1, "failsafe", 0, 1, 0).0, "failsafe");
+    // watchdog 优先于 hook_ld / ko_fb
+    assert_eq!(decide_run_mode(1, "engaged", 1, 1, 0).0, "watchdog");
+    assert_eq!(decide_run_mode(1, "stopped", 1, 0, 1).0, "watchdog");
+    // KO 未加载
+    assert_eq!(
+        decide_run_mode(1, "stopped", 0, 0, 1).0,
+        "user_fallback"
+    );
+    // 阶梯钩子未就绪
+    assert_eq!(
+        decide_run_mode(1, "engaged", 0, 1, 1).0,
+        "user_fallback"
+    );
+    // 就绪
+    assert_eq!(decide_run_mode(1, "engaged", 0, 1, 0).0, "ko_ready");
+}
+
+#[test]
+fn test_v320_3g_proto_preset_auto_plan() {
+    use crate::webui::proto_preset_sync_plan;
+    // 控充运行中切 Auto：仅删标记，不同步节点
+    assert_eq!(
+        proto_preset_sync_plan(true, true, false, true, Some(15), (0, 1, 1)),
+        (true, false, (0, 1, 1))
+    );
+    // 在线且无控充进程：套用在线防毛刺（UFCS 当前握手 → 暂缓写禁用）
+    assert_eq!(
+        proto_preset_sync_plan(true, false, false, true, Some(15), (0, 1, 1)),
+        (false, false, (1, 1, 1))
+    );
+    // 高温保持：deferred
+    assert_eq!(
+        proto_preset_sync_plan(true, false, true, true, Some(15), (0, 1, 1)),
+        (false, true, (0, 1, 1))
+    );
+    // 非 Auto 显式预设：立即按原值同步
+    assert_eq!(
+        proto_preset_sync_plan(false, false, false, true, Some(15), (0, 0, 1)),
+        (false, false, (0, 0, 1))
+    );
+}
+
+#[test]
+fn test_v320_3g_charge_enable_default_validate_emit_and_status_disabled() {
+    let (base, env) = make_temp_env("v320_3g_charge_enable");
+    let cfg = Config::default();
+    assert_eq!(cfg.charge_enable, 1);
+    assert!(cfg.emit_cfg_kv().contains("CFG_CHARGE_ENABLE=1\n"));
+    let mut bad = Config::default();
+    assert_eq!(
+        bad.set_var("CHARGE_ENABLE", "2").unwrap_err().code,
+        "invalid_value"
+    );
+    assert!(bad.set_var("CHARGE_ENABLE", "0").is_ok());
+    assert!(bad.validate().is_ok());
+
+    // 1 -> 0 热切换：精准停控充 + 释放节点（mmi 恢复 1）
+    fs::write(&env.mmi_file, "0\n").unwrap();
+    let (rc, out) = dispatch_webui(&env, &["set_conf".into(), "CHARGE_ENABLE=0".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    assert_eq!(read_trimmed(&env.mmi_file).as_deref(), Some("1"));
+    let (_, status) = dispatch_webui(&env, &["status".into()]);
+    assert!(
+        status.contains("RUN_MODE=disabled\n"),
+        "{}",
+        status
+    );
+    assert!(status.contains("CFG_CHARGE_ENABLE=0\n"), "{}", status);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v320_3g_conflict_engine_dual_root_boundary_overlay_elf_and_extreme() {
+    let (base, _env) = make_temp_env("v320_3g_conf");
+    let root_a = base.join("mods");
+    let root_b = base.join("mods_update");
+    fs::create_dir_all(&root_a).unwrap();
+    fs::create_dir_all(&root_b).unwrap();
+    let write_mod = |root: &std::path::Path, id: &str, prop: &str, files: &[(&str, &[u8])]| {
+        let d = root.join(id);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("module.prop"), prop).unwrap();
+        for (rel, body) in files {
+            let p = d.join(rel);
+            if let Some(parent) = p.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(p, body).unwrap();
+        }
+    };
+    // 1. 短缩写词边界：NikGapps / hw_accel / account 绝不命中 pps / acc
+    write_mod(
+        &root_a,
+        "NikGapps",
+        "id=NikGapps\nname=NikGapps Core\nversion=1\n",
+        &[("service.sh", b"#!/system/bin/sh\necho gapps\n")],
+    );
+    write_mod(
+        &root_a,
+        "hw_accel",
+        "id=hw_accel\nname=hw_accel\nversion=1\n",
+        &[("service.sh", b"#!/system/bin/sh\necho accel\n")],
+    );
+    write_mod(
+        &root_a,
+        "account",
+        "id=account\nname=account\nversion=1\n",
+        &[("service.sh", b"#!/system/bin/sh\necho account\n")],
+    );
+    // 2. 纯静态 UI overlay（无任何载荷）→ 豁免
+    write_mod(
+        &root_a,
+        "battery_icon_overlay",
+        "id=battery_icon_overlay\nname=Battery Icon Overlay\nversion=1\n",
+        &[],
+    );
+    // 2b. description 仅泛提 battery / touch 的普通调度/墓碑模块 → 绝不误报
+    write_mod(
+        &root_a,
+        "noactive_tombstone",
+        "id=noactive_tombstone\nname=NoActive Tombstone\nversion=1\ndescription=Save battery life and keep touch smooth\n",
+        &[("service.sh", b"#!/system/bin/sh\necho freezer\n")],
+    );
+    // 3. 闭源 ELF 二进制（\x7fELF + /proc/oplus-votable）→ charging high
+    let mut elf = b"\x7fELF".to_vec();
+    elf.extend_from_slice(&[0u8; 64]);
+    elf.extend_from_slice(b"/proc/oplus-votable");
+    write_mod(
+        &root_a,
+        "wild_chg_bin",
+        "id=wild_chg_bin\nname=WildChg\nversion=1\n",
+        &[("bin/wild", &elf)],
+    );
+    // 4. extreme_gt_ab：仅 shell_temp 域且 warn（绝不误判 high / 不误禁）
+    write_mod(
+        &root_a,
+        "extreme_gt_ab",
+        "id=extreme_gt_ab\nname=Extreme GT AB\nversion=2\n",
+        &[
+            (
+                "service.sh",
+                b"#!/system/bin/sh\necho 295 > /proc/shell-temp\n",
+            ),
+            (
+                "action.sh",
+                b"#!/system/bin/sh\nmount --bind /tmp/a /sys/class/oplus_chg/battery/mmi_charging_enable\n",
+            ),
+        ],
+    );
+    // 5. 双根合并：modules 旧版 / modules_update 活跃新版（覆盖视图）
+    write_mod(
+        &root_a,
+        "lz4kds",
+        "id=lz4kds\nname=LZ4KDS\nversion=1.0\n",
+        &[("preinit/preinit.conf", b"zram_algo=lz4kds\n")],
+    );
+    write_mod(
+        &root_b,
+        "lz4kds",
+        "id=lz4kds\nname=LZ4KDS\nversion=1.1\n",
+        &[("preinit/preinit.conf", b"zram_algo=lz4kds\n")],
+    );
+    // 6. 双根 disable 继承：modules_update 有新版无 disable，但 modules 下已被用户点禁用 → 非活跃，绝不误报
+    write_mod(
+        &root_a,
+        "updated_then_disabled_chg",
+        "id=updated_then_disabled_chg\nname=Updated Chg\nversion=1.0\n",
+        &[
+            ("disable", b""),
+            ("service.sh", b"#!/system/bin/sh\necho 1 > /proc/oplus-votable/WIRED_FCC/force_active\n"),
+        ],
+    );
+    write_mod(
+        &root_b,
+        "updated_then_disabled_chg",
+        "id=updated_then_disabled_chg\nname=Updated Chg\nversion=2.0\n",
+        &[(
+            "service.sh",
+            b"#!/system/bin/sh\necho 1 > /proc/oplus-votable/WIRED_FCC/force_active\n",
+        )],
+    );
+
+    let cfg = Config::default();
+    let decisions = std::collections::HashMap::new();
+    let rep = crate::conflicts::scan_conflicts_in_roots(
+        &[root_a.as_path(), root_b.as_path()],
+        "menghua_ace5pro",
+        &cfg,
+        &decisions,
+    );
+    for bad in [
+        "NikGapps",
+        "hw_accel",
+        "account",
+        "battery_icon_overlay",
+        "noactive_tombstone",
+        "updated_then_disabled_chg",
+    ] {
+        assert!(
+            !rep.conflicts.iter().any(|c| c.id == bad),
+            "false positive {}: {:?}",
+            bad,
+            rep.conflicts.iter().map(|c| c.id.clone()).collect::<Vec<_>>()
+        );
+    }
+    let wild = rep
+        .conflicts
+        .iter()
+        .find(|c| c.id == "wild_chg_bin")
+        .expect("ELF binary conflict missing");
+    assert_eq!(wild.level, "high");
+    assert!(wild.domains.contains(&"charging"));
+    let gt = rep
+        .conflicts
+        .iter()
+        .find(|c| c.id == "extreme_gt_ab")
+        .expect("extreme_gt_ab conflict missing");
+    assert_eq!(gt.level, "warn");
+    assert_eq!(gt.domains, vec!["shell_temp"]);
+    assert!(gt.reason.contains("/proc/shell-temp"), "{}", gt.reason);
+    let lz: Vec<_> = rep.conflicts.iter().filter(|c| c.id == "lz4kds").collect();
+    assert_eq!(lz.len(), 1);
+    assert_eq!(lz[0].version, "1.1");
+    assert!(lz[0].our_yielded);
+    // 词边界纯函数
+    assert!(!crate::conflicts::has_word_token("nikgapps", "pps"));
+    assert!(crate::conflicts::has_word_token("my_pps_mod", "pps"));
+    assert!(crate::conflicts::has_word_token("acc", "acc"));
+    assert!(!crate::conflicts::has_word_token("hw_accel", "acc"));
+    assert!(!crate::conflicts::has_word_token("account", "acc"));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v320_3g_conflict_resolve_validation_and_actions() {
+    let (base, env) = make_temp_env("v320_3g_resolve");
+    let tgt = base.join("rival_zram");
+    fs::create_dir_all(tgt.join("preinit")).unwrap();
+    fs::write(
+        tgt.join("module.prop"),
+        "id=rival_zram\nname=Rival ZRAM\nversion=1\n",
+    )
+    .unwrap();
+    fs::write(tgt.join("preinit/preinit.conf"), "zram_algo=lz4kds\n").unwrap();
+    fs::write(env.log_dir.join("install_yields.conf"), "zram\trival_zram\tRival ZRAM\n").unwrap();
+
+    // 路径/参数校验
+    for bad in ["../evil", "menghua_ace5pro", "a/b", ".hidden", "x\\y"] {
+        let (rc, out) = dispatch_webui(
+            &env,
+            &[
+                "conflict_resolve".into(),
+                "uninstall_theirs".into(),
+                bad.into(),
+                "zram".into(),
+            ],
+        );
+        assert_eq!(rc, 1, "{} -> {}", bad, out);
+        assert!(out.contains("CODE=invalid_module_id"), "{}", out);
+    }
+    let (rc, out) = dispatch_webui(
+        &env,
+        &[
+            "conflict_resolve".into(),
+            "keep_theirs".into(),
+            "missing_mod".into(),
+            "zram".into(),
+        ],
+    );
+    assert_eq!(rc, 1, "{}", out);
+    assert!(out.contains("CODE=module_not_found"), "{}", out);
+    let (rc, out) = dispatch_webui(
+        &env,
+        &[
+            "conflict_resolve".into(),
+            "keep_theirs".into(),
+            "rival_zram".into(),
+            "bogus".into(),
+        ],
+    );
+    assert_eq!(rc, 1, "{}", out);
+    assert!(out.contains("CODE=invalid_domains"), "{}", out);
+
+    // keep_theirs：置 0 我方域 + 写裁决记录
+    let _ = conf_update_keys(&env, &["ZRAM_ENABLE=1".to_string()], false);
+    let (rc, out) = dispatch_webui(
+        &env,
+        &[
+            "conflict_resolve".into(),
+            "keep_theirs".into(),
+            "rival_zram".into(),
+            "zram".into(),
+        ],
+    );
+    assert_eq!(rc, 0, "{}", out);
+    assert!(out.contains("ACTION=keep_theirs"), "{}", out);
+    let (cfg, _) = load_config_and_policy(&env);
+    assert_eq!(cfg.zram_enable, 0);
+    let decisions = crate::conflicts::read_decisions(&env);
+    assert_eq!(
+        decisions.get("rival_zram").map(|s| s.as_str()),
+        Some("zram")
+    );
+    assert!(crate::conflicts::pending_conflict_ids(&env)
+        .iter()
+        .all(|id| id != "rival_zram"));
+
+    // uninstall_theirs：仅打 disable+remove，绝不 rm -rf，并重开我方域
+    let (rc, out) = dispatch_webui(
+        &env,
+        &[
+            "conflict_resolve".into(),
+            "uninstall_theirs".into(),
+            "rival_zram".into(),
+            "zram".into(),
+        ],
+    );
+    assert_eq!(rc, 0, "{}", out);
+    assert!(out.contains("ACTION=uninstall_theirs"), "{}", out);
+    assert!(tgt.join("disable").exists());
+    assert!(tgt.join("remove").exists());
+    assert!(tgt.is_dir(), "target module dir must be preserved");
+    let (cfg, _) = load_config_and_policy(&env);
+    assert_eq!(cfg.zram_enable, 1);
+    assert!(!crate::conflicts::read_decisions(&env).contains_key("rival_zram"));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v320_3g_export_snapshot_csv_cleanup_bundle() {
+    use crate::sys::read_trimmed;
+    let (base, env) = make_temp_env("v320_3g_misc");
+
+    // 1) export log 新前缀
+    fs::write(env.log_file(), "hello\n").unwrap();
+    let (rc, out) = dispatch_webui(&env, &["export".into(), "log".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    assert!(out.contains("menghua_ace5pro-"), "{}", out);
+
+    // 2) snapshot 全面脱敏
+    fs::write(
+        env.log_file(),
+        "serialno=ABCDEF123456\nmail a@b.com\nGAUGE_SHUTDOWN_VOLTAGE=2800\n",
+    )
+    .unwrap();
+    let (rc, out) = dispatch_webui(&env, &["snapshot".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    let path = out
+        .lines()
+        .find_map(|l| l.strip_prefix("PATH="))
+        .expect("snapshot PATH missing")
+        .to_string();
+    let ex = base.join("snap_x");
+    fs::create_dir_all(&ex).unwrap();
+    assert!(Command::new("tar")
+        .args(["-xzf", &path, "-C", ex.to_str().unwrap()])
+        .status()
+        .unwrap()
+        .success());
+    let tail = fs::read_to_string(ex.join("log-tail.txt")).unwrap();
+    assert!(!tail.contains("ABCDEF123456"), "{}", tail);
+    assert!(!tail.contains("a@b.com"), "{}", tail);
+    assert!(tail.contains("[REDACTED]"), "{}", tail);
+    let summary = fs::read_to_string(ex.join("summary.txt")).unwrap();
+    assert!(!summary.contains("a@b.com"), "{}", summary);
+    let conf_snap = fs::read_to_string(ex.join("menghua_ace5pro.conf")).unwrap();
+    assert!(conf_snap.contains("GAUGE_SHUTDOWN_VOLTAGE=2800"), "{}", conf_snap);
+
+    // 3) cmd_csv_sessions 峰值功率遵循 cell_series
+    fs::write(
+        env.log_dir.join("menghua_ace5pro-run-1.csv"),
+        "epoch,soc,vbat_mv,ibat_ma,temp\n1000,50,4000,2000,300\n",
+    )
+    .unwrap();
+    let _ = conf_update_keys(&env, &["CELL_SERIES=1".to_string()], false);
+    let (rc, out) = dispatch_webui(&env, &["csv_sessions".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    assert!(out.contains("PEAK_W=8.0"), "{}", out);
+
+    // 4) cleanup_transient_files 清 .sys_wp_stage.* 与 .wp_*_upload.b64
+    let webroot = env.mod_dir.join("webroot");
+    fs::create_dir_all(&webroot).unwrap();
+    fs::write(webroot.join(".sys_wp_stage.123.jpg"), "x").unwrap();
+    fs::write(env.log_dir.join(".wp_abc_upload.b64"), "x").unwrap();
+    crate::service::cleanup_transient_files(&env, false);
+    assert!(!webroot.join(".sys_wp_stage.123.jpg").exists());
+    assert!(!env.log_dir.join(".wp_abc_upload.b64").exists());
+
+    // 5) bundle 含 app_charge_rules.conf 与 VOOC_CURR / WIRED_FCC
+    fs::write(env.mod_dir.join("app_charge_rules.conf"), "com.foo=cap\n").unwrap();
+    for node in ["VOOC_CURR", "WIRED_FCC"] {
+        let d = env.vot_dir.join(node);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("force_active"), "0\n").unwrap();
+        fs::write(d.join("force_val"), "0\n").unwrap();
+        fs::write(d.join("status"), format!("{}: effective=0\n", node)).unwrap();
+    }
+    let rep = crate::bundle::export_diag_bundle(&env, None, false).expect("bundle");
+    let ex2 = base.join("bundle_x");
+    fs::create_dir_all(&ex2).unwrap();
+    assert!(Command::new("tar")
+        .args(["-xzf", rep.path.to_str().unwrap(), "-C", ex2.to_str().unwrap()])
+        .status()
+        .unwrap()
+        .success());
+    assert!(ex2.join("04_config/app_charge_rules.conf").is_file());
+    let vot = fs::read_to_string(ex2.join("03_votable.txt")).unwrap();
+    assert!(
+        vot.contains("VOOC_CURR/") && vot.contains("WIRED_FCC/"),
+        "{}",
+        vot
+    );
+    // 避免未使用导入告警
+    assert_eq!(read_trimmed(&env.mmi_file).as_deref(), Some("1"));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v320_3g_review_fixes_uv_guard_and_resolve_dedup() {
+    let (base, env) = make_temp_env("v320_3g_rev_fix");
+    // 1) SHUTDOWN_TERM_ENABLE=0 时仅抬高 GAUGE_SHUTDOWN_VOLTAGE 2800->2900，
+    //    实测单芯 2980mV（高于 2900+50=2950，但低于 restore_target 3000+50=3050）→ 必须放行！
+    let _ = conf_update_keys(
+        &env,
+        &[
+            "SHUTDOWN_ENABLE=1".into(),
+            "SHUTDOWN_TERM_ENABLE=0".into(),
+            "GAUGE_SHUTDOWN_VOLTAGE=2800".into(),
+            "GAUGE_TERM_VOLTAGE=2850".into(),
+        ],
+        false,
+    );
+    fs::write(env.ps_batt_dir.join("voltage_now"), "2980000\n").unwrap();
+    let (rc, out) = dispatch_webui(
+        &env,
+        &["set_conf".into(), "GAUGE_SHUTDOWN_VOLTAGE=2900".into()],
+    );
+    assert_eq!(rc, 0, "should not be falsely blocked by disabled term target: {}", out);
+
+    // 继续抬高到 2950（2980 <= 2950+50=3000）→ 必须精确按 target_mv=2950 拦截
+    let (rc, out) = dispatch_webui(
+        &env,
+        &["set_conf".into(), "GAUGE_SHUTDOWN_VOLTAGE=2950".into()],
+    );
+    assert_eq!(rc, 1, "{}", out);
+    assert!(out.contains("CODE=uv_low_vbat"), "{}", out);
+    assert!(out.contains("target_mv=2950"), "{}", out);
+
+    // 2) keep_theirs 重复点击同一模块 → conflict_decisions.conf 去重为单行，且 charging 域清壳温注入
+    let tgt = base.join("rival_chg");
+    fs::create_dir_all(&tgt).unwrap();
+    fs::write(
+        tgt.join("module.prop"),
+        "id=rival_chg\nname=Rival Charging\nversion=1\n",
+    )
+    .unwrap();
+    fs::write(
+        tgt.join("service.sh"),
+        "#!/system/bin/sh\necho 1 > /proc/oplus-votable/WIRED_FCC/force_active\n",
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let (rc, out) = dispatch_webui(
+            &env,
+            &[
+                "conflict_resolve".into(),
+                "keep_theirs".into(),
+                "rival_chg".into(),
+                "charging".into(),
+            ],
+        );
+        assert_eq!(rc, 0, "{}", out);
+    }
+    let dec_txt = fs::read_to_string(env.log_dir.join("conflict_decisions.conf")).unwrap();
+    let lines: Vec<&str> = dec_txt
+        .lines()
+        .filter(|l| l.starts_with("rival_chg="))
+        .collect();
+    assert_eq!(lines, vec!["rival_chg=charging"], "duplicate decision lines: {}", dec_txt);
+
+    // 3) uninstall_theirs 恢复 jierong 时立即同步 shutdown_voltage 节点，不等重启
+    let _ = conf_update_keys(
+        &env,
+        &[
+            "SHUTDOWN_ENABLE=0".into(),
+            "GAUGE_SHUTDOWN_VOLTAGE=2800".into(),
+        ],
+        false,
+    );
+    let tgt_uv = base.join("rival_uv");
+    fs::create_dir_all(&tgt_uv).unwrap();
+    fs::write(
+        tgt_uv.join("module.prop"),
+        "id=rival_uv\nname=Rival UV\nversion=1\n",
+    )
+    .unwrap();
+    fs::write(
+        tgt_uv.join("service.sh"),
+        "#!/system/bin/sh\necho GAUGE_SHUTDOWN_VOLTAGE=2800\n",
+    )
+    .unwrap();
+    let (rc, out) = dispatch_webui(
+        &env,
+        &[
+            "conflict_resolve".into(),
+            "uninstall_theirs".into(),
+            "rival_uv".into(),
+            "jierong".into(),
+        ],
+    );
+    assert_eq!(rc, 0, "{}", out);
+    assert!(out.contains("REBOOT_REQUIRED=1"), "{}", out);
+    let (cfg, _) = load_config_and_policy(&env);
+    assert_eq!(cfg.shutdown_enable, 1);
     let _ = fs::remove_dir_all(&base);
 }

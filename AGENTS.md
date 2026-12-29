@@ -29,6 +29,7 @@ module.prop            模块元信息（id / version / versionCode）
 module.yaml            KSU 门户索引（schemaVersion 1）
 update.json            在线更新清单（含模块与 APK 壳独立版本及 SHA-256；打 Tag 后由 CI 回写 main）
 customize.sh           安装脚本：兼容性检测、配置迁移、合并旧模块、权限
+action.sh              管理器模块卡片「操作」按钮入口：实时体检摘要 + 拉起 APK 壳
 service.sh             开机服务薄包装：exec bin/menghua_core service
 post-fs-data.sh        启动早期薄包装：exec bin/menghua_core post-fs-data
 uninstall.sh           卸载清理薄包装：exec bin/menghua_core uninstall
@@ -78,7 +79,7 @@ KO 由本仓库 `src/cvchg.c` 在 CI 的 `build-ko` 作业用 GKI 6.6 源码树 
 ```bash
 # Shell：优先用 mksh -n（与 Android /system/bin/sh 一致），宿主机无 mksh 再回退 sh -n
 SH_BIN=$(command -v mksh || command -v sh)
-for f in customize.sh service.sh post-fs-data.sh uninstall.sh lib/*.sh bin/*.sh META-INF/com/google/android/update-binary; do
+for f in customize.sh action.sh service.sh post-fs-data.sh uninstall.sh lib/*.sh bin/*.sh META-INF/com/google/android/update-binary; do
   [ -f "$f" ] || continue
   "$SH_BIN" -n "$f" || exit 1
 done
@@ -91,6 +92,7 @@ node --check webroot/app.js
 # Rust：零依赖 + Clippy(-D warnings) + 单测
 cargo clippy --all-targets -- -D warnings
 cargo test -- --nocapture
+# 发布门禁：menghua_core stripped 静态二进制 < 1.8 MiB（1887436 bytes）；Cargo.toml 严禁 panic = "abort"
 
 # 元数据
 python3 -m json.tool update.json >/dev/null

@@ -74,7 +74,12 @@
     controller_running: "充电中请先停止接管",
     no_system_wallpaper: "未检测到系统静态桌面壁纸（动态壁纸不支持直接读取），请从相册手动选择图片",
     unsupported_image_format: "不支持的图片格式，请选用 JPG / PNG / WebP",
-    image_too_large: "图片体积超过安全限制，请换一张分辨率更适中的图片"
+    image_too_large: "图片体积超过安全限制，请换一张分辨率更适中的图片",
+    uv_low_vbat: "电池电压过低，为防止直接关机已拒绝本次解容变更（可先在低功耗下充电后再改，或确认风险后带 UV_FORCE=1）",
+    uv_conflict: "检测到外部解容模块（uvctl / uv2800）正在接管关机电压，本模块已自动让渡",
+    invalid_module_id: "目标模块 ID 不合法",
+    module_not_found: "未找到目标模块目录",
+    invalid_domains: "冲突功能域参数无效"
   };
   var CSV_SERIES_META = [
     { key: "power", label: "功率", unit: "W", color: "var(--mx-primary)", dec: 1 },
@@ -86,7 +91,7 @@
   var FORM_FIELDS = [
     ["THERMAL_TARGET", "inThermalTarget", "目标平衡温度", 10, 500, false],
     ["DERATE_FLOOR_MA", "inThermalFloor", "温控最低电流", 1, 910, false],
-    ["ENGAGE_MAX_TEMP", "inEngageMaxTemp", "退回温度阈值", 10, 500, false],
+    ["ENGAGE_MAX_TEMP", "inEngageMaxTemp", "退回温度阈值", 10, 495, false],
     ["ENGAGE_RESUME_TEMP", "inEngageResumeTemp", "恢复接管温度", 10, 480, false],
     ["UFCS_CAP_MAX", "inCapMax", "UFCS 电流上限", 1, 13700, false],
     ["PPS_CAP_MAX", "inPpsCapMax", "PPS 电流封顶", 1, 5000, false],
@@ -99,7 +104,7 @@
     ["KD", "inKd", "微分增益", 1, 6, false],
     ["TERM_CURR", "inTermCurr", "满充截止电流", 1, 1100, false],
     ["TERM_SOC", "inTermSoc", "满充截止电量", 1, 100, false],
-    ["FULL_HOOK_MAX_TEMP", "inFullHookTemp", "满充票拦截温限", 10, 500, false],
+    ["FULL_HOOK_MAX_TEMP", "inFullHookTemp", "满充票拦截温限", 10, 495, false],
     ["LADDER_MV_MARGIN", "inLadderMargin", "阶梯抬压余量", 1, 15, false],
     ["RAMP_COARSE_MA", "inRampCoarse", "粗调步长", 1, 500, false],
     ["RAMP_COARSE_BELOW_PCT", "inRampPct", "粗调启用阈值", 1, 85, false],
@@ -1766,14 +1771,43 @@
     if (notify) {
       toast(next === "auto" ? "已跟随系统外观" : next === "dark" ? "已切换到暗色主题" : "已切换到亮色主题");
     }
+    syncNativeSystemBars();
     try {
       window.dispatchEvent(new CustomEvent("mht:appearance-change"));
+    } catch (e) {}
+  }
+  function syncNativeSystemBars() {
+    try {
+      var ksu = window.ksu;
+      if (!ksu || typeof ksu.syncSystemBars !== "function")
+        return;
+      var root = document.documentElement;
+      var mode = root.getAttribute("data-theme") || "auto";
+      var prefersDark = !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+      var isDark = mode === "dark" || mode !== "light" && prefersDark;
+      var isAmoled = root.classList.contains("amoled-dark");
+      ksu.syncSystemBars(!!isDark, !!isAmoled);
     } catch (e) {}
   }
   function initTheme() {
     var saved = "auto";
     saved = readUiPref(UI_THEME_KEY, "auto");
     applyThemeMode(saved, false);
+    try {
+      if (window.matchMedia) {
+        var mq = window.matchMedia("(prefers-color-scheme: dark)");
+        var onScheme = function() {
+          syncNativeSystemBars();
+        };
+        if (mq.addEventListener)
+          mq.addEventListener("change", onScheme);
+        else if (mq.addListener)
+          mq.addListener(onScheme);
+      }
+      window.addEventListener("mht:appearance-change", function() {
+        syncNativeSystemBars();
+      });
+    } catch (e) {}
     var segs = document.querySelectorAll(".theme-seg-btn");
     for (var i = 0;i < segs.length; i++) {
       segs[i].addEventListener("click", function() {
@@ -1800,6 +1834,7 @@
     }
     if (notify)
       toast("界面风格：" + UI_STYLE_LABELS[next]);
+    syncNativeSystemBars();
     try {
       window.dispatchEvent(new CustomEvent("mht:appearance-change"));
     } catch (e) {}
@@ -1991,8 +2026,8 @@
   var SHARE_FIELD_RULES = {
     THERMAL_TARGET: { code: "T", kind: "int", min: 300, max: 500, label: "目标平衡温度", unit: "°C", scale: 10 },
     DERATE_FLOOR_MA: { code: "DF", kind: "int", min: 300, max: 2000, label: "温控最低电流", unit: "mA" },
-    ENGAGE_MAX_TEMP: { code: "TX", kind: "int", min: 350, max: 500, label: "高温退回阈值", unit: "°C", scale: 10 },
-    ENGAGE_RESUME_TEMP: { code: "TR", kind: "int", min: 300, max: 499, label: "高温恢复阈值", unit: "°C", scale: 10 },
+    ENGAGE_MAX_TEMP: { code: "TX", kind: "int", min: 350, max: 495, label: "高温退回阈值", unit: "°C", scale: 10 },
+    ENGAGE_RESUME_TEMP: { code: "TR", kind: "int", min: 300, max: 494, label: "高温恢复阈值", unit: "°C", scale: 10 },
     UFCS_CAP_MAX: { code: "C", kind: "int", min: 500, max: 13700, label: "UFCS 电流封顶", unit: "mA" },
     PPS_CAP_MAX: { code: "P", kind: "int", min: 500, max: 6000, label: "PPS 电流封顶", unit: "mA" },
     SVOOC_CAP_MAX: { code: "SV", kind: "int", min: 500, max: 12700, label: "SVOOC 电流封顶", unit: "mA" },
@@ -2005,7 +2040,7 @@
     TERM_CURR: { code: "TI", kind: "int", min: 100, max: 3000, label: "截止电流", unit: "mA" },
     TERM_SOC: { code: "TS", kind: "int", min: 90, max: 100, label: "截止 SOC", unit: "%" },
     TERM_COUNT: { code: "TN", kind: "int", min: 1, max: 10, label: "连续确认次数" },
-    FULL_HOOK_MAX_TEMP: { code: "FT", kind: "int", min: 300, max: 500, label: "满充票温度阀", unit: "°C", scale: 10 },
+    FULL_HOOK_MAX_TEMP: { code: "FT", kind: "int", min: 300, max: 495, label: "满充票温度阀", unit: "°C", scale: 10 },
     LADDER_MV_MARGIN: { code: "LV", kind: "int", min: 0, max: 40, label: "阶梯抬压余量", unit: "mV" },
     RAMP_COARSE_MA: { code: "RC", kind: "int", min: 0, max: 2000, label: "粗调步长", unit: "mA" },
     RAMP_COARSE_BELOW_PCT: { code: "RP", kind: "int", min: 0, max: 100, label: "粗调启用阈值", unit: "%cap" },
@@ -2077,7 +2112,7 @@
   var SHARE_DEFAULTS = {
     THERMAL_TARGET: 500,
     DERATE_FLOOR_MA: 910,
-    ENGAGE_MAX_TEMP: 500,
+    ENGAGE_MAX_TEMP: 495,
     ENGAGE_RESUME_TEMP: 480,
     UFCS_CAP_MAX: 13700,
     PPS_CAP_MAX: 5000,
@@ -2112,12 +2147,13 @@
     TERM_CURR: 1100,
     TERM_SOC: 100,
     TERM_COUNT: 3,
-    FULL_HOOK_MAX_TEMP: 500,
+    FULL_HOOK_MAX_TEMP: 495,
     LADDER_MV_MARGIN: 15,
     GAUGE_RATE: 1000,
     VOTABLE_DIV: 1
   };
   var SHARE_RESTRICTED_FIELDS = {
+    CHARGE_ENABLE: 1,
     GAUGE_TERM_VOLTAGE: 1,
     SHUTDOWN_TERM_ENABLE: 1,
     GAUGE_SHUTDOWN_VOLTAGE: 1,
@@ -2531,6 +2567,7 @@
     "DERATE_FLOOR_MA",
     "UFCS_CAP_MAX",
     "PPS_CAP_MAX",
+    "SVOOC_CAP_MAX",
     "RAMP_COARSE_MA",
     "RAMP_COARSE_BELOW_PCT",
     "BRIGHT_SCREEN_CAP_ENABLE",
@@ -2544,13 +2581,14 @@
       tag: "默认",
       desc: "平衡充电速度与机身温度，常规温控目标与平滑斜坡",
       values: {
-        THERMAL_TARGET: 450,
+        THERMAL_TARGET: 500,
         DERATE_FLOOR_MA: 910,
         UFCS_CAP_MAX: 13700,
         PPS_CAP_MAX: 5000,
+        SVOOC_CAP_MAX: 9100,
         RAMP_COARSE_MA: 500,
         RAMP_COARSE_BELOW_PCT: 85,
-        BRIGHT_SCREEN_CAP_ENABLE: 0,
+        BRIGHT_SCREEN_CAP_ENABLE: 1,
         BRIGHT_SCREEN_CAP_MAX: 8000,
         SCREEN_OFF_CAP_MAX: 13700
       }
@@ -2561,14 +2599,15 @@
       tag: "应急",
       desc: "在安全红线内适度放宽温控目标与电流上限，缩短 0–80% 时间",
       values: {
-        THERMAL_TARGET: 480,
+        THERMAL_TARGET: 500,
         DERATE_FLOOR_MA: 910,
         UFCS_CAP_MAX: 13700,
         PPS_CAP_MAX: 5000,
-        RAMP_COARSE_MA: 800,
+        SVOOC_CAP_MAX: 1e4,
+        RAMP_COARSE_MA: 700,
         RAMP_COARSE_BELOW_PCT: 90,
-        BRIGHT_SCREEN_CAP_ENABLE: 0,
-        BRIGHT_SCREEN_CAP_MAX: 8000,
+        BRIGHT_SCREEN_CAP_ENABLE: 1,
+        BRIGHT_SCREEN_CAP_MAX: 1e4,
         SCREEN_OFF_CAP_MAX: 13700
       }
     },
@@ -2578,14 +2617,15 @@
       tag: "护电池",
       desc: "收紧温控目标与最大充电电流，降低电芯高热损耗",
       values: {
-        THERMAL_TARGET: 400,
+        THERMAL_TARGET: 410,
         DERATE_FLOOR_MA: 910,
         UFCS_CAP_MAX: 8000,
         PPS_CAP_MAX: 4000,
+        SVOOC_CAP_MAX: 6000,
         RAMP_COARSE_MA: 300,
         RAMP_COARSE_BELOW_PCT: 80,
-        BRIGHT_SCREEN_CAP_ENABLE: 0,
-        BRIGHT_SCREEN_CAP_MAX: 8000,
+        BRIGHT_SCREEN_CAP_ENABLE: 1,
+        BRIGHT_SCREEN_CAP_MAX: 4500,
         SCREEN_OFF_CAP_MAX: 13700
       }
     },
@@ -2595,14 +2635,15 @@
       tag: "游戏",
       desc: "开启温和亮屏快充上限并配合偏低温控目标，兼顾控温与保电",
       values: {
-        THERMAL_TARGET: 420,
+        THERMAL_TARGET: 390,
         DERATE_FLOOR_MA: 910,
         UFCS_CAP_MAX: 12000,
         PPS_CAP_MAX: 4500,
+        SVOOC_CAP_MAX: 7000,
         RAMP_COARSE_MA: 400,
         RAMP_COARSE_BELOW_PCT: 85,
         BRIGHT_SCREEN_CAP_ENABLE: 1,
-        BRIGHT_SCREEN_CAP_MAX: 6000,
+        BRIGHT_SCREEN_CAP_MAX: 3500,
         SCREEN_OFF_CAP_MAX: 13700
       }
     }
@@ -3107,6 +3148,11 @@
     UFCS_CAP_MAX: { min: 500, max: 13700 },
     PPS_CAP_MAX: { min: 500, max: 6000 },
     SVOOC_CAP_MAX: { min: 500, max: 12700 },
+    ENGAGE_MAX_TEMP: { min: 350, max: 495 },
+    ENGAGE_RESUME_TEMP: { min: 300, max: 494 },
+    FULL_HOOK_MAX_TEMP: { min: 300, max: 495 },
+    GAUGE_SHUTDOWN_VOLTAGE: { min: 2600, max: 3100 },
+    GAUGE_TERM_VOLTAGE: { min: 2600, max: 3100 },
     SHELL_TEMP_INJECT_VAL: { min: 350, max: 450 },
     DISPLAY_OC_DELAY_MS: { min: 200, max: 3000 },
     DISPLAY_OC_STEP_GAP_MS: { min: 50, max: 1000 },
@@ -3140,7 +3186,8 @@
     var lim = confKey && FORM_LIMITS[confKey];
     if (lim) {
       if (val < lim.min || val > lim.max) {
-        toast(label + " 超出允许范围 (" + lim.min + "–" + lim.max + ")");
+        var rangeTxt = scale === 10 ? (lim.min / 10).toFixed(1) + "–" + (lim.max / 10).toFixed(1) + "°C" : lim.min + "–" + lim.max;
+        toast(label + " 超出允许范围 (" + rangeTxt + ")");
         try {
           el.focus();
         } catch (e) {}
@@ -4736,14 +4783,18 @@
     var curPreset = String(d.PROTO_PRESET_ACTIVE || "auto");
     if ($("protoPresetValue"))
       $("protoPresetValue").textContent = protoPresetLabel(curPreset);
-    if (d.HOOK_LOADED === "1") {
-      setDirVal("dirDiagHooksVal", "KO 钩子就绪", "ok");
-    } else if (d.RUN_MODE === "user_fallback") {
-      setDirVal("dirDiagHooksVal", "用户态降级", "warn");
+    if (d.RUN_MODE === "disabled") {
+      setDirVal("dirDiagHooksVal", "充电接管已停用", "muted");
     } else if (d.RUN_MODE === "failsafe") {
       setDirVal("dirDiagHooksVal", "过压锁存", "warn");
     } else if (d.RUN_MODE === "watchdog") {
       setDirVal("dirDiagHooksVal", "看门狗熔断", "warn");
+    } else if (d.RUN_MODE === "user_fallback") {
+      setDirVal("dirDiagHooksVal", "用户态降级", "warn");
+    } else if (d.RUN_MODE === "ko_ready" || d.RUN_MODE === "ko") {
+      setDirVal("dirDiagHooksVal", "KO 钩子就绪", "ok");
+    } else if (d.HOOK_LOADED === "1") {
+      setDirVal("dirDiagHooksVal", "KO 钩子就绪", "ok");
     } else if (d.RUN_MODE) {
       setDirVal("dirDiagHooksVal", String(d.RUN_MODE), "");
     }
@@ -5110,7 +5161,16 @@
       return m + "m " + pad2(r) + "s";
     return r + "s";
   }
-  function parseCsvPoints(rows) {
+  function resolveCsvSeries(kv) {
+    var cand = kv && kv.CELL_SERIES;
+    if (cand === undefined || cand === null || cand === "") {
+      cand = state.status && state.status.CELL_SERIES;
+    }
+    var n = Number(cand);
+    return n === 1 || n === 2 ? n : 2;
+  }
+  function parseCsvPoints(rows, series) {
+    var s = series === 1 || series === 2 ? series : 2;
     var out = [];
     for (var i = 0;i < rows.length; i++) {
       var c = rows[i].split(",");
@@ -5131,7 +5191,7 @@
         chgtype: String(c[6] || "").trim(),
         target: num(c[7], 0),
         note: c.length > 8 ? c.slice(8).join(",").trim() : "",
-        power: 2 * vb * ib / 1e6
+        power: s * vb * ib / 1e6
       });
     }
     return out;
@@ -5709,7 +5769,7 @@
       ["协议与计时", protoLabel + " · 重置 " + String(kv.TIMER_DONE || 0)]
     ]);
     var rows = String(kv._BODY || "").trim().split(/\r?\n/).filter(Boolean);
-    var points = parseCsvPoints(rows);
+    var points = parseCsvPoints(rows, resolveCsvSeries(kv));
     state.csvDetail = { file: filename, kv, points };
     state.csvPoints = points;
     renderCsvChart(points);
@@ -5875,7 +5935,7 @@
       el.textContent = "未启用";
     }
   }
-  function addNotice(kind, text) {
+  function addNotice(kind, text, onClick) {
     var host = $("notices");
     if (!host)
       return;
@@ -5890,6 +5950,18 @@
     msg.textContent = text;
     box.appendChild(ico);
     box.appendChild(msg);
+    if (typeof onClick === "function") {
+      box.classList.add("is-clickable");
+      box.setAttribute("role", "button");
+      box.tabIndex = 0;
+      box.addEventListener("click", onClick);
+      box.addEventListener("keydown", function(ev) {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          onClick();
+        }
+      });
+    }
     host.appendChild(box);
   }
   function parseFullStat(d) {
@@ -6182,6 +6254,8 @@
       d.PLC_FORCE_BUCK_NODE_OK || "",
       d.KMI_STATUS || "",
       d.HOOK_FAIL_REASON || "",
+      d.CFG_CHARGE_ENABLE || "",
+      d.CONFLICT_PENDING_COUNT || "",
       d.CFG_SHELL_TEMP_INJECT || "",
       d.CFG_BYPASS_FORCE_BUCK || ""
     ].join("|");
@@ -6198,7 +6272,7 @@
       addNotice("warn", "模块在 KernelSU 中处于禁用状态。");
     }
     var fastProtoOn = d.CFG_UFCS_ENABLE === "1" || d.CFG_PPS_ENABLE === "1";
-    if (!isHt && fastProtoOn) {
+    if (d.CFG_CHARGE_ENABLE !== "0" && !isHt && fastProtoOn) {
       if (d.KO_FALLBACK === "1" || d.HOOK_LOADED !== "1") {
         var effTh = (num(d.EFF_THERMAL_TARGET, 430) / 10).toFixed(1);
         var effPps = num(d.EFF_PPS_SETPOINT, 4550);
@@ -6226,7 +6300,7 @@
       addNotice("warn", "系统旁路供电增强已开启，但未检测到 PLC_FORCE_BUCK 节点，当前不可用。");
     }
     if (isHt) {
-      var mxT = (num(d.CFG_ENGAGE_MAX_TEMP, 500) / 10).toFixed(1);
+      var mxT = (num(d.CFG_ENGAGE_MAX_TEMP, 495) / 10).toFixed(1);
       var rsT = (num(d.CFG_ENGAGE_RESUME_TEMP, 480) / 10).toFixed(1);
       addNotice("warn", "当前已触发高温退回（≥" + mxT + "°C），强控节点已清零且关闭内核钩子，完全交还原厂；降温至 " + rsT + "°C 以下自动恢复。");
     }
@@ -6256,9 +6330,15 @@
     } else if (d.CFG_ZRAM_ENABLE === "1" && d.ZRAM_MANAGED !== "1" && d.ZRAM_ACTIVE === "1") {
       addNotice("warn", "ZRAM 当前运行参数与配置不一致（配置 " + fmtZramSize(num(d.CFG_ZRAM_SIZE_MB, 0)) + " / " + (d.CFG_ZRAM_ALGO || "—") + "），重新应用后会重建。");
     }
-    if (d.CTL_PHASE === "failsafe") {
+    if (d.CTL_PHASE === "failsafe" || d.CTL_PHASE === "failsafe_latched") {
       var recMv = num(d.CFG_FAILSAFE_RECOVER_MV, 4200);
       addNotice("danger", "已触发 FAILSAFE 过压锁存保护（CHG_DISABLE=1），需单芯电压回落至 " + recMv + "mV 以下或物理拔线恢复。");
+    }
+    var conflictPending = num(d.CONFLICT_PENDING_COUNT, 0);
+    if (conflictPending > 0) {
+      addNotice("warn", "检测到 " + conflictPending + " 项冲突模块已自动避让暂关对应功能，点击确认处理 ›", function() {
+        openSubpage("diag:conflicts");
+      });
     }
     if (d.RUN_MODE === "watchdog" || d.WATCHDOG_ACTIVE === "1") {
       addNotice("danger", d.RUN_MODE_REASON || "看门狗熔断：控制器连续异常退出，已回退原厂并冷却中。");
@@ -6382,22 +6462,6 @@
     var cycleVal = String(d.BATT_CYCLE || d.HEALTH_CYCLE || "").trim();
     if ($("healthCycle"))
       $("healthCycle").textContent = cycleVal || "—";
-    var deepVal = String(d.DEEP_DISCHG_COUNTS || "").trim();
-    if ($("healthDeep"))
-      $("healthDeep").textContent = deepVal || "—";
-    var realFccVal = String(d.BATT_REAL_FCC || "").trim();
-    if ($("healthRealFcc")) {
-      $("healthRealFcc").textContent = realFccVal || "—";
-      var fccSrc = String(d.BATT_REAL_FCC_SRC || "").trim();
-      var fccItem = $("healthRealFcc").closest ? $("healthRealFcc").closest(".tele-item") : null;
-      if (fccItem)
-        fccItem.title = fccSrc ? "真实满充容量来源：" + fccSrc : "电量计上报的真实满充容量";
-    }
-    var rm = num(d.BATT_RM, 0);
-    var fcc = num(d.BATT_FCC, 0);
-    if ($("healthCap")) {
-      $("healthCap").textContent = rm > 0 && fcc > 0 ? rm + " / " + fcc : "—";
-    }
     if ($("healthCutoff")) {
       var _cutEn = d.CFG_SHUTDOWN_ENABLE === "1";
       var _cutS = num(d.CFG_GAUGE_SHUTDOWN_VOLTAGE, num(d.CFG_SHUTDOWN_VOLTAGE, 2800));
@@ -6591,6 +6655,7 @@
     d.CFG_PPS_5A_ENABLE = d.CFG_PPS_5A_ENABLE === "0" ? "0" : "1";
     d.CFG_SHUTDOWN_ENABLE = d.CFG_SHUTDOWN_ENABLE === "0" ? "0" : "1";
     d.CFG_SHUTDOWN_TERM_ENABLE = d.CFG_SHUTDOWN_TERM_ENABLE === "1" ? "1" : "0";
+    d.CFG_CHARGE_ENABLE = d.CFG_CHARGE_ENABLE === "0" ? "0" : "1";
     d.CFG_LOW_BATT_HOLD_MODE = d.CFG_LOW_BATT_HOLD_MODE === "dumpsys" ? "dumpsys" : "native";
     d.CFG_TOUCH_ENABLE = d.CFG_TOUCH_ENABLE === "0" ? "0" : "1";
     var isHt = d.CTL_PHASE === "high_temp" || d.HT_HOLD === "1";
@@ -6598,8 +6663,6 @@
     var tfgT = num(d.TFG_TEMP, -1);
     var svs = parseSvoocStat(d);
     state.status = d;
-    if ($("verText"))
-      $("verText").textContent = d.MOD_VERSION || "—";
     if ($("aboutVersion"))
       $("aboutVersion").textContent = d.MOD_VERSION || "—";
     var ph = PHASE_MAP[d.CTL_PHASE] || { text: d.CTL_PHASE || "未知", cls: "offline" };
@@ -6664,11 +6727,7 @@
     var uiSoc = Math.max(0, Math.min(100, num(d.UI_SOC, 0)));
     $("socRing").style.setProperty("--soc", String(uiSoc));
     $("socRingVal").textContent = d.UI_SOC || "—";
-    if ($("vbatVal"))
-      $("vbatVal").textContent = d.VBAT_MV || "—";
     $("ibatVal").textContent = d.IBAT_MA || "—";
-    if ($("battSocVal"))
-      $("battSocVal").textContent = d.UI_SOC || "—";
     var bt = (num(d.BATT_TEMP, 0) / 10).toFixed(1);
     var st = (num(d.SHELL_TEMP, 0) / 10).toFixed(1);
     $("tempVal").textContent = bt + "/" + st;
@@ -6704,7 +6763,7 @@
     if (_bfUnit)
       _bfUnit.textContent = _bfOn ? "mA · 已接管" : "7~9W 限流中";
     if ($("thermalEngage")) {
-      $("thermalEngage").textContent = (num(d.CFG_ENGAGE_MAX_TEMP, 500) / 10).toFixed(1);
+      $("thermalEngage").textContent = (num(d.CFG_ENGAGE_MAX_TEMP, 495) / 10).toFixed(1);
     }
     var thermalActive = hasDynCeil || d.CTL_PHASE === "engaged" || d.CTL_PHASE === "cv_only" || d.CTL_PHASE === "hard_red" || d.CTL_PHASE === "emerg";
     var hasThermalPred = d.THERMAL_PRED !== undefined && d.THERMAL_PRED !== "" && isFinite(Number(d.THERMAL_PRED)) && (thermalActive || num(d.THERMAL_PRED, 0) !== 0);
@@ -6723,6 +6782,24 @@
     updateProtoRowNodeState("voocNodePill", voocOn, d.VOOC_DIS_ACTIVE, d.VOOC_DIS_VAL, isHt);
     updateProtoRowNodeState("ppsNodePill", ppsOn, d.PPS_DIS_ACTIVE, d.PPS_DIS_VAL, isHt);
     setSwitch("shutdownSwitch", d.CFG_SHUTDOWN_ENABLE === "1");
+    setSwitch("chargeEnableSwitch", d.CFG_CHARGE_ENABLE !== "0");
+    if ($("chargeEnablePill")) {
+      var ceEl = $("chargeEnablePill");
+      ceEl.className = "node-pill";
+      if (d.CFG_CHARGE_ENABLE === "0") {
+        ceEl.classList.add("offline");
+        ceEl.textContent = "已停用";
+      } else if (d.RUN_MODE === "disabled") {
+        ceEl.classList.add("offline");
+        ceEl.textContent = "已停用";
+      } else {
+        ceEl.classList.add("ok");
+        ceEl.textContent = "接管中";
+      }
+    }
+    if ($("chargeEnableHint")) {
+      $("chargeEnableHint").textContent = d.CFG_CHARGE_ENABLE === "0" ? "当前仅运行独立功能（ZRAM / 触控 / 高刷 / 解容），充电节点已释放" : "关闭后自动释放充电节点并停止 cvchg.ko，可随时重新开启";
+    }
     var _sdV = num(d.CFG_GAUGE_SHUTDOWN_VOLTAGE, 2800);
     if ($("shutdownPill")) {
       var sdEl = $("shutdownPill");
@@ -6879,12 +6956,14 @@
     }
     if (clearHint)
       clearHint.hidden = !zwUp;
-    var runMode = d.RUN_MODE || (koDegraded ? "user_fallback" : hookLoaded ? "ko" : "user_fallback");
+    var runMode = d.RUN_MODE || (koDegraded ? "user_fallback" : hookLoaded ? "ko_ready" : "user_fallback");
     var runModeText = {
+      ko_ready: "内核钩子 (KO)",
       ko: "内核钩子 (KO)",
       user_fallback: "用户态降级",
       failsafe: "FAILSAFE 锁存",
-      watchdog: "看门狗熔断"
+      watchdog: "看门狗熔断",
+      disabled: "充电接管已停用"
     }[runMode] || runMode;
     var protSub = d.RUN_MODE_REASON || "";
     var pfCnt = num(d.PROT_FAILSAFE_COUNT, 0);
@@ -7167,6 +7246,30 @@
     return true;
   }
   var conflictBusy = false;
+  var CONFLICT_DOMAIN_LABELS = {
+    charging: "充电控流",
+    shell_temp: "门控壳温注入",
+    zram: "ZRAM / LZ4KDS",
+    touch: "触控采样率",
+    jierong: "电池解容",
+    volume: "媒体音量"
+  };
+  async function resolveConflict(action, id, domains) {
+    var res = await execAsync(sh("conflict_resolve " + action + " " + shQuote(id) + " " + shQuote(domains)));
+    var kv = parseKV(res.out);
+    if (!isCmdOk(res, kv)) {
+      toast(formatCmdError(res, kv, "冲突裁决失败"));
+      return false;
+    }
+    toast(kv.REBOOT_REQUIRED === "1" ? "已保存，重启后生效" : "已生效");
+    await runConflictScan(false);
+    if (hooks && typeof hooks.loadStatus === "function") {
+      try {
+        await hooks.loadStatus(true);
+      } catch (e) {}
+    }
+    return true;
+  }
   function renderConflictReport(kv) {
     var badge = $("conflictBadge");
     var list = $("conflictList");
@@ -7224,6 +7327,9 @@
       var ver = String(kv && kv["CONFLICT_" + i + "_VERSION"] || "").trim();
       var level = String(kv && kv["CONFLICT_" + i + "_LEVEL"] || "warn").trim();
       var reason = String(kv && kv["CONFLICT_" + i + "_REASON"] || "存在潜在功能重叠").trim();
+      var domains = String(kv && kv["CONFLICT_" + i + "_DOMAINS"] || "").trim();
+      var yielded = String(kv && kv["CONFLICT_" + i + "_OUR_YIELDED"] || "0") === "1";
+      var acked = String(kv && kv["CONFLICT_" + i + "_ACKED"] || "0") === "1";
       if (!id)
         continue;
       var row = document.createElement("div");
@@ -7234,13 +7340,64 @@
       title.textContent = name + (name !== id ? " (" + id + ")" : "") + (ver ? " " + ver : "");
       var pill = document.createElement("span");
       pill.className = "node-pill " + (level === "high" ? "warn" : "offline");
-      pill.textContent = level === "high" ? "高危冲突" : "重叠提醒";
+      if (acked) {
+        pill.className = "node-pill offline";
+        pill.textContent = "已确认保留对方";
+      } else if (yielded) {
+        pill.className = "node-pill warn";
+        pill.textContent = "已自动避让";
+      } else {
+        pill.textContent = level === "high" ? "高危冲突" : "重叠提醒";
+      }
       head.appendChild(title);
       head.appendChild(pill);
       var desc = document.createElement("p");
       desc.textContent = reason;
       row.appendChild(head);
       row.appendChild(desc);
+      if (domains) {
+        var domBox = document.createElement("div");
+        domBox.className = "conflict-domains";
+        var dl = domains.split(",");
+        var domLabels = [];
+        for (var di = 0;di < dl.length; di++) {
+          var dk = String(dl[di] || "").trim();
+          if (!dk)
+            continue;
+          var label = CONFLICT_DOMAIN_LABELS[dk] || dk;
+          domLabels.push(label);
+          var b = document.createElement("span");
+          b.className = "conflict-domain-badge";
+          b.textContent = label;
+          domBox.appendChild(b);
+        }
+        row.appendChild(domBox);
+        var actBox = document.createElement("div");
+        actBox.className = "conflict-actions";
+        var btnDel = document.createElement("button");
+        btnDel.type = "button";
+        btnDel.className = "miuix-btn primary small";
+        btnDel.textContent = "标记卸载该模块并启用本功能";
+        btnDel.addEventListener("click", function(idv, domv, namev) {
+          return function() {
+            openModal("确认标记卸载冲突模块", "仅为该模块写入 disable + remove 标记（绝不删除其文件），重启后由管理器调用其 uninstall.sh 正规卸载；同时开启本模块对应功能：" + namev + "。", function() {
+              resolveConflict("uninstall_theirs", idv, domv);
+            });
+          };
+        }(id, domains, domLabels.join(" / ") || domains));
+        var btnKeep = document.createElement("button");
+        btnKeep.type = "button";
+        btnKeep.className = "miuix-btn neutral small";
+        btnKeep.textContent = "保留该模块（停用本模块冲突项）";
+        btnKeep.addEventListener("click", function(idv, domv) {
+          return function() {
+            resolveConflict("keep_theirs", idv, domv);
+          };
+        }(id, domains));
+        actBox.appendChild(btnDel);
+        actBox.appendChild(btnKeep);
+        row.appendChild(actBox);
+      }
       list.appendChild(row);
     }
   }
@@ -8702,6 +8859,7 @@
     root.classList.toggle("has-wallpaper", !!wpState.exists);
     root.classList.toggle("wp-glass", !!wpState.exists && !!wpState.glass);
     root.classList.toggle("amoled-dark", !!wpState.amoled);
+    syncNativeSystemBars();
     root.classList.toggle("prog-blur", !!wpState.progBlur);
     root.classList.toggle("wp-high-contrast", !!wpState.exists && !!wpState.highContrast);
     root.classList.toggle("has-hero-bg", !!wpState.heroExists);
@@ -9768,7 +9926,14 @@
         var next = prevVal === "1" ? "0" : "1";
         setSwitch("shutdownSwitch", next === "1");
         state.status.CFG_SHUTDOWN_ENABLE = next;
-        await applyConfPairs(["SHUTDOWN_ENABLE=" + next, "GAUGE_SHUTDOWN_VOLTAGE=2800", "GAUGE_TERM_VOLTAGE=2800"], {
+        var pairs = ["SHUTDOWN_ENABLE=" + next];
+        var sdRaw = Number(state.status.CFG_GAUGE_SHUTDOWN_VOLTAGE);
+        var tmRaw = Number(state.status.CFG_GAUGE_TERM_VOLTAGE);
+        if (!isFinite(sdRaw) || sdRaw < 2600 || sdRaw > 3100)
+          pairs.push("GAUGE_SHUTDOWN_VOLTAGE=2800");
+        if (!isFinite(tmRaw) || tmRaw < 2600 || tmRaw > 3100)
+          pairs.push("GAUGE_TERM_VOLTAGE=2800");
+        await applyConfPairs(pairs, {
           quiet: true,
           revertOnFail: true,
           keepDirty: true,
@@ -9778,6 +9943,29 @@
             setSwitch("shutdownSwitch", prevVal === "1");
           }
         });
+      });
+    });
+    onEl("chargeEnableSwitch", "click", function() {
+      enqueueMutation(async function() {
+        if (!state.status)
+          return;
+        var prevVal = state.status.CFG_CHARGE_ENABLE === "0" ? "0" : "1";
+        var next = prevVal === "1" ? "0" : "1";
+        setSwitch("chargeEnableSwitch", next === "1");
+        state.status.CFG_CHARGE_ENABLE = next;
+        var ok = await applyConfPairs(["CHARGE_ENABLE=" + next], {
+          quiet: true,
+          revertOnFail: true,
+          keepDirty: true,
+          onRollback: function() {
+            if (state.status)
+              state.status.CFG_CHARGE_ENABLE = prevVal;
+            setSwitch("chargeEnableSwitch", prevVal === "1");
+          }
+        });
+        if (ok) {
+          toast(next === "1" ? "已启用充电接管控制（约 3 秒内恢复接管）" : "已关闭充电接管控制：仅停用充电控流与 cvchg.ko，ZRAM / 触控 / 高刷 / 解容等独立功能不受影响");
+        }
       });
     });
     onEl("shutdownTermSwitch", "click", function() {

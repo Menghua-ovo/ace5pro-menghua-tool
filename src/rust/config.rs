@@ -27,6 +27,8 @@ pub struct ConfError {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
+    /// 充电接管总开关（1=接管充电控流与 cvchg.ko；0=仅停用充电控流，独立功能不受影响）。
+    pub charge_enable: u8,
     pub thermal_target: i64,
     pub derate_floor_ma: i64,
     pub shell_temp_inject: u8,
@@ -154,6 +156,7 @@ impl Config {
         let engage_max = policy.default_engage_max_temp_01c().0;
         let engage_resume = policy.default_engage_resume_temp_01c().0;
         Self {
+            charge_enable: 1,
             thermal_target: engage_max.min(THERMAL_TARGET_MAX_01C),
             derate_floor_ma: 910,
             shell_temp_inject: 1,
@@ -345,6 +348,7 @@ impl Config {
             // 上游别名：仅当未显式设置 PPS_55W_KO_ENABLE 时由 apply_raw_str 继承（直接 set_conf 也可用）
             "PPS_55W_UNLOCK" => self.pps_55w_ko_enable = parse_bool(val)?,
             "BRIGHT_SCREEN_CAP_ENABLE" => self.bright_screen_cap_enable = parse_bool(val)?,
+            "CHARGE_ENABLE" => self.charge_enable = parse_bool(val)?,
             "SHUTDOWN_ENABLE" => self.shutdown_enable = parse_bool(val)?,
             "SHUTDOWN_TERM_ENABLE" => self.shutdown_term_enable = parse_bool(val)?,
             "LOW_BATT_HOLD_ENABLE" => self.low_batt_hold_enable = parse_bool(val)?,
@@ -716,6 +720,9 @@ impl Config {
         if self.bright_screen_cap_enable > 1 {
             self.bright_screen_cap_enable = 0;
         }
+        if self.charge_enable > 1 {
+            self.charge_enable = 1;
+        }
         if !(500..=UFCS_CAP_MAX_LIMIT).contains(&self.bright_screen_cap_max) {
             self.bright_screen_cap_max = 8000;
         }
@@ -1018,6 +1025,9 @@ impl Config {
         if self.bright_screen_cap_enable > 1 {
             return err("invalid_value", "BRIGHT_SCREEN_CAP_ENABLE");
         }
+        if self.charge_enable > 1 {
+            return err("invalid_value", "CHARGE_ENABLE");
+        }
         if !(500..=UFCS_CAP_MAX_LIMIT).contains(&self.bright_screen_cap_max) {
             return err("invalid_value", "BRIGHT_SCREEN_CAP_MAX");
         }
@@ -1148,7 +1158,7 @@ impl Config {
 
     pub fn emit_cfg_kv(&self) -> String {
         let mut s = String::with_capacity(1152);
-        let pairs: [(&str, i64); 81] = [
+        let pairs: [(&str, i64); 82] = [
             ("CFG_THERMAL_TARGET", self.thermal_target),
             ("CFG_DERATE_FLOOR_MA", self.derate_floor_ma),
             ("CFG_SHELL_TEMP_INJECT", self.shell_temp_inject as i64),
@@ -1236,6 +1246,7 @@ impl Config {
                 "CFG_APP_CHARGE_BYPASS_MIN_SOC",
                 self.app_charge_bypass_min_soc,
             ),
+            ("CFG_CHARGE_ENABLE", self.charge_enable as i64),
         ];
         for (k, v) in pairs {
             s.push_str(k);
@@ -1546,6 +1557,9 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
          # 修改后通常 1~2s 热重载生效（通过 WebUI 保存自动同步）；\n\
          # 协议开关（UFCS_ENABLE / VOOC_ENABLE / PPS_ENABLE）切换后需物理重新拔插充电器生效，三者不可全关。\n\
          \n\
+         # ---- 充电接管总开关（1=接管充电控流与 cvchg.ko；0=仅停用充电控流，ZRAM/触控/高刷/解容等独立功能不受影响）----\n\
+         CHARGE_ENABLE={charge_enable}\n\
+         \n\
          # ---- 智能温控（闭环）：将充电中的电池温度稳定在 THERMAL_TARGET ----\n\
          # 按滑动窗口归一化温升速率计算预测温度，温和提前收放电流上限（不交出控制权）。\n\
          # THERMAL_TARGET: 目标温度（0.1°C；450=45.0°C；本机范围 300..{max_t}）\n\
@@ -1635,6 +1649,7 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
         series_str,
         policy.profile_label,
         policy.fv_default.0,
+        charge_enable = cfg.charge_enable,
         thermal_target = cfg.thermal_target,
         derate_floor_ma = cfg.derate_floor_ma,
         ufcs_enable = cfg.ufcs_enable,

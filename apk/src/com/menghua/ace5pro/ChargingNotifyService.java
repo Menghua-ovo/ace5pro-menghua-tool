@@ -376,6 +376,12 @@ public final class ChargingNotifyService extends Service {
         if ("hard_red".equals(phase)) return "硬红线保护";
         if ("emerg".equals(phase)) return "紧急限流";
         if ("bus_drop".equals(phase)) return "总线掉压";
+        if ("charge_limit".equals(phase)) return "已达停充上限";
+        if ("app_bypass".equals(phase)) return "应用联动旁路";
+        if ("failsafe_latched".equals(phase)) return "过压锁存保护";
+        if ("low_temp".equals(phase)) return "低温保护";
+        if ("adsp_assist".equals(phase)) return "温控加速";
+        if ("waiting_hv".equals(phase)) return "5V 涓流未升压";
         if ("idle".equals(phase)) return "待机";
         return "充电中";
     }

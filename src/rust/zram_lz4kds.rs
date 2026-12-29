@@ -770,6 +770,11 @@ fn run_ksud_refresh(ksud: &Path) {
     let _ = Command::new(ksud).args(["initrc", "refresh"]).output();
 }
 
+/// 显式注入路径的 `ksud initrc refresh`（供 `cleanup_at` 单测注入 mock 脚本验证）。
+fn run_ksud_refresh_at(ksud: &Path) {
+    let _ = Command::new(ksud).args(["initrc", "refresh"]).output();
+}
+
 fn write_conf_atomic(dir: &Path, conf: &str) -> Result<(), String> {
     let conf_path = dir.join(PREINIT_CONF);
     let tmp = dir.join(format!("{}.tmp", PREINIT_CONF));
@@ -880,7 +885,7 @@ pub fn cleanup_at(
         }
     }
     if run_external {
-        run_ksud_refresh(ksud);
+        run_ksud_refresh_at(ksud);
     }
     Ok(())
 }
