@@ -120,27 +120,47 @@ flowchart LR
 <table>
   <tr>
     <td align="center">
-      <img src="docs/images/webui-overview.png" width="220" alt="状态页" /><br />
-      <sub><b>状态页</b> · 充电功率曲线与模块生效状态</sub>
+      <img src="docs/images/webui-overview.jpg" width="240" alt="状态页" /><br />
+      <sub><b>状态页</b> · 环形电量跑道、功率曲线与功能落地总览</sub>
     </td>
     <td align="center">
-      <img src="docs/images/webui-tuning.png" width="220" alt="配置页" /><br />
-      <sub><b>配置页</b> · 协议开关与 5A PPS</sub>
+      <img src="docs/images/webui-charging.jpg" width="240" alt="充电页" /><br />
+      <sub><b>充电页</b> · 充电接管总开关、快捷预设与控充目录</sub>
+    </td>
+    <td align="center">
+      <img src="docs/images/webui-features.jpg" width="240" alt="功能页" /><br />
+      <sub><b>功能页</b> · 内置 LZ4KDS、高刷恢复、触控与解容</sub>
     </td>
   </tr>
   <tr>
     <td align="center">
-      <img src="docs/images/webui-diag.png" width="220" alt="诊断页" /><br />
-      <sub><b>诊断页</b> · 运行模式与内核钩子</sub>
+      <img src="docs/images/webui-diag.jpg" width="240" alt="诊断页" /><br />
+      <sub><b>诊断页</b> · 会话曲线、握手阻抗、钩子与冲突体检</sub>
     </td>
     <td align="center">
-      <img src="docs/images/webui-settings.png" width="220" alt="设置页" /><br />
-      <sub><b>设置页</b> · 主题 / 风格 / 强调色</sub>
+      <img src="docs/images/webui-settings.jpg" width="240" alt="设置页" /><br />
+      <sub><b>设置页</b> · 外观主题、APK 壳集成、更新与生态</sub>
+    </td>
+    <td align="center">
+      <img src="docs/images/webui-theme.jpg" width="240" alt="外观与主题中心" /><br />
+      <sub><b>外观与主题</b> · 实时手机预览与 MIUIX / Material 3</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="docs/images/webui-wallpaper.jpg" width="240" alt="自定义壁纸与沉浸状态卡" /><br />
+      <sub><b>自定义壁纸</b> · 全局壁纸与首页状态卡独立背景</sub>
+    </td>
+    <td align="center">
+      <img src="docs/images/webui-zram.jpg" width="240" alt="内置 LZ4KDS 内存压缩" /><br />
+      <sub><b>内置 LZ4KDS</b> · 单开关算法联动、4.87x 压缩与去重</sub>
+    </td>
+    <td align="center">
+      <img src="docs/images/webui-conflicts.jpg" width="240" alt="冲突模块体检与二选一裁决" /><br />
+      <sub><b>冲突治理</b> · 分域自动避让与 WebUI 二选一裁决</sub>
     </td>
   </tr>
 </table>
-
-> 注：以上预览图基于 V3.0 界面拍摄；`V3.2.0` 已升级为五页分级导航（状态 / 充电 / 功能 / 诊断 / 设置 + 19 个二级详情页：状态页单行紧凑 Hero 遥测并平铺充电通道/智能温控 2×2 卡片，诊断首页铺开充电会话曲线，设置页解耦独立「检查更新」二级页并平铺关于/生态/鸣谢三卡）、独立「外观与主题」壁纸中心、单开关算法驱动内置 `lz4kds`（ColorOS 15/16/17 自动选包）与冲突体检，后续将按需补拍新版截图。
 
 ## 环境要求
 
@@ -325,9 +345,9 @@ WebUI 修改后 1–2 秒热重载；协议开关需重新拔插。
 | [**`ace5pro-menghua-tool`**](https://github.com/Menghua-ovo/ace5pro-menghua-tool)（本仓） | **综合主入口** · `V3.2.0`（APK `V2.5.0`） | 一站式主力模块：Rust 静态主控 + `cvchg.ko`（`ko_abi=10`）+ 五页分级 WebUI 与壁纸中心；闭环控充、亮屏 8A、免 DTBO 55W PPS、停充/夜间慢充/前台联动/协议互斥、高刷恢复、触控/音量、**单开关内置 `lz4kds`** 与冲突体检 |
 | [**`ace5pro-dtbo-tweaker`**](https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker) | **离线分区工具** · `v1.1.0` | 硬件级修改 DTBO：解锁满血 5A PPS、公版 UFCS 7A、SuperVOOC 阶梯与 30–200 Hz 刷新率超频；解锁态免禁 AVB。**与本仓深度协同**（DTBO 放开硬件上限，本仓接管闭环控流与高刷恢复）；**刷后严禁回锁 BL** |
 | [**`ace5pro-lz4kds-zram`**](https://github.com/Menghua-ovo/ace5pro-lz4kds-zram) | **独立 ZRAM 侧载仓** · `v1.1.0` | 纯源码 CI 编译 GPL-2.0 `LZ4KDS + SDDC` KSU `preinit` 模块（ColorOS 15/16/17 双变体 CRC 自动选包）；面向**不需要整套工具箱、仅需轻量独立 ZRAM 压缩**的用户。与本仓内置单开关 `lz4kds` **自动互斥让渡（`rc=7` 不双加载）** |
-| [**`ace5pro-pps5a-ko`**](https://github.com/Menghua-ovo/ace5pro-pps5a-ko) | **公开研究归档** · `v0.4` | 原厂 3A DTBO 免改分区 5A PPS 早期 25 项可逆写入 PoC 实证归档（日常请直接用本仓 Hook G）；**严禁与本仓 `cvchg.ko` 或上游 `op13-cvchg` 同时加载** |
-| [`Ace5Pro-Touch-Module`](https://github.com/Menghua-ovo/Ace5Pro-Touch-Module) | **历史归档**（停更） | 早期独立触控采样率模块，全部功能已并入本仓 |
-| [`ace5pro-dtbo-charging-tweaker`](https://github.com/Menghua-ovo/ace5pro-dtbo-charging-tweaker) | **历史归档**（停更） | 早期仅充电 DTBO 修改工具，已由 `ace5pro-dtbo-tweaker` 取代 |
+| [**`ace5pro-pps5a-ko`**](https://github.com/Menghua-ovo/ace5pro-pps5a-ko) | **研究归档**（停更 · `v0.4`） | 原厂 3A DTBO 免改分区 5A PPS 早期 25 项可逆写入 PoC 实证归档（日常请直接用本仓 Hook G）；**严禁与本仓 `cvchg.ko` 或上游 `op13-cvchg` 同时加载** |
+| [`Ace5Pro-Touch-Module`](https://github.com/Menghua-ovo/Ace5Pro-Touch-Module) | **历史归档**（停更 · `V1.1.1`） | 早期独立触控采样率模块，全部功能已并入本仓 |
+| [`ace5pro-dtbo-charging-tweaker`](https://github.com/Menghua-ovo/ace5pro-dtbo-charging-tweaker) | **历史归档**（停更 · `v1.0.0`） | 早期仅充电 DTBO 修改工具，已由 `ace5pro-dtbo-tweaker` 取代 |
 
 - **官方 100W 私有 UFCS**（`ufcs_charge_oplus_strategy`）：原厂 9100 mA / 阈值 10500 mA，约 11V/9.1A，**不需要改 dtbo**。
 - **公版 / 第三方 UFCS**（`ufcs_charge_third_strategy`）：原厂阈值 5400 mA、阶梯 3000 mA 起，工具箱改为阈值 7500 mA、阶梯 7000 mA 起。两条路径独立，工具箱只改 third，不碰 oplus。
