@@ -931,8 +931,9 @@ fn clean_stale_cvchg_lock(env: &SysEnv) {
     }
 }
 
-/// 看门狗状态机：10 分钟内连续 3 次异常退出（非 0 / 非 42）触发熔断。
+/// 看门狗状态机（旧版，保留单测兼容）：10 分钟内连续 3 次异常退出（非 0 / 非 42）触发熔断。
 /// 返回 `(new_streak, new_last_ts, trip)`。
+#[cfg(test)]
 pub fn watchdog_next(streak: i64, last_ts: i64, now: i64, rc: i32) -> (i64, i64, bool) {
     let mut s = streak;
     let mut ts = last_ts;
@@ -947,6 +948,22 @@ pub fn watchdog_next(streak: i64, last_ts: i64, now: i64, rc: i32) -> (i64, i64,
         s = 0;
     }
     (s, ts, s >= 3)
+}
+
+/// V3.3.0 4F（B03）：维护最近 3 次异常退出单调时间戳，仅当 3 次首尾总跨度 `<= 600s` 时触发。
+/// 正常退出（`rc == 0` 或 `42`）清空窗口。返回 `(window_len, trip)`。
+pub fn watchdog_window(exits: &mut Vec<i64>, now: i64, rc: i32) -> (usize, bool) {
+    if now > 0 && rc != 0 && rc != 42 {
+        exits.push(now);
+        if exits.len() > 3 {
+            let n = exits.len() - 3;
+            exits.drain(0..n);
+        }
+    } else {
+        exits.clear();
+    }
+    let trip = exits.len() == 3 && exits[2].saturating_sub(exits[0]) <= 600;
+    (exits.len(), trip)
 }
 
 fn is_failsafe_latched(env: &SysEnv) -> bool {
@@ -1119,8 +1136,15 @@ pub(crate) fn clear_unplug_runtime_state(env: &SysEnv, log_path: &Path) -> bool 
     ok
 }
 
-fn service_sync_lifecycle(env: &SysEnv, log_path: &Path, force_clear: bool) -> (bool, Config) {
+pub(crate) fn service_sync_lifecycle(env: &SysEnv, log_path: &Path, force_clear: bool) -> (bool, Config) {
     let (cfg, policy) = load_config_and_policy(env);
+    // V3.3.0 4F（A03）：充电接管总开关关闭时只清理本模块钩子与强控票，绝不调用 apply_protocol_modes。
+    if cfg.charge_enable == 0 {
+        service_clear_hooks(env);
+        let _ = sync_plc_force_buck(env, false);
+        clear_all_forces(env, false);
+        return (false, cfg);
+    }
     let batt = read_battery_log(env);
     let bt = batt.as_ref().map(|b| b.batt_temp);
     let active_ct = batt.as_ref().map(|b| b.charge_type).filter(|&ct| ct > 0);
@@ -1651,8 +1675,8 @@ pub fn run_service(mut env: SysEnv) -> i32 {
     let conflict_report = crate::conflicts::scan_conflicts(&env);
     let _ = crate::conflicts::refresh_pending_cache(&env, &conflict_report);
 
-    let mut wd_streak: i64 = 0;
-    let mut wd_last_ts: i64 = 0;
+    // V3.3.0 4F（B03）：最近 3 次异常退出单调时间戳窗口。
+    let mut wd_exits: Vec<i64> = Vec::new();
     let _ = fs::remove_file(env.log_dir.join(".watchdog"));
     let mut charge_disabled = cfg0.charge_enable == 0;
     let mut ko_was_active = cvchg_loaded(&env);
@@ -1769,6 +1793,13 @@ pub fn run_service(mut env: SysEnv) -> i32 {
         if SVC_STOP.load(Ordering::Relaxed) {
             break;
         }
+        // V3.3.0 4F（A03）：3s 稳定窗口内用户可能关闭 CHARGE_ENABLE，禁止启动 run。
+        let (cfg_gate, _) = load_config_and_policy(&env);
+        if cfg_gate.charge_enable == 0 {
+            let _ = service_sync_lifecycle(&env, &log_path, true);
+            charge_disabled = true;
+            continue;
+        }
         if controller_running(&env) {
             append_log(
                 &log_path,
@@ -1874,17 +1905,15 @@ pub fn run_service(mut env: SysEnv) -> i32 {
             continue;
         }
 
-        // 看门狗：10 分钟内连续 3 次异常退出（非 0 / 非 42）→ 清空强控并冷却 300s。
+        // 看门狗：最近 3 次异常退出首尾总跨度 <= 600s → 清空强控并冷却 300s。
         let wd_now = crate::sys::mono_secs();
-        let (ns, nts, trip) = watchdog_next(wd_streak, wd_last_ts, wd_now, rc);
-        wd_streak = ns;
-        wd_last_ts = nts;
+        let (wd_len, trip) = watchdog_window(&mut wd_exits, wd_now, rc);
         if trip {
             append_log(
                 &log_path,
                 &format!(
-                    "WATCHDOG_TRIP fail_streak={} rc={} -> clear forces, cooldown 300s",
-                    wd_streak, rc
+                    "WATCHDOG_TRIP fail_streak={} window={:?} rc={} -> clear forces, cooldown 300s",
+                    wd_len, wd_exits, rc
                 ),
             );
             service_clear_hooks(&env);
@@ -1893,13 +1922,12 @@ pub fn run_service(mut env: SysEnv) -> i32 {
                 &env.log_dir.join(".watchdog"),
                 &format!(
                     "tripped_at={}\nrc={}\nstreak={}\ncooldown=300\n",
-                    wd_now, rc, wd_streak
+                    wd_now, rc, wd_len
                 ),
                 0o644,
                 false,
             );
-            wd_streak = 0;
-            wd_last_ts = 0;
+            wd_exits.clear();
             sleep_stop_aware(300_000);
             let _ = fs::remove_file(env.log_dir.join(".watchdog"));
             rotate_log_if_large(&log_path);
@@ -1985,9 +2013,15 @@ pub fn run_uninstall(env: SysEnv) -> i32 {
         &crate::ddrc::probe_ddrc_summary(&env),
     );
     let _ = sync_shutdown_voltage(&env, 0, restore_mv, restore_mv, 0);
-    let _ = touch::restore(&env);
+    // V3.3.0 4F（A05/A06）：仅在本模块实际托管（存在自身标记）时才还原触控 / 重置 zram0，
+    // 避免卸载时破坏系统自带或第三方模块的 ZRAM / 触控状态。
+    if env.log_dir.join(".touch_state").is_file() {
+        let _ = touch::restore(&env);
+    }
     let _ = crate::zram_lz4kds::cleanup_preinit_and_metadata(&env);
-    let _ = zram::reset(&env, Path::new(zram::ZRAM_ROOT), Path::new(zram::ZRAM_DEV));
+    if zram::managed_marker(&env).is_file() {
+        let _ = zram::reset(&env, Path::new(zram::ZRAM_ROOT), Path::new(zram::ZRAM_DEV));
+    }
     low_batt::stop(&env, &low_batt::policy_xml());
     display_oc::stop(&env);
     cleanup_transient_files(&env, true);
@@ -2007,6 +2041,7 @@ pub(crate) fn cleanup_transient_files(env: &SysEnv, include_ko_guard: bool) {
     let _ = fs::remove_file(logs.join(".touch_state"));
     let _ = fs::remove_file(logs.join(".touch_fg"));
     let _ = fs::remove_file(logs.join(".touch_fg.ts"));
+    let _ = fs::remove_file(logs.join(".touch_fg.fail"));
     let _ = fs::remove_file(logs.join(".low_batt.pid"));
     let _ = fs::remove_file(logs.join(".display_oc.pid"));
     let _ = fs::remove_file(logs.join(".watchdog"));

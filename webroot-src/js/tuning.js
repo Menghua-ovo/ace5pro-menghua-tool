@@ -5,7 +5,7 @@ import { hooks, runtime, setBusy, state } from "./state.js";
 import { layerBackPush, layerBackRequestClose, openModal, setSwitch, syncScrollLock, toast } from "./ui-core.js";
 import { buildPresetChanges, matchPreset, presetById, validatePreset } from "./presets.js";
 import { SHARE_FIELD_RULES, collectShareValues, encodeShareValues, formatShareValue, parseShareCode, summarizeShareValues } from "./sharecode.js";
-import { appChargeProfileLabel, formatMiB, formatZramRatio, isValidConfPair, lz4kdsBlockReasonText, pdWiredBoostViewState, pps55wViewState, protoPresetLabel, zramLz4kdsState, zramSelftestOk } from "./strategy.js";
+import { appChargeProfileLabel, formatMiB, formatZramRatio, isValidConfPair, lz4kdsBlockReasonText, pdWiredBoostViewState, pps55wViewState, protoPresetLabel, zramLz4kdsState, zramSelftestState } from "./strategy.js";
 import { appLabel } from "./touch.js";
 
 /* V3.0 阶段 E2：关键封顶/壳温字段的 JS 越界边界（不依赖 HTML min/max 属性）。 */
@@ -277,10 +277,11 @@ export function renderZramControls(d) {
         " · 失败 " + Math.round(num(d.ZRAM_SDDC_DECODE_FAIL, 0));
       var stEl = $("zramSelftest");
       if (stEl) {
-        var stOk = zramSelftestOk(codec, io);
-        stEl.textContent = "codec=" + (codec || "—") + " / io=" + (io || "—") +
-          (codec === "" && io === "" ? "" : (stOk ? " · 正常" : " · 异常"));
-        stEl.classList.toggle("is-bad", (codec !== "" || io !== "") && !stOk);
+        var stMode = zramSelftestState(codec, io);
+        var stSuffix = (codec === "" && io === "") ? ""
+          : (stMode === "ok" ? " · 正常" : (stMode === "unrun" ? " · 未执行" : " · 异常"));
+        stEl.textContent = "codec=" + (codec || "—") + " / io=" + (io || "—") + stSuffix;
+        stEl.classList.toggle("is-bad", stMode === "bad");
       }
       if ($("zramDownstream")) {
         var dsOk = d.ZRAM_LZ4KDS_DOWNSTREAM_OK === "1";
@@ -295,7 +296,7 @@ export function renderZramControls(d) {
       }
     }
     if ($("zramNodegradeTip")) {
-      $("zramNodegradeTip").hidden = !String(d.ZRAM_LZ4KDS_NODEGRADE || "").trim();
+      $("zramNodegradeTip").hidden = !/^(y|1)$/i.test(String(d.ZRAM_LZ4KDS_NODEGRADE || "").trim());
     }
   }
   if ($("zramAlgoTip")) {
@@ -642,6 +643,7 @@ export function isFormDirty() {
 export function setDirty(on) {
   state.dirty = !!on;
   $("saveBar").classList.toggle("dirty", !!on);
+  document.documentElement.classList.toggle("has-save-bar", !!on);
   $("dirtyText").textContent = on ? "有未保存的参数更改" : "参数已同步";
   $("discardBtn").disabled = !on;
   $("saveConfBtn").disabled = !on;
@@ -689,12 +691,30 @@ export async function applyConfPairs(pairs, opts) {
         if (kv.ZRAM_LZ4KDS_ALGO_REVERTED) lzMsg += "，已保持原算法 " + kv.ZRAM_LZ4KDS_ALGO_REVERTED;
       }
 
+      var zramRc7Msg = function () {
+        var st = state.status || {};
+        var builtinOwned = kv.ZRAM_LZ4KDS_BUILTIN_OWNED === "1" ||
+          st.ZRAM_LZ4KDS_BUILTIN_OWNED === "1" ||
+          (st.ZRAM_LZ4KDS_BUILTIN_ENABLED === "1" && !String(st.ZRAM_LZ4KDS_EXT_ID || "").trim() && st.ZRAM_LZ4KDS_CONFLICT !== "1");
+        if (builtinOwned) {
+          return "内置 lz4kds 已由 preinit 托管，重启后按新参数生效";
+        }
+        return "检测到独立 lz4kds 模块活跃，已安全跳过工具箱重建";
+      };
+
       if (opts.successMsg) {
         var okMsg = opts.successMsg;
         if (kv.VOLUME_REBOOT_REQUIRED === "1") okMsg += "；音量阶数需重启生效";
         if (lzMsg) okMsg += "；" + lzMsg;
-        if (kv.ZRAM_APPLY_RC === "7") okMsg += "；检测到独立 lz4kds 模块活跃，已安全跳过工具箱重建";
-        else if (kv.ZRAM_CHANGED === "1") okMsg += "；ZRAM 已按新参数重建";
+        if (kv.ZRAM_APPLY_RC === "7") {
+          okMsg += "；" + zramRc7Msg();
+        } else if (kv.ZRAM_CHANGED === "1") {
+          if (kv.ZRAM_APPLY_RC === "0") {
+            okMsg += "；ZRAM 已按新参数重建" + (kv.ZRAM_FALLBACK === "1" ? "（配置算法不可用，已自动回退）" : "");
+          } else {
+            okMsg += "；ZRAM 配置已保存，但立即重建失败（rc=" + (kv.ZRAM_APPLY_RC || "?") + "），重启后将重试";
+          }
+        }
         toast(okMsg);
       } else if (kv.VOLUME_REBOOT_REQUIRED === "1" || kv.ZRAM_CHANGED === "1" || lzMsg) {
         var msgs = [];
@@ -704,7 +724,7 @@ export async function applyConfPairs(pairs, opts) {
         if (lzMsg) msgs.push(lzMsg);
         if (kv.ZRAM_CHANGED === "1") {
           if (kv.ZRAM_APPLY_RC === "7") {
-            msgs.push("检测到独立 lz4kds 模块活跃，已安全跳过工具箱重建");
+            msgs.push(zramRc7Msg());
           } else if (kv.ZRAM_APPLY_RC === "0") {
             var zmsg = "ZRAM 已立即应用：" + fmtZramSize(kv.ZRAM_APPLIED_MB) + " · " + (kv.ZRAM_APPLIED_ALGO || "—");
             if (kv.ZRAM_FALLBACK === "1") zmsg += "（配置算法不可用，已自动回退）";
@@ -1136,7 +1156,7 @@ export function renderPps55w(d) {
   var st = pps55wViewState(d);
   var sw = $("pps5aSwitch");
   setSwitch("pps5aSwitch", st.enabled);
-  if (sw) sw.disabled = !st.canActivate;
+  if (sw) sw.disabled = !st.canActivate || st.key === "master_off";
 
   if ($("pps5aPill")) {
     var pill = $("pps5aPill");
@@ -1147,7 +1167,9 @@ export function renderPps55w(d) {
     pill.textContent = st.label;
   }
   if ($("pps5awHint")) {
-    if (!st.canActivate) {
+    if (st.key === "master_off") {
+      $("pps5awHint").textContent = "充电接管总开关已关闭，55W PPS 当前未接管；重新开启总开关后自动恢复。";
+    } else if (!st.canActivate) {
       $("pps5awHint").textContent = "当前环境暂不支持激活 55W PPS，将自动以原厂 3A（约 33W）安全充电。";
     } else if (st.key === "active") {
       $("pps5awHint").textContent = "55W PPS 已激活运行中；按温度档自动限流：<41°C 5A / 41–42.9°C 3A / ≥43°C 2A（系统图标可能仍显示 33W，以实际功率为准）。";

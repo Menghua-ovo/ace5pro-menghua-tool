@@ -42,15 +42,44 @@ export function bindLayerBack(closers) {
     var fn = closers && closers[id];
     if (typeof fn === "function") fn();
   });
-  /* V3.2.0：供 APK 壳返回手势同步查询并消费当前弹层/二级页 */
+  /* V3.2.0：供 APK 壳返回手势同步查询并消费当前弹层/二级页；按顶层优先顺序兜底可见弹层 */
   window.__menghuaHandleBack = function () {
-    if (!layerBackStack.length) return false;
-    var top = layerBackStack[layerBackStack.length - 1];
-    if (layerBackRequestClose(top)) return true;
-    var id = layerBackStack.pop();
-    var fn = closers && closers[id];
-    if (typeof fn === "function") fn();
-    return true;
+    if (layerBackStack.length) {
+      var top = layerBackStack[layerBackStack.length - 1];
+      if (layerBackRequestClose(top)) return true;
+      var id = layerBackStack.pop();
+      var fn = closers && closers[id];
+      if (typeof fn === "function") fn();
+      return true;
+    }
+    var fallbacks = [
+      ["modalBackdrop", "modal"],
+      ["cropModal", "cropModal"],
+      ["optionSheet", "optionSheet"],
+      ["ruleEditSheet", "ruleEdit"],
+      ["appPickerSheet", "appPicker"],
+      ["presetSheet", "presetSheet"],
+      ["shareSheet", "shareSheet"],
+      ["voterSheet", "voterSheet"],
+      ["healthSheet", "healthSheet"],
+      ["csvSheet", "csvSheet"],
+      ["csvModalBackdrop", "csvModal"]
+    ];
+    for (var i = 0; i < fallbacks.length; i++) {
+      var el = $(fallbacks[i][0]);
+      if (el && !el.hidden) {
+        var cfn = closers && closers[fallbacks[i][1]];
+        if (typeof cfn === "function") {
+          cfn();
+          return true;
+        }
+      }
+    }
+    if (state.subpage && closers && typeof closers.subpage === "function") {
+      closers.subpage();
+      return true;
+    }
+    return false;
   };
 }
 
@@ -402,6 +431,10 @@ function applyTab(i) {
       if (typeof diagActivate === "function") diagActivate();
     });
   }
+}
+
+export function initTabs() {
+  applyTab(TAB_ORDER[state.tab] !== undefined ? TAB_ORDER[state.tab] : 0);
 }
 
 export function switchTab(tab) {

@@ -802,7 +802,7 @@ impl Config {
         {
             self.zram_algo = "zstd".to_string();
         }
-        if !(256..=65536).contains(&self.zram_size_mb) {
+        if !(self.zram_size_mb == 0 || (512..=32768).contains(&self.zram_size_mb)) {
             self.zram_size_mb = 16384;
         }
         if self.display_oc_restore_enable > 1 {
@@ -1119,7 +1119,7 @@ impl Config {
         {
             return err("invalid_value", "ZRAM_ALGO");
         }
-        if !(256..=65536).contains(&self.zram_size_mb) {
+        if !(self.zram_size_mb == 0 || (512..=32768).contains(&self.zram_size_mb)) {
             return err("invalid_value", "ZRAM_SIZE_MB");
         }
         if self.display_oc_restore_enable > 1 {

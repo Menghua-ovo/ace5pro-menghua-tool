@@ -638,6 +638,86 @@ pub fn read_kernel_safety(env: &SysEnv, chgtype: i64) -> KernelSafetyParseResult
     }
 }
 
+/// V3.3.0 4F：PdBoost 原厂选票三分类（对齐 `is_kernel_safety_voter` 同源哲学）。
+/// A 类：纯硬件故障/过温/过流/满充硬阻断票，正常充电均为 `en=0`；`en=1` 无视 `val` 直接让渡。
+pub const PD_BOOST_HARD_BLOCK_KEYS: &[&str] = &[
+    "USBTEMP",
+    "BTB_TEMP_OVER",
+    "SUB_BTB",
+    "IBUS_OVER",
+    "IBAT_OVER",
+    "SVOOC_CURR_OCP",
+    "BAD_SUBBOARD",
+    "CHG_FULL",
+    "FULL_VOTER",
+    "CHG_DONE",
+    "OVP",
+    "WDT",
+    "TIMEOUT",
+];
+
+/// B 类：带数值上限的线材/认证/切温档安全票；`val <= 0` 硬退相，`val > 0` 仅钳制所在节点上限。
+pub const PD_BOOST_CAP_KEYS: &[&str] = &["CABLE_MAX", "VERITY", "NON_STANDARD", "SWITCH_TEMP_RANGE"];
+
+/// PdBoost 原厂安全门控（`WIRED_ICL` 与 `WIRED_FCC` 分节点解析，量纲独立）。
+/// C 类常规策略票（LED_ON / COOL_DOWN / SKIN / STEP / BATT_TEMP / JEITA / FFC / DEFAULT /
+/// PD_QC / USER / ADAPTER 等）跳过：温度、亮屏、低温/高温、停充与 4575mV failsafe 由本模块闭环接管。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WiredBoostOemGate {
+    pub blocker: Option<String>,
+    pub icl_oem_cap_ma: Option<i64>,
+    pub fcc_oem_cap_ma: Option<i64>,
+}
+
+fn parse_wired_boost_node_gate(
+    status: Option<&str>,
+    out_cap: &mut Option<i64>,
+    blocker: &mut Option<String>,
+) {
+    let Some(text) = status else {
+        return;
+    };
+    for line in text.lines() {
+        let VotableStatusLine::Vote {
+            client,
+            enabled,
+            val,
+        } = parse_votable_status_line(line)
+        else {
+            continue;
+        };
+        if !enabled || client == "DEBUG_FORCE_CLIENT" {
+            continue;
+        }
+        if PD_BOOST_HARD_BLOCK_KEYS.iter().any(|k| client.contains(k)) {
+            if blocker.is_none() {
+                *blocker = Some(client.to_string());
+            }
+            continue;
+        }
+        if PD_BOOST_CAP_KEYS.iter().any(|k| client.contains(k)) {
+            if val <= 0 {
+                if blocker.is_none() {
+                    *blocker = Some(client.to_string());
+                }
+            } else {
+                *out_cap = Some(out_cap.map_or(val, |c| c.min(val)));
+            }
+        }
+    }
+}
+
+/// 分别解析 `WIRED_ICL/status` 与 `WIRED_FCC/status`；`None`/无 Vote 行时返回 `Default`（不阻断）。
+pub fn parse_wired_boost_oem_gate(
+    icl_status: Option<&str>,
+    fcc_status: Option<&str>,
+) -> WiredBoostOemGate {
+    let mut gate = WiredBoostOemGate::default();
+    parse_wired_boost_node_gate(icl_status, &mut gate.icl_oem_cap_ma, &mut gate.blocker);
+    parse_wired_boost_node_gate(fcc_status, &mut gate.fcc_oem_cap_ma, &mut gate.blocker);
+    gate
+}
+
 /// Deduplicates active `KERNEL_SAFETY_ACTIVE` and one-shot parse-malformed warning logs.
 #[derive(Clone, Debug, Default)]
 pub struct KernelSafetyShadowTracker {

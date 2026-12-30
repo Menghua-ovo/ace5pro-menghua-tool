@@ -29,7 +29,7 @@ use crate::sys::{
     cvchg_loaded, epoch_secs, epoch_secs_f64, find_cmd, format_hms, ht_hold_clear, ht_hold_exists,
     ht_hold_set, is_valid_cell_vbat_mv, local_hhmm_if_locked, mmi_restore, mmi_set_enable, now_ms, parse_kernel_bool, pid_alive,
     plc_bypass_status, read_battery_log, read_num_val, read_proc_argv, read_trimmed,
-    read_ufcs_cap_voters, screen_is_on, set_disable_node, shell_temp_inject_active,
+    read_full, read_ufcs_cap_voters, screen_is_on, set_disable_node, shell_temp_inject_active,
     shell_temp_inject_clear, shell_temp_inject_set, sync_plc_force_buck, sync_protocol_disables,
     uptime_secs, vset, write_atomic,
     BatteryLog, SysEnv,
@@ -72,6 +72,7 @@ pub use thresholds::{
     parse_warm_stat, pps_55w_unlock_active, read_effective_temp_bounds, read_kernel_safety,
     read_svooc_stat, read_tfg_stat, read_warm_stat, timer_reset_poll_should_break,
 };
+pub use thresholds::{parse_wired_boost_oem_gate, WiredBoostOemGate};
 #[cfg(test)]
 pub use thresholds::{
     compute_eff_thresholds, compute_eff_thresholds_full, compute_eff_thresholds_with_ladder,
@@ -252,6 +253,18 @@ fn log_line(msg: &str) {
     println!("[{}] {}", format_hms(), msg);
 }
 
+/// V3.3.0 4F（B02）：协议开关缓存只在底层同步全部成功时才记录目标值。
+pub(crate) fn merge_proto_cache(
+    want: (u8, u8, u8, u8),
+    all_ok: bool,
+) -> Option<(u8, u8, u8, u8)> {
+    if all_ok {
+        Some(want)
+    } else {
+        None
+    }
+}
+
 fn set_vot_pair(env: &SysEnv, node: &str, val: &str, active: &str) -> bool {
     let dir = env.vot_dir.join(node);
     vset(env, &dir.join("force_val"), val) && vset(env, &dir.join("force_active"), active)
@@ -332,9 +345,10 @@ struct HwReconciler {
 impl HwReconciler {
     fn sync_proto_switches(&mut self, env: &SysEnv, want: (u8, u8, u8, u8), force: bool) {
         if force || self.last_proto_switches != Some(want) {
-            let _ = sync_protocol_disables(env, want.0, want.1, want.2);
-            let _ = sync_plc_force_buck(env, want.3 == 1);
-            self.last_proto_switches = Some(want);
+            // V3.3.0 4F（B02）：仅在底层同步全部成功时才更新缓存，失败保留待重试。
+            let ok = sync_protocol_disables(env, want.0, want.1, want.2);
+            let ok_plc = sync_plc_force_buck(env, want.3 == 1);
+            self.last_proto_switches = merge_proto_cache(want, ok && ok_plc);
         }
     }
 
@@ -699,22 +713,34 @@ impl HwReconciler {
                     }
                 }
                 // 脏值去重 + votable_div（先 force_val 再 force_active=1）。
+                // V3.3.0 4F（A02）：任一节点写失败必须当场原子回滚已写强控并作废缓存。
                 let div = engine.cfg.votable_div.max(1);
                 let icl_val = (icl_ma / div).max(1);
                 let fcc_val = (fcc_ma / div).max(1);
-                for (node, val, last) in [
-                    ("WIRED_ICL", icl_val, &mut self.last_pd_icl),
-                    ("WIRED_FCC", fcc_val, &mut self.last_pd_fcc),
-                ] {
-                    if *last == val && vot_force_active_is_on(env, node) {
-                        continue;
-                    }
-                    if !set_vot_pair(env, node, &val.to_string(), "1") {
-                        log_line(&format!("WRITE_FAIL {} val={}", node, val));
+                if !(self.last_pd_icl == icl_val && vot_force_active_is_on(env, "WIRED_ICL")) {
+                    if !set_vot_pair(env, "WIRED_ICL", &icl_val.to_string(), "1") {
+                        log_line(&format!("WRITE_FAIL WIRED_ICL val={}", icl_val));
+                        let _ = clear_vot_pair(env, "WIRED_ICL");
+                        self.last_pd_icl = -1;
+                        self.last_pd_fcc = -1;
                         engine.mark_write_fail();
                         return;
                     }
-                    *last = val;
+                    self.last_pd_icl = icl_val;
+                }
+                if !(self.last_pd_fcc == fcc_val && vot_force_active_is_on(env, "WIRED_FCC")) {
+                    if !set_vot_pair(env, "WIRED_FCC", &fcc_val.to_string(), "1") {
+                        log_line(&format!(
+                            "WRITE_FAIL WIRED_FCC val={} -> rollback WIRED_ICL",
+                            fcc_val
+                        ));
+                        let _ = clear_vot_pair(env, "WIRED_ICL");
+                        self.last_pd_icl = -1;
+                        self.last_pd_fcc = -1;
+                        engine.mark_write_fail();
+                        return;
+                    }
+                    self.last_pd_fcc = fcc_val;
                 }
             }
             ControlOut::Active { proto, bus_ma, mut force_write } => {
@@ -957,7 +983,11 @@ impl Controller {
             let p = entry.path();
             let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
             if p != self.log_csv && p.is_file() && name.starts_with("cvchg-run-") && name.ends_with(".csv") {
-                let n = fs::read_to_string(&p).map_or(0, |s| s.lines().count());
+                // V3.3.0 4F（A08）：读取失败跳过保留原文件，绝不按 0 行删除。
+                let Ok(text) = fs::read_to_string(&p) else {
+                    continue;
+                };
+                let n = text.lines().count();
                 if n <= 2 {
                     let _ = fs::remove_file(&p);
                 } else {
@@ -1096,6 +1126,16 @@ impl Controller {
             )
         });
         let (plc_on, plc_status) = plc_bypass_status(&self.env);
+        // V3.3.0 4F：仅固定档 PD(6) 采集 WIRED_ICL / WIRED_FCC 原厂安全选票门控（分节点独立解析）。
+        let wired_boost_oem_gate = batt.as_ref().map_or_else(WiredBoostOemGate::default, |b| {
+            if b.charge_type == engine::PD_BOOST_CHGTYPE {
+                let icl = read_full(&self.env.vot_dir.join("WIRED_ICL").join("status"));
+                let fcc = read_full(&self.env.vot_dir.join("WIRED_FCC").join("status"));
+                parse_wired_boost_oem_gate(icl.as_deref(), fcc.as_deref())
+            } else {
+                WiredBoostOemGate::default()
+            }
+        });
         let (app_charge_fg_pkg, app_charge_rule) = if self.engine.cfg.app_charge_enable == 1 {
             let fg = crate::touch::fg_pkg(&self.env);
             self.app_rules
@@ -1146,6 +1186,7 @@ impl Controller {
             app_charge_fg_pkg,
             app_charge_rule,
             screen_on,
+            wired_boost_oem_gate,
         }
     }
 

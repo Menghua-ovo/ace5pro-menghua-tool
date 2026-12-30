@@ -4,6 +4,7 @@ import { $, execAsync, formatCmdError, hasKsu, isCmdOk, moduleDir, onEl, openExt
 import { hooks, setBusy, state } from "./state.js";
 import { openModal, layerBackPush, layerBackRequestClose, syncScrollLock, toast } from "./ui-core.js";
 import { loadCsvData, renderCsvSelectFromLines } from "./sessions.js";
+import { PRESET_FIELDS, presetById } from "./presets.js";
 import { VOTABLE_QUICK_NODES, formatVotersSnapshot, isVotableNodeName, parseNodeVotersKv } from "./strategy.js";
 
 var voterState = {
@@ -51,20 +52,29 @@ function renderVoterEmpty(msg, isWarn) {
 
 function renderVoterResult(parsed) {
   voterState.parsed = parsed;
+  var totalN = typeof parsed.totalCount === "number" ? parsed.totalCount : parsed.voters.length;
+  var activeN = typeof parsed.activeCount === "number" ? parsed.activeCount : parsed.voters.length;
   if ($("voterSheetTitle")) $("voterSheetTitle").textContent = (parsed.node || "节点") + " 实时选票";
   if ($("voterSheetSub")) {
-    $("voterSheetSub").textContent = parsed.voteTypeText + " · " + parsed.voters.length + " 条活跃选票";
+    $("voterSheetSub").textContent = parsed.voteTypeText + " · 共 " + totalN + " 条 · " + activeN + " 条激活";
   }
   var sum = $("voterSummaryCard");
   if (sum) {
     sum.hidden = false;
     if ($("voterEffVal")) $("voterEffVal").textContent = parsed.effectiveValText || "—";
     if ($("voterWinnerText")) {
-      $("voterWinnerText").textContent = parsed.forceActive
-        ? ("强制覆盖 · " + (parsed.forceValText || "—"))
-        : (parsed.effectiveClient
-          ? (parsed.effectiveClientLabel + " (" + parsed.effectiveClient + ")")
-          : "无活跃投票");
+      if (parsed.forceActive) {
+        $("voterWinnerText").textContent = "强制覆盖 · " + (parsed.forceValText || "—");
+      } else if (parsed.isTied && parsed.winners && parsed.winners.length > 1) {
+        var preview = parsed.winners.slice(0, 2).map(function (w) { return w.label; }).join(" / ");
+        $("voterWinnerText").textContent = "并列胜出（" + parsed.winners.length + " 项）：" + preview + (parsed.winners.length > 2 ? "…" : "");
+      } else if (parsed.effectiveClient) {
+        $("voterWinnerText").textContent = parsed.effectiveClientLabel + " (" + parsed.effectiveClient + ")";
+      } else if (parsed.winners && parsed.winners.length === 1) {
+        $("voterWinnerText").textContent = parsed.winners[0].label + " (" + parsed.winners[0].client + ")";
+      } else {
+        $("voterWinnerText").textContent = activeN > 0 ? ("共 " + activeN + " 条激活票（无单一胜出）") : "无活跃投票";
+      }
     }
   }
   var fb = $("voterForceBanner");
@@ -103,7 +113,7 @@ function renderVoterResult(parsed) {
     if (v.isWinner) {
       var badge = document.createElement("span");
       badge.className = "voter-win-tag";
-      badge.textContent = "当前胜出";
+      badge.textContent = parsed.isTied ? "并列胜出" : "当前胜出";
       titleLine.appendChild(badge);
     }
     var codeEl = document.createElement("span");
@@ -1194,7 +1204,7 @@ var wizard = {
   page: 0,
   total: 5,
   values: {
-    chargePreset: "full",
+    chargePreset: "daily",
     zramChoice: "off",
     apk: "0",
     uiStyle: "miuix",
@@ -1215,7 +1225,7 @@ function wizDefaults(p) {
   var curStyle = document.documentElement.getAttribute("data-ui-style") === "material" ? "material" : "miuix";
   var curTheme = document.documentElement.getAttribute("data-theme") || "auto";
   wizard.values = {
-    chargePreset: "full",
+    chargePreset: "daily",
     zramChoice: "off",
     apk: (action === "install" || action === "update") ? "1" : "0",
     uiStyle: curStyle,
@@ -1345,12 +1355,12 @@ function wizRender() {
     });
     body.appendChild(list);
   } else if (page === 2) {
-    var itChg = wizItem(body, "选择起步充电温控档位", "默认在安全保护范围内拉满体验（50.0°C 温控 + 开启亮屏 8A 快充 + 开启 55W PPS），也可按偏好选择更温和的起步档：");
+    var itChg = wizItem(body, "选择起步充电温控档位", "直接复用场景预设单一参数源，默认「日常均衡」（50.0°C 温控 + 亮屏 8A 快充 + 开启 55W PPS），也可按偏好选择其他预设：");
     wizOpts(itChg, [
-      { label: "满血默认（推荐 · 50°C）", value: "full" },
-      { label: "日常均衡（45°C）", value: "daily" },
-      { label: "极速快充（48°C）", value: "turbo" },
-      { label: "低温护电池（40°C）", value: "gentle" }
+      { label: "日常均衡（默认 · 50°C / 亮屏 8A）", value: "daily" },
+      { label: "极速快充（50°C / 亮屏 10A）", value: "turbo" },
+      { label: "低温护电池（41°C / 亮屏 4.5A）", value: "gentle" },
+      { label: "边玩边充（39°C / 亮屏 3.5A）", value: "gaming" }
     ], "chargePreset");
     var tipChg = document.createElement("div");
     tipChg.className = "wizard-concl";
@@ -1438,15 +1448,18 @@ function wizBuildPairs() {
   var v = wizard.values;
   var p = wizard.probe || {};
   var pairs = [];
-  if (v.chargePreset === "daily") {
-    pairs.push("THERMAL_TARGET=450", "UFCS_CAP_MAX=13700", "PPS_CAP_MAX=5000", "BRIGHT_SCREEN_CAP_ENABLE=0", "BRIGHT_SCREEN_CAP_MAX=8000");
-  } else if (v.chargePreset === "turbo") {
-    pairs.push("THERMAL_TARGET=480", "UFCS_CAP_MAX=13700", "PPS_CAP_MAX=5000", "BRIGHT_SCREEN_CAP_ENABLE=1", "BRIGHT_SCREEN_CAP_MAX=8000");
-  } else if (v.chargePreset === "gentle") {
-    pairs.push("THERMAL_TARGET=400", "UFCS_CAP_MAX=8000", "PPS_CAP_MAX=4000", "BRIGHT_SCREEN_CAP_ENABLE=0", "BRIGHT_SCREEN_CAP_MAX=8000");
-  } else {
-    // full：安全前提下默认拉满（亮屏保持 8A / 8000mA）
-    pairs.push("THERMAL_TARGET=500", "UFCS_CAP_MAX=13700", "PPS_CAP_MAX=5000", "BRIGHT_SCREEN_CAP_ENABLE=1", "BRIGHT_SCREEN_CAP_MAX=8000", "PPS_55W_KO_ENABLE=1");
+  var presetId = v.chargePreset === "full" ? "daily" : (v.chargePreset || "daily");
+  var preset = presetById(presetId) || presetById("daily");
+  if (preset && preset.values) {
+    for (var i = 0; i < PRESET_FIELDS.length; i++) {
+      var key = PRESET_FIELDS[i];
+      if (Object.prototype.hasOwnProperty.call(preset.values, key)) {
+        pairs.push(key + "=" + preset.values[key]);
+      }
+    }
+    if (preset.id === "daily" || preset.id === "turbo") {
+      pairs.push("PPS_55W_KO_ENABLE=1");
+    }
   }
   if (v.zramChoice === "lz4kds") {
     pairs.push("ZRAM_ENABLE=1", "ZRAM_SIZE_MB=16384", "ZRAM_ALGO=lz4kds");

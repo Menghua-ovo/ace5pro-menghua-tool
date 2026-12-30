@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::config::Config;
-use crate::sys::{find_cmd, read_trimmed, SysEnv};
+use crate::sys::{find_cmd, read_full, read_trimmed, SysEnv};
 
 pub const ZRAM_ROOT: &str = "/sys/block/zram0";
 pub const ZRAM_DEV: &str = "/dev/block/zram0";
@@ -73,10 +73,20 @@ pub fn swap_active_text(text: &str) -> bool {
     })
 }
 
-fn swap_active() -> bool {
-    read_trimmed(Path::new("/proc/swaps"))
+/// V3.3.0 4F（纠偏 2）：`/proc/swaps` 首行永远是表头，必须 `read_full` 全文匹配。
+pub fn swap_active_at(swaps_path: &Path) -> bool {
+    read_full(swaps_path)
         .map(|s| swap_active_text(&s))
         .unwrap_or(false)
+}
+
+pub fn swap_active() -> bool {
+    swap_active_at(Path::new("/proc/swaps"))
+}
+
+/// `ZRAM_ACTIVE` 真实启用态：`disksize > 0` 且（dry_run 或 swap 已挂载）。
+pub fn compute_zram_active(disksize_bytes: i64, swap_mounted: bool) -> u8 {
+    u8::from(disksize_bytes > 0 && swap_mounted)
 }
 
 fn run_cmd(cmd: &str, arg: &str) -> bool {
@@ -96,7 +106,7 @@ pub fn apply(env: &SysEnv, cfg: &Config, root: &Path, dev: &Path) -> i32 {
     if !supported(root) {
         return 2;
     }
-    if cfg.zram_size_mb < 256 {
+    if cfg.zram_size_mb < 512 {
         return 1;
     }
     let avail = available_algos(root);
@@ -107,9 +117,12 @@ pub fn apply(env: &SysEnv, cfg: &Config, root: &Path, dev: &Path) -> i32 {
     let cur_algo = active_algo(root);
     let swap_ok = if env.dry_run { false } else { swap_active() };
     if cur_mb == cfg.zram_size_mb && cur_algo == algo && swap_ok {
-        let _ = fs::write(managed_marker(env), "");
+        // V3.3.0 4F（A05）：初始即匹配的既有 swap 不声明为本模块托管，卸载时不越界 reset。
         return 0;
     }
+    let old_mb = cur_mb;
+    let old_algo = cur_algo.clone();
+    let was_swap = swap_ok;
     if !env.dry_run {
         let _ = Command::new(find_cmd("swapoff")).arg(dev).output();
         let _ = Command::new(find_cmd("swapoff"))
@@ -134,9 +147,11 @@ pub fn apply(env: &SysEnv, cfg: &Config, root: &Path, dev: &Path) -> i32 {
     if !env.dry_run {
         let dev_s = dev.to_string_lossy().to_string();
         if !run_cmd("mkswap", &dev_s) {
+            rollback_zram(root, dev, old_mb, &old_algo, was_swap);
             return 5;
         }
         if !run_cmd("swapon", &dev_s) {
+            rollback_zram(root, dev, old_mb, &old_algo, was_swap);
             return 6;
         }
         let _ = Command::new(find_cmd("stop")).arg("lmkd").output();
@@ -144,6 +159,23 @@ pub fn apply(env: &SysEnv, cfg: &Config, root: &Path, dev: &Path) -> i32 {
     }
     let _ = fs::write(managed_marker(env), "");
     0
+}
+
+/// V3.3.0 4F（A06）：`swapoff`/`reset` 后 `mkswap`/`swapon` 失败时，按旧容量与旧算法 best-effort 恢复。
+pub(crate) fn rollback_zram(root: &Path, dev: &Path, old_mb: i64, old_algo: &str, was_swap: bool) {
+    if !was_swap || old_mb <= 0 || old_algo.is_empty() {
+        return;
+    }
+    if root.join("reset").exists() {
+        let _ = fs::write(root.join("reset"), "1");
+    }
+    let _ = fs::write(root.join("comp_algorithm"), old_algo);
+    let _ = fs::write(root.join("disksize"), disksize_value(old_mb));
+    let dev_s = dev.to_string_lossy().to_string();
+    if run_cmd("mkswap", &dev_s) && run_cmd("swapon", &dev_s) {
+        let _ = Command::new(find_cmd("stop")).arg("lmkd").output();
+        let _ = Command::new(find_cmd("start")).arg("lmkd").output();
+    }
 }
 
 /// 卸载时安全重置 zram0 并清理托管标记。
@@ -228,10 +260,24 @@ pub fn detect_lz4kds(env: &SysEnv) -> Lz4kdsStatus {
     detect_lz4kds_at(Path::new(MODULES_DIR), Path::new(ZRAM_ROOT), &env.mod_dir)
 }
 
+/// V3.3.0 4F（B06）：区分冲突来源——`none` / `external`（外部 lz4kds 模块）/ `sddc`（SDDC 痕迹且内置 preinit 未开启）。
+/// 内置 `preinit` 属本模块自身托管，不算外部冲突。
+pub fn lz4kds_conflict_kind(status: &Lz4kdsStatus, cfg_zram_enable: u8) -> &'static str {
+    if cfg_zram_enable != 1 {
+        return "none";
+    }
+    if status.module_active {
+        "external"
+    } else if !status.builtin_preinit_enabled && status.sddc_present {
+        "sddc"
+    } else {
+        "none"
+    }
+}
+
 /// 冲突判定：开启工具箱 ZRAM 且外部模块活跃，或存在 SDDC 接管痕迹但内置 preinit 未开启。
 pub fn lz4kds_conflict(status: &Lz4kdsStatus, cfg_zram_enable: u8) -> bool {
-    cfg_zram_enable == 1
-        && (status.module_active || (!status.builtin_preinit_enabled && status.sddc_present))
+    lz4kds_conflict_kind(status, cfg_zram_enable) != "none"
 }
 
 /// 可注入模块目录与自身模块目录的让渡应用（开机与 `webui set_conf` 使用）。

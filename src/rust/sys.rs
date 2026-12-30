@@ -1383,16 +1383,24 @@ pub fn clear_control_forces(env: &SysEnv, keep_chg_disable: bool) {
 /// Full force release including `PROTO_DISABLE_NODES` (`UFCS_DISABLE`, `VOOC_DISABLE`, `PPS_DISABLE`).
 /// Reserved for high-temp handover, `stop_and_clear`, `clear_forces`, `post-fs-data`, `uninstall`,
 /// and abnormal exit / failsafe teardown.
+/// Caller MUST already hold `conf_lock_dir` (V3.3.0 4F: avoids same-process `DirLock` re-entry).
+pub fn clear_all_forces_unlocked(env: &SysEnv, keep_chg_disable: bool) {
+    if env.dry_run {
+        return;
+    }
+    clear_votable_nodes_unlocked(env, CONTROL_VOT_NODES, keep_chg_disable);
+    clear_votable_nodes_unlocked(env, PROTO_DISABLE_NODES, keep_chg_disable);
+    clear_votable_nodes_unlocked(env, STOCK_HANDOVER_NODES, keep_chg_disable);
+    let _ = mmi_restore(env);
+}
+
 pub fn clear_all_forces(env: &SysEnv, keep_chg_disable: bool) {
     if env.dry_run {
         return;
     }
     let _lock = DirLock::acquire(env.conf_lock_dir(), 40);
-    clear_votable_nodes_unlocked(env, CONTROL_VOT_NODES, keep_chg_disable);
-    clear_votable_nodes_unlocked(env, PROTO_DISABLE_NODES, keep_chg_disable);
-    clear_votable_nodes_unlocked(env, STOCK_HANDOVER_NODES, keep_chg_disable);
+    clear_all_forces_unlocked(env, keep_chg_disable);
     drop(_lock);
-    let _ = mmi_restore(env);
 }
 
 /// V3.3.0 4B：仅释放 `WIRED_ICL` / `WIRED_FCC`（固定档 PD 提速的两个投票节点）。

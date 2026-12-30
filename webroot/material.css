@@ -1025,12 +1025,12 @@ html[data-ui-style="material"] .about-link {
 
 /* ---- 触控规则（Material 3）---- */
 html[data-ui-style="material"] .touch-rules-block {
-  border-top-color: var(--m3-outline-variant, rgba(0, 0, 0, .08));
+  border-top-color: var(--md-outline-variant);
 }
 
 html[data-ui-style="material"] .touch-rule-row {
   border-radius: 12px;
-  background: var(--m3-surface-container-high, rgba(0, 0, 0, .05));
+  background: var(--md-surface-container-high);
 }
 
 html[data-ui-style="material"] .touch-rule-rate {
@@ -1044,18 +1044,23 @@ html[data-ui-style="material"] .touch-rule-del {
 
 html[data-ui-style="material"] .touch-rules-add > input {
   border-radius: 12px;
-  border-color: var(--m3-outline, rgba(0, 0, 0, .16));
-  background: transparent;
+  border-color: var(--md-outline);
+  background: var(--md-surface-container);
+  color: var(--md-on-surface);
+}
+
+html[data-ui-style="material"] .touch-rules-add > input::placeholder {
+  color: var(--md-on-surface-variant);
 }
 
 html[data-ui-style="material"] .touch-rules-add > input:focus {
-  border-color: var(--m3-primary, #3482ff);
+  border-color: var(--md-primary);
   border-width: 2px;
 }
 
 /* ---- 按应用切换折叠（Material 3）---- */
 html[data-ui-style="material"] .touch-auto-fold {
-  border-top-color: var(--m3-outline-variant, rgba(0, 0, 0, .08));
+  border-top-color: var(--md-outline-variant);
 }
 
 html[data-ui-style="material"] .touch-auto-state.on {
@@ -1412,7 +1417,7 @@ html[data-ui-style="material"].has-wallpaper.wp-glass.prog-blur .topbar::before 
   backdrop-filter: blur(14px) saturate(135%);
   -webkit-backdrop-filter: blur(14px) saturate(135%);
 }
-html[data-ui-style="material"].has-wallpaper.is-scrolled .topbar::before {
+html[data-ui-style="material"].has-wallpaper.is-scrolled.prog-blur .topbar::before {
   opacity: 1;
 }
 html[data-ui-style="material"].has-wallpaper .miuix-card {
@@ -1624,6 +1629,20 @@ html[data-ui-style="material"].has-hero-bg .hero-card .charge-limit-bar {
   background: rgba(0, 0, 0, 0.30);
   border-color: rgba(255, 255, 255, 0.18);
   color: #ffffff;
+}
+html[data-ui-style="material"].has-hero-bg .hero-card .reason-pill {
+  background: rgba(0, 0, 0, 0.36);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+}
+html[data-ui-style="material"].has-hero-bg .hero-card .reason-pill--ok {
+  background: color-mix(in srgb, var(--md-success) 42%, rgba(0, 0, 0, 0.42));
+}
+html[data-ui-style="material"].has-hero-bg .hero-card .reason-pill--warn {
+  background: color-mix(in srgb, var(--md-warning) 42%, rgba(0, 0, 0, 0.42));
+}
+html[data-ui-style="material"].has-hero-bg .hero-card .reason-pill--danger {
+  background: color-mix(in srgb, var(--md-error) 46%, rgba(0, 0, 0, 0.42));
 }
 html[data-ui-style="material"].has-hero-bg .hero-card .tele-item {
   background: rgba(0, 0, 0, 0.28);

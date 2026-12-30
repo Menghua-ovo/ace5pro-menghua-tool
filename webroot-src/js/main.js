@@ -2,7 +2,7 @@
 import { CSV_SERIES_META, DISPLAY_OC_SKIP_TEXT, FORM_FIELDS, POLL_MS, ZRAM_ALGO_DESC, parseHzCsv } from "./constants.js";
 import { $, enqueueMutation, execAsync, formatCmdError, isCmdOk, isValidCsvName, num, onEl, openExternal, parseKV, sh } from "./bridge.js";
 import { hooks, runtime, setBusy, state } from "./state.js";
-import { afterSlide, bindBackTop, bindLayerBack, bindSwipe, closeModal, closeOptionSheet, dSvgRect, initAccent, initTheme, initUiStyle, isOptionSheetOpen, openModal, openOptionSheet, setDiagActivate, setSwitch, switchTab, toast, tryFullscreen } from "./ui-core.js";
+import { afterSlide, bindBackTop, bindLayerBack, bindSwipe, closeModal, closeOptionSheet, dSvgRect, initAccent, initTabs, initTheme, initUiStyle, isOptionSheetOpen, openModal, openOptionSheet, setDiagActivate, setSwitch, switchTab, toast, tryFullscreen } from "./ui-core.js";
 import { applyConfPairs, closePresetSheet, closeShareSheet, confirmShareImport, copyShareCode, fmtZramSize, invalidateShareParse, isFormDirty, loadAppChargeRules, openPresetSheet, openShareSheet, parseShareInput, readNumInput, readShareFromClipboard, renderBrightCap, renderDisplayOc, renderPresets, renderVolumeControls, renderZramControls, requestApplyPreset, restoreAllFieldsFromBaseline, restoreHvFieldsFromBaseline, setDirty, syncFsRecoverMax } from "./tuning.js";
 import { closeSubpage, closeSubpageDom, exitSubpageQuiet, initSubpages, isSubpageOpen, openSubpage, renderSubpageSummaries } from "./subpages.js";
 import { RULE_EDIT, closeAppPicker, closeRuleEdit, doAppSearch, loadAppNames, loadTouchRules, openAppPicker, renderTouchAuto, renderTouchRate } from "./touch.js";
@@ -681,7 +681,9 @@ function bindEvents() {
     });
   })();
 
-  onEl("touchRuleFgBtn", "click", openAppPicker);
+  onEl("touchRuleFgBtn", "click", function () {
+    openAppPicker("inTouchRulePkg");
+  });
 
   onEl("appPickerSearch", "input", function () {
     var kw = this.value;
@@ -726,7 +728,7 @@ function bindEvents() {
         if (inp) inp.value = "";
         await loadTouchRules();
       } else {
-        toast("添加失败");
+        toast(formatCmdError(res, kv, "添加失败"));
       }
     });
   });
@@ -736,16 +738,26 @@ function bindEvents() {
     if (!btn) return;
     var pkg = btn.getAttribute("data-rule-del");
     enqueueMutation(async function () {
-      await execAsync(sh("touch_rules del '" + pkg + "'"));
-      toast("已删除 " + pkg);
+      var res = await execAsync(sh("touch_rules del '" + pkg + "'"));
+      var kv = parseKV(res.out);
+      if (isCmdOk(res, kv)) {
+        toast("已删除 " + pkg);
+      } else {
+        toast(formatCmdError(res, kv, "删除失败"));
+      }
       await loadTouchRules();
     });
   });
 
   onEl("touchRuleClearBtn", "click", function () {
     enqueueMutation(async function () {
-      await execAsync(sh("touch_rules clear"));
-      toast("规则已清空");
+      var res = await execAsync(sh("touch_rules clear"));
+      var kv = parseKV(res.out);
+      if (isCmdOk(res, kv)) {
+        toast("规则已清空");
+      } else {
+        toast(formatCmdError(res, kv, "清空失败"));
+      }
       await loadTouchRules();
     });
   });
@@ -926,7 +938,7 @@ function bindEvents() {
         return;
       }
       var mb = Number(v);
-      if (!isFinite(mb) || mb < 256 || mb > 32768) return;
+      if (!isFinite(mb) || mb < 512 || mb > 32768) return;
       applyZramSize(mb);
     });
   })();
@@ -935,8 +947,8 @@ function bindEvents() {
     var inp = $("inZramSize");
     if (!inp) return;
     var v = parseInt(inp.value, 10);
-    if (!isFinite(v) || v < 256 || v > 32768) {
-      toast("ZRAM 容量需为 256–32768 MB 的整数");
+    if (!isFinite(v) || v < 512 || v > 32768) {
+      toast("ZRAM 容量需为 512–32768 MB 的整数");
       inp.focus();
       return;
     }
@@ -1542,6 +1554,13 @@ function bindEvents() {
     if (e && typeof e.stopPropagation === "function") e.stopPropagation();
     openVoterSheet(resolveLimitNodeName(state.status));
   });
+  onEl("chargeLimitVotersBtn", "keydown", function (e) {
+    if (e && (e.key === "Enter" || e.key === " ")) {
+      e.preventDefault();
+      e.stopPropagation();
+      openVoterSheet(resolveLimitNodeName(state.status));
+    }
+  });
 
   onEl("csvChartTrigger", "click", openCsvModal);
   onEl("csvChartTrigger", "keydown", function (e) {
@@ -1618,15 +1637,18 @@ function bindEvents() {
 
   document.addEventListener("keydown", function (e) {
     if (e.key === "Escape") {
-      // 按 z-index 从顶到底依次关闭：确认弹窗 -> 通用弹层 -> 预设/分享/电池/会话弹层 -> CSV 详情 -> 二级页
-      if (!$("modalBackdrop").hidden) { closeModal(); return; }
+      // 按 z-index 从顶到底依次关闭：确认弹窗 -> 裁剪弹窗 -> 通用弹层 -> 触控编辑/应用选择 -> 预设/分享/选票/电池/会话弹层 -> CSV 详情 -> 二级页
+      if ($("modalBackdrop") && !$("modalBackdrop").hidden) { closeModal(); return; }
+      if ($("cropModal") && !$("cropModal").hidden) { closeCropModal(); return; }
       if (isOptionSheetOpen()) { closeOptionSheet(); return; }
+      if ($("ruleEditSheet") && !$("ruleEditSheet").hidden) { closeRuleEdit(); return; }
+      if ($("appPickerSheet") && !$("appPickerSheet").hidden) { closeAppPicker(); return; }
       if ($("presetSheet") && !$("presetSheet").hidden) { closePresetSheet(); return; }
       if ($("shareSheet") && !$("shareSheet").hidden) { closeShareSheet(); return; }
       if ($("voterSheet") && !$("voterSheet").hidden) { closeVoterSheet(); return; }
       if ($("healthSheet") && !$("healthSheet").hidden) { closeHealthSheet(); return; }
       if ($("csvSheet") && !$("csvSheet").hidden) { closeCsvSheet(); return; }
-      if (!$("csvModalBackdrop").hidden) { closeCsvModal(); return; }
+      if ($("csvModalBackdrop") && !$("csvModalBackdrop").hidden) { closeCsvModal(); return; }
       if (isSubpageOpen()) closeSubpage();
     }
   });
@@ -2019,6 +2041,7 @@ initUiStyle();
 initTheme();
 initAccent();
 initWallpaper();
+initTabs();
 initSubpages();
 bindEvents();
 bindSwipe();

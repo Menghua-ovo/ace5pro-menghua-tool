@@ -51,7 +51,8 @@ import {
   rectsIntersect,
   validateNightWindow,
   zramLz4kdsState,
-  zramSelftestOk
+  zramSelftestOk,
+  zramSelftestState
 } from "./strategy.js";
 
 var passed = 0;
@@ -785,7 +786,7 @@ check("tuning.js uses isValidConfPair", readFileSync(join(jsDir, "tuning.js"), "
 check("main.js normalizes night time input", readFileSync(join(jsDir, "main.js"), "utf8").indexOf("normalizeHmInput(") >= 0);
 check("ui-core toggles html.is-scrolled on panel scroll", uiCoreText.indexOf('"is-scrolled", scrollTop > 8') >= 0);
 check("style.css topbar transparent at top and feathered when scrolled", styleCss.indexOf("html.has-wallpaper .topbar {\n  background: transparent;") >= 0 && styleCss.indexOf("html.has-wallpaper.is-scrolled.prog-blur .topbar::before") >= 0);
-check("material.css topbar transparent at top and feathered when scrolled", materialCss.indexOf('html[data-ui-style="material"].has-wallpaper .topbar {\n  background: transparent;') >= 0 && materialCss.indexOf('html[data-ui-style="material"].has-wallpaper.is-scrolled .topbar::before') >= 0);
+check("material.css topbar transparent at top and feathered when scrolled", materialCss.indexOf('html[data-ui-style="material"].has-wallpaper .topbar {\n  background: transparent;') >= 0 && materialCss.indexOf('html[data-ui-style="material"].has-wallpaper.is-scrolled.prog-blur .topbar::before') >= 0);
 
 // 5) action.sh 存在、LF 行尾、仅用 echo/printf、流式装 APK
 var actionSh = readFileSync(join(rootDir, "action.sh"), "utf8");
@@ -987,6 +988,156 @@ check("4E strategyReasonBar nested inside hero-card and deduplicates pd_boost", 
 check("4E hero tele-item uses two-line column layout for wide fonts", styleCss.indexOf(".hero-card .tele-item {\n  background: var(--mx-surface-2);\n  border: 1px solid var(--mx-border);\n  border-radius: var(--radius-inner);\n  padding: 8px 11px;\n  flex-direction: column;") >= 0);
 check("4E healthSheet drops redundant real-time, legacy FCC and advice rows", htmlText.indexOf('id="hsAdvice"') < 0 && htmlText.indexOf('id="hsRealFcc"') < 0 && htmlText.indexOf('id="hsNotify"') < 0 && htmlText.indexOf('id="hsSoc"') < 0);
 check("4E voter dict covers CHAEGE_DISABLE/EIS/NON_STANDARD", voterClientLabel("CHAEGE_DISABLE_VOTER") === "内核充电禁用开关" && voterClientLabel("EIS_VOTER").indexOf("EIS") >= 0 && voterClientLabel("NON_STANDARD_VOTER").indexOf("非标") >= 0);
+
+// 10) V3.3.0 阶段 4F-UI-SHELL 回归门禁（U01–U14 / B06–B12 / M01–M03 / A07）
+var touchJsText = readFileSync(join(jsDir, "touch.js"), "utf8");
+var shellJsText = readFileSync(join(jsDir, "shell.js"), "utf8");
+var notifyJavaText = readFileSync(join(rootDir, "apk", "src", "com", "menghua", "ace5pro", "ChargingNotifyService.java"), "utf8");
+var updateBinText = readFileSync(join(rootDir, "META-INF", "com", "google", "android", "update-binary"), "utf8");
+var releaseYmlText = readFileSync(join(rootDir, ".github", "workflows", "release.yml"), "utf8");
+var confTplText = readFileSync(join(rootDir, "menghua_ace5pro.conf"), "utf8");
+
+// U01 / U02 / U03
+check("4F U01 touchRuleFgBtn passes explicit targetId", mainJsText.indexOf('openAppPicker("inTouchRulePkg")') >= 0 && touchJsText.indexOf('typeof targetId === "string" && targetId') >= 0);
+check("4F U02 touch rule row guards [data-rule-del] and del/clear check isCmdOk", touchJsText.indexOf('e.target.closest("[data-rule-del]")') >= 0 && mainJsText.indexOf('formatCmdError(res, kv, "删除失败")') >= 0 && mainJsText.indexOf('formatCmdError(res, kv, "清空失败")') >= 0);
+check("4F U03 touch-rules-add input uses active theme tokens", styleCss.indexOf("background: var(--surface, #fff)") < 0 && styleCss.indexOf("background: var(--mx-surface-2);") >= 0 && materialCss.indexOf("--m3-outline") < 0 && materialCss.indexOf("--m3-primary") < 0);
+
+// U13 / U14
+check("4F U13 hero reason-bar elevated above hero-bg-layer", styleCss.indexOf(".hero-card > .reason-bar {") >= 0 && styleCss.indexOf("html.has-hero-bg .hero-card .reason-pill") >= 0 && materialCss.indexOf('html[data-ui-style="material"].has-hero-bg .hero-card .reason-pill') >= 0);
+check("4F U14 overview deduplicates pd_boost_active and action.sh maps full 0-15 protos", ovText.indexOf('d.LIMIT_CODE === "pd_boost_active"') >= 0 && actionSh.indexOf('6)  _proto_txt="PD"') >= 0 && actionSh.indexOf('2)  _proto_txt="DCP 5V"') >= 0 && actionSh.indexOf('13) _proto_txt="VOOC"') >= 0);
+
+// U04 / U05 / U06
+var p55MasterOff = pps55wViewState({ CFG_CHARGE_ENABLE: "0", DTBO_PPS_5A: "1", CFG_PPS_5A_ENABLE: "1", PPS_55W_KO_ACTIVE: "1", CHARGE_TYPE: "8", PPS_CAP_EFF: "5000" });
+check("4F U04 pps55wViewState master_off never claims running", p55MasterOff.key === "master_off" && p55MasterOff.sub.indexOf("运行中") < 0);
+check("4F U05 wizard reuses PRESET_FIELDS and presetById", diagText.indexOf("PRESET_FIELDS") >= 0 && diagText.indexOf("presetById(") >= 0 && diagText.indexOf('chargePreset: "daily"') >= 0);
+check("4F U06 ibat sign copy aligned and livePush freezes offline buffer", htmlText.indexOf("负值表示充电流入电池") >= 0 && ovText.indexOf("state.liveWasOnline") >= 0);
+
+// U07 选票抽屉总数/激活数分离 + 并列胜出 + 6 词典 + VOOC(13)
+checkEq("4F U07 resolveLimitNodeName VOOC 13", resolveLimitNodeName({ CHARGE_TYPE: "13", LIMIT_CODE: "thermal" }), "VOOC_CURR");
+["IBAT_OVER_VOTER", "BAD_SUBBOARD_VOTER", "SVOOC_CURR_OCP_VOTER", "VERITY_VOTER", "MAX_VOTER", "BASE_MAX_VOTER"].forEach(function (k) {
+  check("4F U07 voter dict has " + k, !!OPLUS_VOTER_DICT[k]);
+});
+var parsedTied = parseNodeVotersKv({
+  NODE: "WIRED_FCC",
+  VOTE_TYPE: "Min",
+  EFFECTIVE_VAL: "4400",
+  EFFECTIVE_CLIENT: "",
+  EFFECTIVE_TIED: "1",
+  ACTIVE_VOTER_COUNT: "2",
+  FORCE_ACTIVE: "0",
+  VOTER_COUNT: "4",
+  VOTER_1_CLIENT: "SPEC_VOTER",
+  VOTER_1_VAL: "4400",
+  VOTER_1_EN: "1",
+  VOTER_2_CLIENT: "LED_ON_VOTER",
+  VOTER_2_VAL: "4400",
+  VOTER_2_EN: "1",
+  VOTER_3_CLIENT: "EIS_VOTER",
+  VOTER_3_VAL: "0",
+  VOTER_3_EN: "0",
+  VOTER_4_CLIENT: "FFC_VOTER",
+  VOTER_4_VAL: "0",
+  VOTER_4_EN: "0"
+});
+check("4F U07 tied voters counts and winners", parsedTied.totalCount === 4 && parsedTied.activeCount === 2 && parsedTied.isTied && parsedTied.winners.length === 2);
+check("4F U07 tied snapshot lists winners_tied and active=2", formatVotersSnapshot(parsedTied).indexOf("active=2") >= 0 && formatVotersSnapshot(parsedTied).indexOf("winners_tied=SPEC_VOTER,LED_ON_VOTER") >= 0);
+var parsedTiedAuto = parseNodeVotersKv({
+  NODE: "WIRED_FCC",
+  VOTE_TYPE: "Min",
+  EFFECTIVE_VAL: "4400",
+  EFFECTIVE_CLIENT: "",
+  FORCE_ACTIVE: "0",
+  VOTER_COUNT: "3",
+  VOTER_1_CLIENT: "SPEC_VOTER",
+  VOTER_1_VAL: "4400",
+  VOTER_1_EN: "1",
+  VOTER_2_CLIENT: "LED_ON_VOTER",
+  VOTER_2_VAL: "4400",
+  VOTER_2_EN: "1",
+  VOTER_3_CLIENT: "EIS_VOTER",
+  VOTER_3_VAL: "0",
+  VOTER_3_EN: "0"
+});
+check("4F U07 auto-computes activeCount and tie without new backend keys", parsedTiedAuto.activeCount === 2 && parsedTiedAuto.isTied && parsedTiedAuto.winners.length === 2);
+
+// B08 / B09 真健康度实际补偿差额、封顶区间/下界、零偏移原因
+var thDelta = formatTrueHealthSummary({
+  BATT_TERM_COEFF_OK: "1",
+  BATT_TERM_VBAT_UV: "3200000",
+  BATT_TERM_SOH_OFFSET: "9",
+  BATT_TERM_FCC_OFFSET: "1000",
+  BATT_FCC_ACTUAL_DELTA: "900",
+  BATT_RAW_SOH: "90.0",
+  BATT_RAW_FCC: "5000",
+  BATT_DESIGN_CAP: "6100"
+});
+check("4F B08 distinguishes actual delta +900 from level coeff +1000", thDelta.rawFccText.indexOf("实际补偿 +900 mAh") >= 0 && thDelta.rawFccText.indexOf("档位系数 +1000 mAh") >= 0);
+var thDeltaDerived = formatTrueHealthSummary({
+  BATT_TERM_COEFF_OK: "1",
+  BATT_TERM_FCC_OFFSET: "1000",
+  HEALTH_FCC: "5900",
+  BATT_RAW_SOH: "90.0",
+  BATT_RAW_FCC: "5000"
+});
+check("4F B08 derives actual delta from HEALTH_FCC - BATT_RAW_FCC when key absent", thDeltaDerived.rawFccText.indexOf("实际补偿 +900 mAh") >= 0);
+var thCapRange = formatTrueHealthSummary({
+  BATT_TERM_COEFF_OK: "1",
+  BATT_RAW_SOH: "94.3",
+  BATT_RAW_SOH_CAPPED: "1",
+  BATT_RAW_FCC: "5400",
+  BATT_RAW_FCC_MIN: "5350",
+  BATT_RAW_FCC_MAX: "5450"
+});
+check("4F B09 capped range displays min-max", thCapRange.rawFccText.indexOf("5350–5450 mAh") >= 0 && thCapRange.rawFccText.indexOf("表显封顶估算区间") >= 0);
+var thCapEqual = formatTrueHealthSummary({
+  BATT_TERM_COEFF_OK: "1",
+  BATT_RAW_SOH: "94.3",
+  BATT_RAW_SOH_CAPPED: "1",
+  BATT_RAW_FCC: "5400",
+  BATT_RAW_FCC_MIN: "5400",
+  BATT_RAW_FCC_MAX: "5400"
+});
+check("4F B09 capped equal min/max displays lower bound", thCapEqual.rawFccText.indexOf("≥ 5400 mAh") >= 0 && thCapEqual.rawFccText.indexOf("表显封顶下界") >= 0);
+var thZeroAtLevel = formatTrueHealthSummary({
+  BATT_TERM_COEFF_OK: "1",
+  BATT_TERM_VBAT_UV: "3000000",
+  BATT_TERM_SOH_OFFSET: "0",
+  BATT_TERM_FCC_OFFSET: "0",
+  BATT_TERM_BELOW_MIN: "0",
+  BATT_RAW_SOH: "95.0",
+  BATT_RAW_FCC: "5600"
+});
+check("4F B09 below_min=0 explains zero-coeff level", thZeroAtLevel.explainText.indexOf("补偿系数为 0") >= 0);
+
+// U08 / U09 / B06 ZRAM
+checkEq("4F U09 zramSelftestState -1 unrun", zramSelftestState("-1", "-1"), "unrun");
+checkEq("4F U09 zramSelftestState 0/0 ok", zramSelftestState("0", "0"), "ok");
+checkEq("4F U09 zramSelftestState 1/0 bad", zramSelftestState("1", "0"), "bad");
+check("4F U09 tuning checks NODEGRADE via ^(y|1)$", tuningText.indexOf("/^(y|1)$/i.test") >= 0 && htmlText.indexOf("忽略外部向 comp_algorithm 写入并回退到其他算法") >= 0);
+check("4F U08 tuning handles ZRAM_APPLY_RC fail and builtin owned in successMsg", tuningText.indexOf("ZRAM 配置已保存，但立即重建失败") >= 0 && tuningText.indexOf("ZRAM_LZ4KDS_BUILTIN_OWNED") >= 0);
+checkEq("4F B06 ZRAM_SIZE_MB min is 512", SHARE_FIELD_RULES.ZRAM_SIZE_MB.min, 512);
+check("4F B06 sharecode rejects 256 and accepts 512", !validateShareValue("ZRAM_SIZE_MB", 256).ok && validateShareValue("ZRAM_SIZE_MB", 512).ok);
+check("4F B06 HTML and main.js enforce 512 min", htmlText.indexOf('min="512" max="32768"') >= 0 && mainJsText.indexOf("mb < 512 || mb > 32768") >= 0);
+
+// B11 / B12 / ERR_MAP
+check("4F B11 distinguishes failsafe latch vs breaker in PHASE_MAP, overview and APK", PHASE_MAP.failsafe.text === "过压锁存停充" && PHASE_MAP.failsafe_latched.text === "过压熔断退回" && ovText.indexOf('fsMode === "breaker"') >= 0 && notifyJavaText.indexOf('"过压熔断退回"') >= 0);
+check("4F B12 TFG unsampled and KO_ABI readback", ovText.indexOf("parseTfgState") >= 0 && ovText.indexOf("未采样") >= 0 && ovText.indexOf("d.KO_ABI") >= 0);
+check("4F ERR_MAP covers sync_failed/restore_failed/apply_failed", constText.indexOf("sync_failed:") >= 0 && constText.indexOf("restore_failed:") >= 0 && constText.indexOf("apply_failed:") >= 0);
+
+// U10 / U11 / U12
+var switchMatches = htmlText.match(/<button[^>]*role="switch"[^>]*>/g) || [];
+check("4F U10 all role=switch buttons have aria-label", switchMatches.length >= 25 && switchMatches.every(function (tag) { return tag.indexOf("aria-label=") >= 0 || tag.indexOf("aria-labelledby=") >= 0; }));
+check("4F U10 inactive tab panels start aria-hidden and initTabs runs", htmlText.indexOf('id="tab-charging" aria-hidden="true" inert') >= 0 && mainJsText.indexOf("initTabs();") >= 0);
+check("4F U11 voters btn keydown stops propagation & Escape/back cover crop/ruleEdit/appPicker", mainJsText.indexOf('onEl("chargeLimitVotersBtn", "keydown"') >= 0 && mainJsText.indexOf('if ($("cropModal") && !$("cropModal").hidden)') >= 0 && uiCoreText.indexOf('["cropModal", "cropModal"]') >= 0 && uiCoreText.indexOf('["ruleEditSheet", "ruleEdit"]') >= 0 && uiCoreText.indexOf('["appPickerSheet", "appPicker"]') >= 0);
+check("4F U12 save-bar toggles html.has-save-bar bottom padding", tuningText.indexOf('"has-save-bar"') >= 0 && styleCss.indexOf("html.has-save-bar .tab-panel") >= 0);
+
+// M03 / A07 / M02 / M01
+check("4F M03 MainActivity onResume syncs shell and zero lambda/method-ref", mainJava.indexOf("__menghuaShellSync") >= 0 && shellJsText.indexOf("window.__menghuaShellSync") >= 0 && mainJava.indexOf("->") < 0 && mainJava.indexOf("::") < 0 && notifyJavaText.indexOf("->") < 0 && notifyJavaText.indexOf("::") < 0);
+check("4F A07 update-binary never falls back to inplace /data/adb/modules/$_modid", updateBinText.indexOf('MODPATH="/data/adb/modules/$_modid"') < 0 && updateBinText.indexOf('MODPATH="/data/adb/modules_update/$_modid"') >= 0);
+check("4F A07 customize.sh adds PD_WIRED_* keys, cleans .wait.pid/.dt_term_coeff_cache, guards migration", custSh.indexOf("PD_WIRED_BOOST_ENABLE=") >= 0 && custSh.indexOf("PD_WIRED_ICL_MA=") >= 0 && custSh.indexOf("PD_WIRED_FCC_MA=") >= 0 && custSh.indexOf(".wait.pid") >= 0 && custSh.indexOf(".dt_term_coeff_cache") >= 0 && custSh.indexOf("_mig_ok=1") >= 0);
+check("4F M02 release.yml runs selftest.mjs", releaseYmlText.indexOf("bun webroot-src/js/selftest.mjs") >= 0);
+check("4F M01 conf comment aligns DCP(2)", confTplText.indexOf("SDP(1)/DCP(2)/CDP(3)/ACA(4)") >= 0);
+check("4F B07 lz4kdsBlockReasonText covers ksud_refresh_failed and metadata_remove_failed", lz4kdsBlockReasonText("ksud_refresh_failed").indexOf("initrc") >= 0 && lz4kdsBlockReasonText("metadata_remove_failed").indexOf("metadata") >= 0);
 
 if (failed > 0) {
   console.error("selftest: " + passed + " passed, " + failed + " failed");

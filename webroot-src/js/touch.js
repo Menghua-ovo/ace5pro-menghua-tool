@@ -131,7 +131,7 @@ function renderTouchRules(kv) {
     /* 点整行（除删除键外）打开采样率编辑 */
     (function (p, r) {
       row.addEventListener("click", function (e) {
-        if (e.target === del) return;
+        if (e.target && e.target.closest && e.target.closest("[data-rule-del]")) return;
         openRuleEdit(p, r);
       });
     })(pkg, rate);
@@ -296,7 +296,7 @@ export function doAppSearch(kw) {
 }
 
 export function openAppPicker(targetId) {
-  APP_PICK_TARGET = targetId ? String(targetId) : "inTouchRulePkg";
+  APP_PICK_TARGET = (typeof targetId === "string" && targetId) ? targetId : "inTouchRulePkg";
   var layer = $("appPickerSheet");
   if (!layer) return;
   var sheet = layer.querySelector(".mx-sheet");

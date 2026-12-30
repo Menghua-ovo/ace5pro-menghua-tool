@@ -9,9 +9,9 @@ use std::process::{Command, Stdio};
 use crate::config::{conf_update_keys, conf_write_default, load_config_and_policy};
 use crate::device::DevicePolicy;
 use crate::sys::{
-    clear_all_forces, clear_kernel_hooks, clear_wired_boost_forces_unlocked, cvchg_loaded,
+    clear_all_forces_unlocked, clear_kernel_hooks, clear_wired_boost_forces_unlocked, cvchg_loaded,
     find_cmd, find_module_pids_fast,
-    read_battery_log, read_full, read_trimmed, shell_temp_inject_clear, sync_plc_force_buck,
+    read_battery_log, read_full, read_trimmed, shell_temp_inject_clear,
     sync_plc_force_buck_unlocked, sync_protocol_disables_unlocked, write_raw_line, DirLock, SysEnv,
 };
 use crate::uv_unlock::{evaluate_uv_conf_guard, UvConfGuardDecision, UvConfGuardInput};
@@ -152,7 +152,7 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
             return (1, err_out("uv_low_vbat", Some(&detail)));
         }
         // 校验通过：先热同步 4 个内核节点（透传 uv_force=true 避免 1mV 边界差二次拦截）。
-        let _ = crate::service::sync_shutdown_voltage_with_opts(
+        let synced = crate::service::sync_shutdown_voltage_with_opts(
             env,
             cfg.shutdown_enable,
             cfg.gauge_shutdown_voltage,
@@ -161,6 +161,19 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
             cell_series,
             true,
         );
+        // V3.3.0 4F（B01/纠偏 5）：热同步失败先回滚已写节点，再拒绝落盘。
+        if !synced {
+            let _ = crate::service::sync_shutdown_voltage_with_opts(
+                env,
+                old_shutdown_enable,
+                old_gauge_shutdown,
+                old_gauge_term,
+                old_shutdown_term_enable,
+                cell_series,
+                true,
+            );
+            return (1, err_out("sync_failed", None));
+        }
     }
 
     if !conf_update_keys(env, &conf_pairs, true) {
@@ -192,8 +205,9 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
             }
             clear_kernel_hooks(env);
             shell_temp_inject_clear(env);
-            clear_all_forces(env, false);
-            let _ = sync_plc_force_buck(env, false);
+            // V3.3.0 4F（A04）：已持有 conf_lock_dir，必须走 unlocked 版本避免同进程重入自锁。
+            clear_all_forces_unlocked(env, false);
+            let _ = sync_plc_force_buck_unlocked(env, false);
             let _ = crate::sys::mmi_set_enable(env, true);
             if !cfg!(test) && cvchg_loaded(env) {
                 let _ = Command::new(find_cmd("rmmod")).arg("cvchg").output();
@@ -216,7 +230,7 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
 
     let pids = find_module_pids_fast(env);
     // V3.3.0 4B：无控制器时关闭固定档 PD 提速必须即时释放 WIRED_ICL / WIRED_FCC（已持 conf_lock，用 unlocked 版）。
-    if cfg.pd_wired_boost_enable == 0 && pids.ctl_pid == 0 {
+    if cfg.pd_wired_boost_enable == 0 && pids.ctl_pid == 0 && cfg.charge_enable == 1 {
         clear_wired_boost_forces_unlocked(env);
     }
     let ht_active = read_ht_active_fast(env, pids.ctl_pid);
@@ -947,8 +961,9 @@ pub(super) fn cmd_conflict_resolve(env: &SysEnv, args: &[String]) -> (i32, Strin
         }
         clear_kernel_hooks(env);
         shell_temp_inject_clear(env);
-        clear_all_forces(env, false);
-        let _ = sync_plc_force_buck(env, false);
+        // V3.3.0 4F（A04）：已持有 conf_lock_dir，必须走 unlocked 版本避免同进程重入自锁。
+        clear_all_forces_unlocked(env, false);
+        let _ = sync_plc_force_buck_unlocked(env, false);
         let _ = crate::sys::mmi_set_enable(env, true);
         if !cfg!(test) && cvchg_loaded(env) {
             let _ = Command::new(find_cmd("rmmod")).arg("cvchg").output();
@@ -1001,4 +1016,3 @@ pub(super) fn cmd_conflict_resolve(env: &SysEnv, args: &[String]) -> (i32, Strin
         ),
     )
 }
-

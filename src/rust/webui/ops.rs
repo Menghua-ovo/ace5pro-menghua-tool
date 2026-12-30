@@ -300,7 +300,10 @@ pub fn cmd_touch_rules(env: &SysEnv, args: &[String]) -> (i32, String) {
             }
         }
         "clear" => {
-            let _ = fs::write(&rules_path, "");
+            // V3.3.0 4F（M04/U02）：核验底层写入结果，失败返回 err。
+            if fs::write(&rules_path, "").is_err() {
+                return (1, "RESULT=err\nCODE=write_failed\n".into());
+            }
             let _ = crate::touch::apply_once(env);
             (0, "RESULT=ok\n".into())
         }
@@ -435,9 +438,12 @@ pub fn cmd_super_ps_restore(env: &SysEnv) -> (i32, String) {
     let orig_state = read_trimmed(&env.log_dir.join(".devicepolicy.orig")).unwrap_or_default();
     let src = Path::new(SUPER_PS_POLICY_XML);
     if orig_state == "existed" && backup.is_file() {
-        let _ = fs::copy(&backup, src);
-    } else if orig_state == "absent" && src.is_file() {
-        let _ = fs::remove_file(src);
+        // V3.3.0 4F（A09）：还原失败保留备份与 applied 标记，明确返回 err。
+        if fs::copy(&backup, src).is_err() {
+            return (1, "RESULT=err\nCODE=restore_failed\nERR=restore_failed\n".into());
+        }
+    } else if orig_state == "absent" && src.is_file() && fs::remove_file(src).is_err() {
+        return (1, "RESULT=err\nCODE=restore_failed\nERR=restore_failed\n".into());
     }
     let _ = fs::remove_file(env.log_dir.join(".devicepolicy.applied"));
     let _ = conf_update_keys(env, &["LOW_BATT_HOLD_ENABLE=0".to_string()], false);
@@ -616,4 +622,3 @@ pub(super) fn cmd_app_charge_rules(env: &SysEnv, args: &[String]) -> (i32, Strin
         _ => (1, "RESULT=err\nCODE=unknown_action\n".into()),
     }
 }
-

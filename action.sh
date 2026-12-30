@@ -20,10 +20,23 @@ if [ -x "$CORE" ]; then
     _lz4=$(printf '%s\n' "$_st" | grep -m1 '^ZRAM_LZ4KDS_DETECTED=' | cut -d= -f2-)
     [ -n "$_modver" ] || _modver="unknown"
     case "$_proto" in
-        15) _proto_txt="UFCS" ;;
-        14) _proto_txt="SVOOC/VOOC" ;;
+        0)  _proto_txt="未接入" ;;
+        1)  _proto_txt="USB SDP" ;;
+        2)  _proto_txt="DCP 5V" ;;
+        3)  _proto_txt="USB CDP" ;;
+        4)  _proto_txt="ACA" ;;
+        5)  _proto_txt="Type-C" ;;
+        6)  _proto_txt="PD" ;;
+        7)  _proto_txt="PD DRP" ;;
         8)  _proto_txt="PPS" ;;
-        *)  _proto_txt="未握手($_proto)" ;;
+        9)  _proto_txt="PD SDP" ;;
+        10) _proto_txt="Apple 5V" ;;
+        11) _proto_txt="QC 2.0" ;;
+        12) _proto_txt="QC 3.0" ;;
+        13) _proto_txt="VOOC" ;;
+        14) _proto_txt="SVOOC" ;;
+        15) _proto_txt="UFCS" ;;
+        *)  _proto_txt="协议($_proto)" ;;
     esac
     echo "1) 模块版本: $_modver"
     echo "2) 充电: 协议=$_proto_txt 相位=${_phase:-?} 整包功率=${_pack:-?}mW 电池温度=${_btemp:-?}(0.1°C)"

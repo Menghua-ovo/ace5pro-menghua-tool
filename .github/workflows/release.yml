@@ -70,6 +70,9 @@ jobs:
       - name: WebUI bundle consistency check
         run: git diff --exit-code -- webroot/app.js
 
+      - name: Run WebUI selftest
+        run: bun webroot-src/js/selftest.mjs
+
       - name: JavaScript syntax check
         run: node --check webroot/app.js
 

@@ -81,11 +81,9 @@ pub(crate) fn read_csv_text(path: &Path) -> Option<String> {
     }
 }
 
-pub(crate) fn count_csv_rows(path: &Path) -> usize {
-    match read_csv_text(path) {
-        Some(text) => text.lines().count().saturating_sub(1),
-        None => 0,
-    }
+/// V3.3.0 4F（A08）：读取或 `gzip -dc` 失败返回 `None`，调用方绝不当作 `0` 行处理。
+pub(crate) fn count_csv_rows(path: &Path) -> Option<usize> {
+    read_csv_text(path).map(|text| text.lines().count().saturating_sub(1))
 }
 
 
@@ -139,23 +137,27 @@ pub(super) fn emit_csv_list_body(env: &SysEnv) -> String {
                 if c_sz == *sz && c_mt == *mt {
                     hit_gz += 1;
                     new_cache.push_str(&format!("{}|{}|{}|{}\n", bn, sz, mt, c_rows));
-                    c_rows
+                    Some(c_rows)
                 } else {
                     let r = count_csv_rows(path);
-                    dirty = true;
-                    new_cache.push_str(&format!("{}|{}|{}|{}\n", bn, sz, mt, r));
+                    if let Some(n) = r {
+                        dirty = true;
+                        new_cache.push_str(&format!("{}|{}|{}|{}\n", bn, sz, mt, n));
+                    }
                     r
                 }
             } else {
                 let r = count_csv_rows(path);
-                dirty = true;
-                new_cache.push_str(&format!("{}|{}|{}|{}\n", bn, sz, mt, r));
+                if let Some(n) = r {
+                    dirty = true;
+                    new_cache.push_str(&format!("{}|{}|{}|{}\n", bn, sz, mt, n));
+                }
                 r
             }
         } else {
             count_csv_rows(path)
         };
-        out.push_str(&format!("CSV={}|{}\n", bn, rows));
+        out.push_str(&format!("CSV={}|{}\n", bn, rows.unwrap_or(0)));
     }
 
     if cache_lines != hit_gz {
@@ -622,7 +624,7 @@ pub fn cmd_csv_prune_empty(env: &SysEnv) -> (i32, String) {
             if let Some(&(c_sz, c_mt, c_rows)) = cache.get(bn) {
                 if c_sz == *sz && c_mt == *mt {
                     hit_gz += 1;
-                    c_rows
+                    Some(c_rows)
                 } else {
                     cache_dirty = true;
                     count_csv_rows(path)
@@ -633,6 +635,12 @@ pub fn cmd_csv_prune_empty(env: &SysEnv) -> (i32, String) {
             }
         } else {
             count_csv_rows(path)
+        };
+
+        // V3.3.0 4F（A08）：读取失败一律跳过保留原文件，不写缓存、不删除。
+        let Some(rows) = rows else {
+            skipped += 1;
+            continue;
         };
 
         if rows <= 1 {
@@ -674,6 +682,28 @@ pub fn cmd_csv_prune_empty(env: &SysEnv) -> (i32, String) {
 }
 
 
+/// V3.3.0 4F（B10）：全程均匀抽样且强制保留首尾点。
+fn sample_spark(points: &[i64], max: usize) -> Vec<i64> {
+    let n = points.len();
+    if max == 0 {
+        return Vec::new();
+    }
+    if n <= max {
+        return points.to_vec();
+    }
+    if max == 1 {
+        return vec![points[0]];
+    }
+    let mut out = Vec::with_capacity(max);
+    for i in 0..max {
+        let idx = i * (n - 1) / (max - 1);
+        out.push(points[idx]);
+    }
+    out[0] = points[0];
+    out[max - 1] = points[n - 1];
+    out
+}
+
 pub fn cmd_csv_sessions(env: &SysEnv, args: &[String]) -> (i32, String) {
     let limit = args
         .first()
@@ -682,13 +712,24 @@ pub fn cmd_csv_sessions(env: &SysEnv, args: &[String]) -> (i32, String) {
         .clamp(1, 50);
     let files = list_csv_files_sorted(&env.log_dir, false);
     let (_, policy) = load_config_and_policy(env);
-    let series_f = f64::from(policy.cell_series.as_u8());
+    let policy_series_f = f64::from(policy.cell_series.as_u8());
     let mut out = String::from("RESULT=ok\n");
     let mut idx = 0usize;
     for (bn, path, _, _) in files.iter().take(limit) {
         let Some(text) = read_csv_text(path) else {
             continue;
         };
+        // V3.3.0 4F（B10）：会话摘要优先读 `#init` 行里的 `series=`，缺失才回退当前策略。
+        let mut series_f = policy_series_f;
+        for line in text.lines().take(3) {
+            let cols: Vec<&str> = line.split(',').collect();
+            if cols.len() >= 2 && cols[1].trim() == "init" {
+                if let Some(s) = cols.get(8).and_then(|n| parse_csv_init_series(n)) {
+                    series_f = f64::from(s);
+                    break;
+                }
+            }
+        }
         idx += 1;
         let mut soc0: i64 = 0;
         let mut soc1: i64 = 0;
@@ -753,11 +794,8 @@ pub fn cmd_csv_sessions(env: &SysEnv, args: &[String]) -> (i32, String) {
         ));
         out.push_str(&format!("SESSION_{}_POINTS={}\n", idx, n));
         out.push_str(&format!("SESSION_{}_NOTE={}\n", idx, note));
-        let step = (n / 24).max(1);
-        let spark: Vec<String> = points
-            .iter()
-            .step_by(step)
-            .take(24)
+        let spark: Vec<String> = sample_spark(&points, 24)
+            .into_iter()
             .map(|v| v.to_string())
             .collect();
         out.push_str(&format!("SESSION_{}_SPARK={}\n", idx, spark.join(" ")));

@@ -580,6 +580,18 @@ pub fn sync_algo_driven_preinit_with(
                 }
             };
             if conf_same {
+                // V3.3.0 4F（B07）：仅 `.ko` 变更同样必须刷新 `ksud initrc` 并核验结果。
+                if ko_copied && !cfg!(test) && !env.dry_run {
+                    let ksud_ok = run_ksud_refresh(Path::new(KSUD_PATH));
+                    if !ksud_ok {
+                        return PreinitSyncOutcome {
+                            synced: false,
+                            action: "blocked",
+                            reboot_required: false,
+                            block_reason: Some("ksud_refresh_failed".to_string()),
+                        };
+                    }
+                }
                 return PreinitSyncOutcome {
                     synced: ko_copied,
                     action: if ko_copied { "updated" } else { "none" },
@@ -654,7 +666,7 @@ pub fn sync_algo_driven_preinit(
 }
 
 pub fn valid_size_mb(size_mb: i64) -> bool {
-    size_mb == 0 || (512..=65536).contains(&size_mb)
+    size_mb == 0 || (512..=32768).contains(&size_mb)
 }
 
 /// 固定格式生成 preinit.conf；`size_mb == 0` 时省略 `zram_size_mb=` 参数。
@@ -763,16 +775,24 @@ fn chown_root(path: &Path) {
     }
 }
 
-fn run_ksud_refresh(ksud: &Path) {
+fn run_ksud_refresh(ksud: &Path) -> bool {
     if cfg!(test) {
-        return;
+        return true;
     }
-    let _ = Command::new(ksud).args(["initrc", "refresh"]).output();
+    Command::new(ksud)
+        .args(["initrc", "refresh"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
 }
 
 /// 显式注入路径的 `ksud initrc refresh`（供 `cleanup_at` 单测注入 mock 脚本验证）。
-fn run_ksud_refresh_at(ksud: &Path) {
-    let _ = Command::new(ksud).args(["initrc", "refresh"]).output();
+fn run_ksud_refresh_at(ksud: &Path) -> bool {
+    Command::new(ksud)
+        .args(["initrc", "refresh"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
 }
 
 fn write_conf_atomic(dir: &Path, conf: &str) -> Result<(), String> {
@@ -844,8 +864,8 @@ pub fn enable_builtin_preinit_with(
     chown_root(&preinit_dir);
     chown_root(&ko_dst);
     chown_root(&preinit_dir.join(PREINIT_CONF));
-    if !cfg!(test) && !env.dry_run {
-        run_ksud_refresh(Path::new(KSUD_PATH));
+    if !cfg!(test) && !env.dry_run && !run_ksud_refresh(Path::new(KSUD_PATH)) {
+        return Err("ksud_refresh_failed".to_string());
     }
     Ok(())
 }
@@ -863,10 +883,7 @@ pub fn sync_preinit_conf(env: &SysEnv, size_mb: i64, algo: &str) -> bool {
         return false;
     }
     chown_root(&preinit_dir.join(PREINIT_CONF));
-    if !cfg!(test) && !env.dry_run {
-        run_ksud_refresh(Path::new(KSUD_PATH));
-    }
-    true
+    cfg!(test) || env.dry_run || run_ksud_refresh(Path::new(KSUD_PATH))
 }
 
 /// 清理指定 preinit 目录与 metadata 根（路径全部可注入）。
@@ -880,12 +897,12 @@ pub fn cleanup_at(
         fs::remove_dir_all(preinit_dir).map_err(|_| "preinit_remove_failed".to_string())?;
     }
     for root in metadata_roots {
-        if root.exists() {
-            let _ = fs::remove_dir_all(root);
+        if root.exists() && fs::remove_dir_all(root).is_err() {
+            return Err("metadata_remove_failed".to_string());
         }
     }
-    if run_external {
-        run_ksud_refresh_at(ksud);
+    if run_external && !run_ksud_refresh_at(ksud) {
+        return Err("ksud_refresh_failed".to_string());
     }
     Ok(())
 }

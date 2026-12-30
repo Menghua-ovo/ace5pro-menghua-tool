@@ -181,4 +181,7 @@ export function bindShellIntegration() {
   bindTileSelect();
   bindLiveNotifySwitch();
   bindPermissionCallback();
+  window.__menghuaShellSync = function () {
+    try { renderShellIntegration(); } catch (e) {}
+  };
 }

@@ -115,7 +115,17 @@ pub(crate) fn parse_term_coeff(bytes: &[u8]) -> Vec<TermCoeff> {
 /// 对齐内核 `oplus_sili.c::oplus_gauge_term_voltage_vote_callback`：
 /// 取不高于 `target_uv` 的最高档；若 `target_uv` 低于表最低档（如解容至 2800 mV < 3000 mV），
 /// 内核不叠加补偿系数，返回当前电压的零偏移档（避免冤枉倒扣未虚标的真实健康度）。
-pub(crate) fn select_term_level(table: &[TermCoeff], target_uv: u32) -> Option<TermCoeff> {
+/// V3.3.0 4F（B09）：区分“命中真实档位”与“低于起算档回退零系数档”。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TermLevelSource {
+    Exact,
+    BelowMin,
+}
+
+pub(crate) fn select_term_level_src(
+    table: &[TermCoeff],
+    target_uv: u32,
+) -> Option<(TermCoeff, TermLevelSource)> {
     if table.is_empty() {
         return None;
     }
@@ -124,11 +134,43 @@ pub(crate) fn select_term_level(table: &[TermCoeff], target_uv: u32) -> Option<T
         .copied()
         .filter(|t| t.vbat_uv <= target_uv)
         .max_by_key(|t| t.vbat_uv);
-    Some(below.unwrap_or(TermCoeff {
-        vbat_uv: target_uv,
-        fcc_offset: 0,
-        soh_offset: 0,
-    }))
+    match below {
+        Some(t) => Some((t, TermLevelSource::Exact)),
+        None => Some((
+            TermCoeff {
+                vbat_uv: target_uv,
+                fcc_offset: 0,
+                soh_offset: 0,
+            },
+            TermLevelSource::BelowMin,
+        )),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn select_term_level(table: &[TermCoeff], target_uv: u32) -> Option<TermCoeff> {
+    select_term_level_src(table, target_uv).map(|(t, _)| t)
+}
+
+/// 枚举合法整数原值 `r ∈ 1..=100` 使 `(r + r*coeff/100).min(100) == compensated_soh`。
+/// 返回 `[r_min, r_max]`（封顶态如 `soh_offset=5` 时为 `[96, 100]`）。
+pub(crate) fn raw_soh_range(compensated_soh: i64, soh_offset: i32) -> Option<(i64, i64)> {
+    if compensated_soh <= 0 || soh_offset == 0 {
+        return None;
+    }
+    let coeff = i64::from(soh_offset);
+    let mut min: Option<i64> = None;
+    let mut max: Option<i64> = None;
+    for r in 1..=100i64 {
+        let comp = (r + (r * coeff) / 100).min(100);
+        if comp == compensated_soh {
+            if min.is_none() {
+                min = Some(r);
+            }
+            max = Some(r);
+        }
+    }
+    Some((min?, max?))
 }
 
 /// 反推未补偿 SOH（对齐内核 `oplus_configfs.c: min(raw + soh_coeff * raw / 100, 100)`）：
@@ -141,6 +183,12 @@ pub(crate) fn compute_raw_soh(compensated_soh: i64, soh_offset: i32) -> Option<f
     }
     if soh_offset == 0 {
         return Some((compensated_soh as f64).min(100.0));
+    }
+    // V3.3.0 4F（纠偏 4）：封顶态用合法最小整数下界，保证与整数模型严格自洽。
+    if compensated_soh >= 100 && soh_offset > 0 {
+        if let Some((r_min, _)) = raw_soh_range(compensated_soh, soh_offset) {
+            return Some(r_min as f64);
+        }
     }
     if soh_offset > 0 && compensated_soh < 100 {
         let mut exact: Option<i64> = None;
@@ -184,10 +232,16 @@ pub(crate) fn compute_raw_fcc(
     if compensated_fcc <= 0 || !raw_soh.is_finite() || raw_soh <= 0.0 {
         return None;
     }
+    raw_fcc_for_raw_soh(compensated_fcc, fcc_offset, raw_soh.floor() as i64)
+}
+
+fn raw_fcc_for_raw_soh(compensated_fcc: i64, fcc_offset: i32, raw_soh_int: i64) -> Option<i64> {
+    if compensated_fcc <= 0 {
+        return None;
+    }
     if fcc_offset == 0 {
         return Some(compensated_fcc);
     }
-    let raw_soh_int = raw_soh.floor() as i64;
     let delta = (i64::from(fcc_offset) * raw_soh_int) / 100;
     let r = compensated_fcc - delta;
     if r > 0 {
@@ -518,7 +572,7 @@ fn valid_batt_type(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-fn probe_term_coeff_path(env: &SysEnv) -> Option<PathBuf> {
+pub(crate) fn probe_term_coeff_path(env: &SysEnv) -> Option<PathBuf> {
     let gauge_dir = env.dt_root.join("soc/oplus,mms_gauge");
     let batt_type = read_trimmed(&env.batt_dir.join("battery_type")).unwrap_or_default();
     if valid_batt_type(&batt_type) {
@@ -527,6 +581,9 @@ fn probe_term_coeff_path(env: &SysEnv) -> Option<PathBuf> {
             return Some(p);
         }
     }
+    // V3.3.0 4F（B09）：多电池子节点无精确型号命中时，仅当所有候选表内容一致才采用，
+    // 多表不一致一律 fail-closed 返回 None（不给出确定性匹配）。
+    let mut candidates: Vec<(PathBuf, Vec<u8>)> = Vec::new();
     if let Ok(rd) = fs::read_dir(&gauge_dir) {
         let mut dirs: Vec<PathBuf> = rd
             .flatten()
@@ -537,9 +594,21 @@ fn probe_term_coeff_path(env: &SysEnv) -> Option<PathBuf> {
         for d in dirs.into_iter().take(64) {
             let p = d.join("deep_spec,term_coeff");
             if p.is_file() {
-                return Some(p);
+                if let Some(bytes) = read_capped(&p, TERM_MAX_BYTES) {
+                    candidates.push((p, bytes));
+                }
             }
         }
+    }
+    if candidates.len() == 1 {
+        return Some(candidates.remove(0).0);
+    }
+    if candidates.len() > 1 {
+        let first = &candidates[0].1;
+        if candidates.iter().all(|(_, b)| b == first) {
+            return Some(candidates.remove(0).0);
+        }
+        return None;
     }
     let fallback = gauge_dir.join("deep_spec,term_coeff");
     if fallback.is_file() {
@@ -549,7 +618,7 @@ fn probe_term_coeff_path(env: &SysEnv) -> Option<PathBuf> {
     }
 }
 
-struct TermCache {
+pub(crate) struct TermCache {
     boot_id: String,
     dt_root: String,
     path: Option<PathBuf>,
@@ -558,7 +627,7 @@ struct TermCache {
     table: Vec<TermCoeff>,
 }
 
-fn read_term_cache(env: &SysEnv) -> Option<TermCache> {
+pub(crate) fn read_term_cache(env: &SysEnv) -> Option<TermCache> {
     let text = read_full(&env.log_dir.join(TERM_COEFF_CACHE_FILE))?;
     let mut lines = text.lines();
     let head = lines.next()?;
@@ -575,7 +644,8 @@ fn read_term_cache(env: &SysEnv) -> Option<TermCache> {
     let size = p[5].parse::<u64>().ok()?;
     let n = p[6].parse::<usize>().ok()?.min(TERM_MAX_GROUPS);
     let mut table = Vec::new();
-    for line in lines.take(n) {
+    for _ in 0..n {
+        let line = lines.next()?;
         let t = line.strip_prefix("T|")?;
         let q: Vec<&str> = t.split('|').collect();
         if q.len() != 3 {
@@ -586,6 +656,10 @@ fn read_term_cache(env: &SysEnv) -> Option<TermCache> {
             fcc_offset: q[1].parse::<i32>().ok()?,
             soh_offset: q[2].parse::<i32>().ok()?,
         });
+    }
+    // V3.3.0 4F（B09）：核对声明组数——实际读取数必须等于声明值且不得有多余 `T|` 行。
+    if table.len() != n || lines.any(|l| l.starts_with("T|")) {
+        return None;
     }
     Some(TermCache {
         boot_id: p[1].to_string(),
@@ -930,9 +1004,13 @@ where
 {
     let table = term_coeff_table(env);
     let term_ok = table.is_some();
-    let level = table
+    let (level, below_min) = match table
         .as_deref()
-        .and_then(|t| select_term_level(t, term_target_uv(env, cfg)));
+        .and_then(|t| select_term_level_src(t, term_target_uv(env, cfg)))
+    {
+        Some((lv, src)) => (Some(lv), matches!(src, TermLevelSource::BelowMin)),
+        None => (None, false),
+    };
 
     let soh_comp = read_trimmed(&env.batt_dir.join("battery_soh"))
         .and_then(|s| parse_i64_strict(&s));
@@ -947,9 +1025,29 @@ where
         (Some(lv), Some(s)) => soh_is_capped(s, lv.soh_offset),
         _ => false,
     };
-    let raw_fcc = match (level, fcc_comp, raw_soh) {
-        (Some(lv), Some(f), Some(rs)) => compute_raw_fcc(f, lv.fcc_offset, rs),
-        _ => None,
+    // V3.3.0 4F（纠偏 4）：封顶态输出合法整数区间；`BATT_RAW_FCC` 取保守下界 `raw_fcc_min`。
+    let (raw_fcc, raw_fcc_min, raw_fcc_max, fcc_delta) = match (level, fcc_comp, raw_soh) {
+        (Some(lv), Some(f), Some(rs)) => {
+            let capped_range = if capped {
+                soh_comp.and_then(|s| raw_soh_range(s, lv.soh_offset))
+            } else {
+                None
+            };
+            match capped_range {
+                Some((r_min, r_max)) => {
+                    let max_v = raw_fcc_for_raw_soh(f, lv.fcc_offset, r_min);
+                    let min_v = raw_fcc_for_raw_soh(f, lv.fcc_offset, r_max);
+                    let chosen = min_v;
+                    let delta = chosen.map(|c| f - c);
+                    (chosen, min_v, max_v, delta)
+                }
+                None => {
+                    let v = compute_raw_fcc(f, lv.fcc_offset, rs);
+                    (v, v, v, v.map(|c| f - c))
+                }
+            }
+        }
+        _ => (None, None, None, None),
     };
 
     let dcap = design_cap(env);
@@ -988,12 +1086,16 @@ where
         "BATT_TERM_SOH_OFFSET={}\n",
         level.map_or_else(String::new, |l| l.soh_offset.to_string())
     ));
+    out.push_str(&format!("BATT_TERM_BELOW_MIN={}\n", u8::from(below_min)));
     out.push_str(&format!(
         "BATT_RAW_SOH={}\n",
         raw_soh.map_or_else(String::new, |v| format!("{:.1}", v))
     ));
     out.push_str(&format!("BATT_RAW_SOH_CAPPED={}\n", u8::from(capped)));
     out.push_str(&format!("BATT_RAW_FCC={}\n", opt_i(raw_fcc)));
+    out.push_str(&format!("BATT_RAW_FCC_MIN={}\n", opt_i(raw_fcc_min)));
+    out.push_str(&format!("BATT_RAW_FCC_MAX={}\n", opt_i(raw_fcc_max)));
+    out.push_str(&format!("BATT_FCC_ACTUAL_DELTA={}\n", opt_i(fcc_delta)));
     out.push_str(&format!("BATT_QMAX_MAH={}\n", opt_i(qmax)));
     out.push_str(&format!("CELL1_MV={}\n", opt_i(cell1)));
     out.push_str(&format!("CELL2_MV={}\n", opt_i(cell2)));

@@ -89,10 +89,16 @@ pub fn backup(env: &SysEnv, xml: &Path) -> bool {
         if copied.is_err() {
             return false;
         }
-        let _ = fs::write(&sf, "existed\n");
+        if fs::write(&sf, "existed\n").is_err() {
+            return false;
+        }
     } else {
-        let _ = fs::remove_file(&bf);
-        let _ = fs::write(&sf, "absent\n");
+        if bf.exists() && fs::remove_file(&bf).is_err() {
+            return false;
+        }
+        if fs::write(&sf, "absent\n").is_err() {
+            return false;
+        }
     }
     let _ = fs::write(version_file(env), format!("{}\n", current_build()));
     true
@@ -126,7 +132,10 @@ pub fn native_restore(env: &SysEnv, xml: &Path) -> bool {
     let bf = backup_file(env);
     if let Some(orig) = read_trimmed(&sf) {
         if orig == "existed" && bf.is_file() {
-            let _ = fs::copy(&bf, xml);
+            // V3.3.0 4F（A09）：整文件还原失败时保留备份并返回 false，绝不清理 orig_state/backup。
+            if fs::copy(&bf, xml).is_err() {
+                return false;
+            }
             let _ = Command::new(find_cmd("chown"))
                 .arg("system:system")
                 .arg(xml)
@@ -136,10 +145,12 @@ pub fn native_restore(env: &SysEnv, xml: &Path) -> bool {
                 .arg(xml)
                 .output();
             let _ = Command::new(find_cmd("restorecon")).arg(xml).output();
-        } else if orig == "absent" {
-            let _ = fs::remove_file(xml);
+        } else if orig == "absent" && xml.exists() && fs::remove_file(xml).is_err() {
+            return false;
         }
-        let _ = fs::remove_file(&sf);
+        if fs::remove_file(&sf).is_err() && sf.exists() {
+            return false;
+        }
         let _ = fs::remove_file(&bf);
         let _ = fs::remove_file(version_file(env));
     }
@@ -284,6 +295,11 @@ pub fn hold_loop(env: &SysEnv, parent_pid: u32, xml: &Path) -> i32 {
             return 0;
         }
         let (cfg, _) = crate::config::load_config_and_policy(env);
+        // V3.3.0 4F（M01）：关闭且未应用原生策略时直接退出，不进入 30s 周期读取循环。
+        if cfg.low_batt_hold_enable == 0 && !applied(env) {
+            log_lb(env, "low_batt_hold loop exit (disabled & nothing applied)");
+            return 0;
+        }
         let mode = cfg.low_batt_hold_mode.as_str();
         let soc = read_soc();
         let charging = read_charging(env);
@@ -356,6 +372,15 @@ fn kill_stale(env: &SysEnv, pid: u32) {
 
 /// 确保低电驻留守护在运行（对齐 `low_batt_hold_ensure`）。
 pub fn ensure(env: &SysEnv, _xml: &Path) -> i32 {
+    // V3.3.0 4F（M01）：关闭且未应用原生策略时无需常驻低电守护。
+    let (cfg, _) = crate::config::load_config_and_policy(env);
+    if cfg.low_batt_hold_enable == 0 && !applied(env) {
+        if let Some(opid) = read_pid_file(env) {
+            kill_stale(env, opid);
+        }
+        let _ = fs::remove_file(pid_file(env));
+        return 0;
+    }
     if let Some(opid) = read_pid_file(env) {
         if pid_is_ours(opid, env) && ppid_of(opid) == Some(std::process::id()) {
             return 0;

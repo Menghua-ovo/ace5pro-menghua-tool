@@ -191,6 +191,26 @@ function kmiStatusReasonText(status) {
   return "";
 }
 
+/* 解析 TFG_STAT（格式：ok temp01 seq），未采样（seq<=0 或 ok!=1）时不伪报 0.0°C */
+function parseTfgState(d) {
+  var raw = String((d && d.TFG_STAT) || "").trim();
+  var tfgT = num(d && d.TFG_TEMP, -1);
+  if (raw) {
+    var parts = raw.split(/\s+/);
+    if (parts.length >= 3) {
+      var ok = parts[0] === "1";
+      var temp01 = Number(parts[1]);
+      var seq = Number(parts[2]);
+      if (!ok || !isFinite(seq) || seq <= 0 || !isFinite(temp01) || temp01 < 0) {
+        return { sampled: false, temp: -1, raw: raw };
+      }
+      return { sampled: true, temp: temp01, raw: raw };
+    }
+  }
+  if (tfgT > 0) return { sampled: true, temp: tfgT, raw: raw };
+  return { sampled: false, temp: -1, raw: raw };
+}
+
 function renderDiagHookStates(d, hookLoaded) {
   var kmi = String(d.KMI_STATUS || "unknown");
   var kmiLabel = KMI_STATUS_TEXT[kmi] || KMI_STATUS_TEXT.unknown;
@@ -203,16 +223,18 @@ function renderDiagHookStates(d, hookLoaded) {
   var reasonShort = reason === "none" ? "未发现钩子失败" : (HOOK_FAIL_SHORT[reason] || HOOK_FAIL_SHORT.unknown);
   var reasonLong = reason === "none" ? "HOOK_FAIL_REASON=none" : (HOOK_FAIL_TEXT[reason] || HOOK_FAIL_TEXT.unknown) + " (" + reason + ")";
   renderKvTwoLine($("hookFailState"), reasonShort, reasonLong);
+  var rawAbi = String(d.KO_ABI || d.CVCHG_KO_ABI || "").trim();
+  var abiStr = /^\d+$/.test(rawAbi) && Number(rawAbi) > 0 ? rawAbi : "10";
   renderKvTwoLine(
     $("hookAbiState"),
-    hookLoaded ? "ko_abi=10" : "未加载",
+    hookLoaded ? ("ko_abi=" + abiStr) : "未加载",
     hookLoaded ? ("KMI " + (d.KMI_KEY || "—")) : "目标 ABI 10 · 等待加载"
   );
-  var tfgT = num(d.TFG_TEMP, -1);
+  var tfgInfo = parseTfgState(d);
   renderKvTwoLine(
     $("tfgState"),
-    tfgT >= 0 ? (tfgT / 10).toFixed(1) + "°C" : "不可用",
-    String(d.TFG_STAT || "").trim() || "TFG_STAT 为空"
+    tfgInfo.sampled ? (tfgInfo.temp / 10).toFixed(1) + "°C" : "未采样",
+    tfgInfo.raw || "TFG_STAT 为空"
   );
   var svs = parseSvoocStat(d);
   var svMain = svs.valid
@@ -402,6 +424,9 @@ function renderNotices(d) {
     d.RUN_MODE || "",
     d.WATCHDOG_ACTIVE || "",
     d.TFG_TEMP || "",
+    d.TFG_STAT || "",
+    d.KO_ABI || "",
+    d.FAILSAFE_MODE || "",
     d.SVOOC_STAT || "",
     d.SHELL_INJECT_STATE || "",
     d.SHELL_INJECT_ACTIVE || "",
@@ -445,9 +470,9 @@ function renderNotices(d) {
     var kmiText = kmiStatusReasonText(d.KMI_STATUS);
     if (kmiText) addNotice("warn", kmiText);
   }
-  var tfgT = num(d.TFG_TEMP, -1);
-  if (tfgT >= 720) {
-    addNotice("warn", "保护板温度 T_FG " + (tfgT / 10).toFixed(1) + "°C，已进入 72.0–77.5°C 软降流区间；请降低负载或暂停快充，避免接近 80.0°C 原厂硬切断。");
+  var tfgInfoN = parseTfgState(d);
+  if (tfgInfoN.sampled && tfgInfoN.temp >= 720) {
+    addNotice("warn", "保护板温度 T_FG " + (tfgInfoN.temp / 10).toFixed(1) + "°C，已进入 72.0–77.5°C 软降流区间；请降低负载或暂停快充，避免接近 80.0°C 原厂硬切断。");
   }
   if (d.CFG_SHELL_TEMP_INJECT === "1" && d.SHELL_INJECT_NODE_OK !== "1") {
     addNotice("warn", "门控壳温注入已开启，但未检测到 shell_back 节点，当前不可用。");
@@ -486,9 +511,12 @@ function renderNotices(d) {
   } else if (d.CFG_ZRAM_ENABLE === "1" && d.ZRAM_MANAGED !== "1" && d.ZRAM_ACTIVE === "1") {
     addNotice("warn", "ZRAM 当前运行参数与配置不一致（配置 " + fmtZramSize(num(d.CFG_ZRAM_SIZE_MB, 0)) + " / " + (d.CFG_ZRAM_ALGO || "—") + "），重新应用后会重建。");
   }
-  if (d.CTL_PHASE === "failsafe" || d.CTL_PHASE === "failsafe_latched") {
+  var fsMode = String(d.FAILSAFE_MODE || "").trim().toLowerCase();
+  if (fsMode === "latch" || (fsMode === "" && d.CTL_PHASE === "failsafe")) {
     var recMv = num(d.CFG_FAILSAFE_RECOVER_MV, 4200);
-    addNotice("danger", "已触发 FAILSAFE 过压锁存保护（CHG_DISABLE=1），需单芯电压回落至 " + recMv + "mV 以下或物理拔线恢复。");
+    addNotice("danger", "已触发 FAILSAFE 过压锁存停充保护（CHG_DISABLE=1），需单芯电压回落至 " + recMv + "mV 以下或物理拔线恢复。");
+  } else if (fsMode === "breaker" || (fsMode === "" && d.CTL_PHASE === "failsafe_latched")) {
+    addNotice("danger", "已触发 FAILSAFE 过压保护熔断并退回原厂接管（已释放 CHG_DISABLE 不再强制停充），本次插电不再重接管，拔线后重置。");
   }
   var conflictPending = num(d.CONFLICT_PENDING_COUNT, 0);
   if (conflictPending > 0) {
@@ -523,9 +551,18 @@ function renderNotices(d) {
 
 // ---- 实时功率曲线 ----
 // 数据完全来自已有轮询结果，不新增后端请求：
-// 每次 loadStatus 成功后把 PACK_MW/IBAT_MA/BATT_TEMP/UI_SOC 追加进环形缓冲，
-// 插电时绘制实时功率，未插电时保留最后一次会话的走势。
+// 仅在插电（WIRED_ONLINE=1）时采样写入环形缓冲；拔线后冻结最后一段充电走势（不混入放电功率），
+// 下次重新插电时自动开启新段。
 function livePush(d) {
+  var online = d.WIRED_ONLINE === "1";
+  if (!online) {
+    state.liveWasOnline = false;
+    return;
+  }
+  if (!state.liveWasOnline) {
+    state.liveBuf.length = 0;
+    state.liveWasOnline = true;
+  }
   var mw = num(d.PACK_MW, 0);
   var pt = {
     ts: Date.now(),
@@ -533,7 +570,7 @@ function livePush(d) {
     ibat: Math.abs(num(d.IBAT_MA, 0)),
     temp: num(d.BATT_TEMP, 0) / 10,
     soc: num(d.UI_SOC, 0),
-    online: d.WIRED_ONLINE === "1"
+    online: true
   };
   var buf = state.liveBuf;
   buf.push(pt);
@@ -547,13 +584,15 @@ function liveRender() {
   var nowEl = $("liveChartNow");
   var rangeEl = $("liveChartRange");
   var hintEl = $("liveChartHint");
+  var curOnline = !!(state.status && state.status.WIRED_ONLINE === "1");
 
   // 清空画布
   while (svg.firstChild) svg.removeChild(svg.firstChild);
 
   if (buf.length < 2) {
     if (nowEl) nowEl.textContent = "— W";
-    if (rangeEl) rangeEl.textContent = "等待数据";
+    if (rangeEl) rangeEl.textContent = curOnline ? "等待数据" : "未插电";
+    if (hintEl) hintEl.textContent = curOnline ? "实时 · 最近 10 分钟" : "未插电 · 等待插电采样";
     return;
   }
 
@@ -617,7 +656,7 @@ function liveRender() {
     rangeEl.textContent = "峰值 " + hi.toFixed(1) + " W · 跨度 " + spanMin + " 分钟";
   }
   if (hintEl) {
-    hintEl.textContent = buf[buf.length - 1].online ? "实时 · 最近 10 分钟" : "未插电 · 最后一段走势";
+    hintEl.textContent = curOnline ? "实时 · 最近 10 分钟" : "未插电 · 上次充电走势";
   }
 }
 
@@ -672,7 +711,8 @@ function renderStrategyReason(d) {
   var bar = $("strategyReasonBar");
   if (!bar) return;
   bar.textContent = "";
-  var limitShowsPdBoost = d && d.WIRED_ONLINE === "1" && (d.LIMIT_CODE === "pd_boost" || d.LIMIT_CODE === "pd_boost_cap");
+  var limitShowsPdBoost = d && d.WIRED_ONLINE === "1" &&
+    (d.LIMIT_CODE === "pd_boost" || d.LIMIT_CODE === "pd_boost_active" || d.LIMIT_CODE === "pd_boost_cap");
   var items = buildReasonItems(d).filter(function (it) {
     return !(limitShowsPdBoost && it.key === "pd_boost");
   });
@@ -831,7 +871,8 @@ export function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "
   d.CFG_TOUCH_ENABLE       = d.CFG_TOUCH_ENABLE       === "0" ? "0" : "1";
   var isHt = d.CTL_PHASE === "high_temp" || d.HT_HOLD === "1";
   var isBypass = d.CTL_PHASE === "bypass" || d.PLC_BYPASS === "1";
-  var tfgT = num(d.TFG_TEMP, -1);
+  var tfgInfo = parseTfgState(d);
+  var tfgT = tfgInfo.sampled ? tfgInfo.temp : -1;
   var svs = parseSvoocStat(d);
 
   state.status = d;
@@ -908,8 +949,8 @@ export function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "
   var bt = (num(d.BATT_TEMP, 0) / 10).toFixed(1);
   var st = (num(d.SHELL_TEMP, 0) / 10).toFixed(1);
   $("tempVal").textContent = bt + "/" + st;
-  if ($("tfgVal")) $("tfgVal").textContent = tfgT >= 0 ? (tfgT / 10).toFixed(1) : "—";
-  if ($("tfgTile")) $("tfgTile").classList.toggle("is-warn", tfgT >= 720);
+  if ($("tfgVal")) $("tfgVal").textContent = tfgInfo.sampled ? (tfgInfo.temp / 10).toFixed(1) : "—";
+  if ($("tfgTile")) $("tfgTile").classList.toggle("is-warn", tfgInfo.sampled && tfgInfo.temp >= 720);
   var adpMw = num(d.ADAPTER_POWER, 0);
   var adpW = adpMw > 0 ? (adpMw / 1000).toFixed(1) : "—";
   $("vbusVal").textContent = d.VBUS_MV || "—";

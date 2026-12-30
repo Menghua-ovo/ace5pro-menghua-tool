@@ -113,12 +113,13 @@ fn pick_non_empty_csvs(env: &SysEnv, selected_csv: Option<&str>) -> Vec<(String,
             cache
                 .get(&bn)
                 .filter(|&&(c_sz, c_mt, _)| c_sz == sz && c_mt == mt)
-                .map(|&(_, _, r)| r)
+                .map(|&(_, _, r)| Some(r))
                 .unwrap_or_else(|| count_csv_rows(&path))
         } else {
             count_csv_rows(&path)
         };
-        if rows > 1 {
+        // V3.3.0 4F（A08）：读取失败（None）不纳入诊断包，绝不当作 0 行误判。
+        if rows.is_some_and(|r| r > 1) {
             picked.push((bn, path));
         }
         if picked.len() >= MAX_RECENT_CSVS && selected_csv.is_none() {
@@ -454,16 +455,21 @@ pub fn export_diag_bundle(
         .chain([
             "VOOC_CURR",
             "WIRED_FCC",
+            "WIRED_ICL",
             "VOOC_NOT_ALLOW",
             "PPS_NOT_ALLOW",
             "UFCS_NOT_ALLOW",
         ])
         .collect();
     for node in vot_nodes {
-        for f in ["force_active", "force_val", "status"] {
+        for f in ["force_active", "force_val"] {
             if let Some(v) = read_trimmed(&env.vot_dir.join(node).join(f)) {
                 vot.push_str(&format!("{}/{}={}\n", node, f, v));
             }
+        }
+        // V3.3.0 4F：`status` 为多行选票面，必须 `read_full` 完整输出（禁止只读首行）。
+        if let Some(v) = read_full(&env.vot_dir.join(node).join("status")) {
+            vot.push_str(&format!("{}/status={}\n", node, v.trim_end_matches('\n')));
         }
     }
     if write_redacted(&tmp, "03_votable.txt", &vot) {

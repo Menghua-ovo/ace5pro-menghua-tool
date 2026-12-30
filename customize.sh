@@ -239,6 +239,8 @@ if [ -n "$_modpath_norm" ] && [ "$_modpath_norm" != "/data/adb/modules/menghua_a
               "$MODPATH/logs/.ko_insmod_pending" \
               "$MODPATH/logs/.session_adv" \
               "$MODPATH/logs/.temp_full_once" \
+              "$MODPATH/logs/.wait.pid" \
+              "$MODPATH/logs/.dt_term_coeff_cache" \
               "$MODPATH/logs/.thermal.tmp."* \
               "$MODPATH/logs/.state.tmp."* 2>/dev/null
         # 安装期避让记录每次重扫；用户二选一裁决记录必须保留
@@ -303,37 +305,59 @@ fi
 _old=/data/adb/modules/pkr110_menghuaovo
 if [ -d "$_old" ] && [ "$_old" != "$_modpath_norm" ]; then
     ui_print "- 检测到旧 PKR110-menghuaovo 模块，迁移配置与历史记录"
+    _mig_ok=1
     if [ "$_have_conf" = "0" ] && [ -f "$_old/pkr110.conf" ]; then
-        cp -af "$_old/pkr110.conf" "$_new_conf"
-        _have_conf=1
-        ui_print "- 已迁移旧配置: pkr110.conf -> menghua_ace5pro.conf"
+        if cp -af "$_old/pkr110.conf" "$_new_conf" && [ -s "$_new_conf" ]; then
+            _have_conf=1
+            ui_print "- 已迁移旧配置: pkr110.conf -> menghua_ace5pro.conf"
+        else
+            _mig_ok=0
+            ui_print "- 警告: 旧配置 pkr110.conf 复制失败，已保留原目录"
+        fi
     fi
     if [ -d "$_old/logs" ]; then
-        mkdir -p "$MODPATH/logs"
-        for f in "$_old"/logs/pkr110.log*; do
-            [ -f "$f" ] || continue
-            case "${f##*/}" in
-                pkr110.log)   _dst="$MODPATH/logs/menghua_ace5pro.log" ;;
-                pkr110.log.*) _dst="$MODPATH/logs/menghua_ace5pro.log.${f##*.}" ;;
-                *) continue ;;
-            esac
-            [ -e "$_dst" ] || cp -af "$f" "$_dst"
-        done
-        for f in "$_old"/logs/pkr110-run-*.csv*; do
-            [ -f "$f" ] || continue
-            _b=${f##*/}
-            _b=${_b#pkr110-run-}
-            _dst="$MODPATH/logs/menghua_ace5pro-run-$_b"
-            [ -e "$_dst" ] || cp -af "$f" "$_dst"
-        done
-        ui_print "- 已迁移历史日志与 CSV"
+        if mkdir -p "$MODPATH/logs"; then
+            for f in "$_old"/logs/pkr110.log*; do
+                [ -f "$f" ] || continue
+                case "${f##*/}" in
+                    pkr110.log)   _dst="$MODPATH/logs/menghua_ace5pro.log" ;;
+                    pkr110.log.*) _dst="$MODPATH/logs/menghua_ace5pro.log.${f##*.}" ;;
+                    *) continue ;;
+                esac
+                if [ ! -e "$_dst" ]; then
+                    cp -af "$f" "$_dst" || _mig_ok=0
+                fi
+            done
+            for f in "$_old"/logs/pkr110-run-*.csv*; do
+                [ -f "$f" ] || continue
+                _b=${f##*/}
+                _b=${_b#pkr110-run-}
+                _dst="$MODPATH/logs/menghua_ace5pro-run-$_b"
+                if [ ! -e "$_dst" ]; then
+                    cp -af "$f" "$_dst" || _mig_ok=0
+                fi
+            done
+            if [ "$_mig_ok" = "1" ]; then
+                ui_print "- 已迁移历史日志与 CSV"
+            else
+                ui_print "- 警告: 部分旧日志或 CSV 迁移失败，已保留原目录以防丢数据"
+            fi
+        else
+            _mig_ok=0
+            ui_print "- 警告: 无法创建日志目录，已保留原目录"
+        fi
     fi
-    touch "$_old/disable" "$_old/remove" 2>/dev/null
-    rm -rf "$_old" 2>/dev/null
-    if [ -d "$_old" ]; then
-        ui_print "- 警告: 旧模块目录未能完全删除，已标记 disable/remove（重启后不再加载）"
+    if [ "$_mig_ok" = "1" ]; then
+        touch "$_old/disable" "$_old/remove" 2>/dev/null
+        rm -rf "$_old" 2>/dev/null
+        if [ -d "$_old" ]; then
+            ui_print "- 警告: 旧模块目录未能完全删除，已标记 disable/remove（重启后不再加载）"
+        else
+            ui_print "- 已移除旧 PKR110-menghuaovo 模块目录"
+        fi
     else
-        ui_print "- 已移除旧 PKR110-menghuaovo 模块目录"
+        touch "$_old/disable" 2>/dev/null
+        ui_print "- 警告: 迁移未完全成功，已仅停用旧模块并保留 $_old 文件供手工备份"
     fi
 fi
 
@@ -462,6 +486,16 @@ if [ -f "$_new_conf" ]; then
     }
     grep -q '^APP_CHARGE_BYPASS_MIN_SOC=' "$_new_conf" 2>/dev/null || {
         printf '# bypass 档防低电量关机底线（%%，10..90）\nAPP_CHARGE_BYPASS_MIN_SOC=20\n' >> "$_new_conf"
+    }
+    # V3.3.0 4B 新增：普通有线 / 固定档 PD (9V) 充电提速（默认关闭；逐个补齐缺失键，保留用户已有值）
+    grep -q '^PD_WIRED_BOOST_ENABLE=' "$_new_conf" 2>/dev/null || {
+        printf '\n# ---- 普通有线 / 固定档 PD (9V) 充电提速（默认关闭）----\n# 1 = 启用；0 = 关闭（默认）。仅当 charge_type == PD(6) 且 VBUS >= 8V 时接管\nPD_WIRED_BOOST_ENABLE=0\n' >> "$_new_conf"
+    }
+    grep -q '^PD_WIRED_ICL_MA=' "$_new_conf" 2>/dev/null || {
+        printf '# 输入端总线电流上限（mA，1000..3000，默认 2200）\nPD_WIRED_ICL_MA=2200\n' >> "$_new_conf"
+    }
+    grep -q '^PD_WIRED_FCC_MA=' "$_new_conf" 2>/dev/null || {
+        printf '# 2S 电池端等效充电电流上限（mA，1000..4500，默认 2200）\nPD_WIRED_FCC_MA=2200\n' >> "$_new_conf"
     }
 fi
 

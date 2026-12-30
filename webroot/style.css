@@ -495,6 +495,9 @@ html, body {
   touch-action: pan-y;
   padding: 10px 16px calc(96px + var(--bottom-inset));
 }
+html.has-save-bar .tab-panel {
+  padding-bottom: calc(164px + var(--bottom-inset));
+}
 .tab-panel[aria-hidden="true"] { pointer-events: none; }
 
 /* MIUIX Cards */
@@ -936,7 +939,8 @@ html.has-hero-bg .soc-track-soc small {
 .hero-card > .hero-top,
 .hero-card > .charge-limit-bar,
 .hero-card > .hero-tele-grid,
-.hero-card > .live-chart-wrap {
+.hero-card > .live-chart-wrap,
+.hero-card > .reason-bar {
   position: relative;
   z-index: 1;
 }
@@ -2422,15 +2426,19 @@ body.modal-open {
   box-sizing: border-box;
   padding: 9px 12px;
   border-radius: 10px;
-  border: 1px solid var(--line, rgba(0, 0, 0, .1));
-  background: var(--surface, #fff);
-  color: var(--text);
+  border: 1px solid var(--mx-border);
+  background: var(--mx-surface-2);
+  color: var(--mx-text);
   font-size: 13px;
+}
+
+.touch-rules-add > input::placeholder {
+  color: var(--mx-text-sec);
 }
 
 .touch-rules-add > input:focus {
   outline: none;
-  border-color: var(--accent, #3482ff);
+  border-color: var(--mx-primary);
 }
 
 .touch-rules-btns {
@@ -4317,7 +4325,8 @@ html.has-wallpaper .theme-sec-pill.active {
 .hero-card > .hero-top,
 .hero-card > .charge-limit-bar,
 .hero-card > .hero-tele-grid,
-.hero-card > .live-chart-wrap {
+.hero-card > .live-chart-wrap,
+.hero-card > .reason-bar {
   position: relative;
   z-index: 1;
 }
@@ -4338,6 +4347,24 @@ html.has-hero-bg .hero-card .chip {
 html.has-hero-bg .hero-card .chip.accent {
   background: color-mix(in srgb, var(--mx-primary) 78%, rgba(0, 0, 0, 0.25));
   color: #ffffff;
+}
+html.has-hero-bg .hero-card .reason-pill {
+  background: rgba(0, 0, 0, 0.36);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+html.has-hero-bg .hero-card .reason-pill--ok {
+  background: color-mix(in srgb, var(--mx-green) 42%, rgba(0, 0, 0, 0.42));
+  border-color: color-mix(in srgb, var(--mx-green) 60%, rgba(255, 255, 255, 0.24));
+}
+html.has-hero-bg .hero-card .reason-pill--warn {
+  background: color-mix(in srgb, var(--mx-amber) 42%, rgba(0, 0, 0, 0.42));
+  border-color: color-mix(in srgb, var(--mx-amber) 60%, rgba(255, 255, 255, 0.24));
+}
+html.has-hero-bg .hero-card .reason-pill--danger {
+  background: color-mix(in srgb, var(--mx-red) 46%, rgba(0, 0, 0, 0.42));
+  border-color: color-mix(in srgb, var(--mx-red) 64%, rgba(255, 255, 255, 0.24));
 }
 html.has-hero-bg .hero-card .live-chart-wrap {
   background: rgba(0, 0, 0, 0.26);

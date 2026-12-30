@@ -11505,7 +11505,10 @@ fn test_2e1_preinit_conf_render_parse_and_injection() {
     assert!(!valid_size_mb(65537));
     assert!(!valid_size_mb(-1));
     assert!(valid_size_mb(512));
-    assert!(valid_size_mb(65536));
+    // V3.3.0 4F：ZRAM 容量统一收口为 0 或 512..=32768 MB。
+    assert!(valid_size_mb(32768));
+    assert!(!valid_size_mb(65536));
+    assert!(!valid_size_mb(32769));
     assert!(render_preinit_conf(511, "lz4kds").is_none());
 
     let injected = "insmod /vendor_dlkm/lib/modules/oplus_bsp_zsmalloc.ko\ninsmod oplus_bsp_hybridswap_zram.ko zram_algo=lz4kds\ninsmod /evil.ko\n";
@@ -16350,9 +16353,9 @@ fn test_430_4a_term_level_select() {
 #[test]
 fn test_430_4a_raw_soh_capped_and_clamp() {
     use crate::batt_health::{compute_raw_soh, soh_is_capped};
-    // 封顶 100% 且正偏移：下界估算 100 / 1.03 = 97.1%
+    // 封顶 100% 且正偏移：合法最小整数下界 r_min=98（98 + 98*3/100 = 100）
     let v = compute_raw_soh(100, 3).unwrap();
-    assert_eq!(format!("{:.1}", v), "97.1");
+    assert_eq!(format!("{:.1}", v), "98.0");
     assert!(soh_is_capped(100, 3));
     // 未封顶：对齐内核整数公式 r + r * 3 / 100 = 96 -> 精确唯一整数解 r = 94（94 + 2 = 96）
     let v2 = compute_raw_soh(96, 3).unwrap();
@@ -16645,16 +16648,21 @@ fn test_430_4a_status_kv_full_offline() {
     )
     .unwrap();
     let out = batt_status(&env);
-    assert_eq!(out.lines().count(), 16);
+    // V3.3.0 4F：新增 BATT_TERM_BELOW_MIN / BATT_RAW_FCC_MIN / MAX / BATT_FCC_ACTUAL_DELTA。
+    assert_eq!(out.lines().count(), 20);
     for want in [
         "BATT_DESIGN_CAP=6100",
         "BATT_TERM_COEFF_OK=1",
         "BATT_TERM_VBAT_UV=3100000",
         "BATT_TERM_FCC_OFFSET=210",
         "BATT_TERM_SOH_OFFSET=3",
-        "BATT_RAW_SOH=97.1",
+        "BATT_TERM_BELOW_MIN=0",
+        "BATT_RAW_SOH=98.0",
         "BATT_RAW_SOH_CAPPED=1",
-        "BATT_RAW_FCC=5697",
+        "BATT_RAW_FCC=5690",
+        "BATT_RAW_FCC_MIN=5690",
+        "BATT_RAW_FCC_MAX=5695",
+        "BATT_FCC_ACTUAL_DELTA=210",
         "BATT_QMAX_MAH=5920",
         "CELL1_MV=4125",
         "CELL2_MV=4118",
@@ -16673,7 +16681,7 @@ fn test_430_4a_status_kv_full_offline() {
 fn test_430_4a_status_kv_degraded() {
     let (base, env) = make_temp_env("4a_degraded");
     let out = batt_status(&env);
-    assert_eq!(out.lines().count(), 16);
+    assert_eq!(out.lines().count(), 20);
     assert!(out.contains("BATT_TERM_COEFF_OK=0\n"));
     assert!(out.contains("BATT_RAW_SOH_CAPPED=0\n"));
     assert!(out.contains("CSV_EST_SAMPLES=0\n"));
@@ -16758,6 +16766,8 @@ PPS_CURR: effective=BATT_TEMP_VOTER type=MIN v=2600
                 val: 1000,
             },
         ],
+        active_voter_count: 3,
+        effective_tied: false,
     };
     assert_eq!(got, want);
     let kv = format_node_voters_kv(&got);
@@ -18254,5 +18264,718 @@ fn test_4e_pps_low_power_adapter_reports_adapter_cap_not_dtbo_3a() {
     let _ = ctl.engine.step_tick(&obs2);
     let attr2 = ctl.engine.limit_attribution();
     assert_eq!(attr2.code, "adapter_cap", "got {:?}", attr2);
+    let _ = fs::remove_dir_all(&base);
+}
+
+// ============================================================================
+// V3.3.0 阶段 4F-RUST：后端与控流安全专项修补回归单测
+// ============================================================================
+
+fn pd_obs_with_gate(
+    now_ms: u64,
+    charge_type: i64,
+    vbus_mv: i64,
+    temp: i64,
+    soc: i64,
+    gate: crate::control::WiredBoostOemGate,
+) -> TickObs {
+    let mut o = pd_obs(now_ms, charge_type, vbus_mv, temp, soc);
+    o.wired_boost_oem_gate = gate;
+    o
+}
+
+#[test]
+fn test_4f_pd_boost_yields_on_oem_safety_voter() {
+    use crate::control::parse_wired_boost_oem_gate;
+    let (base, env) = pd_boost_test_env("4f_oem_safety");
+    pd_boost_conf(&env, "PD_WIRED_BOOST_ENABLE=1\n");
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+
+    // A 类硬阻断：USBTEMP_VOTER en=1 → 无视 val 立即让渡
+    let gate = parse_wired_boost_oem_gate(
+        Some("WIRED_ICL: USBTEMP_VOTER:\t\t\ten=1 v=0\nWIRED_ICL: effective=USBTEMP_VOTER type=MIN v=0\n"),
+        Some("WIRED_FCC: effective=0\n"),
+    );
+    assert_eq!(gate.blocker.as_deref(), Some("USBTEMP_VOTER"));
+    let out = ctl.engine.step_tick(&pd_obs_with_gate(1000, 6, 9000, 350, 50, gate));
+    assert!(!ctl.engine.is_pd_boost());
+    assert_eq!(ctl.engine.state_snapshot().pd_boost_state, "standby");
+    ctl.apply_tick_output(out);
+    for node in ["WIRED_ICL", "WIRED_FCC"] {
+        assert_eq!(pd_force(&env, node), ("0".to_string(), "0".to_string()));
+    }
+
+    // 纠偏 1：LED_ON_VOTER(1200) + CABLE_MAX_VOTER(3000) + DEBUG_FORCE_CLIENT 不得误退/误钳
+    let gate = parse_wired_boost_oem_gate(
+        Some("WIRED_ICL: LED_ON_VOTER:\t\t\ten=1 v=1200\nWIRED_ICL: CABLE_MAX_VOTER:\t\t\ten=1 v=3000\nWIRED_ICL: DEBUG_FORCE_CLIENT:\t\t\ten=1 v=1000\nWIRED_ICL: effective=0\n"),
+        Some("WIRED_FCC: LED_ON_VOTER:\t\t\ten=1 v=1200\nWIRED_FCC: effective=0\n"),
+    );
+    assert!(gate.blocker.is_none());
+    let out = ctl.engine.step_tick(&pd_obs_with_gate(2000, 6, 9000, 350, 50, gate));
+    assert!(ctl.engine.is_pd_boost());
+    let snap = ctl.engine.state_snapshot();
+    assert_eq!(snap.pd_eff_icl_ma, 2200, "LED_ON_VOTER must not clamp ICL");
+    assert_eq!(snap.pd_eff_fcc_ma, 2200, "LED_ON_VOTER must not clamp FCC");
+    ctl.apply_tick_output(out);
+    assert_eq!(pd_force(&env, "WIRED_ICL"), ("1".to_string(), "2200".to_string()));
+    assert_eq!(pd_force(&env, "WIRED_FCC"), ("1".to_string(), "2200".to_string()));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4f_pd_boost_yields_on_full_soc_and_oem_cap() {
+    use crate::control::parse_wired_boost_oem_gate;
+    let (base, env) = pd_boost_test_env("4f_oem_cap");
+    pd_boost_conf(&env, "PD_WIRED_BOOST_ENABLE=1\n");
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+
+    // 满充让渡
+    let out = ctl.engine.step_tick(&pd_obs(1000, 6, 9000, 350, 100));
+    assert!(!ctl.engine.is_pd_boost());
+    assert_eq!(ctl.engine.state_snapshot().pd_boost_state, "standby");
+    ctl.apply_tick_output(out);
+
+    // CABLE_MAX 1500 在 WIRED_ICL → 仅钳制 ICL（量纲独立）
+    let gate = parse_wired_boost_oem_gate(
+        Some("WIRED_ICL: CABLE_MAX_VOTER:\t\t\ten=1 v=1500\nWIRED_ICL: effective=0\n"),
+        Some("WIRED_FCC: effective=0\n"),
+    );
+    let out = ctl.engine.step_tick(&pd_obs_with_gate(2000, 6, 9000, 350, 50, gate));
+    assert!(ctl.engine.is_pd_boost());
+    let snap = ctl.engine.state_snapshot();
+    assert_eq!(snap.pd_eff_icl_ma, 1500);
+    assert_eq!(snap.pd_eff_fcc_ma, 2200);
+    ctl.apply_tick_output(out);
+    assert_eq!(pd_force(&env, "WIRED_ICL"), ("1".to_string(), "1500".to_string()));
+    assert_eq!(pd_force(&env, "WIRED_FCC"), ("1".to_string(), "2200".to_string()));
+
+    // CABLE_MAX 500 → 低于可执行下限，oem_cap_low 同拍退相
+    let gate = parse_wired_boost_oem_gate(
+        Some("WIRED_ICL: CABLE_MAX_VOTER:\t\t\ten=1 v=500\nWIRED_ICL: effective=0\n"),
+        Some("WIRED_FCC: effective=0\n"),
+    );
+    let out = ctl.engine.step_tick(&pd_obs_with_gate(3000, 6, 9000, 350, 50, gate));
+    assert!(!ctl.engine.is_pd_boost());
+    ctl.apply_tick_output(out);
+    assert_eq!(pd_force(&env, "WIRED_ICL"), ("0".to_string(), "0".to_string()));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4f_failsafe_covers_pd_boost_and_adsp_assist() {
+    use crate::control::engine::{AdspAssistSession, HoldState};
+    let (base, env) = pd_boost_test_env("4f_fs_nonactive");
+    pd_boost_conf(&env, "PD_WIRED_BOOST_ENABLE=1\n");
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    let fs_mv = ctl.engine.cfg.failsafe;
+
+    // PdBoost 相位过压
+    let out = ctl.engine.step_tick(&pd_obs(1000, 6, 9000, 350, 50));
+    assert!(ctl.engine.is_pd_boost());
+    ctl.apply_tick_output(out);
+    let mut hot = pd_obs(2000, 6, 9000, 350, 50);
+    hot.batt.as_mut().unwrap().vbat_mv = fs_mv + 50;
+    let out = ctl.engine.step_tick(&hot);
+    assert!(matches!(
+        ctl.engine.phase,
+        ChargePhase::Hold(HoldState::FailsafeLatch { .. })
+    ));
+    assert_eq!(ctl.engine.session.failsafe_trip_count, 1);
+    assert!(out.hw.chg_disable);
+    ctl.apply_tick_output(out);
+    for node in ["WIRED_ICL", "WIRED_FCC"] {
+        assert_eq!(pd_force(&env, node), ("0".to_string(), "0".to_string()));
+    }
+
+    // AdspVoocAssist 相位过压（直接置相位，验证 active_mut()? 不再短路）
+    ctl.engine.phase = ChargePhase::AdspVoocAssist(Box::new(AdspAssistSession {
+        vooc_curr_ma: BusMa(2000),
+        ceiling: BusMa(2000),
+        safety_shadow: Default::default(),
+    }));
+    ctl.engine.session.failsafe_trip_count = 0;
+    let out = ctl.engine.step_tick(&hot);
+    assert!(matches!(
+        ctl.engine.phase,
+        ChargePhase::Hold(HoldState::FailsafeLatch { .. })
+    ));
+    assert_eq!(ctl.engine.session.failsafe_trip_count, 1);
+    assert!(out.hw.chg_disable);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4f_failsafe_breaker_blocks_pd_and_adsp() {
+    use crate::control::engine::HoldState;
+    let (base, env) = pd_boost_test_env("4f_breaker");
+    pd_boost_conf(&env, "PD_WIRED_BOOST_ENABLE=1\n");
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    ctl.engine.session.failsafe_trip_count = FAILSAFE_MAX_TRIPS;
+    let out = ctl.engine.step_tick(&pd_obs(1000, 6, 9000, 350, 50));
+    assert!(!ctl.engine.is_pd_boost());
+    assert!(matches!(
+        ctl.engine.phase,
+        ChargePhase::Hold(HoldState::FailsafeBreaker)
+    ));
+    ctl.apply_tick_output(out);
+    for node in ["WIRED_ICL", "WIRED_FCC"] {
+        assert_eq!(pd_force(&env, node), ("0".to_string(), "0".to_string()));
+    }
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4f_pd_boost_direct_switch_releases_old_phase() {
+    use crate::control::engine::AdspAssistSession;
+    let (base, env) = pd_boost_test_env("4f_direct_switch");
+    pd_boost_conf(&env, "PD_WIRED_BOOST_ENABLE=1\n");
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+
+    // Active(PPS) → PD(6)，且提速总闸关闭：必须首帧退相并释放 PPS_CURR
+    let out = ctl.engine.step_tick(&pd_obs(1000, 8, 9000, 350, 50));
+    assert!(ctl.engine.is_engaged());
+    ctl.apply_tick_output(out);
+    assert_eq!(pd_force(&env, "PPS_CURR").0, "1");
+    ctl.engine.cfg.pd_wired_boost_enable = 0;
+    let out = ctl.engine.step_tick(&pd_obs(2000, 6, 9000, 350, 50));
+    assert!(!ctl.engine.is_pd_boost());
+    assert!(!ctl.engine.is_engaged());
+    ctl.apply_tick_output(out);
+    assert_eq!(
+        pd_force(&env, "PPS_CURR"),
+        ("0".to_string(), "0".to_string())
+    );
+
+    // AdspVoocAssist → PD(6)：同拍释放旧相位并进入 PdBoost
+    ctl.engine.phase = ChargePhase::AdspVoocAssist(Box::new(AdspAssistSession {
+        vooc_curr_ma: BusMa(2000),
+        ceiling: BusMa(2000),
+        safety_shadow: Default::default(),
+    }));
+    ctl.engine.cfg.pd_wired_boost_enable = 1;
+    let out = ctl.engine.step_tick(&pd_obs(3000, 6, 9000, 350, 50));
+    assert!(ctl.engine.is_pd_boost());
+    ctl.apply_tick_output(out);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4f_pd_boost_second_node_fail_rolls_back_first() {
+    let (base, env) = pd_boost_test_env("4f_rollback");
+    pd_boost_conf(&env, "PD_WIRED_BOOST_ENABLE=1\n");
+    // 让 WIRED_FCC/force_val 变为目录 → 写入必败
+    let fcc_fv = env.vot_dir.join("WIRED_FCC").join("force_val");
+    fs::remove_file(&fcc_fv).unwrap();
+    fs::create_dir(&fcc_fv).unwrap();
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    let out = ctl.engine.step_tick(&pd_obs(1000, 6, 9000, 350, 50));
+    assert!(ctl.engine.is_pd_boost());
+    ctl.apply_tick_output(out);
+    assert_eq!(
+        pd_force(&env, "WIRED_ICL"),
+        ("0".to_string(), "0".to_string()),
+        "WIRED_ICL must be rolled back when WIRED_FCC write fails"
+    );
+    assert!(ctl.engine.write_fail);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4f_charge_enable_zero_lifecycle_and_conf_gate() {
+    let (base, env) = make_temp_env("4f_charge_zero");
+    // 协议节点：若 apply_protocol_modes 被调用会写 UFCS_DISABLE=1
+    for node in ["UFCS_DISABLE", "PPS_DISABLE", "VOOC_DISABLE", "PLC_FORCE_BUCK"] {
+        let d = env.vot_dir.join(node);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("force_active"), "0\n").unwrap();
+        fs::write(d.join("force_val"), "0\n").unwrap();
+    }
+    for node in ["WIRED_ICL", "WIRED_FCC"] {
+        let d = env.vot_dir.join(node);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("force_active"), "1\n").unwrap();
+        fs::write(d.join("force_val"), "2000\n").unwrap();
+    }
+    fs::write(
+        &env.conf_path,
+        "CHARGE_ENABLE=0\nUFCS_ENABLE=0\nPD_WIRED_BOOST_ENABLE=0\n",
+    )
+    .unwrap();
+    let (ok, _cfg) = crate::service::service_sync_lifecycle(&env, &env.log_file(), true);
+    assert!(!ok, "charge_enable=0 must not report lifecycle ok");
+    assert_eq!(
+        pd_force(&env, "UFCS_DISABLE"),
+        ("0".to_string(), "0".to_string()),
+        "apply_protocol_modes must not run when charge_enable=0"
+    );
+    assert_eq!(
+        pd_force(&env, "WIRED_ICL"),
+        ("0".to_string(), "0".to_string()),
+        "charge_enable=0 must release module forces"
+    );
+
+    // conf.rs：charge_enable=0 且未改总开关时，改独立配置不得越界清理 WIRED_ICL/FCC
+    let d = env.vot_dir.join("WIRED_ICL");
+    fs::write(d.join("force_active"), "1\n").unwrap();
+    fs::write(d.join("force_val"), "2000\n").unwrap();
+    let (rc, out) = dispatch_webui(&env, &["set_conf".into(), "MEDIA_VOLUME_STEPS=30".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    assert_eq!(
+        pd_force(&env, "WIRED_ICL"),
+        ("1".to_string(), "2000".to_string()),
+        "independent conf change must not clear WIRED_ICL while charge_enable=0"
+    );
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4f_sync_proto_switches_failure_not_cached() {
+    use crate::control::merge_proto_cache;
+    let want = (1u8, 1u8, 1u8, 0u8);
+    assert_eq!(merge_proto_cache(want, true), Some(want));
+    assert_eq!(merge_proto_cache(want, false), None);
+}
+
+#[test]
+fn test_4f_watchdog_three_exits_within_600s_window() {
+    use crate::service::watchdog_window;
+    let mut v = Vec::new();
+    assert_eq!(watchdog_window(&mut v, 100, 1), (1, false));
+    assert_eq!(watchdog_window(&mut v, 200, 1), (2, false));
+    assert_eq!(watchdog_window(&mut v, 300, 1), (3, true));
+    // 首尾跨度 900-200=700 > 600 → 不触发
+    let mut v2 = Vec::new();
+    watchdog_window(&mut v2, 100, 1);
+    watchdog_window(&mut v2, 200, 1);
+    assert_eq!(watchdog_window(&mut v2, 900, 1), (3, false));
+    // 正常退出清空窗口
+    let mut v3 = Vec::new();
+    watchdog_window(&mut v3, 100, 1);
+    watchdog_window(&mut v3, 200, 1);
+    assert_eq!(watchdog_window(&mut v3, 300, 0), (0, false));
+    assert!(v3.is_empty());
+}
+
+#[test]
+fn test_4f_touch_fg_fail_streak_invalidates_cache() {
+    let (base, env) = make_temp_env("4f_touch_fg");
+    fs::create_dir_all(&env.log_dir).unwrap();
+    assert!(!crate::touch::fg_fail_threshold_reached(2));
+    assert!(crate::touch::fg_fail_threshold_reached(3));
+    fs::write(env.log_dir.join(".touch_fg"), "com.example.game\n").unwrap();
+    fs::write(env.log_dir.join(".touch_fg.ts"), "123\n").unwrap();
+    assert_eq!(
+        crate::touch::fg_pkg(&env).as_deref(),
+        Some("com.example.game")
+    );
+    crate::touch::clear_fg_cache(&env);
+    assert!(crate::touch::fg_pkg(&env).is_none());
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4f_hot_dcp_preneg_accepts_type_2_and_4() {
+    let (base, env) = make_temp_env("4f_dcp_preneg");
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    for ct in [2_i64, 4] {
+        let out = ctl.engine.step_tick(&pd_obs(1000, ct, 5000, 415, 50));
+        assert!(
+            out.hw.hooks.warm,
+            "charge_type={} must arm pre-negotiation warm hook",
+            ct
+        );
+    }
+    let out = ctl.engine.step_tick(&pd_obs(2000, 1, 5000, 415, 50));
+    assert!(!out.hw.hooks.warm, "SDP(1) must not arm hot DCP preneg");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4f_conf_unlocked_no_deadlock_and_plc_cleared() {
+    let (base, env) = make_temp_env("4f_conf_unlock");
+    for node in ["PLC_FORCE_BUCK", "WIRED_ICL", "WIRED_FCC"] {
+        let d = env.vot_dir.join(node);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("force_active"), "1\n").unwrap();
+        fs::write(d.join("force_val"), "1\n").unwrap();
+    }
+    fs::write(&env.conf_path, "CHARGE_ENABLE=1\n").unwrap();
+    let t0 = std::time::Instant::now();
+    let (rc, out) = dispatch_webui(&env, &["set_conf".into(), "CHARGE_ENABLE=0".into()]);
+    let elapsed = t0.elapsed();
+    assert_eq!(rc, 0, "{}", out);
+    assert!(
+        elapsed.as_secs() < 5,
+        "set_conf must not self-deadlock on DirLock: {:?}",
+        elapsed
+    );
+    assert_eq!(
+        pd_force(&env, "PLC_FORCE_BUCK"),
+        ("0".to_string(), "0".to_string())
+    );
+    assert_eq!(
+        pd_force(&env, "WIRED_ICL"),
+        ("0".to_string(), "0".to_string())
+    );
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4f_csv_read_failure_keeps_file_and_no_cache() {
+    let (base, env) = make_temp_env("4f_csv_fail");
+    fs::create_dir_all(&env.log_dir).unwrap();
+    let gz = env.log_dir.join("cvchg-run-123.csv.gz");
+    fs::write(&gz, b"not a gzip stream").unwrap();
+    assert_eq!(crate::webui::count_csv_rows(&gz), None);
+    // 列表输出（status/diag 内嵌）不得把失败当 0 行写入缓存
+    let (_rc, _list) = dispatch_webui(&env, &["diag".into()]);
+    let cache_path = env.csv_cache_file();
+    let cache = fs::read_to_string(&cache_path).unwrap_or_default();
+    assert!(!cache.contains("cvchg-run-123.csv.gz"), "{}", cache);
+    // 清理不得误删读取失败的文件
+    let (rc, out) = dispatch_webui(&env, &["csv_prune_empty".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    assert!(gz.is_file(), "unreadable csv.gz must be preserved");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4f_zram_swap_active_multiline_and_active_gate() {
+    let (base, env) = make_temp_env("4f_zram_swaps");
+    let hdr_only = base.join("swaps_hdr");
+    fs::write(&hdr_only, "Filename\tType\tSize\tUsed\tPriority\n").unwrap();
+    assert!(!crate::zram::swap_active_at(&hdr_only));
+    let with_zram = base.join("swaps_zram");
+    fs::write(
+        &with_zram,
+        "Filename\tType\tSize\tUsed\tPriority\n/dev/block/zram0 partition 4194304 0 -2\n",
+    )
+    .unwrap();
+    assert!(
+        crate::zram::swap_active_at(&with_zram),
+        "zram0 on line 2 must be detected (read_full)"
+    );
+    assert_eq!(crate::zram::compute_zram_active(0, true), 0);
+    assert_eq!(crate::zram::compute_zram_active(4_194_304, false), 0);
+    assert_eq!(crate::zram::compute_zram_active(4_194_304, true), 1);
+    let _ = fs::remove_dir_all(&base);
+    let _ = env;
+}
+
+#[test]
+fn test_4f_zram_rollback_restores_old_size_and_algo() {
+    let (base, _env) = make_temp_env("4f_zram_rb");
+    let root = base.join("zram0");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("reset"), "").unwrap();
+    fs::write(root.join("comp_algorithm"), "[lz4] zstd\n").unwrap();
+    fs::write(root.join("disksize"), "4294967296\n").unwrap();
+    let dev = base.join("dev_zram0");
+    crate::zram::rollback_zram(&root, &dev, 2048, "lz4", true);
+    assert_eq!(fs::read_to_string(root.join("disksize")).unwrap(), "2048M");
+    assert_eq!(
+        fs::read_to_string(root.join("comp_algorithm")).unwrap(),
+        "lz4"
+    );
+    // was_swap=false 不动作
+    fs::write(root.join("disksize"), "1M").unwrap();
+    crate::zram::rollback_zram(&root, &dev, 2048, "lz4", false);
+    assert_eq!(fs::read_to_string(root.join("disksize")).unwrap(), "1M");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4f_zram_uninstall_respects_managed_marker() {
+    let (base, env) = make_temp_env("4f_uninstall_owner");
+    fs::create_dir_all(&env.log_dir).unwrap();
+    let marker = crate::zram::managed_marker(&env);
+    assert!(!marker.exists());
+    assert_eq!(crate::service::run_uninstall(env.clone()), 0);
+    assert!(!marker.exists());
+    fs::write(&marker, "").unwrap();
+    assert_eq!(crate::service::run_uninstall(env.clone()), 0);
+    assert!(!marker.exists(), "managed zram marker must be reset on uninstall");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4f_low_batt_restore_verifies_and_no_idle_loop() {
+    let (base, env) = make_temp_env("4f_low_batt");
+    fs::create_dir_all(&env.log_dir).unwrap();
+    // 还原目标为目录 → copy 必败，必须保留备份并返回 false
+    let xml_dir = base.join("xml_is_dir");
+    fs::create_dir_all(&xml_dir).unwrap();
+    let bf = crate::low_batt::backup_file(&env);
+    fs::write(&bf, "orig").unwrap();
+    fs::write(crate::low_batt::orig_state_file(&env), "existed\n").unwrap();
+    assert!(!crate::low_batt::native_restore(&env, &xml_dir));
+    assert!(bf.is_file());
+    assert!(crate::low_batt::orig_state_file(&env).is_file());
+    fs::remove_file(crate::low_batt::orig_state_file(&env)).unwrap();
+    fs::remove_file(&bf).unwrap();
+
+    // 关闭且未应用：hold_loop 立即退出，ensure 不拉起
+    let xml = base.join("policy.xml");
+    assert_eq!(crate::low_batt::hold_loop(&env, 0, &xml), 0);
+    assert_eq!(crate::low_batt::ensure(&env, &xml), 0);
+    assert!(!env.log_dir.join(".low_batt.pid").exists());
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4f_bundle_votable_wired_and_multiline_status() {
+    let (base, env) = make_temp_env("4f_bundle_vot");
+    for node in ["WIRED_ICL", "WIRED_FCC"] {
+        let d = env.vot_dir.join(node);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("force_active"), "0\n").unwrap();
+        fs::write(d.join("force_val"), "0\n").unwrap();
+        fs::write(
+            d.join("status"),
+            format!(
+                "{n}: A_VOTER:\t\t\ten=1 v=100\n{n}: B_VOTER:\t\t\ten=0 v=0\n{n}: effective=A_VOTER type=MIN v=100\n",
+                n = node
+            ),
+        )
+        .unwrap();
+    }
+    let rep = crate::bundle::export_diag_bundle(&env, None, false).expect("bundle");
+    let ex = base.join("bx");
+    fs::create_dir_all(&ex).unwrap();
+    assert!(Command::new("tar")
+        .args([
+            "-xzf",
+            rep.path.to_str().unwrap(),
+            "-C",
+            ex.to_str().unwrap()
+        ])
+        .status()
+        .unwrap()
+        .success());
+    let vot = fs::read_to_string(ex.join("03_votable.txt")).unwrap();
+    assert!(vot.contains("WIRED_ICL/status="), "{}", vot);
+    assert!(vot.contains("WIRED_FCC/status="), "{}", vot);
+    assert!(
+        vot.contains("B_VOTER"),
+        "status must be multi-line (read_full): {}",
+        vot
+    );
+    let nodes = crate::webui::cmd_nodes(&env);
+    assert!(nodes.contains("FAV=WIRED_ICL|0|0\n"), "{}", nodes);
+    assert!(nodes.contains("FAV=WIRED_FCC|0|0\n"), "{}", nodes);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4f_batt_health_capped_range_and_cache_groups() {
+    use crate::batt_health::{
+        probe_term_coeff_path, raw_soh_range, read_term_cache, select_term_level_src, TermCoeff,
+        TermLevelSource, TERM_COEFF_CACHE_FILE,
+    };
+    assert_eq!(raw_soh_range(100, 5), Some((96, 100)));
+    assert_eq!(raw_soh_range(99, 5), Some((95, 95)));
+    assert_eq!(raw_soh_range(100, 0), None);
+    let t = vec![TermCoeff {
+        vbat_uv: 3_100_000,
+        fcc_offset: 200,
+        soh_offset: 5,
+    }];
+    let (lv, src) = select_term_level_src(&t, 2_900_000).unwrap();
+    assert_eq!(lv.vbat_uv, 2_900_000);
+    assert_eq!(src, TermLevelSource::BelowMin);
+
+    // 多表不一致 → fail-closed；一致 → 可匹配
+    let (base, env) = make_temp_env("4f_batt_failclosed");
+    let g = env.dt_root.join("soc/oplus,mms_gauge");
+    fs::create_dir_all(g.join("b1")).unwrap();
+    fs::create_dir_all(g.join("b2")).unwrap();
+    fs::write(
+        g.join("b1/deep_spec,term_coeff"),
+        te_bytes(&[(3_100_000, 210, 3)]),
+    )
+    .unwrap();
+    fs::write(
+        g.join("b2/deep_spec,term_coeff"),
+        te_bytes(&[(3_100_000, 220, 4)]),
+    )
+    .unwrap();
+    assert!(probe_term_coeff_path(&env).is_none());
+    fs::write(
+        g.join("b2/deep_spec,term_coeff"),
+        te_bytes(&[(3_100_000, 210, 3)]),
+    )
+    .unwrap();
+    assert!(probe_term_coeff_path(&env).is_some());
+
+    // 缓存声明组数与实际不符 → 拒绝缓存
+    let cache = env.log_dir.join(TERM_COEFF_CACHE_FILE);
+    fs::write(&cache, "v1|bootA|/dt|-|0|0|2\nT|3100000|210|3\n").unwrap();
+    assert!(read_term_cache(&env).is_none());
+    fs::write(
+        &cache,
+        "v1|bootA|/dt|-|0|0|1\nT|3100000|210|3\nT|9999999|0|0\n",
+    )
+    .unwrap();
+    assert!(read_term_cache(&env).is_none(), "extra T| rows must reject cache");
+    fs::write(&cache, "v1|bootA|/dt|-|0|0|1\nT|3100000|210|3\n").unwrap();
+    assert!(read_term_cache(&env).is_some());
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4f_batt_health_capped_outputs_min_max_delta() {
+    let (base, env) = make_temp_env("4f_batt_capped");
+    fs::write(env.batt_dir.join("battery_soh"), "100\n").unwrap();
+    fs::write(env.batt_dir.join("battery_fcc"), "6000\n").unwrap();
+    fs::write(env.batt_dir.join("battery_type"), "battery\n").unwrap();
+    let tp = env
+        .dt_root
+        .join("soc/oplus,mms_gauge/battery/deep_spec,term_coeff");
+    fs::create_dir_all(tp.parent().unwrap()).unwrap();
+    fs::write(&tp, te_bytes(&[(3_100_000, 200, 5)])).unwrap();
+    fs::write(&env.boot_id_file, "bootB\n").unwrap();
+    let out = batt_status(&env);
+    assert!(out.contains("BATT_RAW_SOH=96.0\n"), "{}", out);
+    assert!(out.contains("BATT_RAW_SOH_CAPPED=1\n"), "{}", out);
+    assert!(out.contains("BATT_RAW_FCC=5800\n"), "{}", out);
+    assert!(out.contains("BATT_RAW_FCC_MIN=5800\n"), "{}", out);
+    assert!(out.contains("BATT_RAW_FCC_MAX=5808\n"), "{}", out);
+    assert!(out.contains("BATT_FCC_ACTUAL_DELTA=200\n"), "{}", out);
+    assert!(out.contains("BATT_TERM_BELOW_MIN=0\n"), "{}", out);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4f_status_precision_b01_b11_b12_u07() {
+    let (base, env) = make_temp_env("4f_status_prec");
+    // B01：回读内核实际解容节点生效值
+    let sd = env.vot_dir.join("GAUGE_SHUTDOWN_VOLTAGE");
+    fs::create_dir_all(&sd).unwrap();
+    fs::write(
+        sd.join("status"),
+        "GAUGE_SHUTDOWN_VOLTAGE: effective=DEBUG_FORCE_CLIENT type=MIN v=2900\n",
+    )
+    .unwrap();
+    // B12：真实已加载 ko_abi
+    fs::write(env.cvchg_param_dir.join("ko_abi"), "10\n").unwrap();
+    let (rc, st) = dispatch_webui(&env, &["status".into()]);
+    assert_eq!(rc, 0);
+    assert!(st.contains("EFF_SHUTDOWN_VOLTAGE=2900\n"), "{}", st);
+    assert!(st.contains("FAILSAFE_MODE=none\n"), "{}", st);
+    assert!(st.contains("KO_ABI=10\n"), "{}", st);
+
+    // B12：CHARGE_ENABLE=0 不虚算 PPS_CAP_EFF
+    fs::write(&env.conf_path, "CHARGE_ENABLE=0\n").unwrap();
+    let (_rc, st2) = dispatch_webui(&env, &["status".into()]);
+    assert!(st2.contains("PPS_CAP_EFF=0\n"), "{}", st2);
+
+    // U07：活跃票数与并列胜出
+    let pd = env.vot_dir.join("PPS_CURR");
+    fs::create_dir_all(&pd).unwrap();
+    fs::write(
+        pd.join("status"),
+        "PPS_CURR: A_VOTER:\t\t\ten=1 v=2600\nPPS_CURR: B_VOTER:\t\t\ten=1 v=2600\nPPS_CURR: C_VOTER:\t\t\ten=0 v=900\nPPS_CURR: effective=A_VOTER type=MIN v=2600\n",
+    )
+    .unwrap();
+    let (rc, nv) = dispatch_webui(&env, &["node_voters".into(), "PPS_CURR".into()]);
+    assert_eq!(rc, 0, "{}", nv);
+    assert!(nv.contains("ACTIVE_VOTER_COUNT=2\n"), "{}", nv);
+    assert!(nv.contains("EFFECTIVE_TIED=1\n"), "{}", nv);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4f_zram_lz4kds_cleanup_verify() {
+    use crate::zram_lz4kds::cleanup_at;
+    let (base, _env) = make_temp_env("4f_lz4kds_cleanup");
+    let meta_file = base.join("meta_file");
+    fs::write(&meta_file, "x").unwrap();
+    let ksud_missing = base.join("ksud_missing");
+    // metadata 根删除失败 → Err
+    assert_eq!(
+        cleanup_at(
+            &base.join("no_preinit"),
+            std::slice::from_ref(&meta_file),
+            &ksud_missing,
+            false
+        ),
+        Err("metadata_remove_failed".to_string())
+    );
+    // ksud 刷新失败 → Err
+    assert_eq!(
+        cleanup_at(&base.join("no_preinit"), &[], &ksud_missing, true),
+        Err("ksud_refresh_failed".to_string())
+    );
+    // 无外部刷新 → Ok
+    assert_eq!(
+        cleanup_at(&base.join("no_preinit"), &[], &ksud_missing, false),
+        Ok(())
+    );
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4f_volume_touch_rules_verify_results() {
+    let (base, env) = make_temp_env("4f_verify_io");
+    // volume: system.prop 为目录 → 删除失败返回 false
+    let sp = env.mod_dir.join("system.prop");
+    let _ = fs::remove_file(&sp);
+    fs::create_dir_all(&sp).unwrap();
+    assert!(!crate::volume::sync_media_volume_prop(&env, 0));
+    let _ = fs::remove_dir_all(&sp);
+    // touch_rules clear：规则文件为目录 → 写失败返回 err
+    let rules = env.mod_dir.join("touch_rules.conf");
+    let _ = fs::remove_file(&rules);
+    fs::create_dir_all(&rules).unwrap();
+    let (rc, out) = dispatch_webui(&env, &["touch_rules".into(), "clear".into()]);
+    assert_eq!(rc, 1, "{}", out);
+    assert!(out.contains("RESULT=err"), "{}", out);
+    let (rc, out) = dispatch_webui(&env, &["touch_rules".into(), "del".into(), "com.example.a".into()]);
+    assert_eq!(rc, 1, "{}", out);
+    assert!(out.contains("RESULT=err"), "{}", out);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4f_csv_sessions_init_series_and_spark_endpoints() {
+    let (base, env) = make_temp_env("4f_csv_sessions");
+    fs::create_dir_all(&env.log_dir).unwrap();
+    let mut body = String::from(
+        "epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n1700000000.0,init,,,,,,,start series=1S\n",
+    );
+    for i in 0..30i64 {
+        body.push_str(&format!(
+            "{}.0,{},{},2000,350,9000,8,2000,\n",
+            1_700_000_001 + i,
+            50 + i,
+            4000
+        ));
+    }
+    fs::write(env.log_dir.join("cvchg-run-999.csv"), &body).unwrap();
+    let (rc, out) = dispatch_webui(&env, &["csv_sessions".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    let spark_line = out
+        .lines()
+        .find(|l| l.contains("_SPARK="))
+        .expect("spark line");
+    let vals: Vec<i64> = spark_line
+        .split('=')
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .map(|s| s.parse::<i64>().unwrap())
+        .collect();
+    assert_eq!(vals.len(), 24);
+    assert_eq!(vals[0], 50, "first point must be preserved");
+    assert_eq!(vals[23], 79, "last point must be preserved");
+    // 会话 #init series=1S 优先于当前策略（默认 2S）：1 * 4.0V * 2.0A = 8.0W
+    assert!(out.contains("PEAK_W=8.0"), "{}", out);
     let _ = fs::remove_dir_all(&base);
 }

@@ -29,7 +29,9 @@ export var LZ4KDS_BLOCK_REASON_TEXT = {
   metadata_low_space: "/metadata 剩余空间不足 10 MiB",
   conf_write_failed: "写入 preinit 配置失败",
   preinit_dir_failed: "创建 preinit 目录失败",
-  ko_copy_failed: "拷贝 ZRAM KO 资产失败"
+  ko_copy_failed: "拷贝 ZRAM KO 资产失败",
+  ksud_refresh_failed: "刷新 KernelSU initrc 失败",
+  metadata_remove_failed: "清理 KernelSU metadata 副本失败"
 };
 
 export function protoPresetLabel(v) {
@@ -100,10 +102,16 @@ export function formatZramRatio(orig, compr) {
   return (o / c).toFixed(2) + "x";
 }
 
-export function zramSelftestOk(codec, io) {
+export function zramSelftestState(codec, io) {
   var c = String(codec == null ? "" : codec).trim();
   var i = String(io == null ? "" : io).trim();
-  return c === "0" && i === "0";
+  if ((c === "" && i === "") || c === "-1" || i === "-1") return "unrun";
+  if (c === "0" && i === "0") return "ok";
+  return "bad";
+}
+
+export function zramSelftestOk(codec, io) {
+  return zramSelftestState(codec, io) === "ok";
 }
 
 export function lz4kdsBlockReasonText(code) {
@@ -145,8 +153,19 @@ export function pps55wViewState(d) {
   var pps5aOn = d.CFG_PPS_5A_ENABLE !== "0";
   var koOn = d.CFG_PPS_55W_KO_ENABLE === "1";
   var enabled = pps5aOn && (dtbo5a || koOn);
+  if (d.CFG_CHARGE_ENABLE === "0") {
+    return {
+      key: "master_off",
+      tone: "offline",
+      canActivate: canActivate,
+      enabled: enabled,
+      label: "控充已停用",
+      sub: "充电总开关已关闭 · 未接管"
+    };
+  }
+  var notOffline = d.WIRED_ONLINE !== "0";
   var ppsEff = Number(d.PPS_CAP_EFF);
-  var activeNow = enabled && (
+  var activeNow = notOffline && enabled && (
     d.PPS_55W_KO_ACTIVE === "1" ||
     (d.CHARGE_TYPE === "8" && isFinite(ppsEff) && ppsEff >= 4000)
   );
@@ -393,18 +412,51 @@ export function formatTrueHealthSummary(d) {
   var rawFccNum = Number(d.BATT_RAW_FCC);
   var fccOff = Number(d.BATT_TERM_FCC_OFFSET);
   var designCap = Number(d.BATT_DESIGN_CAP);
+  var dispFccRaw = (d.HEALTH_FCC !== undefined && d.HEALTH_FCC !== "") ? d.HEALTH_FCC : d.BATT_FCC;
+  var dispFccNum = Number(dispFccRaw);
+  var actualDeltaNum = NaN;
+  if (d.BATT_FCC_ACTUAL_DELTA !== undefined && d.BATT_FCC_ACTUAL_DELTA !== "" && isFinite(Number(d.BATT_FCC_ACTUAL_DELTA))) {
+    actualDeltaNum = Math.round(Number(d.BATT_FCC_ACTUAL_DELTA));
+  } else if (dispFccRaw !== undefined && dispFccRaw !== "" && isFinite(dispFccNum) && dispFccNum > 0 && isFinite(rawFccNum) && rawFccNum > 0) {
+    actualDeltaNum = Math.round(dispFccNum) - Math.round(rawFccNum);
+  } else if (isFinite(fccOff) && fccOff !== 0 && isFinite(rawSohNum) && rawSohNum > 0) {
+    actualDeltaNum = Math.trunc((fccOff * Math.floor(rawSohNum)) / 100);
+  }
+  var rawFccMin = (d.BATT_RAW_FCC_MIN !== undefined && d.BATT_RAW_FCC_MIN !== "") ? Number(d.BATT_RAW_FCC_MIN) : NaN;
+  var rawFccMax = (d.BATT_RAW_FCC_MAX !== undefined && d.BATT_RAW_FCC_MAX !== "") ? Number(d.BATT_RAW_FCC_MAX) : NaN;
   var rawFccText = "—";
   if (coeffOk && d.BATT_RAW_FCC !== undefined && d.BATT_RAW_FCC !== "" && isFinite(rawFccNum) && rawFccNum > 0) {
-    var fccParts = [Math.round(rawFccNum) + " mAh"];
+    var fccHead = "";
+    var fccNotes = [];
+    if (capped) {
+      if (isFinite(rawFccMin) && rawFccMin > 0 && isFinite(rawFccMax) && rawFccMax > rawFccMin) {
+        fccHead = Math.round(rawFccMin) + "–" + Math.round(rawFccMax) + " mAh";
+        fccNotes.push("表显封顶估算区间");
+      } else {
+        var lb = (isFinite(rawFccMin) && rawFccMin > 0) ? Math.round(rawFccMin) : Math.round(rawFccNum);
+        fccHead = "≥ " + lb + " mAh";
+        fccNotes.push("表显封顶下界");
+      }
+    } else {
+      fccHead = Math.round(rawFccNum) + " mAh";
+    }
     if (isFinite(designCap) && designCap > 0) {
-      fccParts.push("占设计 " + ((rawFccNum / designCap) * 100).toFixed(1) + "%");
+      fccNotes.push("占设计 " + ((rawFccNum / designCap) * 100).toFixed(1) + "%");
     }
-    if (isFinite(fccOff) && fccOff !== 0) {
-      fccParts.push("补偿 " + (fccOff > 0 ? "+" : "") + Math.round(fccOff) + " mAh");
+    if (isFinite(actualDeltaNum) && actualDeltaNum !== 0) {
+      var dSign = actualDeltaNum > 0 ? "+" : "";
+      if (isFinite(fccOff) && fccOff !== 0 && Math.round(fccOff) !== actualDeltaNum) {
+        var cSign = fccOff > 0 ? "+" : "";
+        fccNotes.push("实际补偿 " + dSign + actualDeltaNum + " mAh / 档位系数 " + cSign + Math.round(fccOff) + " mAh");
+      } else {
+        fccNotes.push("实际补偿 " + dSign + actualDeltaNum + " mAh");
+      }
+    } else if (isFinite(fccOff) && fccOff !== 0) {
+      fccNotes.push("档位系数 " + (fccOff > 0 ? "+" : "") + Math.round(fccOff) + " mAh");
     }
-    rawFccText = fccParts.length > 1
-      ? (fccParts[0] + "（" + fccParts.slice(1).join(" · ") + "）")
-      : fccParts[0];
+    rawFccText = fccNotes.length
+      ? (fccHead + "（" + fccNotes.join(" · ") + "）")
+      : fccHead;
   }
 
   var qmaxNum = Number(d.BATT_QMAX_MAH);
@@ -451,11 +503,15 @@ export function formatTrueHealthSummary(d) {
     : "—";
 
   var termVbat = Number(d.BATT_TERM_VBAT_UV);
+  var termVbatLabel = (isFinite(termVbat) && termVbat > 0) ? ("（" + Math.round(termVbat / 1000) + " mV）") : "";
+  var belowMinFlag = d.BATT_TERM_BELOW_MIN;
   var explainText = coeffOk
     ? (zeroOffset
-      ? ("当前截止电压" +
-        (isFinite(termVbat) && termVbat > 0 ? ("（" + Math.round(termVbat / 1000) + " mV）") : "") +
-        "低于设备树补偿起算档，内核未叠加偏移，系统表显即原始值（纯只读）。")
+      ? (belowMinFlag === "1"
+        ? ("当前截止电压" + termVbatLabel + "低于设备树补偿起算档，内核未叠加偏移，系统表显即原始值（纯只读）。")
+        : (belowMinFlag === "0"
+          ? ("当前截止电压" + termVbatLabel + "已命中设备树档位，但该档补偿系数为 0，系统表显即原始值（纯只读）。")
+          : ("当前截止电压" + termVbatLabel + "无补偿偏移（低于设备树补偿起算档或该档系数为 0），系统表显即原始值（纯只读）。")))
       : ("已匹配设备树硅碳补偿档位（" +
         (isFinite(termVbat) && termVbat > 0 ? (Math.round(termVbat / 1000) + " mV 档 · ") : "") +
         "纯只读反推，不写入任何电池参数）。"))
@@ -523,6 +579,12 @@ export var OPLUS_VOTER_DICT = {
   CABLE_MAX_VOTER:         "数据线规格/eMark 上限",
   EMARK_VOTER:             "数据线 eMark 电流上限",
   IBUS_OVER_VOTER:         "输入总线过流保护",
+  IBAT_OVER_VOTER:         "电芯过流保护",
+  BAD_SUBBOARD_VOTER:      "副板/尾插异常保护",
+  SVOOC_CURR_OCP_VOTER:    "SuperVOOC 过流保护",
+  VERITY_VOTER:            "系统完整性/校验保护",
+  MAX_VOTER:               "协议/路径最大电流上限",
+  BASE_MAX_VOTER:          "基础硬件最大电流上限",
   VBAT_OVER_VOTER:         "电芯过压保护",
   TFG_VOTER:               "电量计芯片高温保护（T_FG）",
   CHG_FULL_VOTER:          "满充截止保护",
@@ -620,12 +682,12 @@ export function resolveLimitNodeName(d) {
   if (code.indexOf("bright") >= 0 || code.indexOf("screen") >= 0) {
     if (ctype === "15") return "UFCS_CURR";
     if (ctype === "8") return "PPS_CURR";
-    if (ctype === "14") return "VOOC_CURR";
+    if (ctype === "14" || ctype === "13") return "VOOC_CURR";
     return "WIRED_FCC";
   }
   if (ctype === "15") return "UFCS_CURR";
   if (ctype === "8") return "PPS_CURR";
-  if (ctype === "14") return "VOOC_CURR";
+  if (ctype === "14" || ctype === "13") return "VOOC_CURR";
   if (ctype === "6" || ctype === "4" || ctype === "2" || ctype === "1") return "WIRED_FCC";
   return "UFCS_CURR";
 }
@@ -640,22 +702,67 @@ export function parseNodeVotersKv(kv) {
   var forceVal = String(kv.FORCE_VAL == null ? "" : kv.FORCE_VAL).trim();
   var count = Math.max(0, Math.min(64, Math.round(Number(kv.VOTER_COUNT) || 0)));
   var voters = [];
+  var activeComputed = 0;
   for (var i = 1; i <= count; i++) {
     var client = String(kv["VOTER_" + i + "_CLIENT"] || "").trim();
     if (!client) continue;
     var val = String(kv["VOTER_" + i + "_VAL"] == null ? "" : kv["VOTER_" + i + "_VAL"]).trim();
     var en = kv["VOTER_" + i + "_EN"] !== "0";
-    var isWinner = !forceActive && !!effectiveClient && client === effectiveClient;
+    if (en) activeComputed++;
     voters.push({
       client: client,
       label: voterClientLabel(client),
       val: val,
       valText: formatVoterValue(node, val),
       enabled: en,
-      isWinner: isWinner
+      isWinner: false
     });
   }
   var vt = voteType.toLowerCase();
+  var winners = [];
+  if (!forceActive) {
+    var effNum = Number(effectiveVal);
+    var effIsNum = effectiveVal !== "" && effectiveVal !== "NA" && isFinite(effNum);
+    var isBoolType = vt === "bool" || vt === "set_any";
+    var matchedByVal = [];
+    if (effIsNum) {
+      for (var m = 0; m < voters.length; m++) {
+        if (!voters[m].enabled) continue;
+        var vn = Number(voters[m].val);
+        if (isBoolType) {
+          if (effNum !== 0 && isFinite(vn) && vn !== 0) matchedByVal.push(voters[m]);
+        } else if (isFinite(vn) && vn === effNum) {
+          matchedByVal.push(voters[m]);
+        }
+      }
+    }
+    var tied = kv.EFFECTIVE_TIED === "1" || matchedByVal.length > 1;
+    if (tied && matchedByVal.length > 0) {
+      for (var t = 0; t < matchedByVal.length; t++) {
+        matchedByVal[t].isWinner = true;
+        winners.push(matchedByVal[t]);
+      }
+    } else if (effectiveClient) {
+      for (var w = 0; w < voters.length; w++) {
+        if (voters[w].client === effectiveClient) {
+          voters[w].isWinner = true;
+          winners.push(voters[w]);
+          break;
+        }
+      }
+    } else if (matchedByVal.length === 1) {
+      matchedByVal[0].isWinner = true;
+      winners.push(matchedByVal[0]);
+    }
+  }
+  var isTied = !forceActive && (kv.EFFECTIVE_TIED === "1" || winners.length > 1);
+  if (!effectiveClient && winners.length === 1) {
+    effectiveClient = winners[0].client;
+  }
+  var activeRaw = kv.ACTIVE_VOTER_COUNT;
+  var activeCount = (activeRaw !== undefined && activeRaw !== "" && isFinite(Number(activeRaw)) && Number(activeRaw) >= 0)
+    ? Math.round(Number(activeRaw))
+    : activeComputed;
   voters.sort(function (a, b) {
     if (a.isWinner !== b.isWinner) return a.isWinner ? -1 : 1;
     if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
@@ -678,16 +785,27 @@ export function parseNodeVotersKv(kv) {
     forceActive: forceActive,
     forceVal: forceVal,
     forceValText: formatVoterValue(node, forceVal),
+    totalCount: voters.length,
+    activeCount: activeCount,
+    isTied: isTied,
+    winners: winners,
     voters: voters
   };
 }
 
 export function formatVotersSnapshot(parsed) {
   if (!parsed || !parsed.node) return "";
+  var winTxt = "";
+  if (parsed.isTied && parsed.winners && parsed.winners.length > 1) {
+    winTxt = " winners_tied=" + parsed.winners.map(function (w) { return w.client; }).join(",");
+  } else if (parsed.effectiveClient) {
+    winTxt = " winner=" + parsed.effectiveClient + " (" + parsed.effectiveClientLabel + ")";
+  }
+  var totalN = typeof parsed.totalCount === "number" ? parsed.totalCount : (parsed.voters ? parsed.voters.length : 0);
+  var activeN = typeof parsed.activeCount === "number" ? parsed.activeCount : totalN;
   var lines = [
-    "[MHT Votable Snapshot] " + parsed.node + " (" + parsed.voteTypeText + ")",
-    "effective=" + (parsed.effectiveVal || "NA") +
-      (parsed.effectiveClient ? (" winner=" + parsed.effectiveClient + " (" + parsed.effectiveClientLabel + ")") : ""),
+    "[MHT Votable Snapshot] " + parsed.node + " (" + parsed.voteTypeText + ", total=" + totalN + ", active=" + activeN + ")",
+    "effective=" + (parsed.effectiveVal || "NA") + winTxt,
     "force=" + (parsed.forceActive ? ("1:" + parsed.forceVal) : "0")
   ];
   if (!parsed.voters.length) {

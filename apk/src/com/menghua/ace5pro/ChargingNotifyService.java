@@ -365,7 +365,7 @@ public final class ChargingNotifyService extends Service {
         if ("cv_only".equals(phase)) return "恒压收尾";
         if ("high_temp".equals(phase)) return "高温退回";
         if ("bypass".equals(phase)) return "旁路供电";
-        if ("failsafe".equals(phase)) return "FAILSAFE 锁存";
+        if ("failsafe".equals(phase)) return "过压锁存停充";
         if ("terminated".equals(phase)) return "已充满/终止";
         if ("stopped".equals(phase)) return "模块未接管";
         if ("waiting_plug".equals(phase)) return "等待插电";
@@ -378,7 +378,7 @@ public final class ChargingNotifyService extends Service {
         if ("bus_drop".equals(phase)) return "总线掉压";
         if ("charge_limit".equals(phase)) return "已达停充上限";
         if ("app_bypass".equals(phase)) return "应用联动旁路";
-        if ("failsafe_latched".equals(phase)) return "过压锁存保护";
+        if ("failsafe_latched".equals(phase)) return "过压熔断退回";
         if ("low_temp".equals(phase)) return "低温保护";
         if ("adsp_assist".equals(phase)) return "温控加速";
         if ("pd_boost".equals(phase)) return "PD 提速控充";

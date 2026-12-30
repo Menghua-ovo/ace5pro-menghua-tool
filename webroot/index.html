@@ -165,7 +165,7 @@
             <b class="tele-val"><span id="tempVal">—</span><small> °C</small></b>
           </div>
           <div class="tele-item is-tappable" id="heroIbatTile" role="button" tabindex="0">
-            <span title="正值表示充电流入，负值表示放电流出">电池电流</span>
+            <span title="欧加电量计惯例：负值表示充电流入电池，正值表示电池放电流出">电池电流</span>
             <b class="tele-val"><span id="ibatVal">—</span><small> mA</small></b>
           </div>
           <div class="tele-item is-tappable" id="heroTargetTile" role="button" tabindex="0">
@@ -313,7 +313,7 @@
     </main>
 
     <!-- TAB 2: 充电（一级分组目录 + 推入式二级详情页） -->
-    <main class="tab-panel" id="tab-charging">
+    <main class="tab-panel" id="tab-charging" aria-hidden="true" inert>
       <div class="subpage-index" id="chargingIndex" data-subpage-index="charging">
         <section class="miuix-card" id="chargeEnableCard">
           <div class="card-head">
@@ -330,7 +330,7 @@
               </div>
               <span id="chargeEnableHint">关闭后自动释放充电节点并停止 cvchg.ko，可随时重新开启</span>
             </div>
-            <button class="miuix-switch" id="chargeEnableSwitch" type="button" role="switch" aria-checked="true"><span></span></button>
+            <button class="miuix-switch" id="chargeEnableSwitch" type="button" role="switch" aria-checked="true" aria-label="充电接管总开关"><span></span></button>
           </div>
         </section>
         <div class="settings-group-label">快捷场景与临时切换</div>
@@ -568,7 +568,7 @@
                 </div>
                 <span>关闭时保持原厂行为：亮屏只有 7~9W。开启后亮屏也能按下方上限快充。</span>
               </div>
-              <button class="miuix-switch" id="brightCapSwitch" type="button" role="switch" aria-checked="false"><span></span></button>
+              <button class="miuix-switch" id="brightCapSwitch" type="button" role="switch" aria-checked="false" aria-label="突破亮屏限流"><span></span></button>
             </div>
 
             <div class="form-grid" id="brightCapBlock">
@@ -605,7 +605,7 @@
                 </div>
                 <span id="ufcsHint">开启：允许协商 UFCS（由本模块控流并受独立封顶限制，范围 500–13700 mA）。官方原装 100W 头走私有 UFCS（约 11V/9.1A），模块照常接管。关闭：禁止协商 UFCS，多协议头将尝试 SVOOC 或 PPS</span>
               </div>
-              <button class="miuix-switch" id="ufcsSwitch" type="button" role="switch" aria-checked="true"><span></span></button>
+              <button class="miuix-switch" id="ufcsSwitch" type="button" role="switch" aria-checked="true" aria-label="启用 UFCS 协议"><span></span></button>
             </div>
 
             <div class="miuix-row">
@@ -616,7 +616,7 @@
                 </div>
                 <span id="voocHint">关闭可禁止协商 SVOOC，与 UFCS 同时关闭可让多协议充电头走 PPS；开启后由主控与内核钩子协同控流与温控加速</span>
               </div>
-              <button class="miuix-switch" id="voocSwitch" type="button" role="switch" aria-checked="true"><span></span></button>
+              <button class="miuix-switch" id="voocSwitch" type="button" role="switch" aria-checked="true" aria-label="启用 SVOOC 与 VOOC 协议"><span></span></button>
             </div>
 
             <div class="miuix-row">
@@ -627,7 +627,7 @@
                 </div>
                 <span id="ppsHint">关闭后禁止协商 PPS；至少需保留一种快充协议开启</span>
               </div>
-              <button class="miuix-switch" id="ppsSwitch" type="button" role="switch" aria-checked="true"><span></span></button>
+              <button class="miuix-switch" id="ppsSwitch" type="button" role="switch" aria-checked="true" aria-label="启用 PPS 协议"><span></span></button>
             </div>
 
             <div class="miuix-row">
@@ -638,7 +638,7 @@
                 </div>
                 <span id="pps5awHint">原机 PPS 上限 3A（约 33W）。开启后在满足条件时允许请求 5A（约 55W），并按原厂温度档限流：&lt;41°C 5A / 41–42.9°C 3A / ≥43°C 2A；不满足条件自动回落 33W</span>
               </div>
-              <button class="miuix-switch" id="pps5aSwitch" type="button" role="switch" aria-checked="true"><span></span></button>
+              <button class="miuix-switch" id="pps5aSwitch" type="button" role="switch" aria-checked="true" aria-label="启用 55W PPS (5A)"><span></span></button>
             </div>
           </section>
 
@@ -695,7 +695,7 @@
                 </div>
                 <span>到达阈值后按所选模式停充；回差用于避免阈值附近反复抖动。</span>
               </div>
-              <button class="miuix-switch" id="chargeLimitSwitch" type="button" role="switch" aria-checked="false"><span></span></button>
+              <button class="miuix-switch" id="chargeLimitSwitch" type="button" role="switch" aria-checked="false" aria-label="启用自定义停充阈值"><span></span></button>
             </div>
             <div class="form-grid">
               <label class="field">
@@ -741,7 +741,7 @@
                 </div>
                 <span>仅在设定时段内生效，时段外自动恢复常规策略。</span>
               </div>
-              <button class="miuix-switch" id="nightModeSwitch" type="button" role="switch" aria-checked="false"><span></span></button>
+              <button class="miuix-switch" id="nightModeSwitch" type="button" role="switch" aria-checked="false" aria-label="启用分时段夜间慢充"><span></span></button>
             </div>
             <div class="form-grid">
               <label class="field">
@@ -781,7 +781,7 @@
                 </div>
                 <span>复用触控通道识别前台包名，不新增常驻轮询进程。</span>
               </div>
-              <button class="miuix-switch" id="appChargeSwitch" type="button" role="switch" aria-checked="false"><span></span></button>
+              <button class="miuix-switch" id="appChargeSwitch" type="button" role="switch" aria-checked="false" aria-label="启用前台应用联动充电策略"><span></span></button>
             </div>
             <div class="form-grid">
               <label class="field">
@@ -863,7 +863,7 @@
                     </div>
                     <span>默认开启，将 PPS / UFCS 阶梯末档适当抬高，避免在 4500mV 提前退出掉回 5V</span>
                   </div>
-                  <button class="miuix-switch" id="ladderSwitch" type="button" role="switch" aria-checked="true"><span></span></button>
+                  <button class="miuix-switch" id="ladderSwitch" type="button" role="switch" aria-checked="true" aria-label="启用阶梯末档改写"><span></span></button>
                 </div>
                 <div class="miuix-row compact">
                   <div class="row-text">
@@ -873,7 +873,7 @@
                     </div>
                     <span>仅对 UFCS / PPS 拦截提前满充信号（不触碰过温保护），防止提前误判满充</span>
                   </div>
-                  <button class="miuix-switch" id="fullHookSwitch" type="button" role="switch" aria-checked="false"><span></span></button>
+                  <button class="miuix-switch" id="fullHookSwitch" type="button" role="switch" aria-checked="false" aria-label="启用满充票拦截"><span></span></button>
                 </div>
                 <div class="miuix-row compact">
                   <div class="row-text">
@@ -911,7 +911,7 @@
                     </div>
                     <span id="bypassBuckHint">节点不可用时保持关闭，不影响正常快充；开启后仅在系统旁路充电时生效。</span>
                   </div>
-                  <button class="miuix-switch" id="bypassForceBuckSwitch" type="button" role="switch" aria-checked="false"><span></span></button>
+                  <button class="miuix-switch" id="bypassForceBuckSwitch" type="button" role="switch" aria-checked="false" aria-label="启用旁路强制降压断充"><span></span></button>
                 </div>
                 <div class="kv-grid">
                   <div class="kv-cell"><span>生效状态</span><b id="bypassBuckState">—</b></div>
@@ -937,7 +937,7 @@
                     </div>
                     <span id="shellInjectHint">开启后按设定值注入壳温（35.0–45.0°C）；节点不可用、高温或旁路时自动恢复原厂。</span>
                   </div>
-                  <button class="miuix-switch" id="shellInjectSwitch" type="button" role="switch" aria-checked="false"><span></span></button>
+                  <button class="miuix-switch" id="shellInjectSwitch" type="button" role="switch" aria-checked="false" aria-label="启用门控壳温注入"><span></span></button>
                 </div>
                 <div class="form-grid form-grid--single">
                   <label class="field">
@@ -1116,7 +1116,7 @@
     </main>
 
     <!-- TAB 3: 功能（一级分组目录 + 推入式二级详情页） -->
-    <main class="tab-panel" id="tab-features">
+    <main class="tab-panel" id="tab-features" aria-hidden="true" inert>
       <div class="subpage-index" id="featuresIndex" data-subpage-index="features">
         <div class="settings-group-label">性能与显示</div>
         <section class="miuix-card dir-list-card dir-card">
@@ -1286,7 +1286,7 @@
                 </div>
                 <span>开启后在开机时按下方容量与算法重建内存交换区；关闭则不接管，保持系统默认。修改容量或算法会立即尝试应用。</span>
               </div>
-              <button class="miuix-switch" id="zramSwitch" type="button" role="switch" aria-checked="false"><span></span></button>
+              <button class="miuix-switch" id="zramSwitch" type="button" role="switch" aria-checked="false" aria-label="启用 ZRAM 内存压缩"><span></span></button>
             </div>
 
             <div class="touch-rate-block">
@@ -1303,7 +1303,7 @@
                 <button type="button" class="chip-btn" data-zram-mb="custom">自定义</button>
               </div>
               <div class="touch-custom-row" id="zramCustomRow" hidden>
-                <input id="inZramSize" type="number" inputmode="numeric" min="256" max="32768" step="256" placeholder="256–32768 MB">
+                <input id="inZramSize" type="number" inputmode="numeric" min="512" max="32768" step="256" placeholder="512–32768 MB">
                 <button class="miuix-btn primary small" id="zramSizeApplyBtn" type="button">应用</button>
               </div>
             </div>
@@ -1366,7 +1366,7 @@
                 </div>
               </div>
             </div>
-            <p class="touch-tip" id="zramNodegradeTip" hidden>当前 LZ4KDS 已启用不可降级保护（NODEGRADE），压缩异常时不会回退到其他算法。</p>
+            <p class="touch-tip" id="zramNodegradeTip" hidden>当前 LZ4KDS 已启用防降级保护（NODEGRADE），会忽略外部向 comp_algorithm 写入并回退到其他算法的覆盖请求。</p>
           </section>
 
           <details class="miuix-card collapsible" id="zramAlgoGuide">
@@ -1417,7 +1417,7 @@
                 <b>启用自动恢复</b>
                 <span>开启后仅在检测到 &gt;120Hz 档位时生效；默认解锁后延迟 800ms 触发</span>
               </div>
-              <button class="miuix-switch" id="displayOcSwitch" type="button" role="switch" aria-checked="false"><span></span></button>
+              <button class="miuix-switch" id="displayOcSwitch" type="button" role="switch" aria-checked="false" aria-label="启用亮屏或解锁自动恢复超频高刷"><span></span></button>
             </div>
             <button type="button" class="mx-row" id="displayOcTargetTrigger" aria-haspopup="dialog" aria-expanded="false">
               <span class="mx-row__center">
@@ -1502,7 +1502,7 @@
                 </div>
                 <span>开启后写入采样率与游戏增强位；关闭时恢复原厂 120Hz 并关闭增强位。触控配置在下次开机时按开关状态挂载。</span>
               </div>
-              <button class="miuix-switch" id="touchSwitch" type="button" role="switch" aria-checked="true"><span></span></button>
+              <button class="miuix-switch" id="touchSwitch" type="button" role="switch" aria-checked="true" aria-label="启用触控优化"><span></span></button>
             </div>
 
             <div class="touch-rate-block">
@@ -1541,7 +1541,7 @@
                     </div>
                     <span>开启后按前台应用匹配下方规则；未命中或回到桌面时用全局档。息屏时回全局档并暂停查询。</span>
                   </div>
-                  <button class="miuix-switch" id="touchAutoSwitch" type="button" role="switch" aria-checked="false"><span></span></button>
+                  <button class="miuix-switch" id="touchAutoSwitch" type="button" role="switch" aria-checked="false" aria-label="启用按应用切换触控采样率"><span></span></button>
                 </div>
 
                 <div class="touch-rate-block">
@@ -1635,7 +1635,7 @@
                 </div>
                 <span id="shutdownHint">默认只改软件关机电压；高级选项可同时改电量计截止电压</span>
               </div>
-              <button class="miuix-switch" id="shutdownSwitch" type="button" role="switch" aria-checked="true"><span></span></button>
+              <button class="miuix-switch" id="shutdownSwitch" type="button" role="switch" aria-checked="true" aria-label="启用电池解容"><span></span></button>
             </div>
             <div class="form-grid" id="jierongBlock">
               <label class="field">
@@ -1680,7 +1680,7 @@
                   </div>
                   <span id="lowBattDesc">原生策略：通过系统设备策略关闭超级省电（推荐，自动备份与恢复）；电量伪装：极低电量时临时锁定显示电量防止强切超级省电。</span>
                 </div>
-                <button class="miuix-switch" id="lowBattSwitch" type="button" role="switch" aria-checked="false"><span></span></button>
+                <button class="miuix-switch" id="lowBattSwitch" type="button" role="switch" aria-checked="false" aria-label="启用防超级省电"><span></span></button>
               </div>
               <div class="touch-rate-block">
                 <div class="touch-rate-label"><span>方式</span><small id="superPsModeHint">—</small></div>
@@ -1710,7 +1710,7 @@
     </main>
 
     <!-- TAB 4: 诊断（充电会话曲线直接铺开 + 4 项推入式二级详情页） -->
-    <main class="tab-panel" id="tab-diag">
+    <main class="tab-panel" id="tab-diag" aria-hidden="true" inert>
       <div class="subpage-index" id="diagIndex">
         <section class="miuix-card" id="csvSessionsCard">
           <div class="card-head">
@@ -1992,7 +1992,7 @@
     </main>
 
     <!-- TAB 5: 设置与关于（目录入口 + 平铺关于/生态/鸣谢三卡；检查更新独立为二级页） -->
-    <main class="tab-panel" id="tab-settings">
+    <main class="tab-panel" id="tab-settings" aria-hidden="true" inert>
       <div class="subpage-index" id="settingsIndex">
         <div class="settings-group-label">个性化与更新</div>
         <section class="miuix-card dir-card">
@@ -2243,7 +2243,7 @@
                 <b>充电实时常驻通知</b>
                 <small>仅插电时显示实时功率、温度与限流归因，拔线自动销毁</small>
               </div>
-              <button class="miuix-switch" id="liveNotifySwitch" type="button" role="switch" aria-checked="false"><span></span></button>
+              <button class="miuix-switch" id="liveNotifySwitch" type="button" role="switch" aria-checked="false" aria-label="启用充电实时常驻通知"><span></span></button>
             </div>
           </div>
         </div>
@@ -2361,7 +2361,7 @@
                   <b>纯黑深色背景（AMOLED）</b>
                   <small>暗色模式下使用纯黑底色与极深炭黑卡片，夜间更护眼省电</small>
                 </div>
-                <button class="miuix-switch" id="amoledDarkSwitch" type="button" role="switch" aria-checked="false"><span></span></button>
+                <button class="miuix-switch" id="amoledDarkSwitch" type="button" role="switch" aria-checked="false" aria-label="启用纯黑深色背景 AMOLED"><span></span></button>
               </div>
             </div>
             <div class="setting-block">
@@ -2421,21 +2421,21 @@
                   <b>卡片磨砂模糊（毛玻璃）</b>
                   <small>开启呈磨砂玻璃感，关闭呈清透玻璃感；配合不透明度自由调节</small>
                 </div>
-                <button class="miuix-switch on" id="wpGlassSwitch" type="button" role="switch" aria-checked="true"><span></span></button>
+                <button class="miuix-switch on" id="wpGlassSwitch" type="button" role="switch" aria-checked="true" aria-label="启用卡片磨砂模糊"><span></span></button>
               </div>
               <div class="shell-switch-row wp-glass-row">
                 <div class="setting-label">
                   <b>渐进式顶栏模糊护底</b>
                   <small>顶栏下方柔和渐变磨砂，确保浅深壁纸上标题始终清晰</small>
                 </div>
-                <button class="miuix-switch on" id="progBlurSwitch" type="button" role="switch" aria-checked="true"><span></span></button>
+                <button class="miuix-switch on" id="progBlurSwitch" type="button" role="switch" aria-checked="true" aria-label="启用渐进式顶栏模糊护底"><span></span></button>
               </div>
               <div class="shell-switch-row wp-glass-row">
                 <div class="setting-label">
                   <b>高对比度文字（壁纸护眼可读）</b>
                   <small>默认关闭；若所选壁纸较花哨或卡片极透时看不清字，可按需开启增强可读性</small>
                 </div>
-                <button class="miuix-switch" id="wpHighContrastSwitch" type="button" role="switch" aria-checked="false"><span></span></button>
+                <button class="miuix-switch" id="wpHighContrastSwitch" type="button" role="switch" aria-checked="false" aria-label="启用壁纸高对比度文字"><span></span></button>
               </div>
             </div>
             <p class="touch-tip" id="wpStatusTip" style="margin-top:10px">未设置全局壁纸；选图后可按屏幕比例精准裁剪并保存到模块目录。</p>

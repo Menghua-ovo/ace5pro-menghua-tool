@@ -36,6 +36,7 @@
 - **WebUI 壁纸首屏零白雾滚动感知顶栏**：页面位于顶部（`scrollTop ≤ 8px`）时 `.topbar` 保持 100% 完全透明，还原自定义壁纸通透色彩；向下滚动（`html.is-scrolled`）时才通过 `.topbar::before` 与 `mask-image` 羽化渐显柔和毛玻璃护底，消除首屏顶部白雾与硬切边。
 - **进程治理与解容协同加固**：适配内联 `epoll` 等待态（`wait_pid == svc_pid`），修复 `CHARGE_ENABLE 1→0`、冲突域重置与 `kill_module_procs` 的守护进程保护与等待判定，防止误杀守护本体或白等 3 秒超时。
 - **状态文案去歧义与协议枚举补齐**：将 `CTL_PHASE=unsupported` / `no_cap` 文案由「协议旁路 / 功率未知旁路」修正为「原厂供电 (未接管) / 功率未识别 (未接管)」，消除与 ColorOS 系统旁路供电（PLC）的撞词误导；按 `oplus_chg_v2.ko` `enum oplus_chg_usb_type` 修正并补全 `PROTO_MAP`（含 `DCP 5V` / `USB CDP` / `ACA` / `Type-C` / `PD` / `QC 2.0` / `QC 3.0` / `VOOC` 等完整 0–15 枚举）。
+- **发版前全链路综合加固（安全、UI、安装与防损）**：固定档 PD 提速补齐 `WIRED_ICL` / `WIRED_FCC` 原厂安全选票三分类门控、满充（100% SOC）让渡、非 Active 相位过压熔断及双节点写入失败原子回滚；修复 `conf_lock` 同进程重入死锁、解容热同步失败自动回滚不落盘、CSV 读异常跳过防误删、ZRAM swap 真实挂载判定与重建失败自动回滚、卸载按本模块托管标记保护第三方 ZRAM/触控、以及降级安装器 `update-binary` 防原地覆写老配置；修复 WebUI 触控规则选应用回填与删除穿透、深色/Material 3 输入框与壁纸顶栏 `.prog-blur` 开关、Hero 背景图策略条提层、电池健康实际补偿差额与封顶区间展示、选票抽屉多票并列胜出、无障碍与返回栈兜底，并补齐 APK `V2.5.1` 回前台通知状态同步与 `action.sh` 全协议映射。
 
 ### 兼容与升级
 

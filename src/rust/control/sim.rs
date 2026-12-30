@@ -1050,6 +1050,7 @@ fn run_closed_loop_sim(sc: &SimScenario) -> SimReport {
             local_hhmm: None,
             app_charge_fg_pkg: None,
             app_charge_rule: None,
+            wired_boost_oem_gate: Default::default(),
         };
 
         let pre_eff_cap = engine.effective_cap_ma();

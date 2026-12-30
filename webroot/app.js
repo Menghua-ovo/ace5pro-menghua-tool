@@ -53,8 +53,8 @@
     app_bypass: { text: "应用旁路停充", cls: "warn" },
     unsupported: { text: "原厂供电 (未接管)", cls: "offline" },
     no_cap: { text: "功率未识别 (未接管)", cls: "offline" },
-    failsafe: { text: "过压锁存", cls: "danger" },
-    failsafe_latched: { text: "过压熔断锁存", cls: "danger" },
+    failsafe: { text: "过压锁存停充", cls: "danger" },
+    failsafe_latched: { text: "过压熔断退回", cls: "danger" },
     stopped: { text: "服务已停用", cls: "offline" },
     idle: { text: "待机", cls: "offline" }
   };
@@ -89,7 +89,10 @@
     invalid_module_id: "目标模块 ID 不合法",
     module_not_found: "未找到目标模块目录",
     invalid_domains: "冲突功能域参数无效",
-    node_not_found: "该控制节点在当前内核中不存在或暂未就绪"
+    node_not_found: "该控制节点在当前内核中不存在或暂未就绪",
+    sync_failed: "同步内核节点失败，未修改磁盘配置",
+    restore_failed: "还原原生策略文件失败，已安全保留备份",
+    apply_failed: "写入成功，但立即应用到内核节点失败"
   };
   var CSV_SERIES_META = [
     { key: "power", label: "功率", unit: "W", color: "var(--mx-primary)", dec: 1 },
@@ -965,6 +968,7 @@
     zramAlgoSig: "",
     appChargeProfile: "gentle",
     liveBuf: [],
+    liveWasOnline: false,
     healthOpen: false,
     busy: false
   };
@@ -1030,7 +1034,9 @@
     metadata_low_space: "/metadata 剩余空间不足 10 MiB",
     conf_write_failed: "写入 preinit 配置失败",
     preinit_dir_failed: "创建 preinit 目录失败",
-    ko_copy_failed: "拷贝 ZRAM KO 资产失败"
+    ko_copy_failed: "拷贝 ZRAM KO 资产失败",
+    ksud_refresh_failed: "刷新 KernelSU initrc 失败",
+    metadata_remove_failed: "清理 KernelSU metadata 副本失败"
   };
   function protoPresetLabel(v) {
     var k = String(v == null ? "" : v).trim();
@@ -1095,10 +1101,14 @@
       return "—";
     return (o / c).toFixed(2) + "x";
   }
-  function zramSelftestOk(codec, io) {
+  function zramSelftestState(codec, io) {
     var c = String(codec == null ? "" : codec).trim();
     var i = String(io == null ? "" : io).trim();
-    return c === "0" && i === "0";
+    if (c === "" && i === "" || c === "-1" || i === "-1")
+      return "unrun";
+    if (c === "0" && i === "0")
+      return "ok";
+    return "bad";
   }
   function lz4kdsBlockReasonText(code) {
     var raw = String(code == null ? "" : code).trim();
@@ -1136,8 +1146,19 @@
     var pps5aOn = d.CFG_PPS_5A_ENABLE !== "0";
     var koOn = d.CFG_PPS_55W_KO_ENABLE === "1";
     var enabled = pps5aOn && (dtbo5a || koOn);
+    if (d.CFG_CHARGE_ENABLE === "0") {
+      return {
+        key: "master_off",
+        tone: "offline",
+        canActivate,
+        enabled,
+        label: "控充已停用",
+        sub: "充电总开关已关闭 · 未接管"
+      };
+    }
+    var notOffline = d.WIRED_ONLINE !== "0";
     var ppsEff = Number(d.PPS_CAP_EFF);
-    var activeNow = enabled && (d.PPS_55W_KO_ACTIVE === "1" || d.CHARGE_TYPE === "8" && isFinite(ppsEff) && ppsEff >= 4000);
+    var activeNow = notOffline && enabled && (d.PPS_55W_KO_ACTIVE === "1" || d.CHARGE_TYPE === "8" && isFinite(ppsEff) && ppsEff >= 4000);
     if (!canActivate) {
       return {
         key: "unavailable",
@@ -1376,16 +1397,49 @@
     var rawFccNum = Number(d.BATT_RAW_FCC);
     var fccOff = Number(d.BATT_TERM_FCC_OFFSET);
     var designCap = Number(d.BATT_DESIGN_CAP);
+    var dispFccRaw = d.HEALTH_FCC !== undefined && d.HEALTH_FCC !== "" ? d.HEALTH_FCC : d.BATT_FCC;
+    var dispFccNum = Number(dispFccRaw);
+    var actualDeltaNum = NaN;
+    if (d.BATT_FCC_ACTUAL_DELTA !== undefined && d.BATT_FCC_ACTUAL_DELTA !== "" && isFinite(Number(d.BATT_FCC_ACTUAL_DELTA))) {
+      actualDeltaNum = Math.round(Number(d.BATT_FCC_ACTUAL_DELTA));
+    } else if (dispFccRaw !== undefined && dispFccRaw !== "" && isFinite(dispFccNum) && dispFccNum > 0 && isFinite(rawFccNum) && rawFccNum > 0) {
+      actualDeltaNum = Math.round(dispFccNum) - Math.round(rawFccNum);
+    } else if (isFinite(fccOff) && fccOff !== 0 && isFinite(rawSohNum) && rawSohNum > 0) {
+      actualDeltaNum = Math.trunc(fccOff * Math.floor(rawSohNum) / 100);
+    }
+    var rawFccMin = d.BATT_RAW_FCC_MIN !== undefined && d.BATT_RAW_FCC_MIN !== "" ? Number(d.BATT_RAW_FCC_MIN) : NaN;
+    var rawFccMax = d.BATT_RAW_FCC_MAX !== undefined && d.BATT_RAW_FCC_MAX !== "" ? Number(d.BATT_RAW_FCC_MAX) : NaN;
     var rawFccText = "—";
     if (coeffOk && d.BATT_RAW_FCC !== undefined && d.BATT_RAW_FCC !== "" && isFinite(rawFccNum) && rawFccNum > 0) {
-      var fccParts = [Math.round(rawFccNum) + " mAh"];
+      var fccHead = "";
+      var fccNotes = [];
+      if (capped) {
+        if (isFinite(rawFccMin) && rawFccMin > 0 && isFinite(rawFccMax) && rawFccMax > rawFccMin) {
+          fccHead = Math.round(rawFccMin) + "–" + Math.round(rawFccMax) + " mAh";
+          fccNotes.push("表显封顶估算区间");
+        } else {
+          var lb = isFinite(rawFccMin) && rawFccMin > 0 ? Math.round(rawFccMin) : Math.round(rawFccNum);
+          fccHead = "≥ " + lb + " mAh";
+          fccNotes.push("表显封顶下界");
+        }
+      } else {
+        fccHead = Math.round(rawFccNum) + " mAh";
+      }
       if (isFinite(designCap) && designCap > 0) {
-        fccParts.push("占设计 " + (rawFccNum / designCap * 100).toFixed(1) + "%");
+        fccNotes.push("占设计 " + (rawFccNum / designCap * 100).toFixed(1) + "%");
       }
-      if (isFinite(fccOff) && fccOff !== 0) {
-        fccParts.push("补偿 " + (fccOff > 0 ? "+" : "") + Math.round(fccOff) + " mAh");
+      if (isFinite(actualDeltaNum) && actualDeltaNum !== 0) {
+        var dSign = actualDeltaNum > 0 ? "+" : "";
+        if (isFinite(fccOff) && fccOff !== 0 && Math.round(fccOff) !== actualDeltaNum) {
+          var cSign = fccOff > 0 ? "+" : "";
+          fccNotes.push("实际补偿 " + dSign + actualDeltaNum + " mAh / 档位系数 " + cSign + Math.round(fccOff) + " mAh");
+        } else {
+          fccNotes.push("实际补偿 " + dSign + actualDeltaNum + " mAh");
+        }
+      } else if (isFinite(fccOff) && fccOff !== 0) {
+        fccNotes.push("档位系数 " + (fccOff > 0 ? "+" : "") + Math.round(fccOff) + " mAh");
       }
-      rawFccText = fccParts.length > 1 ? fccParts[0] + "（" + fccParts.slice(1).join(" · ") + "）" : fccParts[0];
+      rawFccText = fccNotes.length ? fccHead + "（" + fccNotes.join(" · ") + "）" : fccHead;
     }
     var qmaxNum = Number(d.BATT_QMAX_MAH);
     var qmaxText = d.BATT_QMAX_MAH !== undefined && d.BATT_QMAX_MAH !== "" && isFinite(qmaxNum) && qmaxNum > 0 ? Math.round(qmaxNum) + " mAh" : "—";
@@ -1418,7 +1472,9 @@
       csvTrendText = trendBits.join(" · ");
     var designCapText = d.BATT_DESIGN_CAP !== undefined && d.BATT_DESIGN_CAP !== "" && isFinite(designCap) && designCap > 0 ? Math.round(designCap) + " mAh" : "—";
     var termVbat = Number(d.BATT_TERM_VBAT_UV);
-    var explainText = coeffOk ? zeroOffset ? "当前截止电压" + (isFinite(termVbat) && termVbat > 0 ? "（" + Math.round(termVbat / 1000) + " mV）" : "") + "低于设备树补偿起算档，内核未叠加偏移，系统表显即原始值（纯只读）。" : "已匹配设备树硅碳补偿档位（" + (isFinite(termVbat) && termVbat > 0 ? Math.round(termVbat / 1000) + " mV 档 · " : "") + "纯只读反推，不写入任何电池参数）。" : "欧加冰川硅碳电池表显健康度通常含正向补偿；升级或读取设备树补偿表后将自动反推未补偿原始值（纯只读）。";
+    var termVbatLabel = isFinite(termVbat) && termVbat > 0 ? "（" + Math.round(termVbat / 1000) + " mV）" : "";
+    var belowMinFlag = d.BATT_TERM_BELOW_MIN;
+    var explainText = coeffOk ? zeroOffset ? belowMinFlag === "1" ? "当前截止电压" + termVbatLabel + "低于设备树补偿起算档，内核未叠加偏移，系统表显即原始值（纯只读）。" : belowMinFlag === "0" ? "当前截止电压" + termVbatLabel + "已命中设备树档位，但该档补偿系数为 0，系统表显即原始值（纯只读）。" : "当前截止电压" + termVbatLabel + "无补偿偏移（低于设备树补偿起算档或该档系数为 0），系统表显即原始值（纯只读）。" : "已匹配设备树硅碳补偿档位（" + (isFinite(termVbat) && termVbat > 0 ? Math.round(termVbat / 1000) + " mV 档 · " : "") + "纯只读反推，不写入任何电池参数）。" : "欧加冰川硅碳电池表显健康度通常含正向补偿；升级或读取设备树补偿表后将自动反推未补偿原始值（纯只读）。";
     return {
       coeffOk,
       capped,
@@ -1477,6 +1533,12 @@
     CABLE_MAX_VOTER: "数据线规格/eMark 上限",
     EMARK_VOTER: "数据线 eMark 电流上限",
     IBUS_OVER_VOTER: "输入总线过流保护",
+    IBAT_OVER_VOTER: "电芯过流保护",
+    BAD_SUBBOARD_VOTER: "副板/尾插异常保护",
+    SVOOC_CURR_OCP_VOTER: "SuperVOOC 过流保护",
+    VERITY_VOTER: "系统完整性/校验保护",
+    MAX_VOTER: "协议/路径最大电流上限",
+    BASE_MAX_VOTER: "基础硬件最大电流上限",
     VBAT_OVER_VOTER: "电芯过压保护",
     TFG_VOTER: "电量计芯片高温保护（T_FG）",
     CHG_FULL_VOTER: "满充截止保护",
@@ -1590,7 +1652,7 @@
         return "UFCS_CURR";
       if (ctype === "8")
         return "PPS_CURR";
-      if (ctype === "14")
+      if (ctype === "14" || ctype === "13")
         return "VOOC_CURR";
       return "WIRED_FCC";
     }
@@ -1598,7 +1660,7 @@
       return "UFCS_CURR";
     if (ctype === "8")
       return "PPS_CURR";
-    if (ctype === "14")
+    if (ctype === "14" || ctype === "13")
       return "VOOC_CURR";
     if (ctype === "6" || ctype === "4" || ctype === "2" || ctype === "1")
       return "WIRED_FCC";
@@ -1614,23 +1676,69 @@
     var forceVal = String(kv.FORCE_VAL == null ? "" : kv.FORCE_VAL).trim();
     var count = Math.max(0, Math.min(64, Math.round(Number(kv.VOTER_COUNT) || 0)));
     var voters = [];
+    var activeComputed = 0;
     for (var i = 1;i <= count; i++) {
       var client = String(kv["VOTER_" + i + "_CLIENT"] || "").trim();
       if (!client)
         continue;
       var val = String(kv["VOTER_" + i + "_VAL"] == null ? "" : kv["VOTER_" + i + "_VAL"]).trim();
       var en = kv["VOTER_" + i + "_EN"] !== "0";
-      var isWinner = !forceActive && !!effectiveClient && client === effectiveClient;
+      if (en)
+        activeComputed++;
       voters.push({
         client,
         label: voterClientLabel(client),
         val,
         valText: formatVoterValue(node, val),
         enabled: en,
-        isWinner
+        isWinner: false
       });
     }
     var vt = voteType.toLowerCase();
+    var winners = [];
+    if (!forceActive) {
+      var effNum = Number(effectiveVal);
+      var effIsNum = effectiveVal !== "" && effectiveVal !== "NA" && isFinite(effNum);
+      var isBoolType = vt === "bool" || vt === "set_any";
+      var matchedByVal = [];
+      if (effIsNum) {
+        for (var m = 0;m < voters.length; m++) {
+          if (!voters[m].enabled)
+            continue;
+          var vn = Number(voters[m].val);
+          if (isBoolType) {
+            if (effNum !== 0 && isFinite(vn) && vn !== 0)
+              matchedByVal.push(voters[m]);
+          } else if (isFinite(vn) && vn === effNum) {
+            matchedByVal.push(voters[m]);
+          }
+        }
+      }
+      var tied = kv.EFFECTIVE_TIED === "1" || matchedByVal.length > 1;
+      if (tied && matchedByVal.length > 0) {
+        for (var t = 0;t < matchedByVal.length; t++) {
+          matchedByVal[t].isWinner = true;
+          winners.push(matchedByVal[t]);
+        }
+      } else if (effectiveClient) {
+        for (var w = 0;w < voters.length; w++) {
+          if (voters[w].client === effectiveClient) {
+            voters[w].isWinner = true;
+            winners.push(voters[w]);
+            break;
+          }
+        }
+      } else if (matchedByVal.length === 1) {
+        matchedByVal[0].isWinner = true;
+        winners.push(matchedByVal[0]);
+      }
+    }
+    var isTied = !forceActive && (kv.EFFECTIVE_TIED === "1" || winners.length > 1);
+    if (!effectiveClient && winners.length === 1) {
+      effectiveClient = winners[0].client;
+    }
+    var activeRaw = kv.ACTIVE_VOTER_COUNT;
+    var activeCount = activeRaw !== undefined && activeRaw !== "" && isFinite(Number(activeRaw)) && Number(activeRaw) >= 0 ? Math.round(Number(activeRaw)) : activeComputed;
     voters.sort(function(a, b) {
       if (a.isWinner !== b.isWinner)
         return a.isWinner ? -1 : 1;
@@ -1657,15 +1765,29 @@
       forceActive,
       forceVal,
       forceValText: formatVoterValue(node, forceVal),
+      totalCount: voters.length,
+      activeCount,
+      isTied,
+      winners,
       voters
     };
   }
   function formatVotersSnapshot(parsed) {
     if (!parsed || !parsed.node)
       return "";
+    var winTxt = "";
+    if (parsed.isTied && parsed.winners && parsed.winners.length > 1) {
+      winTxt = " winners_tied=" + parsed.winners.map(function(w) {
+        return w.client;
+      }).join(",");
+    } else if (parsed.effectiveClient) {
+      winTxt = " winner=" + parsed.effectiveClient + " (" + parsed.effectiveClientLabel + ")";
+    }
+    var totalN = typeof parsed.totalCount === "number" ? parsed.totalCount : parsed.voters ? parsed.voters.length : 0;
+    var activeN = typeof parsed.activeCount === "number" ? parsed.activeCount : totalN;
     var lines = [
-      "[MHT Votable Snapshot] " + parsed.node + " (" + parsed.voteTypeText + ")",
-      "effective=" + (parsed.effectiveVal || "NA") + (parsed.effectiveClient ? " winner=" + parsed.effectiveClient + " (" + parsed.effectiveClientLabel + ")" : ""),
+      "[MHT Votable Snapshot] " + parsed.node + " (" + parsed.voteTypeText + ", total=" + totalN + ", active=" + activeN + ")",
+      "effective=" + (parsed.effectiveVal || "NA") + winTxt,
       "force=" + (parsed.forceActive ? "1:" + parsed.forceVal : "0")
     ];
     if (!parsed.voters.length) {
@@ -1731,16 +1853,44 @@
         fn();
     });
     window.__menghuaHandleBack = function() {
-      if (!layerBackStack.length)
-        return false;
-      var top = layerBackStack[layerBackStack.length - 1];
-      if (layerBackRequestClose(top))
+      if (layerBackStack.length) {
+        var top = layerBackStack[layerBackStack.length - 1];
+        if (layerBackRequestClose(top))
+          return true;
+        var id = layerBackStack.pop();
+        var fn = closers && closers[id];
+        if (typeof fn === "function")
+          fn();
         return true;
-      var id = layerBackStack.pop();
-      var fn = closers && closers[id];
-      if (typeof fn === "function")
-        fn();
-      return true;
+      }
+      var fallbacks = [
+        ["modalBackdrop", "modal"],
+        ["cropModal", "cropModal"],
+        ["optionSheet", "optionSheet"],
+        ["ruleEditSheet", "ruleEdit"],
+        ["appPickerSheet", "appPicker"],
+        ["presetSheet", "presetSheet"],
+        ["shareSheet", "shareSheet"],
+        ["voterSheet", "voterSheet"],
+        ["healthSheet", "healthSheet"],
+        ["csvSheet", "csvSheet"],
+        ["csvModalBackdrop", "csvModal"]
+      ];
+      for (var i = 0;i < fallbacks.length; i++) {
+        var el = $(fallbacks[i][0]);
+        if (el && !el.hidden) {
+          var cfn = closers && closers[fallbacks[i][1]];
+          if (typeof cfn === "function") {
+            cfn();
+            return true;
+          }
+        }
+      }
+      if (state.subpage && closers && typeof closers.subpage === "function") {
+        closers.subpage();
+        return true;
+      }
+      return false;
     };
   }
   function dSvgRect(svg) {
@@ -2119,6 +2269,9 @@
           diagActivate();
       });
     }
+  }
+  function initTabs() {
+    applyTab(TAB_ORDER[state.tab] !== undefined ? TAB_ORDER[state.tab] : 0);
   }
   function switchTab(tab) {
     if (TAB_ORDER[tab] === undefined || state.tab === tab)
@@ -2553,7 +2706,7 @@
     MEDIA_VOLUME_STEPS: { code: "MV", kind: "media", label: "媒体音量总阶数" },
     ZRAM_ENABLE: { code: "Z", kind: "bool", label: "ZRAM" },
     ZRAM_ALGO: { code: "ZA", kind: "algo", label: "ZRAM 压缩算法" },
-    ZRAM_SIZE_MB: { code: "ZS", kind: "int", min: 256, max: 32768, label: "ZRAM 容量", unit: "MB" },
+    ZRAM_SIZE_MB: { code: "ZS", kind: "int", min: 512, max: 32768, label: "ZRAM 容量", unit: "MB" },
     LOW_BATT_HOLD_ENABLE: { code: "LB", kind: "bool", label: "防超级省电" },
     LOW_BATT_HOLD_MODE: { code: "LM", kind: "enum", values: ["native", "dumpsys"], label: "防超级省电方式" }
   };
@@ -3343,7 +3496,7 @@
       row.appendChild(del);
       (function(p, r) {
         row.addEventListener("click", function(e) {
-          if (e.target === del)
+          if (e.target && e.target.closest && e.target.closest("[data-rule-del]"))
             return;
           openRuleEdit(p, r);
         });
@@ -3502,7 +3655,7 @@
     });
   }
   function openAppPicker(targetId) {
-    APP_PICK_TARGET = targetId ? String(targetId) : "inTouchRulePkg";
+    APP_PICK_TARGET = typeof targetId === "string" && targetId ? targetId : "inTouchRulePkg";
     var layer = $("appPickerSheet");
     if (!layer)
       return;
@@ -3907,9 +4060,10 @@
           $("zramSddcDetail").textContent = "别名 " + Math.round(num(d.ZRAM_SDDC_ALIASES, 0)) + " · 增量 " + Math.round(num(d.ZRAM_SDDC_DELTAS, 0)) + " · 失败 " + Math.round(num(d.ZRAM_SDDC_DECODE_FAIL, 0));
         var stEl = $("zramSelftest");
         if (stEl) {
-          var stOk = zramSelftestOk(codec, io);
-          stEl.textContent = "codec=" + (codec || "—") + " / io=" + (io || "—") + (codec === "" && io === "" ? "" : stOk ? " · 正常" : " · 异常");
-          stEl.classList.toggle("is-bad", (codec !== "" || io !== "") && !stOk);
+          var stMode = zramSelftestState(codec, io);
+          var stSuffix = codec === "" && io === "" ? "" : stMode === "ok" ? " · 正常" : stMode === "unrun" ? " · 未执行" : " · 异常";
+          stEl.textContent = "codec=" + (codec || "—") + " / io=" + (io || "—") + stSuffix;
+          stEl.classList.toggle("is-bad", stMode === "bad");
         }
         if ($("zramDownstream")) {
           var dsOk = d.ZRAM_LZ4KDS_DOWNSTREAM_OK === "1";
@@ -3923,7 +4077,7 @@
         }
       }
       if ($("zramNodegradeTip")) {
-        $("zramNodegradeTip").hidden = !String(d.ZRAM_LZ4KDS_NODEGRADE || "").trim();
+        $("zramNodegradeTip").hidden = !/^(y|1)$/i.test(String(d.ZRAM_LZ4KDS_NODEGRADE || "").trim());
       }
     }
     if ($("zramAlgoTip")) {
@@ -4270,6 +4424,7 @@
   function setDirty(on) {
     state.dirty = !!on;
     $("saveBar").classList.toggle("dirty", !!on);
+    document.documentElement.classList.toggle("has-save-bar", !!on);
     $("dirtyText").textContent = on ? "有未保存的参数更改" : "参数已同步";
     $("discardBtn").disabled = !on;
     $("saveConfBtn").disabled = !on;
@@ -4321,16 +4476,29 @@
           if (kv.ZRAM_LZ4KDS_ALGO_REVERTED)
             lzMsg += "，已保持原算法 " + kv.ZRAM_LZ4KDS_ALGO_REVERTED;
         }
+        var zramRc7Msg = function() {
+          var st = state.status || {};
+          var builtinOwned = kv.ZRAM_LZ4KDS_BUILTIN_OWNED === "1" || st.ZRAM_LZ4KDS_BUILTIN_OWNED === "1" || st.ZRAM_LZ4KDS_BUILTIN_ENABLED === "1" && !String(st.ZRAM_LZ4KDS_EXT_ID || "").trim() && st.ZRAM_LZ4KDS_CONFLICT !== "1";
+          if (builtinOwned) {
+            return "内置 lz4kds 已由 preinit 托管，重启后按新参数生效";
+          }
+          return "检测到独立 lz4kds 模块活跃，已安全跳过工具箱重建";
+        };
         if (opts.successMsg) {
           var okMsg = opts.successMsg;
           if (kv.VOLUME_REBOOT_REQUIRED === "1")
             okMsg += "；音量阶数需重启生效";
           if (lzMsg)
             okMsg += "；" + lzMsg;
-          if (kv.ZRAM_APPLY_RC === "7")
-            okMsg += "；检测到独立 lz4kds 模块活跃，已安全跳过工具箱重建";
-          else if (kv.ZRAM_CHANGED === "1")
-            okMsg += "；ZRAM 已按新参数重建";
+          if (kv.ZRAM_APPLY_RC === "7") {
+            okMsg += "；" + zramRc7Msg();
+          } else if (kv.ZRAM_CHANGED === "1") {
+            if (kv.ZRAM_APPLY_RC === "0") {
+              okMsg += "；ZRAM 已按新参数重建" + (kv.ZRAM_FALLBACK === "1" ? "（配置算法不可用，已自动回退）" : "");
+            } else {
+              okMsg += "；ZRAM 配置已保存，但立即重建失败（rc=" + (kv.ZRAM_APPLY_RC || "?") + "），重启后将重试";
+            }
+          }
           toast(okMsg);
         } else if (kv.VOLUME_REBOOT_REQUIRED === "1" || kv.ZRAM_CHANGED === "1" || lzMsg) {
           var msgs = [];
@@ -4341,7 +4509,7 @@
             msgs.push(lzMsg);
           if (kv.ZRAM_CHANGED === "1") {
             if (kv.ZRAM_APPLY_RC === "7") {
-              msgs.push("检测到独立 lz4kds 模块活跃，已安全跳过工具箱重建");
+              msgs.push(zramRc7Msg());
             } else if (kv.ZRAM_APPLY_RC === "0") {
               var zmsg = "ZRAM 已立即应用：" + fmtZramSize(kv.ZRAM_APPLIED_MB) + " · " + (kv.ZRAM_APPLIED_ALGO || "—");
               if (kv.ZRAM_FALLBACK === "1")
@@ -4847,7 +5015,7 @@
     var sw = $("pps5aSwitch");
     setSwitch("pps5aSwitch", st.enabled);
     if (sw)
-      sw.disabled = !st.canActivate;
+      sw.disabled = !st.canActivate || st.key === "master_off";
     if ($("pps5aPill")) {
       var pill = $("pps5aPill");
       pill.className = "node-pill";
@@ -4860,7 +5028,9 @@
       pill.textContent = st.label;
     }
     if ($("pps5awHint")) {
-      if (!st.canActivate) {
+      if (st.key === "master_off") {
+        $("pps5awHint").textContent = "充电接管总开关已关闭，55W PPS 当前未接管；重新开启总开关后自动恢复。";
+      } else if (!st.canActivate) {
         $("pps5awHint").textContent = "当前环境暂不支持激活 55W PPS，将自动以原厂 3A（约 33W）安全充电。";
       } else if (st.key === "active") {
         $("pps5awHint").textContent = "55W PPS 已激活运行中；按温度档自动限流：<41°C 5A / 41–42.9°C 3A / ≥43°C 2A（系统图标可能仍显示 33W，以实际功率为准）。";
@@ -6593,6 +6763,25 @@
       return "无法识别内核 KMI：uname -r 与 /proc/version 均无法解析出标准 GKI KMI。请确认内核是否为官方 6.6-android15-8-4k；模块已 fail-closed 降级用户态控流，不会盲插 KO。";
     return "";
   }
+  function parseTfgState(d) {
+    var raw = String(d && d.TFG_STAT || "").trim();
+    var tfgT = num(d && d.TFG_TEMP, -1);
+    if (raw) {
+      var parts = raw.split(/\s+/);
+      if (parts.length >= 3) {
+        var ok = parts[0] === "1";
+        var temp01 = Number(parts[1]);
+        var seq = Number(parts[2]);
+        if (!ok || !isFinite(seq) || seq <= 0 || !isFinite(temp01) || temp01 < 0) {
+          return { sampled: false, temp: -1, raw };
+        }
+        return { sampled: true, temp: temp01, raw };
+      }
+    }
+    if (tfgT > 0)
+      return { sampled: true, temp: tfgT, raw };
+    return { sampled: false, temp: -1, raw };
+  }
   function renderDiagHookStates(d, hookLoaded) {
     var kmi = String(d.KMI_STATUS || "unknown");
     var kmiLabel = KMI_STATUS_TEXT[kmi] || KMI_STATUS_TEXT.unknown;
@@ -6601,9 +6790,11 @@
     var reasonShort = reason === "none" ? "未发现钩子失败" : HOOK_FAIL_SHORT[reason] || HOOK_FAIL_SHORT.unknown;
     var reasonLong = reason === "none" ? "HOOK_FAIL_REASON=none" : (HOOK_FAIL_TEXT[reason] || HOOK_FAIL_TEXT.unknown) + " (" + reason + ")";
     renderKvTwoLine($("hookFailState"), reasonShort, reasonLong);
-    renderKvTwoLine($("hookAbiState"), hookLoaded ? "ko_abi=10" : "未加载", hookLoaded ? "KMI " + (d.KMI_KEY || "—") : "目标 ABI 10 · 等待加载");
-    var tfgT = num(d.TFG_TEMP, -1);
-    renderKvTwoLine($("tfgState"), tfgT >= 0 ? (tfgT / 10).toFixed(1) + "°C" : "不可用", String(d.TFG_STAT || "").trim() || "TFG_STAT 为空");
+    var rawAbi = String(d.KO_ABI || d.CVCHG_KO_ABI || "").trim();
+    var abiStr = /^\d+$/.test(rawAbi) && Number(rawAbi) > 0 ? rawAbi : "10";
+    renderKvTwoLine($("hookAbiState"), hookLoaded ? "ko_abi=" + abiStr : "未加载", hookLoaded ? "KMI " + (d.KMI_KEY || "—") : "目标 ABI 10 · 等待加载");
+    var tfgInfo = parseTfgState(d);
+    renderKvTwoLine($("tfgState"), tfgInfo.sampled ? (tfgInfo.temp / 10).toFixed(1) + "°C" : "未采样", tfgInfo.raw || "TFG_STAT 为空");
     var svs = parseSvoocStat(d);
     var svMain = svs.valid ? "SVOOC 加速 · curr " + (svs.currOk ? "✓" : "✗") + " / full " + (svs.fullOk ? "✓" : "✗") + " / warm " + (svs.warmOk ? "✓" : "✗") : "SVOOC 状态不可用";
     var svSub = "IBUS " + num(d.SVOOC_IBUS_MA, 0) + "mA · INIT " + num(d.SVOOC_INIT_CAP_MA, 0) + "mA · " + (svs.raw || "svooc_stat 为空");
@@ -6771,6 +6962,9 @@
       d.RUN_MODE || "",
       d.WATCHDOG_ACTIVE || "",
       d.TFG_TEMP || "",
+      d.TFG_STAT || "",
+      d.KO_ABI || "",
+      d.FAILSAFE_MODE || "",
       d.SVOOC_STAT || "",
       d.SHELL_INJECT_STATE || "",
       d.SHELL_INJECT_ACTIVE || "",
@@ -6815,9 +7009,9 @@
       if (kmiText)
         addNotice("warn", kmiText);
     }
-    var tfgT = num(d.TFG_TEMP, -1);
-    if (tfgT >= 720) {
-      addNotice("warn", "保护板温度 T_FG " + (tfgT / 10).toFixed(1) + "°C，已进入 72.0–77.5°C 软降流区间；请降低负载或暂停快充，避免接近 80.0°C 原厂硬切断。");
+    var tfgInfoN = parseTfgState(d);
+    if (tfgInfoN.sampled && tfgInfoN.temp >= 720) {
+      addNotice("warn", "保护板温度 T_FG " + (tfgInfoN.temp / 10).toFixed(1) + "°C，已进入 72.0–77.5°C 软降流区间；请降低负载或暂停快充，避免接近 80.0°C 原厂硬切断。");
     }
     if (d.CFG_SHELL_TEMP_INJECT === "1" && d.SHELL_INJECT_NODE_OK !== "1") {
       addNotice("warn", "门控壳温注入已开启，但未检测到 shell_back 节点，当前不可用。");
@@ -6856,9 +7050,12 @@
     } else if (d.CFG_ZRAM_ENABLE === "1" && d.ZRAM_MANAGED !== "1" && d.ZRAM_ACTIVE === "1") {
       addNotice("warn", "ZRAM 当前运行参数与配置不一致（配置 " + fmtZramSize(num(d.CFG_ZRAM_SIZE_MB, 0)) + " / " + (d.CFG_ZRAM_ALGO || "—") + "），重新应用后会重建。");
     }
-    if (d.CTL_PHASE === "failsafe" || d.CTL_PHASE === "failsafe_latched") {
+    var fsMode = String(d.FAILSAFE_MODE || "").trim().toLowerCase();
+    if (fsMode === "latch" || fsMode === "" && d.CTL_PHASE === "failsafe") {
       var recMv = num(d.CFG_FAILSAFE_RECOVER_MV, 4200);
-      addNotice("danger", "已触发 FAILSAFE 过压锁存保护（CHG_DISABLE=1），需单芯电压回落至 " + recMv + "mV 以下或物理拔线恢复。");
+      addNotice("danger", "已触发 FAILSAFE 过压锁存停充保护（CHG_DISABLE=1），需单芯电压回落至 " + recMv + "mV 以下或物理拔线恢复。");
+    } else if (fsMode === "breaker" || fsMode === "" && d.CTL_PHASE === "failsafe_latched") {
+      addNotice("danger", "已触发 FAILSAFE 过压保护熔断并退回原厂接管（已释放 CHG_DISABLE 不再强制停充），本次插电不再重接管，拔线后重置。");
     }
     var conflictPending = num(d.CONFLICT_PENDING_COUNT, 0);
     if (conflictPending > 0) {
@@ -6887,6 +7084,15 @@
     }
   }
   function livePush(d) {
+    var online = d.WIRED_ONLINE === "1";
+    if (!online) {
+      state.liveWasOnline = false;
+      return;
+    }
+    if (!state.liveWasOnline) {
+      state.liveBuf.length = 0;
+      state.liveWasOnline = true;
+    }
     var mw = num(d.PACK_MW, 0);
     var pt = {
       ts: Date.now(),
@@ -6894,7 +7100,7 @@
       ibat: Math.abs(num(d.IBAT_MA, 0)),
       temp: num(d.BATT_TEMP, 0) / 10,
       soc: num(d.UI_SOC, 0),
-      online: d.WIRED_ONLINE === "1"
+      online: true
     };
     var buf = state.liveBuf;
     buf.push(pt);
@@ -6909,13 +7115,16 @@
     var nowEl = $("liveChartNow");
     var rangeEl = $("liveChartRange");
     var hintEl = $("liveChartHint");
+    var curOnline = !!(state.status && state.status.WIRED_ONLINE === "1");
     while (svg.firstChild)
       svg.removeChild(svg.firstChild);
     if (buf.length < 2) {
       if (nowEl)
         nowEl.textContent = "— W";
       if (rangeEl)
-        rangeEl.textContent = "等待数据";
+        rangeEl.textContent = curOnline ? "等待数据" : "未插电";
+      if (hintEl)
+        hintEl.textContent = curOnline ? "实时 · 最近 10 分钟" : "未插电 · 等待插电采样";
       return;
     }
     var W = 340, H = 76, padT = 8, padB = 8;
@@ -6978,7 +7187,7 @@
       rangeEl.textContent = "峰值 " + hi.toFixed(1) + " W · 跨度 " + spanMin + " 分钟";
     }
     if (hintEl) {
-      hintEl.textContent = buf[buf.length - 1].online ? "实时 · 最近 10 分钟" : "未插电 · 最后一段走势";
+      hintEl.textContent = curOnline ? "实时 · 最近 10 分钟" : "未插电 · 上次充电走势";
     }
   }
   function renderHealth(d) {
@@ -7034,7 +7243,7 @@
     if (!bar)
       return;
     bar.textContent = "";
-    var limitShowsPdBoost = d && d.WIRED_ONLINE === "1" && (d.LIMIT_CODE === "pd_boost" || d.LIMIT_CODE === "pd_boost_cap");
+    var limitShowsPdBoost = d && d.WIRED_ONLINE === "1" && (d.LIMIT_CODE === "pd_boost" || d.LIMIT_CODE === "pd_boost_active" || d.LIMIT_CODE === "pd_boost_cap");
     var items = buildReasonItems(d).filter(function(it) {
       return !(limitShowsPdBoost && it.key === "pd_boost");
     });
@@ -7189,7 +7398,8 @@
     d.CFG_TOUCH_ENABLE = d.CFG_TOUCH_ENABLE === "0" ? "0" : "1";
     var isHt = d.CTL_PHASE === "high_temp" || d.HT_HOLD === "1";
     var isBypass = d.CTL_PHASE === "bypass" || d.PLC_BYPASS === "1";
-    var tfgT = num(d.TFG_TEMP, -1);
+    var tfgInfo = parseTfgState(d);
+    var tfgT = tfgInfo.sampled ? tfgInfo.temp : -1;
     var svs = parseSvoocStat(d);
     state.status = d;
     if ($("aboutVersion"))
@@ -7261,9 +7471,9 @@
     var st = (num(d.SHELL_TEMP, 0) / 10).toFixed(1);
     $("tempVal").textContent = bt + "/" + st;
     if ($("tfgVal"))
-      $("tfgVal").textContent = tfgT >= 0 ? (tfgT / 10).toFixed(1) : "—";
+      $("tfgVal").textContent = tfgInfo.sampled ? (tfgInfo.temp / 10).toFixed(1) : "—";
     if ($("tfgTile"))
-      $("tfgTile").classList.toggle("is-warn", tfgT >= 720);
+      $("tfgTile").classList.toggle("is-warn", tfgInfo.sampled && tfgInfo.temp >= 720);
     var adpMw = num(d.ADAPTER_POWER, 0);
     var adpW = adpMw > 0 ? (adpMw / 1000).toFixed(1) : "—";
     $("vbusVal").textContent = d.VBUS_MV || "—";
@@ -7732,10 +7942,12 @@
   }
   function renderVoterResult(parsed) {
     voterState.parsed = parsed;
+    var totalN = typeof parsed.totalCount === "number" ? parsed.totalCount : parsed.voters.length;
+    var activeN = typeof parsed.activeCount === "number" ? parsed.activeCount : parsed.voters.length;
     if ($("voterSheetTitle"))
       $("voterSheetTitle").textContent = (parsed.node || "节点") + " 实时选票";
     if ($("voterSheetSub")) {
-      $("voterSheetSub").textContent = parsed.voteTypeText + " · " + parsed.voters.length + " 条活跃选票";
+      $("voterSheetSub").textContent = parsed.voteTypeText + " · 共 " + totalN + " 条 · " + activeN + " 条激活";
     }
     var sum = $("voterSummaryCard");
     if (sum) {
@@ -7743,7 +7955,20 @@
       if ($("voterEffVal"))
         $("voterEffVal").textContent = parsed.effectiveValText || "—";
       if ($("voterWinnerText")) {
-        $("voterWinnerText").textContent = parsed.forceActive ? "强制覆盖 · " + (parsed.forceValText || "—") : parsed.effectiveClient ? parsed.effectiveClientLabel + " (" + parsed.effectiveClient + ")" : "无活跃投票";
+        if (parsed.forceActive) {
+          $("voterWinnerText").textContent = "强制覆盖 · " + (parsed.forceValText || "—");
+        } else if (parsed.isTied && parsed.winners && parsed.winners.length > 1) {
+          var preview = parsed.winners.slice(0, 2).map(function(w) {
+            return w.label;
+          }).join(" / ");
+          $("voterWinnerText").textContent = "并列胜出（" + parsed.winners.length + " 项）：" + preview + (parsed.winners.length > 2 ? "…" : "");
+        } else if (parsed.effectiveClient) {
+          $("voterWinnerText").textContent = parsed.effectiveClientLabel + " (" + parsed.effectiveClient + ")";
+        } else if (parsed.winners && parsed.winners.length === 1) {
+          $("voterWinnerText").textContent = parsed.winners[0].label + " (" + parsed.winners[0].client + ")";
+        } else {
+          $("voterWinnerText").textContent = activeN > 0 ? "共 " + activeN + " 条激活票（无单一胜出）" : "无活跃投票";
+        }
       }
     }
     var fb = $("voterForceBanner");
@@ -7782,7 +8007,7 @@
       if (v.isWinner) {
         var badge = document.createElement("span");
         badge.className = "voter-win-tag";
-        badge.textContent = "当前胜出";
+        badge.textContent = parsed.isTied ? "并列胜出" : "当前胜出";
         titleLine.appendChild(badge);
       }
       var codeEl = document.createElement("span");
@@ -8981,7 +9206,7 @@
     page: 0,
     total: 5,
     values: {
-      chargePreset: "full",
+      chargePreset: "daily",
       zramChoice: "off",
       apk: "0",
       uiStyle: "miuix",
@@ -9002,7 +9227,7 @@
     var curStyle = document.documentElement.getAttribute("data-ui-style") === "material" ? "material" : "miuix";
     var curTheme = document.documentElement.getAttribute("data-theme") || "auto";
     wizard.values = {
-      chargePreset: "full",
+      chargePreset: "daily",
       zramChoice: "off",
       apk: action === "install" || action === "update" ? "1" : "0",
       uiStyle: curStyle,
@@ -9144,12 +9369,12 @@
       });
       body.appendChild(list);
     } else if (page === 2) {
-      var itChg = wizItem(body, "选择起步充电温控档位", "默认在安全保护范围内拉满体验（50.0°C 温控 + 开启亮屏 8A 快充 + 开启 55W PPS），也可按偏好选择更温和的起步档：");
+      var itChg = wizItem(body, "选择起步充电温控档位", "直接复用场景预设单一参数源，默认「日常均衡」（50.0°C 温控 + 亮屏 8A 快充 + 开启 55W PPS），也可按偏好选择其他预设：");
       wizOpts(itChg, [
-        { label: "满血默认（推荐 · 50°C）", value: "full" },
-        { label: "日常均衡（45°C）", value: "daily" },
-        { label: "极速快充（48°C）", value: "turbo" },
-        { label: "低温护电池（40°C）", value: "gentle" }
+        { label: "日常均衡（默认 · 50°C / 亮屏 8A）", value: "daily" },
+        { label: "极速快充（50°C / 亮屏 10A）", value: "turbo" },
+        { label: "低温护电池（41°C / 亮屏 4.5A）", value: "gentle" },
+        { label: "边玩边充（39°C / 亮屏 3.5A）", value: "gaming" }
       ], "chargePreset");
       var tipChg = document.createElement("div");
       tipChg.className = "wizard-concl";
@@ -9232,14 +9457,18 @@
     var v = wizard.values;
     var p = wizard.probe || {};
     var pairs = [];
-    if (v.chargePreset === "daily") {
-      pairs.push("THERMAL_TARGET=450", "UFCS_CAP_MAX=13700", "PPS_CAP_MAX=5000", "BRIGHT_SCREEN_CAP_ENABLE=0", "BRIGHT_SCREEN_CAP_MAX=8000");
-    } else if (v.chargePreset === "turbo") {
-      pairs.push("THERMAL_TARGET=480", "UFCS_CAP_MAX=13700", "PPS_CAP_MAX=5000", "BRIGHT_SCREEN_CAP_ENABLE=1", "BRIGHT_SCREEN_CAP_MAX=8000");
-    } else if (v.chargePreset === "gentle") {
-      pairs.push("THERMAL_TARGET=400", "UFCS_CAP_MAX=8000", "PPS_CAP_MAX=4000", "BRIGHT_SCREEN_CAP_ENABLE=0", "BRIGHT_SCREEN_CAP_MAX=8000");
-    } else {
-      pairs.push("THERMAL_TARGET=500", "UFCS_CAP_MAX=13700", "PPS_CAP_MAX=5000", "BRIGHT_SCREEN_CAP_ENABLE=1", "BRIGHT_SCREEN_CAP_MAX=8000", "PPS_55W_KO_ENABLE=1");
+    var presetId = v.chargePreset === "full" ? "daily" : v.chargePreset || "daily";
+    var preset = presetById(presetId) || presetById("daily");
+    if (preset && preset.values) {
+      for (var i = 0;i < PRESET_FIELDS.length; i++) {
+        var key = PRESET_FIELDS[i];
+        if (Object.prototype.hasOwnProperty.call(preset.values, key)) {
+          pairs.push(key + "=" + preset.values[key]);
+        }
+      }
+      if (preset.id === "daily" || preset.id === "turbo") {
+        pairs.push("PPS_55W_KO_ENABLE=1");
+      }
     }
     if (v.zramChoice === "lz4kds") {
       pairs.push("ZRAM_ENABLE=1", "ZRAM_SIZE_MB=16384", "ZRAM_ALGO=lz4kds");
@@ -9528,6 +9757,11 @@
     bindTileSelect();
     bindLiveNotifySwitch();
     bindPermissionCallback();
+    window.__menghuaShellSync = function() {
+      try {
+        renderShellIntegration();
+      } catch (e) {}
+    };
   }
 
   // webroot-src/js/wallpaper.js
@@ -11052,7 +11286,9 @@
         }
       });
     })();
-    onEl("touchRuleFgBtn", "click", openAppPicker);
+    onEl("touchRuleFgBtn", "click", function() {
+      openAppPicker("inTouchRulePkg");
+    });
     onEl("appPickerSearch", "input", function() {
       var kw = this.value;
       if (runtime.appSearchTimer)
@@ -11102,7 +11338,7 @@
             inp.value = "";
           await loadTouchRules();
         } else {
-          toast("添加失败");
+          toast(formatCmdError(res, kv, "添加失败"));
         }
       });
     });
@@ -11112,15 +11348,25 @@
         return;
       var pkg = btn.getAttribute("data-rule-del");
       enqueueMutation(async function() {
-        await execAsync(sh("touch_rules del '" + pkg + "'"));
-        toast("已删除 " + pkg);
+        var res = await execAsync(sh("touch_rules del '" + pkg + "'"));
+        var kv = parseKV(res.out);
+        if (isCmdOk(res, kv)) {
+          toast("已删除 " + pkg);
+        } else {
+          toast(formatCmdError(res, kv, "删除失败"));
+        }
         await loadTouchRules();
       });
     });
     onEl("touchRuleClearBtn", "click", function() {
       enqueueMutation(async function() {
-        await execAsync(sh("touch_rules clear"));
-        toast("规则已清空");
+        var res = await execAsync(sh("touch_rules clear"));
+        var kv = parseKV(res.out);
+        if (isCmdOk(res, kv)) {
+          toast("规则已清空");
+        } else {
+          toast(formatCmdError(res, kv, "清空失败"));
+        }
         await loadTouchRules();
       });
     });
@@ -11313,7 +11559,7 @@
           return;
         }
         var mb = Number(v);
-        if (!isFinite(mb) || mb < 256 || mb > 32768)
+        if (!isFinite(mb) || mb < 512 || mb > 32768)
           return;
         applyZramSize(mb);
       });
@@ -11323,8 +11569,8 @@
       if (!inp)
         return;
       var v = parseInt(inp.value, 10);
-      if (!isFinite(v) || v < 256 || v > 32768) {
-        toast("ZRAM 容量需为 256–32768 MB 的整数");
+      if (!isFinite(v) || v < 512 || v > 32768) {
+        toast("ZRAM 容量需为 512–32768 MB 的整数");
         inp.focus();
         return;
       }
@@ -11956,6 +12202,13 @@
         e.stopPropagation();
       openVoterSheet(resolveLimitNodeName(state.status));
     });
+    onEl("chargeLimitVotersBtn", "keydown", function(e) {
+      if (e && (e.key === "Enter" || e.key === " ")) {
+        e.preventDefault();
+        e.stopPropagation();
+        openVoterSheet(resolveLimitNodeName(state.status));
+      }
+    });
     onEl("csvChartTrigger", "click", openCsvModal);
     onEl("csvChartTrigger", "keydown", function(e) {
       if (e.key === "Enter" || e.key === " ") {
@@ -12050,12 +12303,24 @@
     });
     document.addEventListener("keydown", function(e) {
       if (e.key === "Escape") {
-        if (!$("modalBackdrop").hidden) {
+        if ($("modalBackdrop") && !$("modalBackdrop").hidden) {
           closeModal();
+          return;
+        }
+        if ($("cropModal") && !$("cropModal").hidden) {
+          closeCropModal();
           return;
         }
         if (isOptionSheetOpen()) {
           closeOptionSheet();
+          return;
+        }
+        if ($("ruleEditSheet") && !$("ruleEditSheet").hidden) {
+          closeRuleEdit();
+          return;
+        }
+        if ($("appPickerSheet") && !$("appPickerSheet").hidden) {
+          closeAppPicker();
           return;
         }
         if ($("presetSheet") && !$("presetSheet").hidden) {
@@ -12078,7 +12343,7 @@
           closeCsvSheet();
           return;
         }
-        if (!$("csvModalBackdrop").hidden) {
+        if ($("csvModalBackdrop") && !$("csvModalBackdrop").hidden) {
           closeCsvModal();
           return;
         }
@@ -12514,6 +12779,7 @@
   initTheme();
   initAccent();
   initWallpaper();
+  initTabs();
   initSubpages();
   bindEvents();
   bindSwipe();

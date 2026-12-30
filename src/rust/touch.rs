@@ -195,6 +195,37 @@ fn write_fg_ts(env: &SysEnv) {
     );
 }
 
+/// V3.3.0 4F（B04）：`.touch_fg.fail` 连续失败计数与阈值。
+const FG_FAIL_FILE: &str = ".touch_fg.fail";
+const FG_FAIL_THRESHOLD: u32 = 3;
+const FG_QUERY_TIMEOUT_SECS: i64 = 5;
+
+pub fn fg_fail_threshold_reached(fail_streak: u32) -> bool {
+    fail_streak >= FG_FAIL_THRESHOLD
+}
+
+fn fg_fail_count(env: &SysEnv) -> u32 {
+    read_trimmed(&env.log_dir.join(FG_FAIL_FILE))
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0)
+}
+
+fn clear_fg_fail(env: &SysEnv) {
+    let p = env.log_dir.join(FG_FAIL_FILE);
+    if p.exists() {
+        let _ = fs::remove_file(&p);
+    }
+}
+
+fn note_fg_query_failure(env: &SysEnv) {
+    let n = fg_fail_count(env).saturating_add(1);
+    let _ = write_atomic(&env.log_dir.join(FG_FAIL_FILE), &format!("{}\n", n), 0o644, false);
+    // 连续查询失败/超时：使 `.touch_fg` 失效，回退全局策略（不再无限沿用上一应用策略）。
+    if fg_fail_threshold_reached(n) {
+        clear_fg_cache(env);
+    }
+}
+
 fn valid_pkg(pkg: &str) -> bool {
     !pkg.is_empty()
         && pkg
@@ -270,10 +301,19 @@ pub fn refresh_fg_if_due(env: &SysEnv, now_secs: i64) -> bool {
 /// 查询一次前台应用并写缓存（对齐 `fg_pkg_query`）。
 pub fn fg_pkg_query(env: &SysEnv) -> Option<String> {
     write_fg_ts(env);
+    let t0 = mono_secs();
     let out = Command::new(find_cmd("dumpsys"))
         .args(["activity", "activities"])
-        .output()
-        .ok()?;
+        .output();
+    let elapsed = mono_secs().saturating_sub(t0);
+    let Ok(out) = out else {
+        note_fg_query_failure(env);
+        return None;
+    };
+    if !out.status.success() || elapsed > FG_QUERY_TIMEOUT_SECS {
+        note_fg_query_failure(env);
+        return None;
+    }
     let text = String::from_utf8_lossy(&out.stdout);
     for line in text.lines() {
         if !line.contains("ResumedActivity") {
@@ -290,9 +330,11 @@ pub fn fg_pkg_query(env: &SysEnv) -> Option<String> {
                 || pkg == "com.android.systemui"
                 || pkg.starts_with("com.android.launcher")
             {
+                clear_fg_fail(env);
                 let _ = fs::write(env.log_dir.join(".touch_fg"), "");
                 return None;
             }
+            clear_fg_fail(env);
             let _ = write_atomic(
                 &env.log_dir.join(".touch_fg"),
                 &format!("{}\n", pkg),
@@ -302,6 +344,7 @@ pub fn fg_pkg_query(env: &SysEnv) -> Option<String> {
             return Some(pkg.to_string());
         }
     }
+    note_fg_query_failure(env);
     None
 }
 
@@ -368,16 +411,23 @@ pub fn apply_rate(bin: &Path, rate: i64) -> bool {
     ok
 }
 
-pub fn restore_rate(bin: &Path) {
+pub fn restore_rate(bin: &Path) -> bool {
+    let mut ok = true;
     for (reg, val) in [(182i64, 120i64), (183, 0), (184, 0)] {
-        let _ = Command::new(bin)
+        let st = Command::new(bin)
             .arg("-c")
             .arg("wo")
             .arg("0")
             .arg(reg.to_string())
             .arg(val.to_string())
-            .output();
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !st {
+            ok = false;
+        }
     }
+    ok
 }
 
 pub fn apply_once(env: &SysEnv) -> i32 {
@@ -403,8 +453,11 @@ pub fn apply_once(env: &SysEnv) -> i32 {
             );
         }
     } else {
-        restore_rate(&bin);
-        write_state(env, 1, 0, cfg.rate, 0, "restored");
+        let ok = restore_rate(&bin);
+        write_state(env, 1, 0, cfg.rate, 0, if ok { "restored" } else { "restore_error" });
+        if !ok {
+            return 1;
+        }
     }
     0
 }
@@ -412,12 +465,32 @@ pub fn apply_once(env: &SysEnv) -> i32 {
 pub fn restore(env: &SysEnv) -> i32 {
     let cfg = read_touch_conf(env);
     if let Some(bin) = find_touch_bin() {
-        restore_rate(&bin);
-        write_state(env, 1, 0, cfg.rate, 0, "restored");
-        log_touch(env, "restore: 120Hz / flags off");
+        let ok = restore_rate(&bin);
+        let wrote = write_state(
+            env,
+            1,
+            0,
+            cfg.rate,
+            0,
+            if ok { "restored" } else { "restore_error" },
+        );
+        log_touch(
+            env,
+            if ok {
+                "restore: 120Hz / flags off"
+            } else {
+                "restore warning: some registers failed"
+            },
+        );
+        if !(ok && wrote) {
+            return 1;
+        }
     } else {
-        write_state(env, 0, 0, cfg.rate, 0, "bin_missing");
+        let wrote = write_state(env, 0, 0, cfg.rate, 0, "bin_missing");
         log_touch(env, "restore skipped: touchHidlTest not found");
+        if !wrote {
+            return 1;
+        }
     }
     0
 }
@@ -540,8 +613,11 @@ pub fn run_loop(env: &SysEnv, parent_pid: u32) -> i32 {
             }
         } else {
             if last_en != 0 {
-                restore_rate(&bin);
-                log_touch(env, "disabled; restore 120Hz");
+                if restore_rate(&bin) {
+                    log_touch(env, "disabled; restore 120Hz");
+                } else {
+                    log_touch(env, "disabled; restore warning: some registers failed");
+                }
             }
             (
                 format!("1|0|{}|0|restored", cfg.rate),

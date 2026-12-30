@@ -488,7 +488,7 @@ pub fn cmd_status(env: &SysEnv) -> String {
         crate::control::SHELL_GATE_ON_01C
     };
     let is_hot_dcp_preneg = online == 1
-        && chgtype == 4
+        && matches!(chgtype, 2 | 4)
         && batt_temp >= 410
         && vbus_mv < 6000
         && ui_soc < 100
@@ -759,6 +759,10 @@ pub fn cmd_status(env: &SysEnv) -> String {
             base
         };
     }
+    // V3.3.0 4F（B12）：充电接管总开关关闭时不虚算激活态 PPS 上限。
+    if cfg.charge_enable == 0 {
+        x_pps_cap_eff = 0;
+    }
 
     // V3.3.0 4B：固定档 PD 提速 7 键中的运行态 4 键（3 个 CFG_* 由 emit_cfg_kv 透出）。
     // 控制器在线时优先采用 `.state` 透传的枚举（零额外判定）；停守护 / 旧 `.state` 缺键时
@@ -846,7 +850,11 @@ pub fn cmd_status(env: &SysEnv) -> String {
     let zram_bytes = read_trimmed(&zram_root.join("disksize"))
         .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or(0);
-    let zram_active = u8::from(zram_bytes > 0);
+    // V3.3.0 4F（纠偏 2 / A06）：必须同时核对真实 swap 挂载态（dry_run 除外）。
+    let zram_active = crate::zram::compute_zram_active(
+        zram_bytes,
+        env.dry_run || crate::zram::swap_active(),
+    );
     let zram_mb = zram_bytes / (1024 * 1024);
     let comp = read_trimmed(&zram_root.join("comp_algorithm")).unwrap_or_default();
     let zram_algos: Vec<String> = comp
@@ -988,14 +996,18 @@ pub fn cmd_status(env: &SysEnv) -> String {
     out.push_str(&format!("EFF_SETPOINT={}\n", eff_sp));
     out.push_str(&format!("EFF_PPS_SETPOINT={}\n", eff_pps_sp));
     out.push_str(&format!("EFF_FV_TARGET={}\n", eff_fv));
-    out.push_str(&format!(
-        "EFF_SHUTDOWN_VOLTAGE={}\n",
-        cfg.gauge_shutdown_voltage
-    ));
-    out.push_str(&format!(
-        "EFF_GAUGE_TERM_VOLTAGE={}\n",
-        cfg.gauge_term_voltage
-    ));
+    // V3.3.0 4F（B01）：优先回读内核实际解容节点生效值，读不到再回退配置。
+    let read_eff_uv_mv = |node: &str| -> Option<i64> {
+        read_full(&env.vot_dir.join(node).join("status"))
+            .and_then(|s| crate::batt_health::parse_votable_effective_mv(&s))
+            .map(|v| v as i64)
+    };
+    let eff_shutdown_mv = read_eff_uv_mv("GAUGE_SHUTDOWN_VOLTAGE")
+        .unwrap_or(cfg.gauge_shutdown_voltage);
+    let eff_term_mv =
+        read_eff_uv_mv("GAUGE_TERM_VOLTAGE").unwrap_or(cfg.gauge_term_voltage);
+    out.push_str(&format!("EFF_SHUTDOWN_VOLTAGE={}\n", eff_shutdown_mv));
+    out.push_str(&format!("EFF_GAUGE_TERM_VOLTAGE={}\n", eff_term_mv));
     out.push_str(&format!("EFF_SHUTDOWN_ENABLE={}\n", cfg.shutdown_enable));
     out.push_str(&format!("PPS_5A_ENABLE={}\n", cfg.pps_5a_enable));
     out.push_str(&format!("PPS_CAP_EFF={}\n", x_pps_cap_eff));
@@ -1009,6 +1021,24 @@ pub fn cmd_status(env: &SysEnv) -> String {
     out.push_str(&format!("HEALTH_TTF={}\n", h_ttf));
     out.push_str(&format!("RUN_MODE={}\n", run_mode));
     out.push_str(&format!("RUN_MODE_REASON={}\n", run_reason));
+    // V3.3.0 4F（B11）：区分 FailsafeLatch（CHG_DISABLE=1 停充中）与 FailsafeBreaker（已交还原厂）。
+    let failsafe_mode = if ctl_phase == "failsafe_latched"
+        || (st_loaded && st_phase == "failsafe_latched")
+    {
+        "breaker"
+    } else if ctl_phase == "failsafe" || (st_loaded && st_phase == "failsafe") {
+        "latch"
+    } else {
+        "none"
+    };
+    out.push_str(&format!("FAILSAFE_MODE={}\n", failsafe_mode));
+    // V3.3.0 4F（B12）：实读 `/sys/module/cvchg/parameters/ko_abi`（未加载输出空）。
+    out.push_str(&format!(
+        "KO_ABI={}\n",
+        crate::sys::loaded_ko_abi(env)
+            .map(|v| v.to_string())
+            .unwrap_or_default()
+    ));
     out.push_str(&format!("WATCHDOG_ACTIVE={}\n", watchdog_active));
     out.push_str(&format!("PROT_FAILSAFE_COUNT={}\n", prot_failsafe));
     out.push_str(&format!("PROT_DROP_COUNT={}\n", prot_drop));
@@ -1068,6 +1098,15 @@ pub fn cmd_status(env: &SysEnv) -> String {
     out.push_str(&format!(
         "ZRAM_LZ4KDS_CONFLICT={}\n",
         u8::from(crate::zram::lz4kds_conflict(&lz4kds, cfg.zram_enable))
+    ));
+    // V3.3.0 4F（B06）：区分外部模块冲突与内置 preinit 自身托管。
+    out.push_str(&format!(
+        "ZRAM_LZ4KDS_CONFLICT_KIND={}\n",
+        crate::zram::lz4kds_conflict_kind(&lz4kds, cfg.zram_enable)
+    ));
+    out.push_str(&format!(
+        "ZRAM_LZ4KDS_BUILTIN_OWNED={}\n",
+        u8::from(lz4kds.builtin_preinit_enabled && !lz4kds.module_active)
     ));
     out.push_str(&format!(
         "ZRAM_LZ4KDS_EXT_ID={}\n",
@@ -1343,6 +1382,12 @@ fn emit_nodes_body(env: &SysEnv) -> String {
     }
     // 只读补充原厂协议禁入票面（存在即追加，绝不改动 VOT_NODES 清理集合）
     for extra in ["VOOC_NOT_ALLOW", "PPS_NOT_ALLOW", "UFCS_NOT_ALLOW"] {
+        if env.vot_dir.join(extra).is_dir() && !nodes.contains(&extra) {
+            nodes.push(extra);
+        }
+    }
+    // V3.3.0 4F：只读追加存在的 WIRED_ICL / WIRED_FCC（固定档 PD 提速节点，存在即输出）。
+    for extra in ["WIRED_ICL", "WIRED_FCC"] {
         if env.vot_dir.join(extra).is_dir() && !nodes.contains(&extra) {
             nodes.push(extra);
         }
@@ -1681,6 +1726,10 @@ pub(crate) struct NodeVoters {
     pub force_active: bool,
     pub force_val: String,
     pub voters: Vec<NodeVoter>,
+    /// V3.3.0 4F（U07）：`en=1` 活跃选票数。
+    pub active_voter_count: usize,
+    /// V3.3.0 4F（U07）：多条启用选票并列达到有效极值。
+    pub effective_tied: bool,
 }
 
 /// `<NODE>` 必须同时满足 `^[A-Z0-9_]{2,48}$` 且在白名单内。
@@ -1757,6 +1806,24 @@ fn derive_winner(voters: &[NodeVoter], vote_type: &str, effective_val: &str) -> 
         return None;
     }
     Some(first.client.clone())
+}
+
+/// V3.3.0 4F（U07）：活跃票数与“并列胜出”判定。
+fn active_and_tied(voters: &[NodeVoter], vote_type: &str, effective_val: &str) -> (usize, bool) {
+    let active: Vec<&NodeVoter> = voters.iter().filter(|v| v.enabled).collect();
+    let count = active.len();
+    let Some(target) = parse_i64_strict(effective_val) else {
+        return (count, false);
+    };
+    let best = match vote_type {
+        "Min" => active.iter().map(|v| v.val).min(),
+        "Max" | "Bool" => active.iter().map(|v| v.val).max(),
+        _ => None,
+    };
+    let tied = best.is_some_and(|b| {
+        b == target && active.iter().filter(|v| v.val == b).count() >= 2
+    });
+    (count, tied)
 }
 
 /// 纯解析：`status` 全文 + 辅助文件 → 选票透视结果（上限 64 条，索引连续）。
@@ -1841,6 +1908,8 @@ pub(crate) fn parse_node_voters(node: &str, status: &str, aux: &VoterAux) -> Nod
     if force_active && effective_client.is_empty() {
         effective_client = "DEBUG_FORCE_CLIENT".to_string();
     }
+    let (active_voter_count, effective_tied) =
+        active_and_tied(&voters, vote_type, &effective_val);
 
     NodeVoters {
         node: node.to_string(),
@@ -1850,6 +1919,8 @@ pub(crate) fn parse_node_voters(node: &str, status: &str, aux: &VoterAux) -> Nod
         force_active,
         force_val,
         voters,
+        active_voter_count,
+        effective_tied,
     }
 }
 
@@ -1864,6 +1935,8 @@ pub(crate) fn format_node_voters_kv(v: &NodeVoters) -> String {
     out.push_str(&format!("FORCE_ACTIVE={}\n", u8::from(v.force_active)));
     out.push_str(&format!("FORCE_VAL={}\n", v.force_val));
     out.push_str(&format!("VOTER_COUNT={}\n", v.voters.len()));
+    out.push_str(&format!("ACTIVE_VOTER_COUNT={}\n", v.active_voter_count));
+    out.push_str(&format!("EFFECTIVE_TIED={}\n", u8::from(v.effective_tied)));
     for (i, x) in v.voters.iter().enumerate() {
         let n = i + 1;
         out.push_str(&format!("VOTER_{}_CLIENT={}\n", n, x.client));

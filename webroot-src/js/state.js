@@ -24,6 +24,7 @@ export var state = {
   zramAlgoSig: "",
   appChargeProfile: "gentle",
   liveBuf: [],
+  liveWasOnline: false,
   healthOpen: false,
   busy: false
 };

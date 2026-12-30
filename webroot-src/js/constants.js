@@ -53,8 +53,8 @@ export var PHASE_MAP = {
   app_bypass:       { text: "应用旁路停充", cls: "warn" },
   unsupported:      { text: "原厂供电 (未接管)", cls: "offline" },
   no_cap:           { text: "功率未识别 (未接管)", cls: "offline" },
-  failsafe:         { text: "过压锁存", cls: "danger" },
-  failsafe_latched: { text: "过压熔断锁存", cls: "danger" },
+  failsafe:         { text: "过压锁存停充", cls: "danger" },
+  failsafe_latched: { text: "过压熔断退回", cls: "danger" },
   stopped:          { text: "服务已停用", cls: "offline" },
   idle:             { text: "待机", cls: "offline" }
 };
@@ -90,7 +90,10 @@ export var ERR_MAP = {
   invalid_module_id: "目标模块 ID 不合法",
   module_not_found: "未找到目标模块目录",
   invalid_domains: "冲突功能域参数无效",
-  node_not_found: "该控制节点在当前内核中不存在或暂未就绪"
+  node_not_found: "该控制节点在当前内核中不存在或暂未就绪",
+  sync_failed: "同步内核节点失败，未修改磁盘配置",
+  restore_failed: "还原原生策略文件失败，已安全保留备份",
+  apply_failed: "写入成功，但立即应用到内核节点失败"
 };
 
 export var CSV_SERIES_META = [

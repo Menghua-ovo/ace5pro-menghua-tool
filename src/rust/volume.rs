@@ -22,7 +22,10 @@ pub fn sync_media_volume_prop(env: &SysEnv, steps: i64) -> bool {
     }
     let dst = system_prop_path(env);
     if steps == 0 {
-        let _ = fs::remove_file(&dst);
+        // V3.3.0 4F（M04）：核验底层删除结果，失败明确返回 false。
+        if dst.exists() && fs::remove_file(&dst).is_err() {
+            return false;
+        }
         return true;
     }
     let body = format!(

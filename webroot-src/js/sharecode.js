@@ -46,7 +46,7 @@ export var SHARE_FIELD_RULES = {
   MEDIA_VOLUME_STEPS:    { code: "MV", kind: "media", label: "媒体音量总阶数" },
   ZRAM_ENABLE:           { code: "Z",  kind: "bool", label: "ZRAM" },
   ZRAM_ALGO:             { code: "ZA", kind: "algo", label: "ZRAM 压缩算法" },
-  ZRAM_SIZE_MB:          { code: "ZS", kind: "int",  min: 256,   max: 32768, label: "ZRAM 容量", unit: "MB" },
+  ZRAM_SIZE_MB:          { code: "ZS", kind: "int",  min: 512,   max: 32768, label: "ZRAM 容量", unit: "MB" },
   LOW_BATT_HOLD_ENABLE:  { code: "LB", kind: "bool", label: "防超级省电" },
   LOW_BATT_HOLD_MODE:    { code: "LM", kind: "enum", values: ["native", "dumpsys"], label: "防超级省电方式" }
 };

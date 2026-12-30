@@ -769,6 +769,7 @@ public final class MainActivity extends Activity {
             }
         } catch (Throwable ignored) {
         }
+        evalJs("window.__menghuaShellSync && window.__menghuaShellSync();");
     }
 
     void evalJs(String js) {
