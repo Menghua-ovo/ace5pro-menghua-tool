@@ -773,6 +773,7 @@ pub struct ControlEngine {
     pub(crate) dtbo_pps_5a: bool,
     pub(crate) screen_on: bool,
     pub(crate) last_adapter_power: i64,
+    pub(crate) last_pps_55w_unlock_active: bool,
     pub(crate) last_ks_voter: String,
     pub(crate) last_ks_val: i64,
     pub(crate) last_cvchg_loaded: bool,
@@ -830,6 +831,7 @@ impl ControlEngine {
             dtbo_pps_5a: true,
             screen_on: true,
             last_adapter_power: 0,
+            last_pps_55w_unlock_active: false,
             last_ks_voter: String::new(),
             last_ks_val: 0,
             last_cvchg_loaded: cvchg_loaded,
@@ -1235,10 +1237,13 @@ impl ControlEngine {
                 0,
             );
         }
+        let adapter_below_5a = self.last_adapter_power > 0 && self.last_adapter_power <= 33000;
         if proto == 8
             && !self.dtbo_pps_5a
+            && !self.last_pps_55w_unlock_active
             && self.cfg.pps_5a_enable == 1
             && self.cap_current <= 3000
+            && !adapter_below_5a
             && !(self.session.night_active
                 && self.cfg.night_cap_max > 0
                 && self.cfg.night_cap_max <= 3000)
@@ -1919,6 +1924,7 @@ impl ControlEngine {
             obs.cvchg_loaded,
             obs.pps_unlock_stat,
         );
+        self.last_pps_55w_unlock_active = pps_55w_unlock_active;
         match cap_for_proto_req(ProtoCapReq {
             chgtype: self.batt.charge_type,
             adp_mw: obs.adapter_power,

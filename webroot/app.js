@@ -7030,7 +7030,10 @@
     if (!bar)
       return;
     bar.textContent = "";
-    var items = buildReasonItems(d);
+    var limitShowsPdBoost = d && d.WIRED_ONLINE === "1" && (d.LIMIT_CODE === "pd_boost" || d.LIMIT_CODE === "pd_boost_cap");
+    var items = buildReasonItems(d).filter(function(it) {
+      return !(limitShowsPdBoost && it.key === "pd_boost");
+    });
     if (!items.length) {
       bar.hidden = true;
       return;

@@ -982,6 +982,8 @@ check("4B ChargingNotifyService has pd_boost", notifyJava.indexOf('"pd_boost"') 
   check("4B HTML id=" + id, htmlText.indexOf('id="' + id + '"') >= 0);
 });
 check("4B style.css & material.css have sub-fold", styleCss.indexOf(".sub-fold-head") >= 0 && materialCss.indexOf('html[data-ui-style="material"] .sub-fold') >= 0);
+check("4E charge-limit-bar uses 14px card radius in both themes", styleCss.indexOf(".hero-card > .charge-limit-bar {\n  margin: 0 0 10px;\n  padding: 9px 12px;\n  border-radius: 14px;") >= 0 && materialCss.indexOf('html[data-ui-style="material"] .hero-card > .charge-limit-bar {\n  border-radius: 14px;') >= 0);
+check("4E strategyReasonBar nested inside hero-card and deduplicates pd_boost", htmlText.indexOf('<div class="reason-bar" id="strategyReasonBar"') >= 0 && readFileSync(join(jsDir, "overview.js"), "utf8").indexOf("limitShowsPdBoost") >= 0);
 
 if (failed > 0) {
   console.error("selftest: " + passed + " passed, " + failed + " failed");

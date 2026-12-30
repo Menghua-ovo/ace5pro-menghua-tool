@@ -18229,3 +18229,30 @@ fn test_4e_not_allow_nodes_readonly_and_whitelist() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn test_4e_pps_low_power_adapter_reports_adapter_cap_not_dtbo_3a() {
+    let (base, env) = v301_1b_pkr110_env("4e_pps_22w", Some(3000), Some("DTBO_PPS_5A=0\n"));
+    fs::write(
+        &env.conf_path,
+        "PPS_55W_KO_ENABLE=1\nPPS_CAP_MAX=5000\nPPS_5A_ENABLE=1\n",
+    )
+    .unwrap();
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    // 22W PPS 充电宝（22000 mW -> 2000 mA）：即使 DTBO 未解锁，无论 55W 补丁是否已激活，
+    // 均应准确归因为 adapter_cap（约 22W），绝不误报 dtbo_3a。
+    let mut obs = v301_1b_pps_obs(1000, Some("1 1 1 4400 6400 6400 0 1"));
+    obs.adapter_power = 22000;
+    let _ = ctl.engine.step_tick(&obs);
+    let attr1 = ctl.engine.limit_attribution();
+    assert_eq!(attr1.code, "adapter_cap", "got {:?}", attr1);
+    assert!(attr1.text.contains("22W"), "got {}", attr1.text);
+
+    let mut obs2 = v301_1b_pps_obs(2000, Some("0 0 0 0 0 0 0 0"));
+    obs2.adapter_power = 22000;
+    let _ = ctl.engine.step_tick(&obs2);
+    let attr2 = ctl.engine.limit_attribution();
+    assert_eq!(attr2.code, "adapter_cap", "got {:?}", attr2);
+    let _ = fs::remove_dir_all(&base);
+}

@@ -667,12 +667,15 @@ function renderChargeLimit(d) {
   }
 }
 
-/* V3.1.0 2E-2：当前充电策略统一归因条（无任何策略激活时完全隐藏） */
+/* V3.1.0 2E-2：当前充电策略统一归因条（无任何策略激活时完全隐藏；与 Hero 限流条重复的 pd_boost 自动去重） */
 function renderStrategyReason(d) {
   var bar = $("strategyReasonBar");
   if (!bar) return;
   bar.textContent = "";
-  var items = buildReasonItems(d);
+  var limitShowsPdBoost = d && d.WIRED_ONLINE === "1" && (d.LIMIT_CODE === "pd_boost" || d.LIMIT_CODE === "pd_boost_cap");
+  var items = buildReasonItems(d).filter(function (it) {
+    return !(limitShowsPdBoost && it.key === "pd_boost");
+  });
   if (!items.length) {
     bar.hidden = true;
     return;
