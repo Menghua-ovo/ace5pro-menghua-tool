@@ -382,21 +382,21 @@ function renderCsvDetailKpis(kv, points) {
   var dSoc = endSoc - startSoc;
   var ah = num(kv.CHARGE_AH, 0).toFixed(3);
   var wh = num(kv.CHARGE_WH, 0).toFixed(2);
-  var minV = (num(kv.MIN_VBAT_MV, 0) / 1000).toFixed(3);
-  var maxV = (num(kv.MAX_VBAT_MV, 0) / 1000).toFixed(3);
+  var minV = (num(kv.MIN_VBAT_MV, 0) / 1000).toFixed(2);
+  var maxV = (num(kv.MAX_VBAT_MV, 0) / 1000).toFixed(2);
   var peakVbus = (num(kv.PEAK_VBUS_MV, 0) / 1000).toFixed(1);
   var fccRaw = kv.EST_FCC_AH || "NA";
-  var fccVal = fccRaw !== "NA" ? ("~" + fccRaw + " Ah") : "不足以估算";
+  var fccVal = fccRaw !== "NA" ? ("~" + fccRaw + " Ah") : "样本不足";
   var cvSocRaw = kv.CV_ONLY_SOC || "NA";
-  var cvText = cvSocRaw !== "NA" ? (cvSocRaw + "% 触发") : "未触发";
-
-  grid.appendChild(createKvCell("充电耗时 · 协议", fmtDuration(durS) + " · " + proto, "有效样本 " + valOr(kv.ROWS, points.length) + " 点"));
-  grid.appendChild(createKvCell("SOC 变化", startSoc + "% → " + endSoc + "%", "净充入 " + (dSoc >= 0 ? "+" : "") + dSoc + "%"));
-  grid.appendChild(createKvCell("估算充入电量", ah + " Ah", wh + " Wh (梯形积分)"));
-  grid.appendChild(createKvCell("峰值功率 / 电流", valOr(kv.PEAK_W, "0.0") + " W · " + valOr(kv.PEAK_MA, "0") + " mA", "最低 " + valOr(kv.MIN_W, "0.0") + " W · " + valOr(kv.MIN_MA, "0") + " mA"));
-  grid.appendChild(createKvCell("温区与电压区间", valOr(kv.MIN_T, "0.0") + "~" + valOr(kv.PEAK_T, "0.0") + " °C", minV + "~" + maxV + "V · VBUS≤" + peakVbus + "V"));
+  var cvShort = cvSocRaw !== "NA" ? (cvSocRaw + "%") : "—";
   var badRows = num(kv.BAD_ROWS, 0);
-  grid.appendChild(createKvCell("等效容量与事件", fccVal, "保护 " + valOr(kv.PROTECT_HITS, 0) + " · TR " + valOr(kv.TIMER_DONE, 0) + " · CV " + cvText + (badRows > 0 ? " · 坏行 " + badRows + " 已跳过" : "")));
+
+  grid.appendChild(createKvCell("充电耗时", fmtDuration(durS), proto + " · " + valOr(kv.ROWS, points.length) + " 采样点"));
+  grid.appendChild(createKvCell("电量变化", startSoc + "% → " + endSoc + "%", "净充入 " + (dSoc >= 0 ? "+" : "") + dSoc + "%"));
+  grid.appendChild(createKvCell("充入容量", ah + " Ah", "能量 " + wh + " Wh"));
+  grid.appendChild(createKvCell("峰值功率", valOr(kv.PEAK_W, "0.0") + " W", "峰值电流 " + valOr(kv.PEAK_MA, "0") + " mA"));
+  grid.appendChild(createKvCell("温度区间", valOr(kv.MIN_T, "0.0") + " – " + valOr(kv.PEAK_T, "0.0") + " ℃", minV + "–" + maxV + "V · VBUS ≤" + peakVbus + "V"));
+  grid.appendChild(createKvCell("等效满充容量", fccVal, "保护 " + valOr(kv.PROTECT_HITS, 0) + " · TR " + valOr(kv.TIMER_DONE, 0) + " · CV " + cvShort + (badRows > 0 ? " · 跳 " + badRows : "")));
 }
 
 function niceCeil(v, steps) {
@@ -670,12 +670,16 @@ export function renderCsvDetailChart() {
 
   if ($("csvAxisNote")) {
     var parts = [];
-    if (state.csvSeries.power) parts.push("左轴 功率(包) 0–" + axP + "W");
-    if (state.csvSeries.current) parts.push("电流 0–" + Math.round(domains.current.hi) + "mA");
-    if (state.csvSeries.temp) parts.push("温度 " + domains.temp.lo + "–" + domains.temp.hi + "℃ 档");
+    if (state.csvSeries.power) parts.push("功率 0–" + axP + "W");
+    if (state.csvSeries.current) {
+      var hiI = Math.round(domains.current.hi);
+      var iTxt = hiI >= 1000 ? ((hiI / 1000).toFixed(hiI % 1000 === 0 ? 0 : 1) + "A") : (hiI + "mA");
+      parts.push("电流 0–" + iTxt);
+    }
+    if (state.csvSeries.temp) parts.push("温度 " + domains.temp.lo + "–" + domains.temp.hi + "℃");
     if (state.csvSeries.soc) parts.push("SOC 0–100%");
-    if (state.csvSeries.vbat) parts.push("电压 2.8–5.0V(单芯)");
-    $("csvAxisNote").textContent = "显示口径：" + parts.join("　·　");
+    if (state.csvSeries.vbat) parts.push("单芯 2.8–5.0V");
+    $("csvAxisNote").textContent = "量程：" + parts.join(" · ");
   }
 
   buildScrubOverlay(svg);
@@ -772,8 +776,13 @@ export function openCsvModal() {
   var sClock = fmtClock(kv.START_TS, true);
   var eClock = fmtClock(kv.END_TS, false);
   $("csvModalKicker").textContent = "会话分析 · " + proto;
-  $("csvModalTitle").textContent = (sClock !== "—" ? (sClock + " ~ " + eClock) : detail.file);
-  $("csvModalSub").textContent = valOr(kv.ROWS, detail.points.length) + " 采样点 · 时长 " + fmtDuration(num(kv.DURATION_S, 0)) + " · " + detail.file;
+  if (sClock !== "—") {
+    $("csvModalTitle").textContent = sClock + " – " + eClock;
+    $("csvModalSub").textContent = detail.file;
+  } else {
+    $("csvModalTitle").textContent = detail.file;
+    $("csvModalSub").textContent = fmtDuration(num(kv.DURATION_S, 0)) + " · " + valOr(kv.ROWS, detail.points.length) + " 采样点";
+  }
   state.csvScrubIdx = null;
   syncSeriesChipsUi();
   renderCsvDetailKpis(kv, detail.points);
