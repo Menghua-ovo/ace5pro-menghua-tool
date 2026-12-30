@@ -162,7 +162,7 @@
         <div class="tele-grid hero-tele-grid">
           <div class="tele-item is-tappable" id="heroTempTile" role="button" tabindex="0">
             <span title="电池温度 / 壳体温度">电池/壳温</span>
-            <b class="tele-val"><span id="tempVal">—</span><small>°C</small></b>
+            <b class="tele-val"><span id="tempVal">—</span><small> °C</small></b>
           </div>
           <div class="tele-item is-tappable" id="heroIbatTile" role="button" tabindex="0">
             <span title="正值表示充电流入，负值表示放电流出">电池电流</span>
@@ -2613,14 +2613,6 @@
     <div class="mx-sheet" role="dialog" aria-modal="true" aria-labelledby="healthSheetTitle">
       <h2 class="mx-sheet__title" id="healthSheetTitle">电池全部数据</h2>
       <div class="health-sheet-body">
-        <div class="health-sheet-group">实时状态</div>
-        <div class="health-kv"><span>电量 SOC</span><b id="hsSoc">—</b></div>
-        <div class="health-kv"><span>真实 SOC</span><b id="hsBattSoc">—</b></div>
-        <div class="health-kv"><span>单芯电压</span><b id="hsVbat">—</b></div>
-        <div class="health-kv"><span>电池电流</span><b id="hsIbat">—</b></div>
-        <div class="health-kv"><span>电池 / 壳温</span><b id="hsTemp">—</b></div>
-        <div class="health-kv"><span>实时包功率</span><b id="hsPower">—</b></div>
-
         <div class="health-sheet-group">电量计健康度 · 去虚标体检</div>
         <div class="health-kv"><span>系统表显健康度 SOH</span><b id="hsSoh">—</b></div>
         <div class="health-kv advice is-highlight"><span>未补偿原始健康度</span><b id="hsRawSoh">—</b></div>
@@ -2633,25 +2625,13 @@
         <div class="health-kv advice"><span>历史满充估算容量</span><b id="hsCsvTrend">—</b></div>
         <div class="health-kv"><span>循环次数</span><b id="hsCycle">—</b></div>
         <div class="health-kv"><span>剩余容量 RM</span><b id="hsRm">—</b></div>
-        <div class="health-kv"><span>最大压差</span><b id="hsVdiff">—</b></div>
-        <div class="health-kv"><span>真实满充容量 FCC</span><b id="hsRealFcc">—</b></div>
-        <div class="health-kv"><span>真实 FCC 来源</span><b id="hsRealFccSrc">—</b></div>
-        <div class="health-kv"><span>深度放电次数</span><b id="hsDeep">—</b></div>
         <div class="health-explain" id="hsExplain">欧加冰川硅碳电池表显健康度通常含正向补偿；升级或读取设备树补偿表后将自动反推未补偿原始值（纯只读）。</div>
 
-        <div class="health-sheet-group">解容</div>
+        <div class="health-sheet-group">解容与出厂信息</div>
         <div class="health-kv"><span>软件关机电压</span><b id="hsCutoff">—</b></div>
         <div class="health-kv"><span>电量计截止电压</span><b id="hsTerm">—</b></div>
-        <div class="health-kv"><span>解容状态</span><b id="hsJierong">—</b></div>
-        <div class="health-kv"><span>解容冲突模块</span><b id="hsUvConflict">—</b></div>
-        <div class="health-kv"><span>原厂关机电压</span><b id="hsUvOrig">—</b></div>
         <div class="health-kv advice"><span>低电压保护</span><b id="hsUvGuard">—</b></div>
-        <div class="health-kv advice"><span>解容建议</span><b id="hsAdvice">—</b></div>
-
-        <div class="health-sheet-group">其他</div>
-        <div class="health-kv"><span>生产日期</span><b id="hsManu">—</b></div>
-        <div class="health-kv"><span>电池通知码</span><b id="hsNotify">—</b></div>
-        <div class="health-kv"><span>预估充满时间</span><b id="hsTtf">—</b></div>
+        <div class="health-kv"><span>电池生产日期</span><b id="hsManu">—</b></div>
       </div>
       <div class="mx-sheet__actions">
         <button type="button" class="mx-btn" data-close>关闭</button>

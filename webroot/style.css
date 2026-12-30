@@ -902,33 +902,36 @@ html.has-hero-bg .soc-track-soc small {
 .tele-item.is-warn > b {
   color: var(--mx-amber);
 }
-/* hero 卡片内核心 4 格遥测：单行左右紧凑排布，释放首屏空间 */
+/* hero 卡片内核心 4 格遥测：紧致两行（上标签 + 下数值），兼容自定义宽字体不截断 */
 .hero-tele-grid {
   margin-bottom: 0;
-  gap: 7px;
+  gap: 8px;
 }
 .hero-card .tele-item {
   background: var(--mx-surface-2);
   border: 1px solid var(--mx-border);
   border-radius: var(--radius-inner);
-  padding: 8px 10px;
-  flex-direction: row;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 6px;
+  padding: 8px 11px;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
 }
 .hero-card .tele-item > span {
   font-size: 11px;
+  line-height: 1.25;
   flex: none;
   white-space: nowrap;
 }
 .hero-card .tele-item > b {
-  font-size: 13.5px;
-  text-align: right;
+  font-size: 14.5px;
+  line-height: 1.25;
+  text-align: left;
+  width: 100%;
   min-width: 0;
 }
 .hero-card .tele-item > b small {
-  font-size: 10.5px;
+  font-size: 11px;
 }
 .hero-card > .hero-top,
 .hero-card > .charge-limit-bar,

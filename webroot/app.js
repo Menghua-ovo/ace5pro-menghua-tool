@@ -1507,6 +1507,10 @@
     VOOC_VOTER: "SuperVOOC 协议管理",
     PD_VOTER: "PD 协议握手上限",
     CHG_PAUSE_VOTER: "系统智能暂停充电（如 80% 保护）",
+    CHAEGE_DISABLE_VOTER: "内核充电禁用开关",
+    CHARGE_DISABLE_VOTER: "内核充电禁用开关",
+    EIS_VOTER: "电池内阻（EIS）检测限流",
+    NON_STANDARD_VOTER: "非标充电器/线材限流",
     PROTECT_VOTER: "电池安全保护机制",
     WATCHDOG_VOTER: "看门狗异常保护"
   };
@@ -7605,14 +7609,6 @@
       if ($(id))
         $(id).textContent = v === "" || v === undefined || v === null ? "—" : v;
     }
-    var bt = (num(d.BATT_TEMP, 0) / 10).toFixed(1);
-    var st = (num(d.SHELL_TEMP, 0) / 10).toFixed(1);
-    setv("hsSoc", d.UI_SOC ? d.UI_SOC + " %" : "—");
-    setv("hsBattSoc", d.BATT_SOC ? d.BATT_SOC + " %" : "—");
-    setv("hsVbat", d.VBAT_MV ? d.VBAT_MV + " mV" : "—");
-    setv("hsIbat", d.IBAT_MA ? d.IBAT_MA + " mA" : "—");
-    setv("hsTemp", bt + " / " + st + " °C");
-    setv("hsPower", (num(d.PACK_MW, 0) / 1000).toFixed(1) + " W");
     setv("hsSoh", d.HEALTH_SOH && d.HEALTH_SOH !== "0" ? d.HEALTH_SOH + " %" : d.BATT_SOH && d.BATT_SOH !== "0" ? d.BATT_SOH + " %" : "—");
     var th = formatTrueHealthSummary(d);
     setv("hsDesignCap", th.designCapText);
@@ -7628,14 +7624,6 @@
     setv("hsCycle", hsCycle ? hsCycle + " 次" : "—");
     setv("hsRm", d.HEALTH_RM ? d.HEALTH_RM + " mAh" : d.BATT_RM ? d.BATT_RM + " mAh" : "—");
     setv("hsFcc", d.HEALTH_FCC ? d.HEALTH_FCC + " mAh" : d.BATT_FCC ? d.BATT_FCC + " mAh" : "—");
-    setv("hsVdiff", d.HEALTH_VDIFF ? d.HEALTH_VDIFF + " mV" : "—");
-    setv("hsRealFcc", d.BATT_REAL_FCC ? d.BATT_REAL_FCC + " mAh" : "—");
-    setv("hsRealFccSrc", d.BATT_REAL_FCC_SRC || "—");
-    setv("hsDeep", d.DEEP_DISCHG_COUNTS !== undefined && d.DEEP_DISCHG_COUNTS !== "" ? d.DEEP_DISCHG_COUNTS + " 次" : "—");
-    setv("hsManu", d.HEALTH_MANU || "—");
-    setv("hsNotify", d.HEALTH_NOTIFY !== undefined && d.HEALTH_NOTIFY !== "" ? d.HEALTH_NOTIFY : "—");
-    var ttf = num(d.HEALTH_TTF, 0);
-    setv("hsTtf", ttf > 0 ? Math.round(ttf / 60) + " 分钟" : "—");
     var cut = num(d.EFF_SHUTDOWN_VOLTAGE, 0);
     var cutEn = d.EFF_SHUTDOWN_ENABLE === "1" || d.CFG_SHUTDOWN_ENABLE === "1";
     var cutS = num(d.CFG_GAUGE_SHUTDOWN_VOLTAGE, cut || 2800);
@@ -7643,14 +7631,8 @@
     var cutTermEn = d.CFG_SHUTDOWN_TERM_ENABLE === "1";
     setv("hsCutoff", cutEn ? cutS + " mV" : "原厂 3100 mV");
     setv("hsTerm", cutEn && cutTermEn ? cutT + " mV" : "原厂 3100 mV（未强制）");
-    setv("hsJierong", cutEn ? "已启用 · 门限 " + cutS + " mV" : "未启用");
-    var uvc = String(d.UV_CONFLICT || "none");
-    setv("hsUvConflict", uvc === "none" ? "无" : uvc);
-    var uv0 = num(d.UV_ORIG_VBAT0_MV, 0);
-    var uv1 = num(d.UV_ORIG_VBAT1_MV, 0);
-    setv("hsUvOrig", uv0 > 0 || uv1 > 0 ? (uv0 > 0 ? uv0 : "—") + " / " + (uv1 > 0 ? uv1 : "—") + " mV" : "—");
     setv("hsUvGuard", d.UV_LOW_VBAT_GUARD === "1" ? "生效中" + (d.UV_GUARD_REASON ? "：" + d.UV_GUARD_REASON : "") : "未触发");
-    setv("hsAdvice", jierongAdviceText(d) || "—");
+    setv("hsManu", d.HEALTH_MANU || "—");
   }
   function openHealthSheet() {
     var layer = $("healthSheet");

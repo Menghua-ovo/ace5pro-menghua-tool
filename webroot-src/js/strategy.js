@@ -553,6 +553,10 @@ export var OPLUS_VOTER_DICT = {
   VOOC_VOTER:              "SuperVOOC 协议管理",
   PD_VOTER:                "PD 协议握手上限",
   CHG_PAUSE_VOTER:         "系统智能暂停充电（如 80% 保护）",
+  CHAEGE_DISABLE_VOTER:    "内核充电禁用开关",
+  CHARGE_DISABLE_VOTER:    "内核充电禁用开关",
+  EIS_VOTER:               "电池内阻（EIS）检测限流",
+  NON_STANDARD_VOTER:      "非标充电器/线材限流",
   PROTECT_VOTER:           "电池安全保护机制",
   WATCHDOG_VOTER:          "看门狗异常保护"
 };

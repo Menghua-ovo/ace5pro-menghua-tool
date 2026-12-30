@@ -455,7 +455,7 @@ for (var sti = 0; sti < staleTargets.length; sti++) {
 var requiredIds = [
   "protoCard", "pps5aSwitch", "pps5aPill", "displayOcCard", "displayOcKickBtn", "displayOcProbeBtn",
   "zramAlgoTrigger", "tileBindingTrigger", "zramLz4kdsBadge", "zramLz4kdsWarn",
-  "svoocCanaryAlert", "koLastErrState", "jierongGuard", "hsRealFcc",
+  "svoocCanaryAlert", "koLastErrState", "jierongGuard", "hsRawFcc",
   "inDisplayOcDelay", "inDisplayOcGap"
 ];
 for (var ri = 0; ri < requiredIds.length; ri++) {
@@ -984,6 +984,9 @@ check("4B ChargingNotifyService has pd_boost", notifyJava.indexOf('"pd_boost"') 
 check("4B style.css & material.css have sub-fold", styleCss.indexOf(".sub-fold-head") >= 0 && materialCss.indexOf('html[data-ui-style="material"] .sub-fold') >= 0);
 check("4E charge-limit-bar uses 14px card radius in both themes", styleCss.indexOf(".hero-card > .charge-limit-bar {\n  margin: 0 0 10px;\n  padding: 9px 12px;\n  border-radius: 14px;") >= 0 && materialCss.indexOf('html[data-ui-style="material"] .hero-card > .charge-limit-bar {\n  border-radius: 14px;') >= 0);
 check("4E strategyReasonBar nested inside hero-card and deduplicates pd_boost", htmlText.indexOf('<div class="reason-bar" id="strategyReasonBar"') >= 0 && readFileSync(join(jsDir, "overview.js"), "utf8").indexOf("limitShowsPdBoost") >= 0);
+check("4E hero tele-item uses two-line column layout for wide fonts", styleCss.indexOf(".hero-card .tele-item {\n  background: var(--mx-surface-2);\n  border: 1px solid var(--mx-border);\n  border-radius: var(--radius-inner);\n  padding: 8px 11px;\n  flex-direction: column;") >= 0);
+check("4E healthSheet drops redundant real-time, legacy FCC and advice rows", htmlText.indexOf('id="hsAdvice"') < 0 && htmlText.indexOf('id="hsRealFcc"') < 0 && htmlText.indexOf('id="hsNotify"') < 0 && htmlText.indexOf('id="hsSoc"') < 0);
+check("4E voter dict covers CHAEGE_DISABLE/EIS/NON_STANDARD", voterClientLabel("CHAEGE_DISABLE_VOTER") === "内核充电禁用开关" && voterClientLabel("EIS_VOTER").indexOf("EIS") >= 0 && voterClientLabel("NON_STANDARD_VOTER").indexOf("非标") >= 0);
 
 if (failed > 0) {
   console.error("selftest: " + passed + " passed, " + failed + " failed");
