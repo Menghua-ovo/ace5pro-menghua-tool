@@ -17936,17 +17936,25 @@ fn test_4d2_unrelated_files_do_not_wake() {
     fs::write(dir.join("logs/.wait.pid"), "123\n").unwrap();
 
     let mut timed_out = false;
-    for _ in 0..5 {
-        match waiter.wait_once(250, &fp) {
+    let mut trace = Vec::new();
+    let t0 = std::time::Instant::now();
+    for i in 0..5 {
+        let res = waiter.wait_once(250, &fp);
+        trace.push((i, t0.elapsed().as_millis(), res));
+        match res {
             WaitOnce::Timeout => {
                 timed_out = true;
                 break;
             }
             WaitOnce::Ignored => continue,
-            other => panic!("unrelated file woke waiter: {:?}", other),
+            other => panic!("unrelated file woke waiter: {:?}, trace={:?}", other, trace),
         }
     }
-    assert!(timed_out, "filtered events must be drained without spinning");
+    assert!(
+        timed_out,
+        "filtered events must be drained without spinning: trace={:?}",
+        trace
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 

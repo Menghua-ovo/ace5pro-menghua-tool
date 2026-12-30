@@ -52,6 +52,7 @@ mod linux {
     const INOTIFY_BUF_LEN: usize = 4096;
     const INOTIFY_HEADER_LEN: usize = 16;
     const EINTR: i32 = 4;
+    const EAGAIN: i32 = 11;
     const TOK_STOP: u64 = 1;
     const TOK_NETLINK: u64 = 2;
     const TOK_INOTIFY: u64 = 3;
@@ -321,21 +322,42 @@ mod linux {
             conf_fp: &Option<ConfFingerprint>,
         ) -> WaitOnce {
             let mut evs = [EpollEvent::EMPTY; MAX_EPOLL_EVENTS];
-            let n = unsafe {
-                epoll_wait(
-                    self.epfd.0,
-                    evs.as_mut_ptr(),
-                    MAX_EPOLL_EVENTS as i32,
-                    timeout_ms,
-                )
+            let deadline = if timeout_ms > 0 {
+                Some(std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms as u64))
+            } else {
+                None
             };
-            if n < 0 {
-                return if last_errno() == EINTR {
-                    WaitOnce::Ignored
-                } else {
-                    WaitOnce::Fatal(5)
+            let n = loop {
+                let rem_ms = match deadline {
+                    Some(dl) => {
+                        let now = std::time::Instant::now();
+                        if now >= dl {
+                            return WaitOnce::Timeout;
+                        }
+                        let ms = dl.saturating_duration_since(now).as_millis();
+                        ms.clamp(1, i32::MAX as u128) as i32
+                    }
+                    None => timeout_ms,
                 };
-            }
+                let r = unsafe {
+                    epoll_wait(
+                        self.epfd.0,
+                        evs.as_mut_ptr(),
+                        MAX_EPOLL_EVENTS as i32,
+                        rem_ms,
+                    )
+                };
+                if r < 0 {
+                    if last_errno() == EINTR {
+                        if deadline.is_some() {
+                            continue;
+                        }
+                        return WaitOnce::Ignored;
+                    }
+                    return WaitOnce::Fatal(5);
+                }
+                break r;
+            };
             if n == 0 {
                 return WaitOnce::Timeout;
             }
@@ -374,12 +396,23 @@ mod linux {
                 let mut hit = InotifyHit::default();
                 loop {
                     let n = unsafe { read(self.inotify.0, buf.as_mut_ptr().cast(), buf.len()) };
-                    if n <= 0 {
+                    if n > 0 {
+                        let part = parse_inotify_events(&buf[..n as usize], &self.conf_name);
+                        hit.conf_hit |= part.conf_hit;
+                        hit.overflow |= part.overflow;
+                        continue;
+                    }
+                    if n == 0 {
                         break;
                     }
-                    let part = parse_inotify_events(&buf[..n as usize], &self.conf_name);
-                    hit.conf_hit |= part.conf_hit;
-                    hit.overflow |= part.overflow;
+                    let err = last_errno();
+                    if err == EINTR {
+                        continue;
+                    }
+                    if err == EAGAIN {
+                        break;
+                    }
+                    return WaitOnce::Fatal(5);
                 }
                 // Queue overflow: never trust the fingerprint, force a re-read.
                 if hit.overflow {
@@ -390,7 +423,7 @@ mod linux {
                 }
                 return WaitOnce::Ignored;
             }
-            WaitOnce::Ignored
+            WaitOnce::Fatal(5)
         }
 
         /// Block until a relevant wakeup. `conf_fp` must be captured BEFORE the caller
