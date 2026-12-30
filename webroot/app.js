@@ -1,7 +1,7 @@
 /* 梦华 Ace 5 Pro 工具箱 MIUIX WebUI 前端控制逻辑（由 webroot-src 构建生成，请勿直接修改） */
 (() => {
 
-  // ace5pro-menghua-tool/webroot-src/js/constants.js
+  // webroot-src/js/constants.js
   var DEFAULT_MODULE_DIR = "/data/adb/modules/menghua_ace5pro";
   var POLL_MS = 2500;
   var OP_TIMEOUT_MS = 25000;
@@ -664,7 +664,7 @@
     }
   };
 
-  // ace5pro-menghua-tool/webroot-src/js/bridge.js
+  // webroot-src/js/bridge.js
   var notifyToast = function() {};
   function setBridgeToast(fn) {
     notifyToast = fn;
@@ -941,7 +941,7 @@
     return { supported: false, text: "" };
   }
 
-  // ace5pro-menghua-tool/webroot-src/js/state.js
+  // webroot-src/js/state.js
   var state = {
     appNames: {},
     tab: "overview",
@@ -1002,7 +1002,7 @@
       bar.hidden = !on;
   }
 
-  // ace5pro-menghua-tool/webroot-src/js/strategy.js
+  // webroot-src/js/strategy.js
   var PROTO_PRESET_LABELS = {
     auto: "自动",
     ufcs: "仅 UFCS",
@@ -1676,7 +1676,7 @@
 `);
   }
 
-  // ace5pro-menghua-tool/webroot-src/js/ui-core.js
+  // webroot-src/js/ui-core.js
   var toastTimer = null;
   var layerBackStack = [];
   var layerBackPending = null;
@@ -2507,7 +2507,7 @@
   }
   setBridgeToast(toast);
 
-  // ace5pro-menghua-tool/webroot-src/js/sharecode.js
+  // webroot-src/js/sharecode.js
   var SHARE_PREFIX = "MHT1:";
   var SHARE_MAX_LEN = 1024;
   var SHARE_FIELD_RULES = {
@@ -3048,7 +3048,7 @@
     return String(value) + (rule.unit || "");
   }
 
-  // ace5pro-menghua-tool/webroot-src/js/presets.js
+  // webroot-src/js/presets.js
   var PRESET_FIELDS = [
     "THERMAL_TARGET",
     "DERATE_FLOOR_MA",
@@ -3205,7 +3205,7 @@
     return { ok: true, error: "" };
   }
 
-  // ace5pro-menghua-tool/webroot-src/js/touch.js
+  // webroot-src/js/touch.js
   function setEmptyTip(box, text) {
     if (!box)
       return;
@@ -3630,7 +3630,7 @@
     }, 240);
   }
 
-  // ace5pro-menghua-tool/webroot-src/js/tuning.js
+  // webroot-src/js/tuning.js
   var FORM_LIMITS = {
     UFCS_CAP_MAX: { min: 500, max: 13700 },
     PPS_CAP_MAX: { min: 500, max: 6000 },
@@ -4964,7 +4964,7 @@
       $("displayOcKickCount").textContent = String(num(d.DISPLAY_OC_KICK_COUNT, 0));
   }
 
-  // ace5pro-menghua-tool/webroot-src/js/subpages.js
+  // webroot-src/js/subpages.js
   var TAB_INDEX_ID = {
     charging: "chargingIndex",
     features: "featuresIndex",
@@ -5356,7 +5356,7 @@
       guideBtn.addEventListener("click", toggleSubpageGuide);
   }
 
-  // ace5pro-menghua-tool/webroot-src/js/sessions.js
+  // webroot-src/js/sessions.js
   var csvScrubEls = null;
   var csvReadoutEls = null;
   var csvSheetBusy = false;
@@ -6403,7 +6403,7 @@
     svg.appendChild(mkLine(pwrs, 0, maxP, "var(--mx-primary)"));
   }
 
-  // ace5pro-menghua-tool/webroot-src/js/overview.js
+  // webroot-src/js/overview.js
   var polling = false;
   var statusGen = 0;
   var lastNoticeKey = null;
@@ -7698,7 +7698,7 @@
     }, 240);
   }
 
-  // ace5pro-menghua-tool/webroot-src/js/diag.js
+  // webroot-src/js/diag.js
   var voterState = {
     node: "",
     parsed: null,
@@ -9350,7 +9350,7 @@
     onEl("runWizardBtn", "click", wizProbeAndStart);
   }
 
-  // ace5pro-menghua-tool/webroot-src/js/shell.js
+  // webroot-src/js/shell.js
   var TILE_BINDINGS = {
     bright_cap: "亮屏快充开关",
     "preset:daily": "日常均衡",
@@ -9545,7 +9545,7 @@
     bindPermissionCallback();
   }
 
-  // ace5pro-menghua-tool/webroot-src/js/wallpaper.js
+  // webroot-src/js/wallpaper.js
   var WP_BLUR_KEY = "mht_wp_blur";
   var WP_SCRIM_KEY = "mht_wp_scrim";
   var WP_CARD_ALPHA_KEY = "mht_wp_card_alpha";
@@ -10357,7 +10357,7 @@
     refreshWallpaperStatus().catch(function() {});
   }
 
-  // ace5pro-menghua-tool/webroot-src/js/main.js
+  // webroot-src/js/main.js
   function copyAboutText(val, label) {
     var tipOk = "已复制" + (label ? label + "：" : "：") + val;
     var fallback = function() {

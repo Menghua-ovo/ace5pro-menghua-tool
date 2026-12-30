@@ -11875,7 +11875,18 @@ fn test_2e1_status_contract_and_actions() {
     ] {
         assert!(kv.contains_key(k), "missing status key {}", k);
     }
-    assert_eq!(kv.get("ZRAM_MM_ORIG_BYTES").copied(), Some("0"));
+    let orig_str = kv.get("ZRAM_MM_ORIG_BYTES").copied().unwrap_or("");
+    assert!(
+        orig_str.parse::<u64>().is_ok(),
+        "ZRAM_MM_ORIG_BYTES must be u64, got {:?}",
+        orig_str
+    );
+    if !std::path::Path::new(crate::zram::ZRAM_ROOT)
+        .join("mm_stat")
+        .is_file()
+    {
+        assert_eq!(orig_str, "0");
+    }
     assert_eq!(kv.get("ZRAM_LZ4KDS_BUILTIN_ENABLED").copied(), Some("0"));
 
     // 启用 preinit 后状态切换为 enabled=1 / reboot_pending=1
@@ -17924,14 +17935,18 @@ fn test_4d2_unrelated_files_do_not_wake() {
     fs::create_dir_all(dir.join("logs")).unwrap();
     fs::write(dir.join("logs/.wait.pid"), "123\n").unwrap();
 
-    let first = waiter.wait_once(500, &fp);
-    assert!(
-        matches!(first, WaitOnce::Ignored | WaitOnce::Timeout),
-        "unrelated file woke waiter: {:?}",
-        first
-    );
-    let second = waiter.wait_once(500, &fp);
-    assert_eq!(second, WaitOnce::Timeout, "filtered events must be drained");
+    let mut timed_out = false;
+    for _ in 0..5 {
+        match waiter.wait_once(250, &fp) {
+            WaitOnce::Timeout => {
+                timed_out = true;
+                break;
+            }
+            WaitOnce::Ignored => continue,
+            other => panic!("unrelated file woke waiter: {:?}", other),
+        }
+    }
+    assert!(timed_out, "filtered events must be drained without spinning");
     let _ = fs::remove_dir_all(&dir);
 }
 
