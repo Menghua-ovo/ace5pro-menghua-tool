@@ -1724,7 +1724,7 @@ fn parse_voter_summary(line: &str) -> Option<VoterSummary> {
             typ = Some(match x.to_ascii_uppercase().as_str() {
                 "MIN" => "Min",
                 "MAX" => "Max",
-                "BOOL" => "Bool",
+                "BOOL" | "SET_ANY" => "Bool",
                 _ => "Unknown",
             });
         } else if let Some(x) = t.strip_prefix("v=") {

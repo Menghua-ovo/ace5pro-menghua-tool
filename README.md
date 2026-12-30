@@ -358,7 +358,10 @@ WebUI 修改后 1–2 秒热重载；协议开关需重新拔插。
 
 更多文档：[apk/README.md](apk/README.md)（APK 外壳架构、构建与已知限制）· [dtbo/README.md](dtbo/README.md)（DTBO 说明与 AVB 风险）· [CHANGELOG.md](CHANGELOG.md) · [AGENTS.md](AGENTS.md)（开发约定与红线）
 
-**致谢**：恒压充电部分基于 [`aapplle/op13-cvchg`](https://github.com/aapplle/op13-cvchg)（GPL-2.0）适配，内置 KO 亦同步自上游；感谢 [**枫落1911**](https://github.com/aapplle) 与 [**WASD_Destroy**](https://github.com/WASDDestroy) 在内核方案评审、技术支持与思路启发上提供的帮助。
+## 致谢
+
+- [**枫落1911**](https://github.com/aapplle) — 上游项目 [`aapplle/op13-cvchg`](https://github.com/aapplle/op13-cvchg)（GPL-2.0）作者。本模块恒压充电部分基于该项目适配，内置 `cvchg.ko` 亦同步自上游；同时感谢其在模块迭代与更新上提供的建议。
+- [**WASD_Destroy**](https://github.com/WASDDestroy) — 感谢在开发过程中提供的技术支持，以及对部分功能给予的实现思路与启发。
 
 ## 开源协议
 

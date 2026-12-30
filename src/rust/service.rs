@@ -1655,6 +1655,7 @@ pub fn run_service(mut env: SysEnv) -> i32 {
     let mut wd_last_ts: i64 = 0;
     let _ = fs::remove_file(env.log_dir.join(".watchdog"));
     let mut charge_disabled = cfg0.charge_enable == 0;
+    let mut ko_was_active = cvchg_loaded(&env);
     // V3.3.0 4D-2：统一零周期唤醒等待器（Linux）；不可用时回落 legacy 子进程路径。
     let mut plug_waiter = PlugWaiter::new();
 
@@ -1680,13 +1681,16 @@ pub fn run_service(mut env: SysEnv) -> i32 {
             }
             continue;
         }
-        if charge_disabled {
-            charge_disabled = false;
+        if charge_disabled || (ko_was_active && !cvchg_loaded(&env)) {
+            let tag = if charge_disabled {
+                "CHARGE_ENABLE 0->1"
+            } else {
+                "cvchg unloaded while enabled"
+            };
             let reason = ensure_ko_loaded(&env, &log_path, &osrel, kmi_status);
-            append_log(
-                &log_path,
-                &format!("CHARGE_ENABLE 0->1 -> hot ko load ({})", reason),
-            );
+            append_log(&log_path, &format!("{} -> hot ko load ({})", tag, reason));
+            charge_disabled = false;
+            ko_was_active = cvchg_loaded(&env);
         }
         if controller_running(&env) {
             append_log(
@@ -1908,7 +1912,11 @@ pub fn run_service(mut env: SysEnv) -> i32 {
         }
         let _ = service_sync_lifecycle(&env, &log_path, true);
         rotate_log_if_large(&log_path);
-        if read_trimmed(&env.usb_online_file).as_deref() == Some("1") {
+        // 若 run 退出时用户已关闭 CHARGE_ENABLE，立即回主循环进入 epoll 零唤醒等待，不再干等 60s。
+        let (cfg_post, _) = load_config_and_policy(&env);
+        if cfg_post.charge_enable == 1
+            && read_trimmed(&env.usb_online_file).as_deref() == Some("1")
+        {
             sleep_stop_aware(60_000);
         }
     }

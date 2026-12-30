@@ -18204,14 +18204,14 @@ fn test_4e_not_allow_nodes_readonly_and_whitelist() {
         vooc_na.join("status"),
         "VOOC_NOT_ALLOW: SWITCH_TEMP_RANGE:\t\t\ten=1 v=1\n\
          VOOC_NOT_ALLOW: USER_VOTER:\t\t\ten=0 v=0\n\
-         VOOC_NOT_ALLOW: effective=SWITCH_TEMP_RANGE type=Bool v=1\n",
+         VOOC_NOT_ALLOW: effective=SWITCH_TEMP_RANGE type=Set_any v=1\n",
     )
     .unwrap();
 
     let out_present = cmd_nodes(&env);
     assert!(out_present.contains("FAV=VOOC_NOT_ALLOW|0|0\n"), "{}", out_present);
     assert!(
-        out_present.contains("EFF=VOOC_NOT_ALLOW|SWITCH_TEMP_RANGE type=Bool v=1\n"),
+        out_present.contains("EFF=VOOC_NOT_ALLOW|SWITCH_TEMP_RANGE type=Set_any v=1\n"),
         "{}",
         out_present
     );
