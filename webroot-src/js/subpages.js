@@ -6,7 +6,7 @@ import { SUBPAGE_KEYS, SUBPAGE_META } from "./constants.js";
 import { hooks, state } from "./state.js";
 import { layerBackDropQuiet, layerBackPush, layerBackRequestClose, switchTab } from "./ui-core.js";
 import { matchPreset } from "./presets.js";
-import { pps55wViewState, protoPresetLabel, zramLz4kdsState } from "./strategy.js";
+import { pdWiredBoostViewState, pps55wViewState, protoPresetLabel, zramLz4kdsState } from "./strategy.js";
 
 export { SUBPAGE_KEYS, SUBPAGE_META };
 
@@ -269,9 +269,10 @@ export function renderSubpageSummaries(d) {
   var ppsTag = p55.key === "active" ? "55W 已激活"
     : (p55.key === "ready" ? "55W 可激活"
       : (p55.key === "off" ? "55W 未开启" : "33W"));
+  var pdSt = pdWiredBoostViewState(d);
   setDirVal("dirChargingProtoVal",
-    protoShort + " · " + ppsTag,
-    p55.tone === "ok" ? "ok" : "");
+    protoShort + " · " + ppsTag + (pdSt.dirTag ? (" · " + pdSt.dirTag) : ""),
+    (p55.tone === "ok" || pdSt.active) ? "ok" : "");
 
   // 3. 自定义停充与临时充满
   if (d.TEMP_FULL_ONCE_ACTIVE === "1") {

@@ -242,8 +242,11 @@ WebUI 修改后 1–2 秒热重载；协议开关需重新拔插。
 
 | 键名 | 默认 | 说明 |
 | :--- | :--- | :--- |
+| `CHARGE_ENABLE` | `1` | 充电接管总开关（`0` 时热释放全部充电节点并卸载 `cvchg.ko`，ZRAM / 触控 / 音量等独立保留） |
 | `PPS_5A_ENABLE` | `1` | 开启 5A PPS（需修改版 dtbo）；`0` 封顶 3000 mA |
 | `PPS_55W_KO_ENABLE` | `1` | 免改 DTBO 5A PPS 内核 Hook G 开关（`V3.2.0` 起默认开启；已刷 5A DTBO 自动跳过） |
+| `PD_WIRED_BOOST_ENABLE` | `0` | 固定档 PD (9V) 有线提速开关（默认关闭；仅握手 `PD(6)` 且 `≥8000 mV` 介入，零 `.ko` 钩子） |
+| `PD_WIRED_ICL_MA` / `PD_WIRED_FCC_MA` | `2200` / `2200` | 固定档 PD 提速输入端上限（1000–3000 mA）/ 电池端上限（1000–4500 mA，受温控与亮屏共同约束） |
 | `PPS_CAP_MAX` | `5000` | PPS 请求上限（mA） |
 | `UFCS_CAP_MAX` | `13700` | UFCS / 全局电流上限（兼容旧键 `CAP_MAX`） |
 | `SVOOC_CAP_MAX` | `9100` | SuperVOOC 电流上限（PKR110 默认 `9100`，上限 `12700 mA`） |
@@ -288,7 +291,7 @@ WebUI 修改后 1–2 秒热重载；协议开关需重新拔插。
 | 其他 KMI（如 6.12 / android16） | 任意 | KernelSU 或 Magisk | 用户态降级 | 不加载 KO，PPS 4480 mV / 3A、UFCS ≤4500 mV、温控 43°C，充电照常 |
 | 任意 | 任意 | 临时 root | 仅当次生效 | `V3.0.1` 已兼容刷入安装，但临时 Root 重启即失效，日常常驻仍推荐 KernelSU / Magisk |
 
-充电策略要点：协议上 UFCS 目标 4560 mV、PPS 目标 4550 mV，UFCS / PPS / SuperVOOC 三协议协同控充、仅 PD 让渡原厂；旁路供电（PLC）开启时自动让渡并关闭钩子；SOC ≥ `SOC_CV_ONLY`（85%）或端压 ≥ `VBAT_CV_ONLY`（4560 mV）进入只降不升；`FAILSAFE` 触发降流并锁存 `CHG_DISABLE`，回落到 `FAILSAFE_RECOVER_MV` 或拔线解锁；控制器 10 分钟内连续 3 次异常退出（非 0 / 非 42）时看门狗自动清空强控、回退原厂并冷却 300 秒。
+充电策略要点：协议上 UFCS 目标 4560 mV、PPS 目标 4550 mV，UFCS / PPS / SuperVOOC 三协议协同控充，固定档 PD 默认让渡原厂（可按需开启 9V PD 有线提速 `WIRED_ICL`/`WIRED_FCC`）；旁路供电（PLC）开启时自动让渡并关闭钩子；SOC ≥ `SOC_CV_ONLY`（85%）或端压 ≥ `VBAT_CV_ONLY`（4560 mV）进入只降不升；`FAILSAFE` 触发降流并锁存 `CHG_DISABLE`，回落到 `FAILSAFE_RECOVER_MV` 或拔线解锁；控制器 10 分钟内连续 3 次异常退出（非 0 / 非 42）时看门狗自动清空强控、回退原厂并冷却 300 秒。
 
 </details>
 
@@ -299,7 +302,7 @@ WebUI 修改后 1–2 秒热重载；协议开关需重新拔插。
 - **媒体音量**：写 `system.prop` 的 `ro.config.media_vol_steps = 档数 − 1`，需重启生效；`0` 不生成。
 - **ZRAM**：单开关算法驱动一体化——安装包根目录绝不含 `preinit/`，CI 同树双变体编译 `c17`（ColorOS 17 / `6.6.118+`，绑定 `zs_lookup_class_index_oplus`）与 `c16`（ColorOS 15/16 / `6.6.89`，绑定 `zs_lookup_class_index`）两套独立导入/导出 CRC 变体 KO（均过七重门禁与 `__versions` 隔离校验），运行时按本机原厂下游模块符号 CRC 自动选包，无法确认即 Fail-Closed 拒绝；开启 ZRAM 并选 `lz4kds`/`lz4kd` 且通过软门禁后自动写入 `$MODDIR/preinit/` 并刷新 `ksud initrc`，切回原厂算法、关闭或卸载自动清理还原原厂；检测到外部独立 `lz4kds` 模块（如 `ace5pro-lz4kds-zram`）活跃时自动让渡防双加载（`rc=7`）。
 - **防超级省电**：默认关闭；WebUI 有「备份 / 恢复原厂」；卸载时恢复原厂策略。
-- **APK 外壳（`V2.5.0`）**：可选；启动时复制 `webroot/` 并注入 `window.ksu` 等价实现，支持快捷磁贴、充电实时通知、文件选图（`onShowFileChooser`）、返回键联动二级页与壁纸运行期热同步；需在管理器给「梦华工具箱」授权 root。壳版本独立（`apk/shell.prop`），仅壳代码变更时更新。
+- **APK 外壳（`V2.5.1`）**：可选；启动时复制 `webroot/` 并注入 `window.ksu` 等价实现，支持 Edge-to-Edge 真沉浸透明状态栏/导航栏（自定义壁纸全屏穿透）、快捷磁贴、充电实时通知（含 `pd_boost`）、文件选图（`onShowFileChooser`）、返回键联动二级页与壁纸运行期热同步；需在管理器给「梦华工具箱」授权 root。壳版本独立（`apk/shell.prop`），仅壳代码变更时更新。
 - **诊断**：显示运行模式与保护触发次数；「导出快照」把版本、KMI、配置、节点状态与最近日志打包到 Download。
 - **发布**：推 `V*` tag 触发 `.github/workflows/release.yml`：预检 + 编译 KO（GKI 6.6 + ELF/ABI/CRC 门禁）与 Rust 静态主控 + 构建 APK + 白名单打包模块 ZIP + 发布 Release，并回写 `update.json` 与 `SHA256SUMS.txt`；`push` 到 `main` 或手动 `workflow_dispatch` 跑至构建/打包上传测试产物（不发 Release）；PR 跑预检与 KO / Rust 编译门禁。模块 ZIP 采用白名单打包并断言清单。
 
@@ -310,6 +313,7 @@ WebUI 修改后 1–2 秒热重载；协议开关需重新拔插。
 
 > 完整记录见 [CHANGELOG.md](CHANGELOG.md) 与 [Releases](https://github.com/Menghua-ovo/ace5pro-menghua-tool/releases)。
 
+- **V3.3.0**（2026-12-30，APK 壳同步升 `V2.5.1` / `20501`）：新增冰川硅碳电池「去虚标真健康度体检」（按需只读解析 `deep_spec,term_coeff` 与 `GAUGE_TERM_VOLTAGE` 生效值反推原始 SOH/FCC，兼容解容零偏移，并列展示双电芯独立电压差、Qmax、循环老化扣压 `FV_DEC` 与历史 CSV 积分趋势）；新增固定档 `PD(6)` 9V 有线提速（`WIRED_ICL` + `WIRED_FCC`，默认关闭、8000mV 门控、零 `.ko` 钩子）；新增核心节点与限流条「实时 Votable 选票透视抽屉」（20 节点白名单含 `*_NOT_ALLOW` 禁入票面 + 40+ 欧加中文白话字典 + 胜出选票置顶与一键复制快照）；补全 0–15 协议枚举并消除「协议旁路」文案歧义；Rust 主控拆分为 `webui/` 五子模块与 `uv_unlock.rs`，引入单 `epoll`（netlink + inotify + self-pipe）实现待机零周期唤醒；修复夜间慢充时间输入漏冒号报错并支持数字键盘无冒号自动归一化；WebUI 壁纸顶栏改为首屏透明下滑渐显护底，APK 壳升级 `V2.5.1` 开启 Edge-to-Edge 真沉浸透明状态栏。
 - **V3.2.0**（2026-12-29，APK 壳同步升 `V2.5.0` / `20500`）：底栏升级为「状态 / 充电 / 功能 / 诊断 / 设置」五页分级导航 + 19 个推入式二级详情页与「如何设置」白话指引（状态页单行紧凑 Hero 遥测、平铺充电通道 2×2 / 智能温控 2×2 高可读子卡并对齐顶栏，充电/功能按领域分块且专家调参 7 项全折叠，诊断页铺开充电会话曲线并合并日志/诊断包与维护重置，设置页解耦独立「检查更新」二级页并平铺关于/生态/鸣谢三卡）；新增独立「外观与主题」中心（自定义全局壁纸与首页状态卡独立背景图、交互式 Canvas 裁剪、一键「使用系统桌面壁纸」、纯黑 AMOLED 与高对比度文字）；ZRAM 升级为单开关算法驱动一体化内置 `lz4kds` 且扩展至 ColorOS 15/16/17 全系官包（双变体独立导入/导出 CRC 编译并通过 ColorOS 16 真机实证），修复 `NODEGRADE` 回切原厂配置覆写；默认开启亮屏 8A 快充与 55W PPS 自动适配；新增冲突模块一键只读体检与 5 步无倒计时引导向导；APK 壳补齐文件选图、返回键二级页联动与壁纸热同步。
 - **V3.1.0**（2026-12-29）：首次内置零侵入纯源码 CI 编译 `lz4kds` ZRAM 侧载（默认关闭、6 项软门禁、`sddc_stat` 实时监控、独立仓自动让渡 `rc=7`）；新增自定义停充阈值 + PLC 旁路让渡 + 本次临时充满 100%、跨午夜夜间慢充调度、前台应用联动充电策略、本次协议互斥单选预设，以及 `adv_info` 多协议握手与链路阻抗诊断。
 - **V3.0.1**（2026-12-28）：内核模块升级 `ko_abi=10`（同步上游 `v2.5.0` 七钩子，新增 Hook G 免改 DTBO 5A PPS 可选、双金丝雀巡检）；新增亮屏/解锁自动多级阶梯跳板恢复超频刷新率（通吃 DTBO OC 与 KO OC、息屏指纹秒解锁防漏触发）、第三方 `lz4kds` ZRAM 算法直选与独立模块自动让渡（`rc=7`）、临时 Root 安装脚本兜底、解容低电压防关机拦截与 `uvctl` 让渡、`stock_tail` 尾段 CSV；WebUI 全站统一自绘 `mx-sheet` 底部弹层（MIUIX 悬浮 + Material 3 贴底圆角，零可见原生 `<select>`），补齐电池扩展状态与 `KO_LAST_ERR` / `SVOOC_CANARY` 诊断告警。
@@ -342,7 +346,7 @@ WebUI 修改后 1–2 秒热重载；协议开关需重新拔插。
 
 | 仓库 | 定位与版本 | 说明 / 协作与互斥规则 |
 | :--- | :--- | :--- |
-| [**`ace5pro-menghua-tool`**](https://github.com/Menghua-ovo/ace5pro-menghua-tool)（本仓） | **综合主入口** · `V3.2.0`（APK `V2.5.0`） | 一站式主力模块：Rust 静态主控 + `cvchg.ko`（`ko_abi=10`）+ 五页分级 WebUI 与壁纸中心；闭环控充、亮屏 8A、免 DTBO 55W PPS、停充/夜间慢充/前台联动/协议互斥、高刷恢复、触控/音量、**单开关内置 `lz4kds`** 与冲突体检 |
+| [**`ace5pro-menghua-tool`**](https://github.com/Menghua-ovo/ace5pro-menghua-tool)（本仓） | **综合主入口** · `V3.3.0`（APK `V2.5.1`） | 一站式主力模块：Rust 静态主控（`epoll` 零唤醒）+ `cvchg.ko`（`ko_abi=10`）+ 五页分级 WebUI 与真沉浸壁纸中心；闭环控充、亮屏 8A、免 DTBO 55W PPS、固定档 9V PD 提速、硅碳真健康体检、实时选票透视、停充/夜间慢充/前台联动/协议互斥、高刷恢复、触控/音量、**单开关内置 `lz4kds`** 与冲突体检 |
 | [**`ace5pro-dtbo-tweaker`**](https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker) | **离线分区工具** · `v1.1.0` | 硬件级修改 DTBO：解锁满血 5A PPS、公版 UFCS 7A、SuperVOOC 阶梯与 30–200 Hz 刷新率超频；解锁态免禁 AVB。**与本仓深度协同**（DTBO 放开硬件上限，本仓接管闭环控流与高刷恢复）；**刷后严禁回锁 BL** |
 | [**`ace5pro-lz4kds-zram`**](https://github.com/Menghua-ovo/ace5pro-lz4kds-zram) | **独立 ZRAM 侧载仓** · `v1.1.0` | 纯源码 CI 编译 GPL-2.0 `LZ4KDS + SDDC` KSU `preinit` 模块（ColorOS 15/16/17 双变体 CRC 自动选包）；面向**不需要整套工具箱、仅需轻量独立 ZRAM 压缩**的用户。与本仓内置单开关 `lz4kds` **自动互斥让渡（`rc=7` 不双加载）** |
 | [**`ace5pro-pps5a-ko`**](https://github.com/Menghua-ovo/ace5pro-pps5a-ko) | **研究归档**（停更 · `v0.4`） | 原厂 3A DTBO 免改分区 5A PPS 早期 25 项可逆写入 PoC 实证归档（日常请直接用本仓 Hook G）；**严禁与本仓 `cvchg.ko` 或上游 `op13-cvchg` 同时加载** |

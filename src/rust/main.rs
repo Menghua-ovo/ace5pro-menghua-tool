@@ -4,6 +4,7 @@
 
 mod adv_info;
 mod app_charge;
+mod batt_health;
 mod bundle;
 mod charge_limit;
 mod config;
@@ -13,6 +14,7 @@ mod ddrc;
 mod device;
 mod display_oc;
 mod dtbo;
+mod event_wait;
 mod ko_elf;
 mod low_batt;
 mod netlink;
@@ -23,6 +25,7 @@ mod service;
 mod sys;
 mod touch;
 mod units;
+mod uv_unlock;
 mod volume;
 mod wallpaper;
 mod webui;

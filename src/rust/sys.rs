@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::device::{parse_kmi_key, PlatformCaps, ProtoDisableMode};
 
-pub const MODULE_VERSION: &str = "v3.2.0";
+pub const MODULE_VERSION: &str = "v3.3.0";
 /// Monotonic kernel module ABI version; must match `CVCHG_KO_ABI` in `src/cvchg.c`.
 /// Bumped whenever hooks/params change so soft-reboot/in-place upgrades hot-replace stale `cvchg.ko`.
 pub const EXPECTED_KO_ABI: i64 = 10;
@@ -171,6 +171,7 @@ pub struct SysEnvOverrides {
     pub usb_online_file: bool,
     pub plc_file: bool,
     pub dt_root: bool,
+    pub bcc_parms_file: bool,
 }
 
 impl SysEnvOverrides {
@@ -186,6 +187,7 @@ impl SysEnvOverrides {
             usb_online_file: true,
             plc_file: true,
             dt_root: true,
+            bcc_parms_file: true,
         }
     }
 }
@@ -211,6 +213,14 @@ pub struct SysEnv {
     pub ps_batt_dir: PathBuf,
     pub oplus_mms_gauge_dir: PathBuf,
     pub dt_root: PathBuf,
+    /// 阶段 4A：`bcc_parms` 双电芯电压节点（默认 `<batt_dir>/bcc_parms`）。
+    pub bcc_parms_file: PathBuf,
+    /// 阶段 4A：`/proc/charger/dec_cv_cc` 循环老化浮充扣压（纯只读）。
+    pub dec_cv_cc_file: PathBuf,
+    /// 阶段 4A：`deep_spec,term_coeff` 直通路径（测试注入；None 走设备树探测）。
+    pub dt_term_coeff_file: Option<PathBuf>,
+    /// 阶段 4A：设备树缓存失效键（boot_id）。
+    pub boot_id_file: PathBuf,
     pub osrelease_file: PathBuf,
     pub dry_run: bool,
     pub env_overrides: SysEnvOverrides,
@@ -297,6 +307,14 @@ impl SysEnv {
             "/sys/devices/virtual/oplus_mms/gauge",
         );
         let (dt_root, dt_root_ov) = env_path_candidates_tracked("DT_ROOT", DT_ROOT_CANDIDATES);
+        let (bcc_parms_file, bcc_parms_ov) =
+            env_path_or_default_tracked("BCC_PARMS_FILE", || batt_dir.join("bcc_parms"));
+        let dec_cv_cc_file = env_path("DEC_CV_CC_FILE", "/proc/charger/dec_cv_cc");
+        let dt_term_coeff_file = std::env::var("DT_TERM_COEFF_FILE")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from);
+        let boot_id_file = env_path("BOOT_ID_FILE", "/proc/sys/kernel/random/boot_id");
         let osrelease_file = env_path("OSRELEASE_FILE", "/proc/sys/kernel/osrelease");
         let dry_run = std::env::var("DRY_RUN").ok().as_deref() == Some("1");
 
@@ -310,6 +328,7 @@ impl SysEnv {
             usb_online_file: usb_online_ov,
             plc_file: plc_file_ov,
             dt_root: dt_root_ov,
+            bcc_parms_file: bcc_parms_ov,
         };
 
         Self {
@@ -332,6 +351,10 @@ impl SysEnv {
             ps_batt_dir,
             oplus_mms_gauge_dir,
             dt_root,
+            bcc_parms_file,
+            dec_cv_cc_file,
+            dt_term_coeff_file,
+            boot_id_file,
             osrelease_file,
             dry_run,
             env_overrides,
@@ -374,6 +397,9 @@ impl SysEnv {
         }
         if !self.env_overrides.content_file {
             self.content_file = self.batt_dir.join("battery_log_content");
+        }
+        if !self.env_overrides.bcc_parms_file {
+            self.bcc_parms_file = self.batt_dir.join("bcc_parms");
         }
         if !self.env_overrides.adp_file {
             if let Some(p) = first_existing_candidate(adp_cands) {
@@ -1369,6 +1395,16 @@ pub fn clear_all_forces(env: &SysEnv, keep_chg_disable: bool) {
     let _ = mmi_restore(env);
 }
 
+/// V3.3.0 4B：仅释放 `WIRED_ICL` / `WIRED_FCC`（固定档 PD 提速的两个投票节点）。
+/// **调用方必须已持有 `conf_lock_dir`**（`cmd_set_conf` / `cmd_reset_conf` 在事务内调用），
+/// 因此这里绝不再取锁，避免 `DirLock` 重入自死锁。
+pub fn clear_wired_boost_forces_unlocked(env: &SysEnv) {
+    if env.dry_run {
+        return;
+    }
+    clear_votable_nodes_unlocked(env, &["WIRED_ICL", "WIRED_FCC"], false);
+}
+
 /// Idempotently sync `PROTO_DISABLE_NODES` (caller holds `conf_lock_dir`), respecting `PlatformCaps`:
 /// missing `*_DISABLE` nodes (`ProtoDisableMode::StockOnlySkip`) are gracefully skipped without error.
 pub fn sync_protocol_disables_with_caps_unlocked(
@@ -1949,6 +1985,12 @@ pub fn get_device_model(env: &SysEnv) -> String {
     "UNKNOWN".to_string()
 }
 
+/// V3.3.0 4D-2：service 进程内联等待时，`.wait.pid` 记录的是 service 自身 pid，
+/// 故 wait 角色同时接受 "service"；其余 pid 文件仍严格按角色匹配。
+pub(crate) fn pid_file_role_matches(expected_role: &str, role: Option<&str>) -> bool {
+    role == Some(expected_role) || (expected_role == "wait" && role == Some("service"))
+}
+
 fn check_pid_file_role(pid_file: &Path, mod_dir: &str, expected_role: &str, my_pid: u32) -> u32 {
     let Some(s) = read_trimmed(pid_file) else {
         return 0;
@@ -1962,7 +2004,7 @@ fn check_pid_file_role(pid_file: &Path, mod_dir: &str, expected_role: &str, my_p
     let Some(argv) = read_proc_argv(pid) else {
         return 0;
     };
-    if classify_module_argv(mod_dir, &argv) == Some(expected_role) {
+    if pid_file_role_matches(expected_role, classify_module_argv(mod_dir, &argv)) {
         pid
     } else {
         0
@@ -2019,6 +2061,13 @@ pub fn find_module_pids(env: &SysEnv) -> ModulePids {
             Some("touch") if res.touch_pid == 0 => res.touch_pid = pid,
             _ => {}
         }
+    }
+    // V3.3.0 4D-2：内联等待期间 `.wait.pid` 指向 service 自身，扫描结果需回填。
+    if res.wait_pid == 0
+        && res.svc_pid != 0
+        && read_trimmed(&env.wait_pid_file()).and_then(|s| s.parse::<u32>().ok()) == Some(res.svc_pid)
+    {
+        res.wait_pid = res.svc_pid;
     }
     res
 }
@@ -2099,6 +2148,20 @@ pub fn other_service_running(env: &SysEnv) -> bool {
     has_other_service_in_tree(my_pid, &candidates, &ppid_map)
 }
 
+/// V3.3.0 4D-2：`kill_module_procs` 的「等待者已终止」判定（纯函数，便于单测）。
+/// 内联等待时 `wait_pid == svc_pid`：若本次不要求终止守护（`include_service == false`），
+/// 或守护本就是调用者自身进程树内的祖先进程，则等待者不算「未清理干净」。
+pub(crate) fn kill_wait_done(
+    include_service: bool,
+    wait_pid: u32,
+    svc_pid: u32,
+    wait_is_ancestor: bool,
+) -> bool {
+    wait_pid == 0
+        || (!include_service && wait_pid == svc_pid)
+        || (include_service && wait_is_ancestor)
+}
+
 pub fn kill_module_procs(env: &SysEnv, include_service: bool) {
     let md = env.mod_dir.to_string_lossy();
     let my_pid = std::process::id();
@@ -2160,12 +2223,20 @@ pub fn kill_module_procs(env: &SysEnv, include_service: bool) {
         }
         for _ in 0..15 {
             let pids = find_module_pids(env);
+            // V3.3.0 4D-2：内联等待时 `wait_pid == svc_pid`。未被要求终止的守护仍在等待，
+            // 不能把它当作「还没杀干净」而白等 15×200ms 并升级到 SIGKILL 轮次。
+            let wait_done = kill_wait_done(
+                include_service,
+                pids.wait_pid,
+                pids.svc_pid,
+                ancestors.contains(&pids.wait_pid),
+            );
             let done = if include_service {
                 (pids.svc_pid == 0 || ancestors.contains(&pids.svc_pid))
                     && pids.ctl_pid == 0
-                    && pids.wait_pid == 0
+                    && wait_done
             } else {
-                pids.ctl_pid == 0 && pids.wait_pid == 0
+                pids.ctl_pid == 0 && wait_done
             };
             if done {
                 return;

@@ -3,6 +3,7 @@ package com.menghua.ace5pro;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.graphics.Color;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -106,10 +107,11 @@ public final class KsuBridge {
     }
 
     /**
-     * 同步系统状态栏 / 导航栏底色与亮暗图标（由前端主题/纯黑 AMOLED 切换调用）。
+     * 同步系统状态栏 / 导航栏图标明暗色（Edge-to-Edge 真沉浸模式：栏底恒透明，仅切图标色）。
      * 严格 Java 8 匿名内部类（无 lambda / 方法引用）。
      */
     @JavascriptInterface
+    @SuppressWarnings("deprecation")
     public void syncSystemBars(final boolean isDark, final boolean isAmoled) {
         main.post(new Runnable() {
             @Override
@@ -119,19 +121,14 @@ public final class KsuBridge {
                     if (window == null) {
                         return;
                     }
-                    int color = isDark ? (isAmoled ? 0xFF000000 : 0xFF131314) : 0xFFF7F7F7;
-                    window.setStatusBarColor(color);
-                    window.setNavigationBarColor(color);
-                    int flags = window.getDecorView().getSystemUiVisibility();
-                    int light = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-                    int lightNav = View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-                    if (isDark) {
-                        flags = flags & ~light & ~lightNav;
-                    } else {
-                        flags = flags | light | lightNav;
+                    window.setStatusBarColor(Color.TRANSPARENT);
+                    window.setNavigationBarColor(Color.TRANSPARENT);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        window.setStatusBarContrastEnforced(false);
+                        window.setNavigationBarContrastEnforced(false);
                     }
-                    window.getDecorView().setSystemUiVisibility(flags);
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        window.setDecorFitsSystemWindows(false);
                         WindowInsetsController c = window.getInsetsController();
                         if (c != null) {
                             int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
@@ -142,6 +139,15 @@ public final class KsuBridge {
                                 c.setSystemBarsAppearance(mask, mask);
                             }
                         }
+                    } else {
+                        int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+                        if (!isDark) {
+                            flags = flags | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                                    | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                        }
+                        window.getDecorView().setSystemUiVisibility(flags);
                     }
                 } catch (Exception e) {
                     // 旧版或特殊 ROM 可能不支持动态改色，静默降级

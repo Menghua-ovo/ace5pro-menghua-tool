@@ -919,7 +919,9 @@ fn replay_csv_counterfactual(
 
         sim_chg_disabled = out.hw.chg_disable;
         match out.hw.control {
-            ControlOut::Released { .. } | ControlOut::AdspAssist { .. } => {
+            ControlOut::Released { .. }
+            | ControlOut::AdspAssist { .. }
+            | ControlOut::PdBoost { .. } => {
                 sim_forces_active = false;
             }
             ControlOut::Active { bus_ma, .. } => {

@@ -25,12 +25,26 @@ import {
 } from "./presets.js";
 import {
   APP_CHARGE_PROFILE_LABELS,
+  OPLUS_VOTER_DICT,
   PROTO_PRESET_LABELS,
+  VOTABLE_ALLOWLIST,
+  VOTABLE_QUICK_NODES,
   appChargeProfileLabel,
   buildReasonItems,
   formatMiB,
+  formatTrueHealthSummary,
+  formatVoterValue,
+  formatVotersSnapshot,
   formatZramRatio,
+  isValidConfPair,
+  isVotableNodeName,
   lz4kdsBlockReasonText,
+  normalizeHmInput,
+  parseNodeVotersKv,
+  pdWiredBoostViewState,
+  resolveLimitNodeName,
+  voteTypeLabel,
+  voterClientLabel,
   parseHmStrict,
   pps55wViewState,
   protoPresetLabel,
@@ -623,7 +637,7 @@ var mainJava = readFileSync(join(rootDir, "apk", "src", "com", "menghua", "ace5p
 check("MainActivity implements onShowFileChooser", mainJava.indexOf("onShowFileChooser") >= 0 && mainJava.indexOf("onActivityResult") >= 0);
 check("MainActivity Java 8 zero lambda", mainJava.indexOf("->") < 0);
 var shellProp = readFileSync(join(rootDir, "apk", "shell.prop"), "utf8");
-check("shell.prop bumped to V2.5.0 / 20500", shellProp.indexOf("versionName=V2.5.0") >= 0 && shellProp.indexOf("versionCode=20500") >= 0);
+check("shell.prop bumped to V2.5.1 / 20501", shellProp.indexOf("versionName=V2.5.1") >= 0 && shellProp.indexOf("versionCode=20501") >= 0);
 
 check("ui-core exports layerBackDropQuiet", uiCoreText.indexOf("export function layerBackDropQuiet") >= 0);
 check("ui-core exposes __menghuaHandleBack", uiCoreText.indexOf("__menghuaHandleBack") >= 0);
@@ -722,9 +736,56 @@ var notifyJava = readFileSync(join(apkJavaDir, "ChargingNotifyService.java"), "u
 var shellStateJava = readFileSync(join(apkJavaDir, "ShellState.java"), "utf8");
 check("ShellState presets use UFCS_CAP_MAX and SVOOC_CAP_MAX", shellStateJava.indexOf('"UFCS_CAP_MAX"') >= 0 && shellStateJava.indexOf('"SVOOC_CAP_MAX"') >= 0);
 var manifestXml = readFileSync(join(rootDir, "apk", "AndroidManifest.xml"), "utf8");
-check("AndroidManifest version 20500 / V2.5.0", manifestXml.indexOf('android:versionCode="20500"') >= 0 && manifestXml.indexOf('android:versionName="V2.5.0"') >= 0);
+check("AndroidManifest version 20501 / V2.5.1", manifestXml.indexOf('android:versionCode="20501"') >= 0 && manifestXml.indexOf('android:versionName="V2.5.1"') >= 0);
 var nightTheme = readFileSync(join(rootDir, "apk", "res", "values-night", "themes.xml"), "utf8");
 check("values-night theme disables light status bar", nightTheme.indexOf("windowLightStatusBar") >= 0 && nightTheme.indexOf("false") >= 0);
+check("values-night theme uses transparent system bars", nightTheme.indexOf('name="android:statusBarColor">@android:color/transparent') >= 0 && nightTheme.indexOf('name="android:navigationBarColor">@android:color/transparent') >= 0);
+check("MainActivity enables edge-to-edge and density-scaled insets", mainJava.indexOf("setDecorFitsSystemWindows(false)") >= 0 && mainJava.indexOf("setNavigationBarContrastEnforced(false)") >= 0 && mainJava.indexOf("Math.ceil(topPx / density)") >= 0 && mainJava.indexOf("injectInsetsJs") >= 0);
+check("KsuBridge keeps system bars transparent", ksuJava.indexOf("setStatusBarColor(Color.TRANSPARENT)") >= 0 && ksuJava.indexOf("setNavigationBarColor(Color.TRANSPARENT)") >= 0);
+
+// 7) V3.3.0 前置修复回归：NIGHT_START_HM/NIGHT_END_HM 冒号白名单、数字键盘时间归一化、滚动感知顶栏防白雾
+[
+  "NIGHT_START_HM=03:00",
+  "NIGHT_END_HM=07:00",
+  "NIGHT_START_HM=23:59",
+  "NIGHT_END_HM=00:00",
+  "THERMAL_TARGET=480",
+  "ZRAM_ALGO=lz4kds",
+  "CHARGE_LIMIT_MODE=plc_or_suspend",
+  "LOW_BATT_HOLD_MODE=native",
+  "CHARGE_ENABLE=1"
+].forEach(function (pair) {
+  check("isValidConfPair accepts " + pair, isValidConfPair(pair));
+});
+[
+  "NIGHT_START_HM=24:00",
+  "NIGHT_START_HM=12:60",
+  "NIGHT_START_HM=03:00;id",
+  "NIGHT_START_HM=03:00'x",
+  "THERMAL_TARGET=$(id)",
+  "BAD=a:b",
+  "lower=1",
+  "NO_EQ"
+].forEach(function (pair) {
+  check("isValidConfPair rejects " + pair, !isValidConfPair(pair));
+});
+checkEq("normalizeHmInput 0300", normalizeHmInput("0300"), "03:00");
+checkEq("normalizeHmInput 300", normalizeHmInput("300"), "03:00");
+checkEq("normalizeHmInput 3", normalizeHmInput("3"), "03:00");
+checkEq("normalizeHmInput 23", normalizeHmInput("23"), "23:00");
+checkEq("normalizeHmInput 3:00", normalizeHmInput("3:00"), "03:00");
+checkEq("normalizeHmInput 3:5", normalizeHmInput("3:5"), "03:05");
+checkEq("normalizeHmInput fullwidth colon", normalizeHmInput("03：00"), "03:00");
+checkEq("normalizeHmInput dot sep", normalizeHmInput("03.30"), "03:30");
+checkEq("normalizeHmInput dash sep", normalizeHmInput("07-15"), "07:15");
+checkEq("normalizeHmInput space sep", normalizeHmInput("23 45"), "23:45");
+check("normalizeHmInput preserves invalid 2400 for rejection", parseHmStrict(normalizeHmInput("2400")) === null);
+check("normalizeHmInput preserves invalid 1260 for rejection", parseHmStrict(normalizeHmInput("1260")) === null);
+check("tuning.js uses isValidConfPair", readFileSync(join(jsDir, "tuning.js"), "utf8").indexOf("isValidConfPair(pairs[pi])") >= 0);
+check("main.js normalizes night time input", readFileSync(join(jsDir, "main.js"), "utf8").indexOf("normalizeHmInput(") >= 0);
+check("ui-core toggles html.is-scrolled on panel scroll", uiCoreText.indexOf('"is-scrolled", scrollTop > 8') >= 0);
+check("style.css topbar transparent at top and feathered when scrolled", styleCss.indexOf("html.has-wallpaper .topbar {\n  background: transparent;") >= 0 && styleCss.indexOf("html.has-wallpaper.is-scrolled.prog-blur .topbar::before") >= 0);
+check("material.css topbar transparent at top and feathered when scrolled", materialCss.indexOf('html[data-ui-style="material"].has-wallpaper .topbar {\n  background: transparent;') >= 0 && materialCss.indexOf('html[data-ui-style="material"].has-wallpaper.is-scrolled .topbar::before') >= 0);
 
 // 5) action.sh 存在、LF 行尾、仅用 echo/printf、流式装 APK
 var actionSh = readFileSync(join(rootDir, "action.sh"), "utf8");
@@ -738,6 +799,189 @@ var clText = readFileSync(join(rootDir, "changelog", "V3.2.0.md"), "utf8");
 check("changelog V3.2.0 covers 3G highlights", clText.indexOf("CHARGE_ENABLE") >= 0 && clText.indexOf("action.sh") >= 0 && clText.indexOf("二选一裁决") >= 0 && clText.indexOf("防白闪") >= 0);
 var custSh = readFileSync(join(rootDir, "customize.sh"), "utf8");
 check("customize.sh skips decided modules and preserves config on upgrade", custSh.indexOf("conflict_decisions.conf") >= 0 && custSh.indexOf('_have_conf" = "1"') >= 0 && custSh.indexOf("/data/adb/modules/$_id/disable") >= 0 && custSh.indexOf("/data/adb/modules_update/$_id/disable") >= 0);
+
+// 8) V3.3.0 阶段 4A（冰川硅碳电池去虚标真健康度）与阶段 4C（实时 Votable 选票透视抽屉）
+var thEmpty = formatTrueHealthSummary({});
+checkEq("4A fallback rawSoh", thEmpty.rawSohText, "—");
+checkEq("4A fallback rawFcc", thEmpty.rawFccText, "—");
+checkEq("4A fallback qmax", thEmpty.qmaxText, "—");
+checkEq("4A fallback cells", thEmpty.cellsText, "—");
+checkEq("4A fallback fvDec", thEmpty.fvDecText, "—");
+checkEq("4A fallback csvTrend", thEmpty.csvTrendText, "—");
+checkEq("4A fallback designCap", thEmpty.designCapText, "—");
+check("4A fallback coeffOk false", !thEmpty.coeffOk);
+
+var thFull = formatTrueHealthSummary({
+  BATT_TERM_COEFF_OK: "1",
+  BATT_TERM_VBAT_UV: "3100000",
+  BATT_TERM_SOH_OFFSET: "3",
+  BATT_TERM_FCC_OFFSET: "210",
+  BATT_RAW_SOH: "96.8",
+  BATT_RAW_SOH_CAPPED: "0",
+  BATT_RAW_FCC: "5860",
+  BATT_DESIGN_CAP: "6100",
+  BATT_QMAX_MAH: "5920",
+  CELL1_MV: "4125",
+  CELL2_MV: "4118",
+  CELL_DIFF_MV: "7",
+  BATT_FV_DEC_MV: "20",
+  CSV_EST_FCC_MAH: "5890",
+  CSV_EST_SAMPLES: "6",
+  CSV_AVG_IR_MOHM: "42.5"
+});
+check("4A full coeffOk true", thFull.coeffOk && !thFull.capped);
+checkEq("4A full rawSoh", thFull.rawSohText, "96.8 %（表显补偿 +3%）");
+check("4A full rawFcc contains cap/pct/offset", thFull.rawFccText.indexOf("5860 mAh") >= 0 && thFull.rawFccText.indexOf("96.1%") >= 0 && thFull.rawFccText.indexOf("+210 mAh") >= 0);
+checkEq("4A full qmax", thFull.qmaxText, "5920 mAh");
+checkEq("4A full cells", thFull.cellsText, "4125 / 4118 mV（压差 7 mV）");
+checkEq("4A full fvDec", thFull.fvDecText, "-20 mV（原厂循环老化扣压）");
+checkEq("4A full csvTrend", thFull.csvTrendText, "5890 mAh（近 6 次） · 阻抗 42.5 mΩ");
+check("4A full explain mentions 3100 mV", thFull.explainText.indexOf("3100 mV") >= 0);
+
+var thCapped = formatTrueHealthSummary({
+  BATT_TERM_COEFF_OK: "1",
+  BATT_RAW_SOH: "97.1",
+  BATT_RAW_SOH_CAPPED: "1",
+  BATT_FV_DEC_MV: "0",
+  CELL1_MV: "4200",
+  CELL2_MV: "4192"
+});
+check("4A capped marks lower bound", thCapped.capped && thCapped.rawSohText.indexOf("表显封顶下界") >= 0);
+check("4A zero fvDec text", thCapped.fvDecText.indexOf("0 mV") === 0);
+check("4A auto computes cell diff when omitted", thCapped.cellsText.indexOf("压差 8 mV") >= 0);
+
+var thZeroOff = formatTrueHealthSummary({
+  BATT_TERM_COEFF_OK: "1",
+  BATT_TERM_VBAT_UV: "2800000",
+  BATT_TERM_SOH_OFFSET: "0",
+  BATT_TERM_FCC_OFFSET: "0",
+  BATT_RAW_SOH: "88.0",
+  BATT_RAW_SOH_CAPPED: "0",
+  BATT_RAW_FCC: "4844",
+  BATT_DESIGN_CAP: "6100",
+  BATT_FV_DEC_MV: "40"
+});
+check("4E zero-offset marks no offset and explains 2800 mV", thZeroOff.rawSohText.indexOf("当前无补偿偏移") >= 0 && thZeroOff.explainText.indexOf("2800 mV") >= 0 && thZeroOff.explainText.indexOf("低于设备树补偿起算档") >= 0);
+
+// V3.3.0 元数据与更新日志对齐门禁
+var modProp330 = readFileSync(join(rootDir, "module.prop"), "utf8");
+var cargoToml330 = readFileSync(join(rootDir, "Cargo.toml"), "utf8");
+var sysRs330 = readFileSync(join(rootDir, "src", "rust", "sys.rs"), "utf8");
+var cl330 = readFileSync(join(rootDir, "changelog", "V3.3.0.md"), "utf8");
+var fullCl330 = readFileSync(join(rootDir, "CHANGELOG.md"), "utf8");
+check("V3.3.0 module.prop version=V3.3.0 versionCode=30300", modProp330.indexOf("version=V3.3.0") >= 0 && modProp330.indexOf("versionCode=30300") >= 0);
+check("V3.3.0 Cargo.toml version=3.3.0", cargoToml330.indexOf('version = "3.3.0"') >= 0);
+check("V3.3.0 sys.rs MODULE_VERSION=v3.3.0", sysRs330.indexOf('pub const MODULE_VERSION: &str = "v3.3.0";') >= 0);
+check("V3.3.0 changelog exists and covers highlights", cl330.indexOf("V3.3.0（30300）") >= 0 && cl330.indexOf("V2.5.1（20501）") >= 0 && fullCl330.indexOf("## V3.3.0") >= 0);
+
+check("4C VOTABLE_ALLOWLIST >= 15 nodes", VOTABLE_ALLOWLIST.length >= 15);
+check("4C VOTABLE_ALLOWLIST covers *_NOT_ALLOW", ["VOOC_NOT_ALLOW", "PPS_NOT_ALLOW", "UFCS_NOT_ALLOW"].every(function (n) { return isVotableNodeName(n); }));
+checkEq("4C formatVoterValue VOOC_NOT_ALLOW 1", formatVoterValue("VOOC_NOT_ALLOW", "1"), "1（禁用 / 拦截）");
+checkEq("4C formatVoterValue VOOC_NOT_ALLOW 0", formatVoterValue("VOOC_NOT_ALLOW", "0"), "0（放行）");
+checkEq("4C voterClientLabel SWITCH_TEMP_RANGE", voterClientLabel("SWITCH_TEMP_RANGE"), "温度区间切换禁快充");
+checkEq("4E PROTO_MAP 2 DCP 5V", PROTO_MAP["2"], "DCP 5V");
+checkEq("4E PROTO_MAP 3 USB CDP", PROTO_MAP["3"], "USB CDP");
+checkEq("4E PROTO_MAP 4 ACA", PROTO_MAP["4"], "ACA");
+checkEq("4E PROTO_MAP 5 Type-C", PROTO_MAP["5"], "Type-C");
+checkEq("4E PROTO_MAP 6 PD", PROTO_MAP["6"], "PD");
+checkEq("4E PROTO_MAP 7 PD DRP", PROTO_MAP["7"], "PD DRP");
+checkEq("4E PROTO_MAP 9 PD SDP", PROTO_MAP["9"], "PD SDP");
+checkEq("4E PROTO_MAP 10 Apple 5V", PROTO_MAP["10"], "Apple 5V");
+checkEq("4E PROTO_MAP 11 QC 2.0", PROTO_MAP["11"], "QC 2.0");
+checkEq("4E PROTO_MAP 12 QC 3.0", PROTO_MAP["12"], "QC 3.0");
+checkEq("4E PROTO_MAP 13 VOOC", PROTO_MAP["13"], "VOOC");
+check("4E PHASE_MAP unsupported/no_cap avoid 旁路", PHASE_MAP.unsupported.text === "原厂供电 (未接管)" && PHASE_MAP.unsupported.text.indexOf("旁路") < 0 && PHASE_MAP.no_cap.text === "功率未识别 (未接管)" && PHASE_MAP.no_cap.text.indexOf("旁路") < 0);
+check("4E PHASE_MAP bypass/app_bypass retain 旁路", PHASE_MAP.bypass.text.indexOf("旁路") >= 0 && PHASE_MAP.app_bypass.text.indexOf("旁路") >= 0);
+check("4C VOTABLE_QUICK_NODES all in allowlist", VOTABLE_QUICK_NODES.every(function (n) { return isVotableNodeName(n); }));
+check("4C rejects path traversal and non-votable", !isVotableNodeName("../etc/passwd") && !isVotableNodeName("mmi_charging_enable") && !isVotableNodeName(""));
+check("4C OPLUS_VOTER_DICT >= 30 entries", Object.keys(OPLUS_VOTER_DICT).length >= 30);
+checkEq("4C voterClientLabel exact", voterClientLabel("BATT_TEMP_VOTER"), "电池温控保护");
+checkEq("4C voterClientLabel DEBUG_FORCE_CLIENT", voterClientLabel("DEBUG_FORCE_CLIENT"), "强制覆盖（工具箱/调试强控）");
+check("4C voterClientLabel fuzzy fallback", voterClientLabel("CUSTOM_THERM_VOTER").indexOf("温控") >= 0);
+checkEq("4C voteTypeLabel Min", voteTypeLabel("Min"), "取最小值 (Min)");
+checkEq("4C voteTypeLabel Bool", voteTypeLabel("Bool"), "布尔或 (Bool)");
+checkEq("4C formatVoterValue curr", formatVoterValue("PPS_CURR", "2600"), "2600 mA");
+checkEq("4C formatVoterValue volt", formatVoterValue("FV_MAX", "4560"), "4560 mV");
+checkEq("4C formatVoterValue disable 1", formatVoterValue("CHG_DISABLE", "1"), "1（禁用 / 拦截）");
+checkEq("4C resolveLimitNodeName PPS", resolveLimitNodeName({ CHARGE_TYPE: "8", LIMIT_CODE: "thermal" }), "PPS_CURR");
+checkEq("4C resolveLimitNodeName UFCS", resolveLimitNodeName({ CHARGE_TYPE: "15", LIMIT_CODE: "bright_fcc" }), "UFCS_CURR");
+checkEq("4C resolveLimitNodeName VOOC", resolveLimitNodeName({ CHARGE_TYPE: "14", LIMIT_CODE: "thermal" }), "VOOC_CURR");
+checkEq("4C resolveLimitNodeName PD wired", resolveLimitNodeName({ CHARGE_TYPE: "6", LIMIT_CODE: "normal" }), "WIRED_FCC");
+checkEq("4C resolveLimitNodeName suspend", resolveLimitNodeName({ CHARGE_TYPE: "15", LIMIT_CODE: "charge_limit" }), "CHG_DISABLE");
+
+var parsedVoters = parseNodeVotersKv({
+  NODE: "PPS_CURR",
+  VOTE_TYPE: "Min",
+  EFFECTIVE_VAL: "2600",
+  EFFECTIVE_CLIENT: "BATT_TEMP_VOTER",
+  FORCE_ACTIVE: "0",
+  FORCE_VAL: "0",
+  VOTER_COUNT: "3",
+  VOTER_1_CLIENT: "ADAPTER_IMAX_VOTER",
+  VOTER_1_VAL: "5000",
+  VOTER_1_EN: "1",
+  VOTER_2_CLIENT: "BATT_TEMP_VOTER",
+  VOTER_2_VAL: "2600",
+  VOTER_2_EN: "1",
+  VOTER_3_CLIENT: "LED_ON_VOTER",
+  VOTER_3_VAL: "3500",
+  VOTER_3_EN: "1"
+});
+checkEq("4C parseNodeVotersKv count", parsedVoters.voters.length, 3);
+check("4C winner sorted first", parsedVoters.voters[0].client === "BATT_TEMP_VOTER" && parsedVoters.voters[0].isWinner);
+checkEq("4C second voter ascending Min", parsedVoters.voters[1].client, "LED_ON_VOTER");
+var snapText = formatVotersSnapshot(parsedVoters);
+check("4C snapshot includes winner star and node", snapText.indexOf("[MHT Votable Snapshot] PPS_CURR") === 0 && snapText.indexOf("* BATT_TEMP_VOTER=2600") >= 0);
+
+var parsedForced = parseNodeVotersKv({
+  NODE: "UFCS_CURR",
+  VOTE_TYPE: "Min",
+  EFFECTIVE_VAL: "8000",
+  EFFECTIVE_CLIENT: "DEBUG_FORCE_CLIENT",
+  FORCE_ACTIVE: "1",
+  FORCE_VAL: "8000",
+  VOTER_COUNT: "1",
+  VOTER_1_CLIENT: "BATT_TEMP_VOTER",
+  VOTER_1_VAL: "5000",
+  VOTER_1_EN: "1"
+});
+check("4C force active clears normal winner badge", parsedForced.forceActive && !parsedForced.voters[0].isWinner);
+
+["hsRawSoh", "hsRawFcc", "hsDesignCap", "hsQmax", "hsCellsMv", "hsFvDec", "hsCsvTrend", "hsExplain", "voterSheet", "voterQuickBar", "voterList", "voterRefreshBtn", "voterCopyBtn", "chargeLimitVotersBtn"].forEach(function (id) {
+  check("4A/4C HTML id=" + id, htmlText.indexOf('id="' + id + '"') >= 0);
+});
+check("4C OVERLAY_SHEETS registers voterSheet", uiCoreText.indexOf('voterSheet: ".mx-sheet"') >= 0);
+check("4C main.js binds voterSheet back and limit btn", mainJsText.indexOf("voterSheet: closeVoterSheet") >= 0 && mainJsText.indexOf('onEl("chargeLimitVotersBtn"') >= 0);
+check("4C diag.js calls node_voters", diagText.indexOf('sh("node_voters "') >= 0 && diagText.indexOf('code === "unknown_cmd"') >= 0);
+check("4C constants ERR_MAP has node_not_found", constText.indexOf("node_not_found") >= 0);
+check("4A/4C style.css & material.css have voter styles", styleCss.indexOf(".voter-row.is-winner") >= 0 && materialCss.indexOf('html[data-ui-style="material"] .voter-row.is-winner') >= 0);
+
+// 9) V3.3.0 阶段 4B：固定档 PD (9V) 有线提速纯函数、表单边界与 APK 通知相位回归
+var pdOff = pdWiredBoostViewState({});
+check("4B default off", pdOff.key === "off" && !pdOff.enabled && !pdOff.active);
+checkEq("4B default protoLabel", pdOff.protoLabel, "PD (不接管)");
+var pdMasterOff = pdWiredBoostViewState({ CFG_CHARGE_ENABLE: "0", CFG_PD_WIRED_BOOST_ENABLE: "1", PD_WIRED_BOOST_ACTIVE: "1" });
+check("4B master off overrides active", pdMasterOff.key === "master_off" && !pdMasterOff.active);
+var pdStandby = pdWiredBoostViewState({ CFG_PD_WIRED_BOOST_ENABLE: "1", PD_WIRED_BOOST_STATE: "standby" });
+check("4B standby state", pdStandby.key === "standby" && pdStandby.enabled && !pdStandby.active && pdStandby.dirTag === "PD 已开");
+var pdActive = pdWiredBoostViewState({ CFG_PD_WIRED_BOOST_ENABLE: "1", PD_WIRED_BOOST_ACTIVE: "1", PD_WIRED_BOOST_STATE: "active", PD_WIRED_EFF_ICL_MA: "2500", PD_WIRED_EFF_FCC_MA: "2400" });
+check("4B active state", pdActive.key === "active" && pdActive.active && pdActive.protoLabel === "PD 9V 提速" && pdActive.hint.indexOf("2500 mA") >= 0 && pdActive.hint.indexOf("2400 mA") >= 0);
+var pdLowVbus = pdWiredBoostViewState({ CFG_PD_WIRED_BOOST_ENABLE: "1", PD_WIRED_BOOST_STATE: "low_vbus" });
+check("4B low_vbus warn", pdLowVbus.key === "low_vbus" && pdLowVbus.tone === "warn" && pdLowVbus.protoLabel.indexOf("5V") >= 0);
+var pdHt = pdWiredBoostViewState({ CFG_PD_WIRED_BOOST_ENABLE: "1", PD_WIRED_BOOST_STATE: "high_temp" });
+check("4B high_temp warn", pdHt.key === "high_temp" && pdHt.tone === "warn");
+var pdReasons = buildReasonItems({ PD_WIRED_BOOST_ACTIVE: "1", PD_WIRED_EFF_ICL_MA: "2200", PD_WIRED_EFF_FCC_MA: "2200" });
+check("4B buildReasonItems emits pd_boost pill", pdReasons.some(function (x) { return x.key === "pd_boost" && x.detail.indexOf("2200mA") >= 0; }));
+check("4B buildReasonItems suppressed when CHARGE_ENABLE=0", !buildReasonItems({ CFG_CHARGE_ENABLE: "0", PD_WIRED_BOOST_ACTIVE: "1" }).some(function (x) { return x.key === "pd_boost"; }));
+check("4B FORM_FIELDS PD_WIRED_ICL_MA default 2200", !!formMap.PD_WIRED_ICL_MA && formMap.PD_WIRED_ICL_MA[4] === 2200);
+check("4B FORM_FIELDS PD_WIRED_FCC_MA default 2200", !!formMap.PD_WIRED_FCC_MA && formMap.PD_WIRED_FCC_MA[4] === 2200);
+check("4B tuning FORM_LIMITS PD_WIRED", tuningText.indexOf("PD_WIRED_ICL_MA: { min: 1000, max: 3000 }") >= 0 && tuningText.indexOf("PD_WIRED_FCC_MA: { min: 1000, max: 4500 }") >= 0);
+check("4B PHASE_MAP has pd_boost", !!PHASE_MAP.pd_boost && PHASE_MAP.pd_boost.cls === "ok");
+check("4B ChargingNotifyService has pd_boost", notifyJava.indexOf('"pd_boost"') >= 0);
+["pdBoostCard", "pdBoostPill", "pdBoostSwitch", "pdBoostHint", "pdBoostFold", "pdBoostFields", "inPdWiredIcl", "inPdWiredFcc"].forEach(function (id) {
+  check("4B HTML id=" + id, htmlText.indexOf('id="' + id + '"') >= 0);
+});
+check("4B style.css & material.css have sub-fold", styleCss.indexOf(".sub-fold-head") >= 0 && materialCss.indexOf('html[data-ui-style="material"] .sub-fold') >= 0);
 
 if (failed > 0) {
   console.error("selftest: " + passed + " passed, " + failed + " failed");

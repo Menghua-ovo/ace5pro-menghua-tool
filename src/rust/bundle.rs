@@ -451,7 +451,13 @@ pub fn export_diag_bundle(
     let vot_nodes: Vec<&str> = crate::sys::VOT_NODES
         .iter()
         .copied()
-        .chain(["VOOC_CURR", "WIRED_FCC"])
+        .chain([
+            "VOOC_CURR",
+            "WIRED_FCC",
+            "VOOC_NOT_ALLOW",
+            "PPS_NOT_ALLOW",
+            "UFCS_NOT_ALLOW",
+        ])
         .collect();
     for node in vot_nodes {
         for f in ["force_active", "force_val", "status"] {

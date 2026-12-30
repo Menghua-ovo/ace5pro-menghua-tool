@@ -12,7 +12,9 @@ import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.webkit.ConsoleMessage;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -68,6 +70,8 @@ public final class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        enableEdgeToEdge();
+
         webrootDir = new File(getFilesDir(), "webroot");
         root = new FrameLayout(this);
         root.setBackgroundColor(bgColor());
@@ -75,6 +79,43 @@ public final class MainActivity extends Activity {
 
         showLoading();
         prepareAsync();
+    }
+
+    /** 开启 Edge-to-Edge 全屏透明状态栏/导航栏，让自定义壁纸完整穿透系统栏背后。 */
+    @SuppressWarnings("deprecation")
+    private void enableEdgeToEdge() {
+        try {
+            Window window = getWindow();
+            if (window == null) {
+                return;
+            }
+            boolean night = isNightMode();
+            window.setStatusBarColor(Color.TRANSPARENT);
+            window.setNavigationBarColor(Color.TRANSPARENT);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.setStatusBarContrastEnforced(false);
+                window.setNavigationBarContrastEnforced(false);
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                window.setDecorFitsSystemWindows(false);
+                WindowInsetsController c = window.getInsetsController();
+                if (c != null) {
+                    int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                            | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                    c.setSystemBarsAppearance(night ? 0 : mask, mask);
+                }
+            } else {
+                int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+                if (!night) {
+                    flags = flags | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                            | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                }
+                window.getDecorView().setSystemUiVisibility(flags);
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     /** 当前系统是否处于深色模式（夜间用纯黑窗口底，避免冷启动闪白屏）。 */
@@ -248,6 +289,9 @@ public final class MainActivity extends Activity {
 
             @Override
             public void onPageFinished(WebView view, String url) {
+                if (lastTop >= 0 && lastBottom >= 0) {
+                    injectInsetsJs(lastTop, lastBottom);
+                }
                 applyInsets();
             }
         });
@@ -559,25 +603,36 @@ public final class MainActivity extends Activity {
     }
 
     private void updateInsets(WindowInsets insets) {
-        int top;
-        int bottom;
+        int topPx;
+        int bottomPx;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             android.graphics.Insets sb = insets.getInsets(
                     WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-            top = sb.top;
-            bottom = sb.bottom;
+            topPx = sb.top;
+            bottomPx = sb.bottom;
         } else {
-            top = insets.getSystemWindowInsetTop();
-            bottom = insets.getSystemWindowInsetBottom();
+            topPx = insets.getSystemWindowInsetTop();
+            bottomPx = insets.getSystemWindowInsetBottom();
         }
+        // WebView CSS px 等价于 Android dp，必须按设备 density 将物理像素换算为 CSS px
+        float density = getResources().getDisplayMetrics().density;
+        if (density <= 0f) {
+            density = 1f;
+        }
+        int top = (int) Math.ceil(topPx / density);
+        int bottom = (int) Math.ceil(bottomPx / density);
         if (top == lastTop && bottom == lastBottom) {
             return;
         }
         lastTop = top;
         lastBottom = bottom;
+        injectInsetsJs(top, bottom);
+    }
+
+    private void injectInsetsJs(int topCssPx, int bottomCssPx) {
         evalJs("(function(){var r=document.documentElement.style;"
-                + "r.setProperty('--window-inset-top','" + top + "px');"
-                + "r.setProperty('--window-inset-bottom','" + bottom + "px');"
+                + "r.setProperty('--window-inset-top','" + topCssPx + "px');"
+                + "r.setProperty('--window-inset-bottom','" + bottomCssPx + "px');"
                 + "})();");
     }
 

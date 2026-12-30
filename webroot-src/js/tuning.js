@@ -5,7 +5,7 @@ import { hooks, runtime, setBusy, state } from "./state.js";
 import { layerBackPush, layerBackRequestClose, openModal, setSwitch, syncScrollLock, toast } from "./ui-core.js";
 import { buildPresetChanges, matchPreset, presetById, validatePreset } from "./presets.js";
 import { SHARE_FIELD_RULES, collectShareValues, encodeShareValues, formatShareValue, parseShareCode, summarizeShareValues } from "./sharecode.js";
-import { appChargeProfileLabel, formatMiB, formatZramRatio, lz4kdsBlockReasonText, pps55wViewState, protoPresetLabel, zramLz4kdsState, zramSelftestOk } from "./strategy.js";
+import { appChargeProfileLabel, formatMiB, formatZramRatio, isValidConfPair, lz4kdsBlockReasonText, pdWiredBoostViewState, pps55wViewState, protoPresetLabel, zramLz4kdsState, zramSelftestOk } from "./strategy.js";
 import { appLabel } from "./touch.js";
 
 /* V3.0 阶段 E2：关键封顶/壳温字段的 JS 越界边界（不依赖 HTML min/max 属性）。 */
@@ -27,7 +27,9 @@ export var FORM_LIMITS = {
   NIGHT_CAP_MAX: { min: 0, max: 9100 },
   APP_CHARGE_GENTLE_THERMAL: { min: 300, max: 500 },
   APP_CHARGE_CAP_MA: { min: 1000, max: 9100 },
-  APP_CHARGE_BYPASS_MIN_SOC: { min: 10, max: 90 }
+  APP_CHARGE_BYPASS_MIN_SOC: { min: 10, max: 90 },
+  PD_WIRED_ICL_MA: { min: 1000, max: 3000 },
+  PD_WIRED_FCC_MA: { min: 1000, max: 4500 }
 };
 
 export function readNumInput(id, label, scale, confKey) {
@@ -367,7 +369,7 @@ export function renderNightModeControls(d) {
       $("nightModeHint").textContent = "夜间慢充生效中：温控目标 " + th.toFixed(1) + "°C，电流上限 " +
         (cap > 0 ? (cap + " mA") : "不限") + "。";
     } else {
-      $("nightModeHint").textContent = "仅在设定时段内生效（支持跨午夜），时段外自动恢复常规策略；开始与结束时间不能相同。";
+      $("nightModeHint").textContent = "仅在设定时段内生效（支持跨午夜），时段外自动恢复常规策略；时间可直接输入 4 位数字（如 0300）自动补冒号，开始与结束不能相同。";
     }
   }
 }
@@ -652,7 +654,7 @@ export async function applyConfPairs(pairs, opts) {
   try {
     var quotedPairs = [];
     for (var pi = 0; pi < pairs.length; pi++) {
-      if (!/^[A-Z][A-Z0-9_]*=[A-Za-z0-9_-]+$/.test(pairs[pi])) {
+      if (!isValidConfPair(pairs[pi])) {
         toast("无效的参数格式: " + pairs[pi]);
         if (opts.onRollback) opts.onRollback();
         return false;
@@ -1154,6 +1156,30 @@ export function renderPps55w(d) {
     } else {
       $("pps5awHint").textContent = "本机可以激活 55W PPS（约 55W）；当前已关闭，PPS 充电将保持原厂 3A（约 33W）。";
     }
+  }
+}
+
+export function renderPdWiredBoost(d) {
+  var st = pdWiredBoostViewState(d);
+  var sw = $("pdBoostSwitch");
+  setSwitch("pdBoostSwitch", st.enabled);
+  if (sw) sw.disabled = d.CFG_CHARGE_ENABLE === "0";
+  var pill = $("pdBoostPill");
+  if (pill) {
+    pill.className = "node-pill";
+    if (st.tone === "ok") pill.classList.add("ok");
+    else if (st.tone === "warn" || st.tone === "danger") pill.classList.add("warn");
+    else pill.classList.add("offline");
+    pill.textContent = st.pillText;
+  }
+  if ($("pdBoostHint")) $("pdBoostHint").textContent = st.hint;
+  var dis = !st.enabled || d.CFG_CHARGE_ENABLE === "0";
+  var icl = $("inPdWiredIcl"); if (icl) icl.disabled = dis;
+  var fcc = $("inPdWiredFcc"); if (fcc) fcc.disabled = dis;
+  var blk = $("pdBoostFields");
+  if (blk) {
+    blk.style.opacity = dis ? "0.55" : "";
+    blk.style.pointerEvents = dis ? "none" : "";
   }
 }
 

@@ -105,12 +105,20 @@ pub struct PlatformCaps {
     pub has_chg_disable: bool,
     pub has_plc_force_buck: bool,
     pub has_shell_back_tz: bool,
+    /// V3.3.0 4B：固定档 PD 提速的两个投票节点（`force_active` + `force_val` 均存在才可用）。
+    pub has_wired_icl: bool,
+    pub has_wired_fcc: bool,
 }
 
 impl PlatformCaps {
     /// Fast votable-only capability probe (avoids `/sys/class/thermal` scans on hot HAL paths).
     pub fn probe_votables(env: &SysEnv) -> Self {
         let vot_exists = |name: &str| env.vot_dir.join(name).is_dir();
+        // 投票节点必须同时具备 force_active 与 force_val 才可安全接管（缺一即视为不可用）。
+        let vot_pair_ready = |name: &str| {
+            let d = env.vot_dir.join(name);
+            d.join("force_active").exists() && d.join("force_val").exists()
+        };
         Self {
             has_ufcs_curr: vot_exists("UFCS_CURR"),
             has_pps_curr: vot_exists("PPS_CURR"),
@@ -126,6 +134,8 @@ impl PlatformCaps {
             has_chg_disable: vot_exists("CHG_DISABLE"),
             has_plc_force_buck: vot_exists("PLC_FORCE_BUCK"),
             has_shell_back_tz: false,
+            has_wired_icl: vot_pair_ready("WIRED_ICL"),
+            has_wired_fcc: vot_pair_ready("WIRED_FCC"),
         }
     }
 

@@ -3,9 +3,9 @@ import { DTBO_REPO_URL, DTBO_TOOL_PKG, HOOK_FAIL_SHORT, HOOK_FAIL_TEXT, KMI_STAT
 import { $, execAsync, hasKsu, isCmdOk, num, openExternal, parseKV, sh, shQuote } from "./bridge.js";
 import { runtime, setBusy, state } from "./state.js";
 import { layerBackPush, layerBackRequestClose, setSwitch, syncScrollLock, toast } from "./ui-core.js";
-import { fillTuningForm, fmtZramSize, jierongAdviceText, ppsUnlockStatText, renderAppChargeControls, renderBrightCap, renderBypassBuckControls, renderChargeLimitControls, renderDisplayOc, renderNightModeControls, renderPresets, renderPps55w, renderProtoPreset, renderShellInjectControls, renderVolumeControls, renderZramControls } from "./tuning.js";
+import { fillTuningForm, fmtZramSize, jierongAdviceText, ppsUnlockStatText, renderAppChargeControls, renderBrightCap, renderBypassBuckControls, renderChargeLimitControls, renderDisplayOc, renderNightModeControls, renderPdWiredBoost, renderPresets, renderPps55w, renderProtoPreset, renderShellInjectControls, renderVolumeControls, renderZramControls } from "./tuning.js";
 import { renderTouchAuto, renderTouchRate } from "./touch.js";
-import { appChargeProfileLabel, buildReasonItems, formatMiB, formatZramRatio, pps55wViewState, protoPresetLabel, zramLz4kdsState } from "./strategy.js";
+import { appChargeProfileLabel, buildReasonItems, formatMiB, formatTrueHealthSummary, formatZramRatio, pdWiredBoostViewState, pps55wViewState, protoPresetLabel, zramLz4kdsState } from "./strategy.js";
 import { openSubpage, renderSubpageSummaries } from "./subpages.js";
 
 var polling = false;
@@ -853,7 +853,9 @@ export function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "
     ? (isDischarging ? "2S 实时包功率 · 净放电" : "2S 实时包功率")
     : (isDischarging ? "未接入电源 · 电池待机放电" : "未接入电源 · 电池待机");
 
-  var protoName = PROTO_MAP[d.CHARGE_TYPE] || ("协议 " + d.CHARGE_TYPE);
+  var protoName = d.CHARGE_TYPE === "6"
+    ? pdWiredBoostViewState(d).protoLabel
+    : (PROTO_MAP[d.CHARGE_TYPE] || ("协议 " + d.CHARGE_TYPE));
   $("protoChip").textContent = "协议 " + protoName;
   $("socChip").textContent = "真实电量 " + (d.BATT_SOC || "—") + "%";
   var svoocActive = d.CHARGE_TYPE === "14" || d.SVOOC_WARM_HOOK === "1" || d.SVOOC_FULL_HOOK === "1";
@@ -1216,6 +1218,7 @@ export function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "
   renderVolumeControls(d);
   renderZramControls(d);
   renderPps55w(d);
+  renderPdWiredBoost(d);
   renderDisplayOc(d);
   livePush(d);
   liveRender();
@@ -1268,6 +1271,15 @@ function fillHealthSheet(d) {
   setv("hsPower", (num(d.PACK_MW, 0) / 1000).toFixed(1) + " W");
 
   setv("hsSoh", (d.HEALTH_SOH && d.HEALTH_SOH !== "0") ? d.HEALTH_SOH + " %" : ((d.BATT_SOH && d.BATT_SOH !== "0") ? d.BATT_SOH + " %" : "—"));
+  var th = formatTrueHealthSummary(d);
+  setv("hsDesignCap", th.designCapText);
+  setv("hsRawSoh", th.rawSohText);
+  setv("hsRawFcc", th.rawFccText);
+  setv("hsQmax", th.qmaxText);
+  setv("hsCellsMv", th.cellsText);
+  setv("hsFvDec", th.fvDecText);
+  setv("hsCsvTrend", th.csvTrendText);
+  if ($("hsExplain")) $("hsExplain").textContent = th.explainText;
   var hsCycle = String(d.BATT_CYCLE || d.HEALTH_CYCLE || "").trim();
   setv("hsCycle", hsCycle ? hsCycle + " 次" : "—");
   setv("hsRm", d.HEALTH_RM ? d.HEALTH_RM + " mAh" : (d.BATT_RM ? d.BATT_RM + " mAh" : "—"));

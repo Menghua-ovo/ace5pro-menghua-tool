@@ -156,6 +156,8 @@ pub(crate) fn policy_and_config_for_model(model: &str) -> (DevicePolicy, Config,
         has_chg_disable: true,
         has_plc_force_buck: true,
         has_shell_back_tz: true,
+        has_wired_icl: true,
+        has_wired_fcc: true,
     };
     (policy, cfg, caps)
 }
@@ -1057,7 +1059,7 @@ fn run_closed_loop_sim(sc: &SimScenario) -> SimReport {
 
         // Universal declarative hardware invariants checked on EVERY tick
         let snap = engine.state_snapshot();
-        if !snap.engaged && snap.phase != "adsp_assist" {
+        if !snap.engaged && snap.phase != "adsp_assist" && snap.phase != "pd_boost" {
             assert_eq!(snap.target_ma, 0, "disengaged state must report TARGET_MA=0");
         }
         let eff_cap = pre_eff_cap.max(engine.effective_cap_ma());
@@ -1100,6 +1102,19 @@ fn run_closed_loop_sim(sc: &SimScenario) -> SimReport {
                 );
                 plant.forces_active = true;
                 plant.enqueue_cmd(now_ms, vooc_curr_ma as f64, sc);
+            }
+            ControlOut::PdBoost { icl_ma, fcc_ma } => {
+                assert!(
+                    !out.hw.hooks.any_kernel_hook(),
+                    "PdBoost must never arm any kernel hook: {:?}",
+                    out.hw.hooks
+                );
+                assert!(
+                    icl_ma > 0 && fcc_ma > 0,
+                    "PdBoost targets must stay positive: icl={} fcc={}",
+                    icl_ma,
+                    fcc_ma
+                );
             }
             ControlOut::Active { proto, bus_ma, .. } => {
                 assert!(bus_ma >= 0, "Active bus_ma must never be negative: {}", bus_ma);

@@ -1,0 +1,1004 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// WebUI 配置事务写入与策略裁决命令：set_conf / reset_conf / set_hook / proto_preset /
+// charge_limit_temp_full / conflict_resolve / zram_lz4kds_enable / zram_lz4kds_disable。
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use crate::config::{conf_update_keys, conf_write_default, load_config_and_policy};
+use crate::device::DevicePolicy;
+use crate::sys::{
+    clear_all_forces, clear_kernel_hooks, clear_wired_boost_forces_unlocked, cvchg_loaded,
+    find_cmd, find_module_pids_fast,
+    read_battery_log, read_full, read_trimmed, shell_temp_inject_clear, sync_plc_force_buck,
+    sync_plc_force_buck_unlocked, sync_protocol_disables_unlocked, write_raw_line, DirLock, SysEnv,
+};
+use crate::uv_unlock::{evaluate_uv_conf_guard, UvConfGuardDecision, UvConfGuardInput};
+
+use super::{err_out, ht_hold_status, read_log_phase_flags};
+
+/// Prefer lightweight `.state` file to check controller high-temp phase (avoids scanning
+/// up to 512 KB `cvchg.log` on `set_conf` / `reset_conf`), falling back to log scan only if `.state` is absent.
+pub(crate) fn read_ht_active_fast(env: &SysEnv, ctl_pid: u32) -> bool {
+    if ctl_pid == 0 {
+        return false;
+    }
+    if let Some(st_text) = read_full(&env.state_file()) {
+        for line in st_text.lines() {
+            if let Some((k, v)) = line.split_once('=') {
+                if k.trim() == "PHASE" {
+                    return v.trim() == "high_temp";
+                }
+            }
+        }
+        return false;
+    }
+    read_log_phase_flags(&env.log_file()).1
+}
+
+
+pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
+    if args.is_empty() {
+        return (1, err_out("invalid_arg", Some("empty_args")));
+    }
+    // `UV_FORCE=1` 是解容事务放行开关，绝不落盘（否则 check-conf 会报 unknown_key）。
+    let mut uv_force = std::env::var("UV_FORCE").ok().as_deref() == Some("1");
+    let mut conf_pairs: Vec<String> = Vec::new();
+    for a in args {
+        if let Some((k, v)) = a.split_once('=') {
+            if k == "UV_FORCE" {
+                if v == "1" {
+                    uv_force = true;
+                }
+                continue;
+            }
+        }
+        conf_pairs.push(a.clone());
+    }
+    if conf_pairs.is_empty() {
+        return (1, err_out("invalid_arg", Some("empty_args")));
+    }
+    let _lock = match DirLock::acquire(env.conf_lock_dir(), 40) {
+        Some(l) => l,
+        None => return (1, err_out("lock_busy", None)),
+    };
+
+    let (mut cfg, mut policy) = load_config_and_policy(env);
+    let old_charge_enable = cfg.charge_enable;
+    let old_shutdown_enable = cfg.shutdown_enable;
+    let old_shutdown_term_enable = cfg.shutdown_term_enable;
+    let old_gauge_shutdown = cfg.gauge_shutdown_voltage;
+    let old_gauge_term = cfg.gauge_term_voltage;
+    let old_ufcs = cfg.ufcs_enable;
+    let old_vooc = cfg.vooc_enable;
+    let old_pps = cfg.pps_enable;
+    let old_svooc_cv = cfg.svooc_cv_enable;
+    let old_svooc_cap = cfg.svooc_cap_max;
+    let old_bypass_buck = cfg.bypass_force_buck;
+    let old_cell_series = cfg.cell_series;
+    let old_touch_en = cfg.touch_enable;
+    let old_touch_rate = cfg.touch_rate;
+    let old_touch_auto = cfg.touch_auto_switch;
+    let old_touch_global = cfg.touch_rate_global;
+    let old_media = cfg.media_volume_steps;
+    let old_zram_en = cfg.zram_enable;
+    let old_zram_algo = cfg.zram_algo.clone();
+    let old_zram_size = cfg.zram_size_mb;
+    let old_low_batt = cfg.low_batt_hold_enable;
+    let old_low_batt_mode = cfg.low_batt_hold_mode.clone();
+    let old_doc_enable = cfg.display_oc_restore_enable;
+    let old_doc_target = cfg.display_oc_target_hz;
+    let old_doc_step = cfg.display_oc_step_hz;
+    let old_doc_trigger = cfg.display_oc_trigger.clone();
+    let old_doc_delay = cfg.display_oc_delay_ms;
+    let old_doc_gap = cfg.display_oc_step_gap_ms;
+
+    for arg in &conf_pairs {
+        let Some((k, v)) = arg.split_once('=') else {
+            return (1, err_out("invalid_arg", Some(arg.as_str())));
+        };
+        if let Err(e) = cfg.set_var(k, v) {
+            return (1, err_out(e.code, Some(&e.detail)));
+        }
+    }
+
+    if cfg.cell_series != old_cell_series {
+        policy = DevicePolicy::resolve(env, cfg.cell_series);
+    }
+
+    if let Err(e) = cfg.validate_for(&policy) {
+        return (1, err_out(e.code, Some(&e.detail)));
+    }
+
+    // ---- 解容事务：写盘之前完成 50mV 低压校验与节点热同步（失败绝不改写磁盘）----
+    let shutdown_touched = conf_pairs.iter().any(|a| {
+        a.starts_with("SHUTDOWN_ENABLE=")
+            || a.starts_with("SHUTDOWN_TERM_ENABLE=")
+            || a.starts_with("GAUGE_SHUTDOWN_VOLTAGE=")
+            || a.starts_with("GAUGE_TERM_VOLTAGE=")
+            || a.starts_with("SHUTDOWN_VOLTAGE=")
+    });
+    let shutdown_changed = shutdown_touched
+        || cfg.shutdown_enable != old_shutdown_enable
+        || cfg.shutdown_term_enable != old_shutdown_term_enable
+        || cfg.gauge_shutdown_voltage != old_gauge_shutdown
+        || cfg.gauge_term_voltage != old_gauge_term;
+    let cell_series = policy.cell_series;
+    if shutdown_changed {
+        let uv_conf = crate::ddrc::uv_conflict(env);
+        if uv_conf != "none" {
+            return (1, err_out("uv_conflict", Some(uv_conf)));
+        }
+        let restore_target = crate::ddrc::effective_restore_target_mv(
+            env,
+            &crate::ddrc::probe_ddrc_summary(env),
+        );
+        // 门槛计算收口到 uv_unlock 纯函数（50mV 裕量、抬高/关闭解容两个方向）。
+        let decision = evaluate_uv_conf_guard(&UvConfGuardInput {
+            old_enable: old_shutdown_enable,
+            new_enable: cfg.shutdown_enable,
+            old_term_enable: old_shutdown_term_enable,
+            new_term_enable: cfg.shutdown_term_enable,
+            old_gauge_shutdown_mv: old_gauge_shutdown,
+            new_gauge_shutdown_mv: cfg.gauge_shutdown_voltage,
+            old_gauge_term_mv: old_gauge_term,
+            new_gauge_term_mv: cfg.gauge_term_voltage,
+            restore_target_mv: restore_target,
+            vbat_mv: crate::ddrc::read_live_vbat_cell_mv(env, cell_series),
+            uv_force,
+        });
+        if let UvConfGuardDecision::Block { detail } = decision {
+            return (1, err_out("uv_low_vbat", Some(&detail)));
+        }
+        // 校验通过：先热同步 4 个内核节点（透传 uv_force=true 避免 1mV 边界差二次拦截）。
+        let _ = crate::service::sync_shutdown_voltage_with_opts(
+            env,
+            cfg.shutdown_enable,
+            cfg.gauge_shutdown_voltage,
+            cfg.gauge_term_voltage,
+            cfg.shutdown_term_enable,
+            cell_series,
+            true,
+        );
+    }
+
+    if !conf_update_keys(env, &conf_pairs, true) {
+        if shutdown_changed {
+            let _ = crate::service::sync_shutdown_voltage_with_opts(
+                env,
+                old_shutdown_enable,
+                old_gauge_shutdown,
+                old_gauge_term,
+                old_shutdown_term_enable,
+                cell_series,
+                true,
+            );
+        }
+        return (1, err_out("write_failed", None));
+    }
+
+    // ---- 充电接管总开关热切换（1->0 精准停控充释节点；0->1 拉起 service-daemon）----
+    if cfg.charge_enable != old_charge_enable {
+        if cfg.charge_enable == 0 {
+            let pids = find_module_pids_fast(env);
+            for pid in [pids.ctl_pid, pids.wait_pid] {
+                // V3.3.0 4D-2：内联等待时 wait_pid == svc_pid，绝不能把守护本体一起杀掉。
+                if pid > 0 && pid != pids.svc_pid {
+                    let _ = Command::new(find_cmd("kill"))
+                        .args(["-TERM", &pid.to_string()])
+                        .output();
+                }
+            }
+            clear_kernel_hooks(env);
+            shell_temp_inject_clear(env);
+            clear_all_forces(env, false);
+            let _ = sync_plc_force_buck(env, false);
+            let _ = crate::sys::mmi_set_enable(env, true);
+            if !cfg!(test) && cvchg_loaded(env) {
+                let _ = Command::new(find_cmd("rmmod")).arg("cvchg").output();
+            }
+        } else if !cfg!(test) {
+            let pids = find_module_pids_fast(env);
+            if pids.svc_pid == 0 {
+                let self_exe = std::env::current_exe()
+                    .unwrap_or_else(|_| env.mod_dir.join("bin/menghua_core"));
+                let _ = Command::new(self_exe)
+                    .arg("service-daemon")
+                    .env("MODDIR", &env.mod_dir)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn();
+            }
+        }
+    }
+
+    let pids = find_module_pids_fast(env);
+    // V3.3.0 4B：无控制器时关闭固定档 PD 提速必须即时释放 WIRED_ICL / WIRED_FCC（已持 conf_lock，用 unlocked 版）。
+    if cfg.pd_wired_boost_enable == 0 && pids.ctl_pid == 0 {
+        clear_wired_boost_forces_unlocked(env);
+    }
+    let ht_active = read_ht_active_fast(env, pids.ctl_pid);
+    let ht_hold = ht_hold_status(env, &cfg, &policy, None, None, pids.ctl_pid, ht_active);
+
+    let mut replug = 0u8;
+    let mut deferred_ht = 0u8;
+
+    // Keep conf_lock held across protocol/PLC node sync via *_unlocked to prevent race window.
+    if cfg.ufcs_enable != old_ufcs || cfg.vooc_enable != old_vooc || cfg.pps_enable != old_pps {
+        if ht_hold {
+            deferred_ht = 1;
+        } else if pids.ctl_pid == 0 {
+            let preset = crate::proto_preset::proto_preset_read(env);
+            let raw = crate::proto_preset::resolve_effective_proto_switches(&cfg, preset);
+            let online = read_trimmed(&env.usb_online_file).as_deref() == Some("1");
+            let cur_ct = if online {
+                read_battery_log(env)
+                    .filter(|b| b.wired_online == 1 && b.charge_type > 0)
+                    .map(|b| b.charge_type)
+            } else {
+                None
+            };
+            let ((eu, ev, ep), _) =
+                crate::proto_preset::defer_online_conflict_proto(online, preset, cur_ct, raw);
+            let _ = sync_protocol_disables_unlocked(env, eu, ev, ep);
+        }
+        if read_trimmed(&env.usb_online_file).as_deref() == Some("1") {
+            replug = 1;
+        }
+    }
+
+    if cfg.bypass_force_buck != old_bypass_buck {
+        if ht_hold {
+            deferred_ht = 1;
+        } else if pids.ctl_pid == 0 {
+            let _ = sync_plc_force_buck_unlocked(env, cfg.bypass_force_buck == 1);
+        }
+    }
+
+    if cfg.svooc_cv_enable != old_svooc_cv
+        || cfg.svooc_cap_max != old_svooc_cap
+        || cfg.vooc_enable != old_vooc
+    {
+        if ht_hold {
+            deferred_ht = 1;
+        } else if pids.ctl_pid == 0 {
+            let _ = crate::service::sync_svooc_init_cap_for(env, &cfg, &policy);
+        }
+    }
+
+    if cfg.shell_temp_inject == 0 && pids.ctl_pid == 0 {
+        shell_temp_inject_clear(env);
+    }
+
+    let mut vol_changed = 0u8;
+    let mut zram_changed = 0u8;
+    let mut zram_rc = 0i32;
+    let mut zram_applied_mb: i64 = 0;
+    let mut zram_applied_algo = String::new();
+    let mut zram_fallback = 0u8;
+    if cfg.touch_enable != old_touch_en
+        || cfg.touch_rate != old_touch_rate
+        || cfg.touch_auto_switch != old_touch_auto
+        || cfg.touch_rate_global != old_touch_global
+    {
+        let _ = crate::touch::apply_once(env);
+    }
+    if cfg.media_volume_steps != old_media
+        || (cfg.media_volume_steps != 0 && !crate::volume::system_prop_path(env).is_file())
+    {
+        vol_changed = 1;
+        let _ = crate::volume::sync_media_volume_prop(env, cfg.media_volume_steps);
+    }
+    let zram_touched = cfg.zram_enable != old_zram_en
+        || cfg.zram_algo != old_zram_algo
+        || cfg.zram_size_mb != old_zram_size;
+    let mut preinit_res = crate::zram_lz4kds::PreinitSyncOutcome::default();
+    if zram_touched {
+        preinit_res = crate::zram_lz4kds::sync_algo_driven_preinit(
+            env,
+            cfg.zram_enable,
+            cfg.zram_size_mb,
+            &cfg.zram_algo,
+        );
+    }
+    // V3.2.0：门禁拒绝 lz4kds/lz4kd 时不得把被拒算法留在 conf（避免误导性黄条）
+    let mut lz4kds_algo_reverted = String::new();
+    if let Some(fallback) = crate::zram_lz4kds::blocked_algo_revert(
+        &old_zram_algo,
+        &cfg.zram_algo,
+        preinit_res.action == "blocked",
+    ) {
+        if cfg.zram_algo != fallback {
+            cfg.zram_algo = fallback.clone();
+            let _ = conf_update_keys(env, &[format!("ZRAM_ALGO={}", fallback)], true);
+        }
+        lz4kds_algo_reverted = fallback;
+    }
+    let pending_lz4kds_reboot = crate::zram_lz4kds::is_lz4kds_algo(&cfg.zram_algo)
+        && matches!(preinit_res.action, "enabled" | "updated")
+        && !crate::zram::available_algos(Path::new(crate::zram::ZRAM_ROOT))
+            .iter()
+            .any(|a| a == &cfg.zram_algo);
+
+    if cfg.zram_enable == 1 && zram_touched && !pending_lz4kds_reboot {
+        zram_changed = 1;
+        zram_rc = crate::zram::apply_guarded(
+            env,
+            &cfg,
+            Path::new(crate::zram::ZRAM_ROOT),
+            Path::new(crate::zram::ZRAM_DEV),
+        );
+        if zram_rc == 0 {
+            zram_applied_mb = cfg.zram_size_mb;
+            let applied = crate::zram::active_algo(Path::new(crate::zram::ZRAM_ROOT));
+            if !applied.is_empty() {
+                zram_applied_algo = applied;
+                if zram_applied_algo != cfg.zram_algo
+                    && !matches!(preinit_res.action, "enabled" | "updated" | "disabled")
+                {
+                    zram_fallback = 1;
+                    let _ = conf_update_keys(
+                        env,
+                        &[format!("ZRAM_ALGO={}", zram_applied_algo)],
+                        true,
+                    );
+                }
+            }
+        }
+    }
+    let preinit_synced = u8::from(preinit_res.synced);
+    let preinit_reboot = u8::from(preinit_res.reboot_required);
+    let preinit_action = preinit_res.action;
+    let preinit_block = preinit_res.block_reason.unwrap_or_default();
+    if cfg.low_batt_hold_enable != old_low_batt || cfg.low_batt_hold_mode != old_low_batt_mode {
+        if cfg.low_batt_hold_enable != 1 {
+            let _ = Command::new(find_cmd("dumpsys"))
+                .args(["battery", "reset"])
+                .output();
+        }
+        let _ = crate::low_batt::sync(
+            env,
+            cfg.low_batt_hold_enable,
+            &cfg.low_batt_hold_mode,
+            &crate::low_batt::policy_xml(),
+        );
+    }
+    let doc_touched = args
+        .iter()
+        .any(|a| a.split_once('=').is_some_and(|(k, _)| k.starts_with("DISPLAY_OC_")));
+    if doc_touched
+        || cfg.display_oc_restore_enable != old_doc_enable
+        || cfg.display_oc_target_hz != old_doc_target
+        || cfg.display_oc_step_hz != old_doc_step
+        || cfg.display_oc_trigger != old_doc_trigger
+        || cfg.display_oc_delay_ms != old_doc_delay
+        || cfg.display_oc_step_gap_ms != old_doc_gap
+    {
+        let _ = crate::display_oc::ensure(env);
+    }
+
+    (
+        0,
+        format!(
+            "RESULT=ok\nCODE=ok\nREPLUG_REQUIRED={}\nDEFERRED_HIGH_TEMP={}\nVOLUME_REBOOT_REQUIRED={}\nZRAM_CHANGED={}\nZRAM_APPLY_RC={}\nZRAM_APPLIED_MB={}\nZRAM_APPLIED_ALGO={}\nZRAM_FALLBACK={}\nZRAM_LZ4KDS_PREINIT_SYNCED={}\nZRAM_LZ4KDS_REBOOT_REQUIRED={}\nZRAM_LZ4KDS_ACTION={}\nZRAM_LZ4KDS_BLOCK_REASON={}\nZRAM_LZ4KDS_ALGO_REVERTED={}\n",
+            replug,
+            deferred_ht,
+            vol_changed,
+            zram_changed,
+            zram_rc,
+            zram_applied_mb,
+            zram_applied_algo,
+            zram_fallback,
+            preinit_synced,
+            preinit_reboot,
+            preinit_action,
+            preinit_block,
+            lz4kds_algo_reverted
+        ),
+    )
+}
+
+pub fn cmd_reset_conf(env: &SysEnv) -> (i32, String) {
+    let _lock = match DirLock::acquire(env.conf_lock_dir(), 40) {
+        Some(l) => l,
+        None => return (1, err_out("lock_busy", None)),
+    };
+    let (old, _) = load_config_and_policy(env);
+    if !conf_write_default(env, true) {
+        return (1, err_out("write_failed", None));
+    }
+    let (cfg, policy) = load_config_and_policy(env);
+    // V3.2.0 3G：恢复默认后同步清理内置 LZ4KDS preinit 与一次性暂存标记。
+    let _ = crate::zram_lz4kds::disable_builtin_preinit(env);
+    let _ = fs::remove_file(env.log_dir.join(".temp_full_once"));
+    let _ = fs::remove_file(env.log_dir.join(".proto_preset_once"));
+    // 充电接管总开关由 0 恢复为默认 1 时，若无 service 则拉起守护（主循环 3s 内接管加载 KO）。
+    if old.charge_enable == 0 && cfg.charge_enable == 1 && !cfg!(test) {
+        let pids = find_module_pids_fast(env);
+        if pids.svc_pid == 0 {
+            let self_exe = std::env::current_exe()
+                .unwrap_or_else(|_| env.mod_dir.join("bin/menghua_core"));
+            let _ = Command::new(self_exe)
+                .arg("service-daemon")
+                .env("MODDIR", &env.mod_dir)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
+    }
+    let pids = find_module_pids_fast(env);
+    let ht_active = read_ht_active_fast(env, pids.ctl_pid);
+    let ht_hold = ht_hold_status(env, &cfg, &policy, None, None, pids.ctl_pid, ht_active);
+
+    let mut deferred_ht = 0u8;
+    if ht_hold {
+        deferred_ht = 1;
+    } else if pids.ctl_pid == 0 {
+        let _ = sync_protocol_disables_unlocked(env, 1, 1, 1);
+        let _ = sync_plc_force_buck_unlocked(env, false);
+    }
+    if pids.ctl_pid == 0 {
+        clear_kernel_hooks(env);
+        shell_temp_inject_clear(env);
+        // V3.3.0 4B：reset_conf 把 PD 提速还原为默认关闭，无控制器时同步释放两个投票节点。
+        clear_wired_boost_forces_unlocked(env);
+        if !ht_hold {
+            let _ = crate::service::sync_svooc_init_cap_for(env, &cfg, &policy);
+        }
+    }
+    let replug = if (old.ufcs_enable != 1 || old.vooc_enable != 1 || old.pps_enable != 1)
+        && read_trimmed(&env.usb_online_file).as_deref() == Some("1")
+    {
+        1
+    } else {
+        0
+    };
+    let mut vol_changed = 0u8;
+    if cfg.media_volume_steps != old.media_volume_steps
+        || !crate::volume::system_prop_path(env).is_file()
+    {
+        vol_changed = 1;
+        let _ = crate::volume::sync_media_volume_prop(env, cfg.media_volume_steps);
+    }
+    let _ = crate::touch::apply_once(env);
+    let _ = crate::service::sync_shutdown_voltage(
+        env,
+        cfg.shutdown_enable,
+        cfg.gauge_shutdown_voltage,
+        cfg.gauge_term_voltage,
+        cfg.shutdown_term_enable,
+    );
+    let _ = crate::low_batt::sync(
+        env,
+        cfg.low_batt_hold_enable,
+        &cfg.low_batt_hold_mode,
+        &crate::low_batt::policy_xml(),
+    );
+    let _ = crate::display_oc::ensure(env);
+    let _ = Command::new(find_cmd("dumpsys"))
+        .args(["battery", "reset"])
+        .output();
+    (
+        0,
+        format!(
+            "RESULT=ok\nCODE=ok\nREPLUG_REQUIRED={}\nDEFERRED_HIGH_TEMP={}\nVOLUME_REBOOT_REQUIRED={}\nZRAM_CHANGED=0\nZRAM_APPLY_RC=0\n",
+            replug, deferred_ht, vol_changed
+        ),
+    )
+}
+
+
+pub fn cmd_set_hook(env: &SysEnv, param: &str, val: &str) -> (i32, String) {
+    let node = match param {
+        "full" => {
+            if val != "0" && val != "1" {
+                return (1, err_out("invalid_value", None));
+            }
+            "full_hook"
+        }
+        "ladder" => {
+            if val != "0" && val != "1" {
+                return (1, err_out("invalid_value", None));
+            }
+            "ladder_hook"
+        }
+        "warm" => {
+            if val != "0" && val != "1" {
+                return (1, err_out("invalid_value", None));
+            }
+            "warm_hook"
+        }
+        "pdo" => {
+            if val != "0" && val != "1" {
+                return (1, err_out("invalid_value", None));
+            }
+            "pdo_hook"
+        }
+        "reset" => {
+            if val != "1" {
+                return (1, err_out("invalid_value", None));
+            }
+            "ladder_reset"
+        }
+        _ => return (1, err_out("invalid_arg", None)),
+    };
+    if !cvchg_loaded(env) {
+        return (1, err_out("cvchg_not_loaded", None));
+    }
+    if param != "reset" && val == "1" {
+        return (1, err_out("use_set_conf", None));
+    }
+    if write_raw_line(&env.cvchg_param_dir.join(node), val).is_err() {
+        return (1, err_out("write_failed", None));
+    }
+    (0, "RESULT=ok\nCODE=ok\n".to_string())
+}
+
+
+pub(super) fn cmd_zram_lz4kds_enable(env: &SysEnv, args: &[String]) -> (i32, String) {
+    let (cfg, _) = load_config_and_policy(env);
+    let mut size_mb: Option<i64> = None;
+    let mut algo: Option<String> = None;
+    for arg in args {
+        let Some((k, v)) = arg.split_once('=') else {
+            return (1, err_out("invalid_arg", Some(arg)));
+        };
+        match k {
+            "size_mb" => match v.parse::<i64>() {
+                Ok(n) => size_mb = Some(n),
+                Err(_) => return (1, err_out("invalid_arg", Some(arg))),
+            },
+            "algo" => algo = Some(v.to_string()),
+            _ => return (1, err_out("invalid_arg", Some(arg))),
+        }
+    }
+    let size_mb = match size_mb {
+        Some(n) => n,
+        None if cfg.zram_enable == 1 => cfg.zram_size_mb,
+        None => {
+            let text = fs::read_to_string("/proc/meminfo").unwrap_or_default();
+            crate::zram_lz4kds::default_size_mb_from_meminfo(&text)
+        }
+    };
+    let algo = algo.unwrap_or_else(|| "lz4kds".to_string());
+    if !crate::zram_lz4kds::valid_size_mb(size_mb) || !crate::zram_lz4kds::valid_algo(&algo) {
+        return (1, err_out("invalid_arg", Some("zram_size_or_algo")));
+    }
+    match crate::zram_lz4kds::enable_builtin_preinit(env, size_mb, &algo) {
+        Ok(()) => (
+            0,
+            format!(
+                "RESULT=ok\nCODE=ok\nREBOOT_REQUIRED=1\nZRAM_LZ4KDS_BUILTIN_ENABLED=1\nZRAM_LZ4KDS_BUILTIN_SIZE_MB={}\nZRAM_LZ4KDS_BUILTIN_ALGO={}\n",
+                size_mb, algo
+            ),
+        ),
+        Err(code) => (1, err_out(&code, None)),
+    }
+}
+
+pub(super) fn cmd_zram_lz4kds_disable(env: &SysEnv) -> (i32, String) {
+    match crate::zram_lz4kds::disable_builtin_preinit(env) {
+        Ok(()) => (
+            0,
+            "RESULT=ok\nCODE=ok\nREBOOT_REQUIRED=1\nZRAM_LZ4KDS_BUILTIN_ENABLED=0\n".to_string(),
+        ),
+        Err(code) => (1, err_out(&code, None)),
+    }
+}
+
+pub(super) fn cmd_charge_limit_temp_full(env: &SysEnv, args: &[String]) -> (i32, String) {
+    let arg = args.first().map(|s| s.as_str()).unwrap_or("1");
+    let enable = match arg {
+        "1" => true,
+        "0" => false,
+        _ => return (1, err_out("invalid_arg", Some(arg))),
+    };
+    if !crate::charge_limit::temp_full_set(env, enable) {
+        return (1, err_out("write_failed", None));
+    }
+    if enable && read_trimmed(&env.mmi_file).as_deref() == Some("0") {
+        let _ = crate::sys::mmi_set_enable(env, true);
+    }
+    (
+        0,
+        format!(
+            "RESULT=ok\nCODE=ok\nTEMP_FULL_ONCE_ACTIVE={}\n",
+            u8::from(crate::charge_limit::temp_full_active(env))
+        ),
+    )
+}
+
+
+/// `cmd_proto_preset` 切回 `Auto` 的同步策略（纯函数，便于单测覆盖全部优先级）：
+/// 返回 `(skip_sync, deferred, switches)`。
+/// - 控充运行中（`ctl_running`）且 `Auto`：仅删一次性标记交由主控下一拍平滑接管（`skip_sync=true`）；
+/// - 高温保持：`deferred=true` 不写节点；
+/// - 否则：在线且无控充进程时套用在线防毛刺守卫（避免当场把当前握手协议写 `*_DISABLE=1`）。
+pub fn proto_preset_sync_plan(
+    preset_is_auto: bool,
+    ctl_running: bool,
+    ht_hold: bool,
+    online: bool,
+    cur_ct: Option<i64>,
+    raw: (u8, u8, u8),
+) -> (bool, bool, (u8, u8, u8)) {
+    if preset_is_auto && ctl_running {
+        return (true, false, raw);
+    }
+    if ht_hold {
+        return (false, true, raw);
+    }
+    if online && !ctl_running {
+        let preset = if preset_is_auto {
+            crate::proto_preset::ProtoPreset::Auto
+        } else {
+            // 非 Auto 预设不做在线守卫（显式选择即刻生效）
+            return (false, false, raw);
+        };
+        let (sw, _) = crate::proto_preset::defer_online_conflict_proto(
+            online,
+            preset,
+            cur_ct,
+            raw,
+        );
+        return (false, false, sw);
+    }
+    (false, false, raw)
+}
+
+pub(super) fn cmd_proto_preset(env: &SysEnv, args: &[String]) -> (i32, String) {
+    let act = args.first().map(|s| s.as_str()).unwrap_or("get");
+    let preset = match act {
+        "get" => {
+            return (
+                0,
+                format!(
+                    "RESULT=ok\nPROTO_PRESET={}\n",
+                    crate::proto_preset::proto_preset_read(env).as_str()
+                ),
+            );
+        }
+        "set" => {
+            let v = args.get(1).map(|s| s.as_str()).unwrap_or("");
+            match crate::proto_preset::ProtoPreset::parse(v) {
+                Some(p) => p,
+                None => return (1, err_out("invalid_arg", Some(v))),
+            }
+        }
+        "clear" => crate::proto_preset::ProtoPreset::Auto,
+        _ => return (1, err_out("invalid_arg", Some(act))),
+    };
+    if !crate::proto_preset::proto_preset_set(env, preset) {
+        return (1, err_out("write_failed", None));
+    }
+    let (cfg, _) = load_config_and_policy(env);
+    let (u, v, p) = crate::proto_preset::resolve_effective_proto_switches(&cfg, preset);
+    let online_flag = read_trimmed(&env.usb_online_file).as_deref() == Some("1");
+    let online = u8::from(online_flag);
+    let pids = find_module_pids_fast(env);
+    let cur_ct = if online_flag {
+        read_battery_log(env)
+            .filter(|b| b.wired_online == 1 && b.charge_type > 0)
+            .map(|b| b.charge_type)
+    } else {
+        None
+    };
+    let (skip_sync, deferred_flag, (eu, ev, ep)) = proto_preset_sync_plan(
+        preset == crate::proto_preset::ProtoPreset::Auto,
+        pids.ctl_pid != 0,
+        crate::sys::ht_hold_exists(env),
+        online_flag,
+        cur_ct,
+        (u, v, p),
+    );
+    let deferred = u8::from(deferred_flag);
+    if skip_sync {
+        // 控充运行中切回 Auto：仅删一次性标记，交由主控下一拍平滑接管，避免当场断流。
+        let _ = fs::remove_file(env.log_dir.join(".proto_preset_once"));
+    } else if deferred == 0 {
+        let _ = crate::sys::sync_protocol_disables(env, eu, ev, ep);
+    }
+    (
+        0,
+        format!(
+            "RESULT=ok\nCODE=ok\nPROTO_PRESET={}\nONLINE={}\nDEFERRED_HIGH_TEMP={}\n",
+            preset.as_str(),
+            online,
+            deferred
+        ),
+    )
+}
+
+fn valid_conflict_module_id(id: &str) -> bool {
+    if id.is_empty() || id.len() > 64 || id.starts_with('.') || id.contains("..") {
+        return false;
+    }
+    if id == "menghua_ace5pro" {
+        return false;
+    }
+    id.chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+fn parse_conflict_domains(csv: &str) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    for raw in csv.split(',') {
+        let d = raw.trim();
+        if d.is_empty() {
+            continue;
+        }
+        let Some(known) = crate::conflicts::DOMAINS.iter().find(|x| **x == d) else {
+            return Vec::new();
+        };
+        if !out.contains(known) {
+            out.push(*known);
+        }
+    }
+    out
+}
+
+fn conflict_module_roots(env: &SysEnv) -> Vec<PathBuf> {
+    if cfg!(test) {
+        return env
+            .mod_dir
+            .parent()
+            .map(|p| vec![p.to_path_buf()])
+            .unwrap_or_default();
+    }
+    let mut v = Vec::new();
+    for r in ["/data/adb/modules", "/data/adb/modules_update"] {
+        if Path::new(r).is_dir() {
+            v.push(PathBuf::from(r));
+        }
+    }
+    if v.is_empty() {
+        if let Some(p) = env.mod_dir.parent() {
+            v.push(p.to_path_buf());
+        }
+    }
+    v
+}
+
+fn locate_conflict_module_dirs(env: &SysEnv, id: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for root in conflict_module_roots(env) {
+        let d = root.join(id);
+        if d.is_dir() && !out.contains(&d) {
+            out.push(d);
+        }
+    }
+    out
+}
+
+fn rewrite_lines_removing_id(path: &Path, remove: impl Fn(&str) -> bool) {
+    let Ok(txt) = fs::read_to_string(path) else {
+        return;
+    };
+    let kept: Vec<&str> = txt
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !remove(l))
+        .collect();
+    let mut body = String::new();
+    for l in kept {
+        body.push_str(l);
+        body.push('\n');
+    }
+    let _ = fs::write(path, body);
+}
+
+fn refresh_conflict_cache(env: &SysEnv) {
+    let rep = crate::conflicts::scan_conflicts(env);
+    let _ = crate::conflicts::refresh_pending_cache(env, &rep);
+}
+
+/// WebUI 冲突二选一裁决：
+/// - `uninstall_theirs`：仅对目标模块打 `disable`+`remove`（绝不 `rm -rf`），重开我方域；
+/// - `keep_theirs`：停用我方冲突域并立即热释放，写 `conflict_decisions.conf`。
+pub(super) fn cmd_conflict_resolve(env: &SysEnv, args: &[String]) -> (i32, String) {
+    let action = args.first().map(|s| s.as_str()).unwrap_or("");
+    let target_id = args.get(1).map(|s| s.as_str()).unwrap_or("");
+    let domains_csv = args.get(2).map(|s| s.as_str()).unwrap_or("");
+    if action != "uninstall_theirs" && action != "keep_theirs" {
+        return (1, err_out("invalid_arg", Some("action")));
+    }
+    if !valid_conflict_module_id(target_id) {
+        return (1, err_out("invalid_module_id", Some(target_id)));
+    }
+    let domains = parse_conflict_domains(domains_csv);
+    if domains.is_empty() {
+        return (1, err_out("invalid_domains", Some(domains_csv)));
+    }
+    let target_dirs = locate_conflict_module_dirs(env, target_id);
+    if target_dirs.is_empty() {
+        return (1, err_out("module_not_found", Some(target_id)));
+    }
+    let _lock = match DirLock::acquire(env.conf_lock_dir(), 40) {
+        Some(l) => l,
+        None => return (1, err_out("lock_busy", None)),
+    };
+    let decisions_path = env.log_dir.join("conflict_decisions.conf");
+    let yields_path = env.log_dir.join("install_yields.conf");
+    let id_owned = target_id.to_string();
+    if action == "uninstall_theirs" {
+        for target_dir in &target_dirs {
+            let _ = fs::write(target_dir.join("disable"), "");
+            let _ = fs::write(target_dir.join("remove"), "");
+        }
+        if !cfg!(test) {
+            let roots: Vec<PathBuf> = [
+                "/metadata/vold/ksu/preinit",
+                "/metadata/watchdog/ksu/preinit",
+                "/metadata/ksu/preinit",
+            ]
+            .iter()
+            .map(|p| PathBuf::from(p).join(target_id))
+            .collect();
+            let _ = crate::zram_lz4kds::cleanup_at(
+                &PathBuf::from("/nonexistent-menghua-preinit"),
+                &roots,
+                Path::new(crate::zram_lz4kds::KSUD_PATH),
+                true,
+            );
+        }
+        let mut pairs: Vec<String> = Vec::new();
+        for d in &domains {
+            match *d {
+                "charging" => pairs.push("CHARGE_ENABLE=1".to_string()),
+                "shell_temp" => pairs.push("SHELL_TEMP_INJECT=1".to_string()),
+                "touch" => pairs.push("TOUCH_ENABLE=1".to_string()),
+                "jierong" => pairs.push("SHUTDOWN_ENABLE=1".to_string()),
+                "volume" => pairs.push("MEDIA_VOLUME_STEPS=30".to_string()),
+                "zram" => pairs.push("ZRAM_ENABLE=1".to_string()),
+                _ => {}
+            }
+        }
+        if !pairs.is_empty() && !conf_update_keys(env, &pairs, true) {
+            return (1, err_out("write_failed", None));
+        }
+        let (cfg, policy) = load_config_and_policy(env);
+        if domains.contains(&"volume") {
+            let _ = crate::volume::sync_media_volume_prop(env, cfg.media_volume_steps);
+        }
+        if domains.contains(&"zram") {
+            let _ = crate::zram_lz4kds::sync_algo_driven_preinit(
+                env,
+                cfg.zram_enable,
+                cfg.zram_size_mb,
+                &cfg.zram_algo,
+            );
+        }
+        if domains.contains(&"touch") && cfg.touch_enable == 1 {
+            let _ = crate::touch::apply_once(env);
+        }
+        if domains.contains(&"jierong") && cfg.shutdown_enable == 1 {
+            let _ = crate::service::sync_shutdown_voltage_with_opts(
+                env,
+                cfg.shutdown_enable,
+                cfg.gauge_shutdown_voltage,
+                cfg.gauge_term_voltage,
+                cfg.shutdown_term_enable,
+                policy.cell_series,
+                false,
+            );
+        }
+        if domains.contains(&"charging") && cfg.charge_enable == 1 && !cfg!(test) {
+            let pids = find_module_pids_fast(env);
+            if pids.svc_pid == 0 {
+                let self_exe = std::env::current_exe()
+                    .unwrap_or_else(|_| env.mod_dir.join("bin/menghua_core"));
+                let _ = Command::new(self_exe)
+                    .arg("service-daemon")
+                    .env("MODDIR", &env.mod_dir)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn();
+            }
+        }
+        rewrite_lines_removing_id(&decisions_path, |l| {
+            l.split_once('=').is_some_and(|(k, _)| k.trim() == id_owned)
+        });
+        rewrite_lines_removing_id(&yields_path, |l| {
+            l.split('\t').nth(1).is_some_and(|id| id.trim() == id_owned)
+        });
+        refresh_conflict_cache(env);
+        return (
+            0,
+            "RESULT=ok\nCODE=ok\nACTION=uninstall_theirs\nREBOOT_REQUIRED=1\n".to_string(),
+        );
+    }
+
+    // keep_theirs：置 0 我方冲突域并立即热释放
+    let mut pairs: Vec<String> = Vec::new();
+    for d in &domains {
+        match *d {
+            "charging" => pairs.push("CHARGE_ENABLE=0".to_string()),
+            "shell_temp" => pairs.push("SHELL_TEMP_INJECT=0".to_string()),
+            "touch" => {
+                pairs.push("TOUCH_ENABLE=0".to_string());
+                pairs.push("TOUCH_AUTO_SWITCH=0".to_string());
+            }
+            "jierong" => {
+                pairs.push("SHUTDOWN_ENABLE=0".to_string());
+                pairs.push("SHUTDOWN_TERM_ENABLE=0".to_string());
+            }
+            "volume" => pairs.push("MEDIA_VOLUME_STEPS=0".to_string()),
+            "zram" => pairs.push("ZRAM_ENABLE=0".to_string()),
+            _ => {}
+        }
+    }
+    if !pairs.is_empty() && !conf_update_keys(env, &pairs, true) {
+        return (1, err_out("write_failed", None));
+    }
+    let (cfg, _) = load_config_and_policy(env);
+    let mut reboot = 0u8;
+    if domains.contains(&"charging") && cfg.charge_enable == 0 {
+        let pids = find_module_pids_fast(env);
+        for pid in [pids.ctl_pid, pids.wait_pid] {
+            // V3.3.0 4D-2：内联等待时 wait_pid == svc_pid，绝不能把守护本体一起杀掉。
+            if pid > 0 && pid != pids.svc_pid {
+                let _ = Command::new(find_cmd("kill"))
+                    .args(["-TERM", &pid.to_string()])
+                    .output();
+            }
+        }
+        clear_kernel_hooks(env);
+        shell_temp_inject_clear(env);
+        clear_all_forces(env, false);
+        let _ = sync_plc_force_buck(env, false);
+        let _ = crate::sys::mmi_set_enable(env, true);
+        if !cfg!(test) && cvchg_loaded(env) {
+            let _ = Command::new(find_cmd("rmmod")).arg("cvchg").output();
+        }
+    }
+    if domains.contains(&"shell_temp") && cfg.shell_temp_inject == 0 {
+        shell_temp_inject_clear(env);
+    }
+    if domains.contains(&"touch") {
+        let _ = crate::touch::restore(env);
+    }
+    if domains.contains(&"jierong") {
+        let restore =
+            crate::ddrc::effective_restore_target_mv(env, &crate::ddrc::probe_ddrc_summary(env));
+        let _ = crate::service::sync_shutdown_voltage(env, 0, restore, restore, 0);
+    }
+    if domains.contains(&"volume") {
+        let _ = crate::volume::sync_media_volume_prop(env, cfg.media_volume_steps);
+        reboot = 1;
+    }
+    if domains.contains(&"zram") {
+        let _ = crate::zram_lz4kds::disable_builtin_preinit(env);
+        let _ = crate::zram_lz4kds::sync_algo_driven_preinit(
+            env,
+            0,
+            cfg.zram_size_mb,
+            &cfg.zram_algo,
+        );
+        reboot = 1;
+    }
+    // 写裁决记录（先去重同模块历史行，避免重复点击叠加多行）
+    rewrite_lines_removing_id(&decisions_path, |l| {
+        l.split_once('=').is_some_and(|(k, _)| k.trim() == id_owned)
+    });
+    let mut decisions = fs::read_to_string(&decisions_path).unwrap_or_default();
+    if !decisions.ends_with('\n') && !decisions.is_empty() {
+        decisions.push('\n');
+    }
+    decisions.push_str(&format!("{}={}\n", target_id, domains_csv));
+    let _ = fs::write(&decisions_path, decisions);
+    rewrite_lines_removing_id(&yields_path, |l| {
+        l.split('\t').nth(1).is_some_and(|id| id.trim() == id_owned)
+    });
+    refresh_conflict_cache(env);
+    (
+        0,
+        format!(
+            "RESULT=ok\nCODE=ok\nACTION=keep_theirs\nREBOOT_REQUIRED={}\n",
+            reboot
+        ),
+    )
+}
+

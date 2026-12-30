@@ -39,8 +39,9 @@ use crate::units::BusMa;
 #[cfg(test)]
 pub use arbiter::{CandidateKind, StageACandidate, StageBVotes, TwoStageArbiter, VoteSource};
 pub use engine::{
-    ControlEngine, ControlOut, CsvRowData, DesiredHooks, DesiredHw, HealthSample, StartupObs,
-    TickEvent, TickObs, TickOutput, SHELL_GATE_ON_01C, SHELL_GATE_SVOOC_ON_01C,
+    classify_pd_boost_state, ControlEngine, ControlOut, CsvRowData, DesiredHooks, DesiredHw,
+    HealthSample, PdBoostClassifyInput, StartupObs, TickEvent, TickObs, TickOutput,
+    SHELL_GATE_ON_01C, SHELL_GATE_SVOOC_ON_01C,
 };
 #[cfg(test)]
 pub use engine::{
@@ -290,6 +291,8 @@ enum ReconcilerMode {
     Released,
     Active(ActiveProto),
     AdspAssist,
+    /// V3.3.0 4B：固定档 PD(6) 9V 提速（仅 WIRED_ICL / WIRED_FCC 两个投票节点生效）。
+    PdBoost,
 }
 
 /// Idempotent hardware reconciler translating declarative `DesiredHw` into minimal sysfs writes.
@@ -321,6 +324,9 @@ struct HwReconciler {
     shell_inject_val: Option<i64>,
     ladder_mv_last: i64,
     ladder_fail_logged: bool,
+    /// V3.3.0 4B：WIRED_ICL / WIRED_FCC 最近一次成功下发的原始写入值（`-1` = 需重写）。
+    last_pd_icl: i64,
+    last_pd_fcc: i64,
 }
 
 impl HwReconciler {
@@ -599,6 +605,8 @@ impl HwReconciler {
                     self.clear_hooks(env, hw.hooks.svooc_init_cap_ma > 0);
                     self.ladder_mv_last = 0;
                     self.ladder_fail_logged = false;
+                    self.last_pd_icl = -1;
+                    self.last_pd_fcc = -1;
                     log_line(&format!(
                         "RELEASE_ALL forces (proto_dis={})",
                         if clear_proto_disables { "clear" } else { "keep" }
@@ -622,14 +630,18 @@ impl HwReconciler {
                 }
             }
             ControlOut::AdspAssist { vooc_curr_ma } => {
-                // Transitioning from Active UFCS/PPS/AP-SVOOC: clear FV_MAX/GAUGE_UPDATE & active curr first
-                if matches!(self.mode, ReconcilerMode::Active(_)) || self.forces_applied {
+                // Transitioning from Active UFCS/PPS/AP-SVOOC or PdBoost: clear FV_MAX/GAUGE_UPDATE & active curr first
+                if matches!(self.mode, ReconcilerMode::Active(_) | ReconcilerMode::PdBoost)
+                    || self.forces_applied
+                {
                     self.clear_hooks(env, false);
                     clear_control_forces(env, self.chg_disabled);
                     self.mode = ReconcilerMode::Released;
                     self.forces_applied = false;
                     self.last_hw_ma = -1;
                     self.last_force_check_ms = 0;
+                    self.last_pd_icl = -1;
+                    self.last_pd_fcc = -1;
                 }
                 if !env.dry_run
                     && self.mode == ReconcilerMode::AdspAssist
@@ -658,9 +670,66 @@ impl HwReconciler {
                     return;
                 }
             }
+            ControlOut::PdBoost { icl_ma, fcc_ma } => {
+                let entering = self.mode != ReconcilerMode::PdBoost;
+                if entering {
+                    // 进入（无论来自 Released / Active / AdspAssist）：清掉全部其它控制力与内核钩子，
+                    // 保证 pd_boost 期间只有 WIRED_ICL / WIRED_FCC 两个投票生效。
+                    self.clear_hooks(env, false);
+                    clear_control_forces(env, self.chg_disabled);
+                    self.forces_applied = false;
+                    self.last_hw_ma = -1;
+                    self.last_pd_icl = -1;
+                    self.last_pd_fcc = -1;
+                    self.mode = ReconcilerMode::PdBoost;
+                    self.last_force_check_ms = now_t;
+                }
+                self.sync_proto_switches(env, want_switches, entering);
+                // 5s 完整性看门狗：force_active 被外力清掉则强制重写。
+                if !env.dry_run
+                    && !entering
+                    && now_t.saturating_sub(self.last_force_check_ms) >= 5000
+                {
+                    self.last_force_check_ms = now_t;
+                    if !vot_force_active_is_on(env, "WIRED_ICL")
+                        || !vot_force_active_is_on(env, "WIRED_FCC")
+                    {
+                        self.last_pd_icl = -1;
+                        self.last_pd_fcc = -1;
+                    }
+                }
+                // 脏值去重 + votable_div（先 force_val 再 force_active=1）。
+                let div = engine.cfg.votable_div.max(1);
+                let icl_val = (icl_ma / div).max(1);
+                let fcc_val = (fcc_ma / div).max(1);
+                for (node, val, last) in [
+                    ("WIRED_ICL", icl_val, &mut self.last_pd_icl),
+                    ("WIRED_FCC", fcc_val, &mut self.last_pd_fcc),
+                ] {
+                    if *last == val && vot_force_active_is_on(env, node) {
+                        continue;
+                    }
+                    if !set_vot_pair(env, node, &val.to_string(), "1") {
+                        log_line(&format!("WRITE_FAIL {} val={}", node, val));
+                        engine.mark_write_fail();
+                        return;
+                    }
+                    *last = val;
+                }
+            }
             ControlOut::Active { proto, bus_ma, mut force_write } => {
                 if self.mode == ReconcilerMode::AdspAssist {
                     let _ = clear_vot_pair(env, "VOOC_CURR");
+                    self.mode = ReconcilerMode::Released;
+                    self.last_hw_ma = -1;
+                    force_write = true;
+                }
+                // V3.3.0 4B：从固定档 PD 提速直切 UFCS/PPS/SVOOC 时，必须同拍释放两个 WIRED 投票节点。
+                if self.mode == ReconcilerMode::PdBoost {
+                    let _ = clear_vot_pair(env, "WIRED_ICL");
+                    let _ = clear_vot_pair(env, "WIRED_FCC");
+                    self.last_pd_icl = -1;
+                    self.last_pd_fcc = -1;
                     self.mode = ReconcilerMode::Released;
                     self.last_hw_ma = -1;
                     force_write = true;
@@ -860,7 +929,12 @@ impl Controller {
         Self {
             env,
             engine,
-            rec: HwReconciler { last_hw_ma: -1, ..HwReconciler::default() },
+            rec: HwReconciler {
+                last_hw_ma: -1,
+                last_pd_icl: -1,
+                last_pd_fcc: -1,
+                ..HwReconciler::default()
+            },
             conf_meta,
             log_csv,
             csv_file: None,
@@ -931,10 +1005,11 @@ impl Controller {
             ""
         };
         let body = format!(
-            "PHASE={}\nCHARGE_LIMIT_MODE={}\nNIGHT_ACTIVE={}\nAPP_CHARGE_ACTIVE={}\nAPP_CHARGE_FG_PKG={}\nAPP_CHARGE_PROFILE={}\nENGAGED={}\nCV_ONLY={}\nTARGET_MA={}\nCEILING_MA={}\nTHERMAL_PRED={}\nTIMER_COUNT={}\nDROP_COUNT={}\nPROTO_REPLUG_MASK={}\nCSV_FILE={}\nLIMIT_CODE={}\nLIMIT_LEVEL={}\nLIMIT_TEXT={}\nLIMIT_VOTER={}\nLIMIT_VAL_MA={}\n",
+            "PHASE={}\nCHARGE_LIMIT_MODE={}\nNIGHT_ACTIVE={}\nAPP_CHARGE_ACTIVE={}\nAPP_CHARGE_FG_PKG={}\nAPP_CHARGE_PROFILE={}\nENGAGED={}\nCV_ONLY={}\nTARGET_MA={}\nCEILING_MA={}\nTHERMAL_PRED={}\nTIMER_COUNT={}\nDROP_COUNT={}\nPROTO_REPLUG_MASK={}\nCSV_FILE={}\nLIMIT_CODE={}\nLIMIT_LEVEL={}\nLIMIT_TEXT={}\nLIMIT_VOTER={}\nLIMIT_VAL_MA={}\nPD_WIRED_BOOST_ACTIVE={}\nPD_WIRED_BOOST_STATE={}\nPD_WIRED_EFF_ICL_MA={}\nPD_WIRED_EFF_FCC_MA={}\n",
             st.phase, st.charge_limit_mode, u8::from(st.night_active), u8::from(st.app_charge_active), st.app_charge_fg_pkg, st.app_charge_profile, u8::from(st.engaged), u8::from(st.cv_only), st.target_ma,
             st.ceiling_ma, st.thermal_pred, st.timer_count, st.drop_count, st.proto_replug_mask, csv_base,
-            st.limit_code, st.limit_level, st.limit_text, st.limit_voter, st.limit_val_ma
+            st.limit_code, st.limit_level, st.limit_text, st.limit_voter, st.limit_val_ma,
+            u8::from(st.pd_boost_active), st.pd_boost_state, st.pd_eff_icl_ma, st.pd_eff_fcc_ma
         );
         let path = self.env.state_file();
         if (body != self.last_state_line || !path.is_file())
@@ -1500,7 +1575,7 @@ impl Controller {
         let now_t = now_ms();
         self.rec.reconcile(&self.env, &mut self.engine, out.hw, now_t);
         self.handle_events(out.events);
-        if self.engine.is_engaged() || self.engine.is_adsp_assist() {
+        if self.engine.is_engaged() || self.engine.is_adsp_assist() || self.engine.is_pd_boost() {
             self.write_thermal_file();
         }
         self.write_state_file();

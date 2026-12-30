@@ -16,16 +16,25 @@ export var DTBO_REPO_URL = "https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker"
 export var PROTO_MAP = {
   "0": "未接入",
   "1": "USB SDP",
-  "2": "USB CDP",
-  "4": "DCP 5V",
-  "6": "PD (不接管)",
+  "2": "DCP 5V",
+  "3": "USB CDP",
+  "4": "ACA",
+  "5": "Type-C",
+  "6": "PD",
+  "7": "PD DRP",
   "8": "PPS",
+  "9": "PD SDP",
+  "10": "Apple 5V",
+  "11": "QC 2.0",
+  "12": "QC 3.0",
+  "13": "VOOC",
   "14": "SVOOC",
   "15": "UFCS"
 };
 
 export var PHASE_MAP = {
   engaged:          { text: "控充接管", cls: "ok" },
+  pd_boost:         { text: "PD 提速控充", cls: "ok" },
   cv_only:          { text: "CV 只降不升", cls: "ok" },
   adsp_assist:      { text: "SVOOC 辅助控温", cls: "ok" },
   terminated:       { text: "满充待拔线", cls: "ok" },
@@ -42,8 +51,8 @@ export var PHASE_MAP = {
   bypass:           { text: "系统旁路供电", cls: "warn" },
   charge_limit:     { text: "已达停充阈值", cls: "warn" },
   app_bypass:       { text: "应用旁路停充", cls: "warn" },
-  unsupported:      { text: "协议旁路", cls: "offline" },
-  no_cap:           { text: "功率未知旁路", cls: "offline" },
+  unsupported:      { text: "原厂供电 (未接管)", cls: "offline" },
+  no_cap:           { text: "功率未识别 (未接管)", cls: "offline" },
   failsafe:         { text: "过压锁存", cls: "danger" },
   failsafe_latched: { text: "过压熔断锁存", cls: "danger" },
   stopped:          { text: "服务已停用", cls: "offline" },
@@ -80,7 +89,8 @@ export var ERR_MAP = {
   uv_conflict: "检测到外部解容模块（uvctl / uv2800）正在接管关机电压，本模块已自动让渡",
   invalid_module_id: "目标模块 ID 不合法",
   module_not_found: "未找到目标模块目录",
-  invalid_domains: "冲突功能域参数无效"
+  invalid_domains: "冲突功能域参数无效",
+  node_not_found: "该控制节点在当前内核中不存在或暂未就绪"
 };
 
 export var CSV_SERIES_META = [
@@ -138,7 +148,9 @@ export var FORM_FIELDS = [
   ["NIGHT_CAP_MAX",           "inNightCap",         "夜间电流封顶",             1,  0,     false],
   ["APP_CHARGE_GENTLE_THERMAL", "inAppChargeThermal", "前台联动温和控温目标",   10, 390,   false],
   ["APP_CHARGE_CAP_MA",       "inAppChargeCap",     "前台联动限流上限",         1,  3000,  false],
-  ["APP_CHARGE_BYPASS_MIN_SOC", "inAppChargeBypassSoc", "前台联动旁路最低电量", 1,  20,    false]
+  ["APP_CHARGE_BYPASS_MIN_SOC", "inAppChargeBypassSoc", "前台联动旁路最低电量", 1,  20,    false],
+  ["PD_WIRED_ICL_MA",         "inPdWiredIcl",       "固定档 PD 输入上限",       1,  2200,  false],
+  ["PD_WIRED_FCC_MA",         "inPdWiredFcc",       "固定档 PD 电池端上限",     1,  2200,  false]
 ];
 
 export var NOTE_EVENT_MAP = {
@@ -515,9 +527,9 @@ export var SUBPAGE_META = {
     title: "协议开关与 55W PPS",
     badge: "拔插生效",
     guide: {
-      what: "管理 UFCS / SuperVOOC / PPS 三类快充协议开关与 55W PPS（5A）激活策略。",
-      recommend: "日常保持三协议与 55W PPS 开启即可，满足条件自动激活 55W，不满足自动回落 33W；多协议充电头想临时指定单一协议，建议用外层的「本次协议互斥预设」。",
-      effect: "协议开关变更需物理重新拔插充电线生效；至少需保留一种快充协议开启。"
+      what: "管理 UFCS / SuperVOOC / PPS 三类快充协议开关、55W PPS（5A）激活策略，以及普通固定档 PD（9V）有线提速。",
+      recommend: "日常保持三协议与 55W PPS 开启即可；若常用老款无 PPS 的固定 9V PD 充电头/充电宝且亮屏掉速严重，可按需开启「固定档 PD 提速」（默认关闭，绝不触碰 5V 电脑口）。",
+      effect: "协议开关变更需物理重新拔插充电线生效；固定档 PD 提速开关与电流上限均接入温控与停充仲裁，拔线或掉回 5V 自动释放。"
     }
   },
   "charging:limit": {

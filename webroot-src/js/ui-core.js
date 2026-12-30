@@ -71,6 +71,7 @@ var OVERLAY_SHEETS = {
   modalBackdrop: ".miuix-dialog",
   csvSheet: ".mx-sheet",
   healthSheet: ".mx-sheet",
+  voterSheet: ".mx-sheet",
   appPickerSheet: ".mx-sheet",
   ruleEditSheet: ".mx-sheet",
   wizardLayer: ".wizard-card",
@@ -723,7 +724,9 @@ export function bindBackTop() {
   function sync() {
     ticking = false;
     var p = currentPanel();
-    var show = !!(p && p.scrollTop > THRESHOLD);
+    var scrollTop = p ? (p.scrollTop || 0) : 0;
+    document.documentElement.classList.toggle("is-scrolled", scrollTop > 8);
+    var show = scrollTop > THRESHOLD;
     btn.hidden = false; // 先解除 hidden，交给 class 控制可见性
     btn.classList.toggle("is-visible", show);
     btn.style.setProperty("--back-top-shift", (show ? badgeShift(p) : 0) + "px");

@@ -129,6 +129,10 @@ pub struct Config {
     pub app_charge_gentle_thermal: i64,
     pub app_charge_cap_ma: i64,
     pub app_charge_bypass_min_soc: i64,
+    // ---- V3.3.0 4B：普通有线 / 固定档 PD(6) 9V 提速（默认关闭）----
+    pub pd_wired_boost_enable: u8,
+    pub pd_wired_icl_ma: i64,
+    pub pd_wired_fcc_ma: i64,
 }
 
 #[derive(Default)]
@@ -244,6 +248,9 @@ impl Config {
             app_charge_gentle_thermal: 390,
             app_charge_cap_ma: 3000,
             app_charge_bypass_min_soc: 20,
+            pd_wired_boost_enable: 0,
+            pd_wired_icl_ma: 2200,
+            pd_wired_fcc_ma: 2200,
         }
     }
 
@@ -446,6 +453,27 @@ impl Config {
             "APP_CHARGE_GENTLE_THERMAL" => self.app_charge_gentle_thermal = parse_num(val)?,
             "APP_CHARGE_CAP_MA" => self.app_charge_cap_ma = parse_num(val)?,
             "APP_CHARGE_BYPASS_MIN_SOC" => self.app_charge_bypass_min_soc = parse_num(val)?,
+            "PD_WIRED_BOOST_ENABLE" => self.pd_wired_boost_enable = parse_bool(val)?,
+            "PD_WIRED_ICL_MA" => {
+                let n = parse_num(val)?;
+                if !(1000..=3000).contains(&n) {
+                    return Err(ConfError {
+                        code: "invalid_value",
+                        detail: key.to_string(),
+                    });
+                }
+                self.pd_wired_icl_ma = n;
+            }
+            "PD_WIRED_FCC_MA" => {
+                let n = parse_num(val)?;
+                if !(1000..=4500).contains(&n) {
+                    return Err(ConfError {
+                        code: "invalid_value",
+                        detail: key.to_string(),
+                    });
+                }
+                self.pd_wired_fcc_ma = n;
+            }
             _ => {
                 return Err(ConfError {
                     code: "unknown_key",
@@ -839,6 +867,15 @@ impl Config {
         if !(10..=90).contains(&self.app_charge_bypass_min_soc) {
             self.app_charge_bypass_min_soc = 20;
         }
+        if self.pd_wired_boost_enable > 1 {
+            self.pd_wired_boost_enable = 0;
+        }
+        if !(1000..=3000).contains(&self.pd_wired_icl_ma) {
+            self.pd_wired_icl_ma = 2200;
+        }
+        if !(1000..=4500).contains(&self.pd_wired_fcc_ma) {
+            self.pd_wired_fcc_ma = 2200;
+        }
     }
 
     #[cfg(test)]
@@ -1148,6 +1185,15 @@ impl Config {
         if !(10..=90).contains(&self.app_charge_bypass_min_soc) {
             return err("invalid_value", "APP_CHARGE_BYPASS_MIN_SOC");
         }
+        if self.pd_wired_boost_enable > 1 {
+            return err("invalid_value", "PD_WIRED_BOOST_ENABLE");
+        }
+        if !(1000..=3000).contains(&self.pd_wired_icl_ma) {
+            return err("invalid_value", "PD_WIRED_ICL_MA");
+        }
+        if !(1000..=4500).contains(&self.pd_wired_fcc_ma) {
+            return err("invalid_value", "PD_WIRED_FCC_MA");
+        }
         Ok(())
     }
 
@@ -1158,7 +1204,7 @@ impl Config {
 
     pub fn emit_cfg_kv(&self) -> String {
         let mut s = String::with_capacity(1152);
-        let pairs: [(&str, i64); 82] = [
+        let pairs: [(&str, i64); 85] = [
             ("CFG_THERMAL_TARGET", self.thermal_target),
             ("CFG_DERATE_FLOOR_MA", self.derate_floor_ma),
             ("CFG_SHELL_TEMP_INJECT", self.shell_temp_inject as i64),
@@ -1247,6 +1293,12 @@ impl Config {
                 self.app_charge_bypass_min_soc,
             ),
             ("CFG_CHARGE_ENABLE", self.charge_enable as i64),
+            (
+                "CFG_PD_WIRED_BOOST_ENABLE",
+                self.pd_wired_boost_enable as i64,
+            ),
+            ("CFG_PD_WIRED_ICL_MA", self.pd_wired_icl_ma),
+            ("CFG_PD_WIRED_FCC_MA", self.pd_wired_fcc_ma),
         ];
         for (k, v) in pairs {
             s.push_str(k);
@@ -1772,7 +1824,17 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
          # cap 档及 bypass 退化时的电流上限（mA，1000..9100；单向取 min）\n\
          APP_CHARGE_CAP_MA={app_charge_cap_ma}\n\
          # bypass 档防低电量关机底线（%，10..90）\n\
-         APP_CHARGE_BYPASS_MIN_SOC={app_charge_bypass_min_soc}\n",
+         APP_CHARGE_BYPASS_MIN_SOC={app_charge_bypass_min_soc}\n\
+         \n\
+         # ---- 普通有线 / 固定档 PD (9V) 充电提速（默认关闭）----\n\
+         # 1 = 启用；0 = 关闭（默认）。仅当 charge_type == PD(6) 且 VBUS >= 8V 时接管；\n\
+         # 绝不触碰 SDP(1)/CDP(2)/DCP(4) 5V 口与 PPS(8)/SVOOC(14)/UFCS(15)。\n\
+         PD_WIRED_BOOST_ENABLE={pd_wired_boost_enable}\n\
+         # 输入端总线电流上限（mA，1000..3000，默认 2200），对应写入 WIRED_ICL\n\
+         PD_WIRED_ICL_MA={pd_wired_icl_ma}\n\
+         # 2S 电池端等效充电电流上限（mA，1000..4500，默认 2200），对应写入 WIRED_FCC；\n\
+         # 运行期同时受温控闭环、亮屏上限、夜间慢充、前台应用联动与自定义停充/PLC 旁路约束。\n\
+         PD_WIRED_FCC_MA={pd_wired_fcc_ma}\n",
         pps_5a_enable = cfg.pps_5a_enable,
         pps_55w_ko_enable = cfg.pps_55w_ko_enable,
         bright_screen_cap_enable = cfg.bright_screen_cap_enable,
@@ -1811,6 +1873,9 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
         app_charge_gentle_thermal = cfg.app_charge_gentle_thermal,
         app_charge_cap_ma = cfg.app_charge_cap_ma,
         app_charge_bypass_min_soc = cfg.app_charge_bypass_min_soc,
+        pd_wired_boost_enable = cfg.pd_wired_boost_enable,
+        pd_wired_icl_ma = cfg.pd_wired_icl_ma,
+        pd_wired_fcc_ma = cfg.pd_wired_fcc_ma,
     ));
     out
 }

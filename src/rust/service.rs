@@ -23,7 +23,7 @@ use crate::sys::{
     cvchg_loaded, detect_kmi_status, find_cmd, find_module_pids, format_ymd_hms, ht_hold_clear, ht_hold_exists,
     ht_hold_is_active, ht_hold_set, kill_module_procs, loaded_ko_abi, mmi_set_enable, other_service_running, pid_alive,
     read_battery_log, read_proc_argv, read_trimmed, refresh_local_tz_offset, send_signal,
-    shell_temp_inject_clear, sync_plc_force_buck, sync_protocol_disables, vset, write_atomic, SysEnv,
+    shell_temp_inject_clear, sync_plc_force_buck, sync_protocol_disables, write_atomic, SysEnv,
     EXPECTED_KO_ABI,
 };
 use crate::{touch, volume, zram};
@@ -53,6 +53,8 @@ extern "C" {
 #[cfg(target_os = "linux")]
 extern "C" fn handle_svc_signal(_sig: i32) {
     SVC_STOP.store(true, Ordering::SeqCst);
+    // Async-signal-safe: atomic load + non-blocking write(2) to the self-pipe only.
+    crate::event_wait::request_stop_from_signal();
 }
 
 #[cfg(target_os = "linux")]
@@ -114,6 +116,188 @@ pub fn wait_child_interruptible(child: &mut std::process::Child, stop_flag: &Ato
             return child.wait().map(|s| s.code().unwrap_or(-1)).unwrap_or(-1);
         }
         thread::sleep(Duration::from_millis(200));
+    }
+}
+
+// ---- V3.3.0 4D-2：统一零周期唤醒等待（epoll: netlink uevent + inotify(conf) + stop_pipe）----
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WaitStep {
+    Plugged,
+    ConfigChanged,
+    Stopped,
+    /// 事件等待器不可用/出错：调用方本次回落 legacy 子进程路径，`i32` 沿用 wait 退出码语义。
+    Failed(i32),
+}
+
+/// 纯函数：legacy `menghua_core wait` 退出码 → 统一结果（6 = 配置变更，子进程侧预留）。
+pub(crate) fn map_wait_rc(rc: i32, stopped: bool) -> WaitStep {
+    if stopped {
+        WaitStep::Stopped
+    } else if rc == 0 {
+        WaitStep::Plugged
+    } else if rc == 6 {
+        WaitStep::ConfigChanged
+    } else {
+        WaitStep::Failed(rc)
+    }
+}
+
+/// Legacy 等待路径：派生 `menghua_core wait` 子进程并写 `.wait.pid`（原 200ms 轮询实现）。
+/// 仅在事件等待器不可用（或非 Linux 平台）时使用，行为与 V3.3.0 之前完全一致。
+fn legacy_wait_for_plug(env: &SysEnv, self_exe: &Path, log_path: &Path) -> i32 {
+    let wait_err = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)
+        .map(Stdio::from)
+        .unwrap_or_else(|_| Stdio::null());
+    let wait_pid_file = env.wait_pid_file();
+    match Command::new(self_exe)
+        .arg("wait")
+        .env("MODDIR", &env.mod_dir)
+        .env("USB_ONLINE_FILE", &env.usb_online_file)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(wait_err)
+        .spawn()
+    {
+        Ok(mut child) => {
+            let _ = write_atomic(&wait_pid_file, &format!("{}\n", child.id()), 0o644, false);
+            let rc = wait_child_interruptible(&mut child, &SVC_STOP);
+            let _ = fs::remove_file(&wait_pid_file);
+            rc
+        }
+        Err(_) => {
+            let _ = fs::remove_file(&wait_pid_file);
+            wait_for_charger(&env.usb_online_file, true)
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct LinuxPlugWaiter {
+    /// 字段顺序即 drop 顺序：先丢弃 waiter（借用了 stop 的读端），再关闭 self-pipe。
+    waiter: Option<crate::event_wait::EventWaiter>,
+    /// 进程级 self-pipe：创建一次、整个守护生命周期内不重建。
+    stop: Option<crate::event_wait::StopPipe>,
+    /// `Some(watch_netlink)` = 当前等待器已注册的模式。
+    mode: Option<bool>,
+    /// 失败码去重：同一种降级只记一次日志，避免 30s 刷屏。
+    last_fail: Option<i32>,
+}
+
+#[cfg(target_os = "linux")]
+impl LinuxPlugWaiter {
+    fn new() -> Self {
+        let stop = match crate::event_wait::StopPipe::new() {
+            Ok(s) => {
+                s.arm();
+                Some(s)
+            }
+            Err(_) => None,
+        };
+        LinuxPlugWaiter {
+            waiter: None,
+            stop,
+            mode: None,
+            last_fail: None,
+        }
+    }
+
+    /// 保证等待器与「是否监听 netlink」模式一致；模式变化时重建（旧 fd 随 Drop 关闭）。
+    fn ensure(&mut self, env: &SysEnv, watch_netlink: bool) -> Result<(), i32> {
+        let Some(stop_rd) = self.stop.as_ref().map(|s| s.read_fd()) else {
+            return Err(5);
+        };
+        if self.waiter.is_some() && self.mode == Some(watch_netlink) {
+            return Ok(());
+        }
+        self.waiter = None;
+        self.mode = None;
+        let w = crate::event_wait::EventWaiter::new(
+            stop_rd,
+            &env.conf_path,
+            &env.usb_online_file,
+            watch_netlink,
+        )?;
+        self.waiter = Some(w);
+        self.mode = Some(watch_netlink);
+        Ok(())
+    }
+
+    fn wait(
+        &mut self,
+        env: &SysEnv,
+        conf_fp: &Option<crate::event_wait::ConfFingerprint>,
+        watch_netlink: bool,
+        log_path: &Path,
+    ) -> WaitStep {
+        if SVC_STOP.load(Ordering::Relaxed) {
+            return WaitStep::Stopped;
+        }
+        if let Err(code) = self.ensure(env, watch_netlink) {
+            if self.last_fail != Some(code) {
+                append_log(
+                    log_path,
+                    &format!("EVENT_WAITER_FALLBACK rc={} -> legacy wait child path", code),
+                );
+                self.last_fail = Some(code);
+            }
+            return WaitStep::Failed(code);
+        }
+        self.last_fail = None;
+        let Some(w) = self.waiter.as_ref() else {
+            return WaitStep::Failed(5);
+        };
+        match w.wait(conf_fp, &SVC_STOP) {
+            crate::event_wait::WaitWakeReason::Plugged => WaitStep::Plugged,
+            crate::event_wait::WaitWakeReason::ConfigChanged => WaitStep::ConfigChanged,
+            crate::event_wait::WaitWakeReason::Stopped => WaitStep::Stopped,
+            crate::event_wait::WaitWakeReason::Fatal(code) => {
+                // 丢弃等待器，下次按当前模式重建；本次回落 legacy。
+                self.waiter = None;
+                WaitStep::Failed(code)
+            }
+        }
+    }
+}
+
+struct PlugWaiter {
+    #[cfg(target_os = "linux")]
+    inner: LinuxPlugWaiter,
+}
+
+impl PlugWaiter {
+    fn new() -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            PlugWaiter {
+                inner: LinuxPlugWaiter::new(),
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            PlugWaiter {}
+        }
+    }
+
+    fn wait(
+        &mut self,
+        env: &SysEnv,
+        conf_fp: &Option<crate::event_wait::ConfFingerprint>,
+        watch_netlink: bool,
+        log_path: &Path,
+    ) -> WaitStep {
+        #[cfg(target_os = "linux")]
+        {
+            self.inner.wait(env, conf_fp, watch_netlink, log_path)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (env, conf_fp, watch_netlink, log_path);
+            WaitStep::Failed(2)
+        }
     }
 }
 
@@ -484,131 +668,8 @@ pub fn kmi_gate_decision(kmi_status: &str, insmod_pending: bool) -> Option<&'sta
     }
 }
 
-/// 解容双电压节点（对齐 Shell `shutdown_volt_nodes`）。
-const SHUTDOWN_VOLT_NODES: [&str; 4] = [
-    "GAUGE_SHUTDOWN_VOLTAGE",
-    "GAUGE_TERM_VOLTAGE",
-    "TARGET_SHUTDOWN_VOLTAGE",
-    "TARGET_TERM_VOLTAGE",
-];
-
-/// 解容双电压安全应用（对齐 Shell `sync_shutdown_voltage`）：
-/// `SHUTDOWN_ENABLE=1` 强制 SHUTDOWN 节点；TERM 节点仅 `SHUTDOWN_TERM_ENABLE=1` 时强制，
-/// 否则释放；`SHUTDOWN_ENABLE=0` 全部释放。电压越界按默认 2800mV。
-pub fn sync_shutdown_voltage(
-    env: &SysEnv,
-    enable: u8,
-    shutdown_mv: i64,
-    term_mv: i64,
-    term_enable: u8,
-) -> bool {
-    sync_shutdown_voltage_with_opts(
-        env,
-        enable,
-        shutdown_mv,
-        term_mv,
-        term_enable,
-        crate::units::CellSeries::S2,
-        false,
-    )
-}
-
-/// 解容双电压安全应用（可注入电芯串联数与 `uv_force`；`cmd_set_conf` 事务校验通过后透传
-/// `uv_force=true` 以避免 1mV 边界差导致二次拦截）。
-pub fn sync_shutdown_voltage_with_opts(
-    env: &SysEnv,
-    enable: u8,
-    shutdown_mv: i64,
-    term_mv: i64,
-    term_enable: u8,
-    cell_series: crate::units::CellSeries,
-    uv_force: bool,
-) -> bool {
-    if env.dry_run {
-        return true;
-    }
-    let sval = if (2600..=3500).contains(&shutdown_mv) {
-        shutdown_mv
-    } else {
-        2800
-    };
-    let tval = if (2600..=3500).contains(&term_mv) {
-        term_mv
-    } else {
-        sval
-    };
-    let conflict = crate::ddrc::uv_conflict(env);
-    let restore_target =
-        crate::ddrc::effective_restore_target_mv(env, &crate::ddrc::probe_ddrc_summary(env));
-    let vbat_mv = crate::ddrc::read_live_vbat_cell_mv(env, cell_series).unwrap_or(0);
-    let guard_file = env.log_dir.join(".uv_guard");
-    let mut ok = true;
-    let mut guard_blocked = false;
-    for node in SHUTDOWN_VOLT_NODES {
-        let is_term = node == "GAUGE_TERM_VOLTAGE" || node == "TARGET_TERM_VOLTAGE";
-        let force = enable == 1 && (!is_term || term_enable == 1);
-        let fa = env.vot_dir.join(node).join("force_active");
-        let fv = env.vot_dir.join(node).join("force_val");
-        if !fa.exists() || !fv.exists() {
-            continue;
-        }
-        if !is_term && conflict != "none" {
-            // 让渡给独立 uvctl/uv2800 模块：不覆写关机电压节点。
-            continue;
-        }
-        let cur = read_trimmed(&fv)
-            .and_then(|s| s.parse::<i64>().ok())
-            .unwrap_or(0);
-        let cur_active = read_trimmed(&fa).as_deref() == Some("1");
-        let target_eff = if force { sval } else { restore_target };
-        let need_guard = if cur_active {
-            // 解容当前生效中：抬高目标或关闭解容还原原厂档都需要 50mV 裕量。
-            if force {
-                sval > cur
-            } else {
-                restore_target > cur
-            }
-        } else {
-            // 当前已在原厂档：仅显式强制设高于原厂档的电压才需要 50mV 裕量；
-            // 开启解容降压 (sval <= restore_target) 或保持关闭 (!force) 绝不拦截。
-            force && sval > restore_target
-        };
-        if !is_term
-            && need_guard
-            && !uv_force
-            && !crate::ddrc::low_vbat_guard_allow(vbat_mv, target_eff)
-        {
-            guard_blocked = true;
-            let reason = if vbat_mv <= 0 {
-                format!(
-                    "vbat_unavailable(need>{}mV)",
-                    target_eff + crate::ddrc::UV_LOW_VBAT_GUARD_MARGIN_MV
-                )
-            } else {
-                format!(
-                    "vbat={}<need={}",
-                    vbat_mv,
-                    target_eff + crate::ddrc::UV_LOW_VBAT_GUARD_MARGIN_MV
-                )
-            };
-            let _ = write_atomic(&guard_file, &format!("{}\n", reason), 0o644, false);
-            ok = false;
-            continue;
-        }
-        if force {
-            let v = if is_term { tval } else { sval };
-            ok &= vset(env, &fv, &v.to_string());
-            ok &= vset(env, &fa, "1");
-        } else {
-            ok &= vset(env, &fa, "0");
-            ok &= vset(env, &fv, "0");
-        }
-    }
-    if !guard_blocked {
-        let _ = fs::remove_file(&guard_file);
-    }
-    ok
-}
+/// 解容双电压安全应用与 50mV 低压守卫已收口到 `uv_unlock`；此处保留兼容导出。
+pub use crate::uv_unlock::{sync_shutdown_voltage, sync_shutdown_voltage_with_opts};
 
 fn run_insmod(path: &Path) -> (i32, String) {
     match Command::new(find_cmd("insmod")).arg(path).output() {
@@ -1594,6 +1655,8 @@ pub fn run_service(mut env: SysEnv) -> i32 {
     let mut wd_last_ts: i64 = 0;
     let _ = fs::remove_file(env.log_dir.join(".watchdog"));
     let mut charge_disabled = cfg0.charge_enable == 0;
+    // V3.3.0 4D-2：统一零周期唤醒等待器（Linux）；不可用时回落 legacy 子进程路径。
+    let mut plug_waiter = PlugWaiter::new();
 
     loop {
         if SVC_STOP.load(Ordering::Relaxed) {
@@ -1602,11 +1665,19 @@ pub fn run_service(mut env: SysEnv) -> i32 {
         let _ = touch::ensure(&env);
         let _ = low_batt::ensure(&env, &low_batt::policy_xml());
         let _ = display_oc::ensure_from_service(&env, std::process::id());
+        // 配置指纹必须先于读取配置：保证「已生效的配置」与指纹同一时刻，
+        // 读取之后发生的任何写入都必然触发 ConfigChanged（不会因指纹相等被丢弃）。
+        let conf_fp = crate::event_wait::conf_fingerprint(&env.conf_path);
         // 每拍重读充电接管总开关：关闭时只维护独立子系统，不跑 wait/run 与任何充电节点写入。
         let (cfg_loop, _) = load_config_and_policy(&env);
         if cfg_loop.charge_enable == 0 {
             charge_disabled = true;
-            sleep_stop_aware(3000);
+            // 功能关闭态：不注册 netlink fd，仅 inotify(conf) + stop_pipe，epoll_wait(-1) 零周期唤醒。
+            match plug_waiter.wait(&env, &conf_fp, false, &log_path) {
+                WaitStep::Stopped => break,
+                WaitStep::Failed(_) => sleep_stop_aware(3000),
+                WaitStep::ConfigChanged | WaitStep::Plugged => {}
+            }
             continue;
         }
         if charge_disabled {
@@ -1652,49 +1723,40 @@ pub fn run_service(mut env: SysEnv) -> i32 {
                     let _ = clear_unplug_runtime_state(&env, &log_path);
                 }
             }
-            // Run `cvchg wait` as a child process and record .wait.pid so WebUI can observe CW_PID in O(1).
-            let wait_err = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&log_path)
-                .map(Stdio::from)
-                .unwrap_or_else(|_| Stdio::null());
-            let wait_pid_file = env.wait_pid_file();
-            let wait_rc = match Command::new(&self_exe)
-                .arg("wait")
-                .env("MODDIR", &env.mod_dir)
-                .env("USB_ONLINE_FILE", &env.usb_online_file)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(wait_err)
-                .spawn()
-            {
-                Ok(mut child) => {
-                    let _ = write_atomic(
-                        &wait_pid_file,
-                        &format!("{}\n", child.id()),
-                        0o644,
-                        false,
-                    );
-                    let rc = wait_child_interruptible(&mut child, &SVC_STOP);
-                    let _ = fs::remove_file(&wait_pid_file);
-                    rc
+            // V3.3.0 4D-2：进程内 epoll 等待（netlink uevent + inotify(conf) + stop_pipe）。
+            // `.wait.pid` 记录 service 自身 pid，WebUI 的 CW_PID / CTL_PHASE=waiting_plug 语义不变。
+            let _ = write_atomic(
+                &env.wait_pid_file(),
+                &format!("{}\n", std::process::id()),
+                0o644,
+                false,
+            );
+            let step = plug_waiter.wait(&env, &conf_fp, true, &log_path);
+            let _ = fs::remove_file(env.wait_pid_file());
+            match step {
+                WaitStep::Stopped => break,
+                WaitStep::ConfigChanged => continue,
+                WaitStep::Plugged => {}
+                WaitStep::Failed(event_rc) => {
+                    // 事件等待器不可用/出错：本次回落 legacy 子进程路径（旧行为，200ms 轮询）。
+                    let rc = legacy_wait_for_plug(&env, &self_exe, &log_path);
+                    match map_wait_rc(rc, SVC_STOP.load(Ordering::Relaxed)) {
+                        WaitStep::Stopped => break,
+                        WaitStep::Plugged => {}
+                        WaitStep::ConfigChanged => continue,
+                        WaitStep::Failed(_) => {
+                            append_log(
+                                &log_path,
+                                &format!(
+                                    "charger wait rc={} (event waiter rc={}), fallback 30s",
+                                    rc, event_rc
+                                ),
+                            );
+                            sleep_stop_aware(30_000);
+                            continue;
+                        }
+                    }
                 }
-                Err(_) => {
-                    let _ = fs::remove_file(&wait_pid_file);
-                    wait_for_charger(&env.usb_online_file, true)
-                }
-            };
-            if SVC_STOP.load(Ordering::Relaxed) {
-                break;
-            }
-            if wait_rc != 0 {
-                append_log(
-                    &log_path,
-                    &format!("charger wait rc={}, fallback 30s", wait_rc),
-                );
-                sleep_stop_aware(30_000);
-                continue;
             }
             crate::sys::uptime_secs()
         };

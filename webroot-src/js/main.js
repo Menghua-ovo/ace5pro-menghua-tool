@@ -8,10 +8,10 @@ import { closeSubpage, closeSubpageDom, exitSubpageQuiet, initSubpages, isSubpag
 import { RULE_EDIT, closeAppPicker, closeRuleEdit, doAppSearch, loadAppNames, loadTouchRules, openAppPicker, renderTouchAuto, renderTouchRate } from "./touch.js";
 import { closeCsvModal, closeCsvSheet, loadCsvData, openCsvModal, openCsvSheet, renderCsvChart, renderCsvDetailChart, requestDeleteCsv, scrubCsvAtClientX, syncSeriesChipsUi, updateCsvScrubVisual } from "./sessions.js";
 import { ackOta, closeHealthSheet, loadStatus, openDtboToolbox, openHealthSheet, renderStatus } from "./overview.js";
-import { bindUpdate, bindWizard, exportDiagBundle, loadAdvInfo, loadDiag, loadLogs, loadNodes, maybeStartWizard, renderLogs, runConflictScan, triggerLoadDiag } from "./diag.js";
+import { bindUpdate, bindWizard, closeVoterSheet, copyVoterSnapshot, exportDiagBundle, loadAdvInfo, loadDiag, loadLogs, loadNodes, maybeStartWizard, openVoterSheet, refreshVoterSheet, renderLogs, runConflictScan, triggerLoadDiag } from "./diag.js";
 import { bindShellIntegration } from "./shell.js";
 import { closeCropModal, initWallpaper } from "./wallpaper.js";
-import { appChargeProfileLabel, pps55wViewState, validateNightWindow } from "./strategy.js";
+import { appChargeProfileLabel, normalizeHmInput, pps55wViewState, resolveLimitNodeName, validateNightWindow } from "./strategy.js";
 
 function copyAboutText(val, label) {
   var tipOk = "已复制" + (label ? (label + "：") : "：") + val;
@@ -203,6 +203,7 @@ function bindCardJumps() {
   var reasonBar = $("strategyReasonBar");
   if (reasonBar) {
     var reasonMap = {
+      pd_boost: ["charging", "charging:proto", "pdBoostCard"],
       temp_full: ["charging", "charging:limit", "chargeLimitCard"],
       charge_limit: ["charging", "charging:limit", "chargeLimitCard"],
       limit: ["charging", "charging:limit", "chargeLimitCard"],
@@ -335,6 +336,26 @@ function bindEvents() {
             state.status.CFG_PPS_55W_KO_ENABLE = prevKo;
           }
           setSwitch("pps5aSwitch", cur.enabled);
+        }
+      });
+    });
+  });
+
+  // V3.3.0 阶段 4B：固定档 PD (9V) 有线提速总开关
+  onEl("pdBoostSwitch", "click", function () {
+    enqueueMutation(async function () {
+      if (!state.status || state.status.CFG_CHARGE_ENABLE === "0") return;
+      var prev = state.status.CFG_PD_WIRED_BOOST_ENABLE === "1" ? "1" : "0";
+      var next = prev === "1" ? "0" : "1";
+      setSwitch("pdBoostSwitch", next === "1");
+      state.status.CFG_PD_WIRED_BOOST_ENABLE = next;
+      await applyConfPairs(["PD_WIRED_BOOST_ENABLE=" + next], {
+        quiet: true,
+        revertOnFail: true,
+        keepDirty: true,
+        onRollback: function () {
+          if (state.status) state.status.CFG_PD_WIRED_BOOST_ENABLE = prev;
+          setSwitch("pdBoostSwitch", prev === "1");
         }
       });
     });
@@ -1512,6 +1533,15 @@ function bindEvents() {
   onEl("healthSheet", "click", function (e) {
     if (e.target.hasAttribute("data-close")) closeHealthSheet();
   });
+  onEl("voterSheet", "click", function (e) {
+    if (e.target && e.target.hasAttribute && e.target.hasAttribute("data-close")) closeVoterSheet();
+  });
+  onEl("voterRefreshBtn", "click", refreshVoterSheet);
+  onEl("voterCopyBtn", "click", copyVoterSnapshot);
+  onEl("chargeLimitVotersBtn", "click", function (e) {
+    if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+    openVoterSheet(resolveLimitNodeName(state.status));
+  });
 
   onEl("csvChartTrigger", "click", openCsvModal);
   onEl("csvChartTrigger", "keydown", function (e) {
@@ -1593,6 +1623,7 @@ function bindEvents() {
       if (isOptionSheetOpen()) { closeOptionSheet(); return; }
       if ($("presetSheet") && !$("presetSheet").hidden) { closePresetSheet(); return; }
       if ($("shareSheet") && !$("shareSheet").hidden) { closeShareSheet(); return; }
+      if ($("voterSheet") && !$("voterSheet").hidden) { closeVoterSheet(); return; }
       if ($("healthSheet") && !$("healthSheet").hidden) { closeHealthSheet(); return; }
       if ($("csvSheet") && !$("csvSheet").hidden) { closeCsvSheet(); return; }
       if (!$("csvModalBackdrop").hidden) { closeCsvModal(); return; }
@@ -1677,6 +1708,8 @@ function bindEvents() {
     if (e && typeof e.stopPropagation === "function") e.stopPropagation();
     if (code === "bright_fcc" || code === "screen_on") {
       jumpToCard("charging", "charging:thermal", "brightCapCard");
+    } else if (/pd_boost/i.test(code)) {
+      jumpToCard("charging", "charging:proto", "pdBoostCard");
     } else if (code === "dtbo_3a") {
       jumpToCard("charging", "charging:proto", "protoCard");
     } else if (/thermal|temp|tfg|cool/i.test(code)) {
@@ -1815,10 +1848,18 @@ function bindEvents() {
     });
   });
   function bindNightTime(inputId, confKey) {
+    onEl(inputId, "keydown", function (ev) {
+      if (ev && ev.key === "Enter") {
+        ev.preventDefault();
+        this.blur();
+      }
+    });
     onEl(inputId, "change", function () {
       if (!state.status) return;
-      var s = $("inNightStart") ? $("inNightStart").value : "";
-      var e = $("inNightEnd") ? $("inNightEnd").value : "";
+      var sEl = $("inNightStart");
+      var eEl = $("inNightEnd");
+      var s = normalizeHmInput(sEl ? sEl.value : "");
+      var e = normalizeHmInput(eEl ? eEl.value : "");
       var vr = validateNightWindow(s, e);
       if (!vr.ok) {
         toast(vr.error);
@@ -1827,7 +1868,8 @@ function bindEvents() {
           : (state.status.CFG_NIGHT_END_HM || "07:00");
         return;
       }
-      var val = confKey === "NIGHT_START_HM" ? String(s).trim() : String(e).trim();
+      var val = confKey === "NIGHT_START_HM" ? s : e;
+      this.value = val;
       enqueueMutation(async function () {
         await applyConfPairs([confKey + "=" + val], {
           quiet: true,
@@ -1986,6 +2028,7 @@ bindUpdate();
 bindCardJumps();
 bindLayerBack({
   healthSheet: closeHealthSheet,
+  voterSheet: closeVoterSheet,
   csvSheet: closeCsvSheet,
   csvModal: closeCsvModal,
   modal: closeModal,

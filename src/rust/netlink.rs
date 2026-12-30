@@ -22,7 +22,9 @@ const SO_RCVBUFFORCE: i32 = 33;
 const CW_RCVBUF_SZ: i32 = 256 * 1024;
 const CW_MAX_ERRS: usize = 64;
 const EINTR: i32 = 4;
+const EAGAIN: i32 = 11;
 const ENOBUFS: i32 = 105;
+const MSG_DONTWAIT: i32 = 0x40;
 
 #[repr(C)]
 struct SockAddrNl {
@@ -54,8 +56,23 @@ extern "C" {
     fn close(fd: i32) -> i32;
 }
 
+/// RAII fd owner: `close(2)` on drop (V3.3.0 4D-2, shared by netlink + event_wait).
 #[cfg(target_os = "linux")]
-fn last_errno() -> i32 {
+pub(crate) struct FdGuard(pub(crate) i32);
+
+#[cfg(target_os = "linux")]
+impl Drop for FdGuard {
+    fn drop(&mut self) {
+        if self.0 >= 0 {
+            unsafe {
+                close(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn last_errno() -> i32 {
     std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
 }
 
@@ -75,29 +92,18 @@ pub fn uevent_is_power_supply(buf: &[u8]) -> bool {
     buf.split(|&b| b == 0).any(|part| part == KEY)
 }
 
-/// Block with 0% CPU until `online_path` equals `target_online` (normally true = plugged).
+/// Open an `AF_NETLINK` / `NETLINK_KOBJECT_UEVENT` socket with a large receive buffer.
+/// `Err(2)` mirrors the legacy `wait` exit code for `socket()` failure.
 #[cfg(target_os = "linux")]
-pub fn wait_for_charger(online_path: &Path, target_online: bool) -> i32 {
+pub(crate) fn open_uevent_socket() -> Result<FdGuard, i32> {
     let mut fd = unsafe { socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC, NETLINK_KOBJECT_UEVENT) };
     if fd < 0 {
         fd = unsafe { socket(AF_NETLINK, SOCK_DGRAM, NETLINK_KOBJECT_UEVENT) };
     }
     if fd < 0 {
-        let err = last_errno();
-        eprintln!("cvchg wait: socket(AF_NETLINK) failed (errno={})", err);
-        return 2;
+        return Err(2);
     }
-
-    struct FdGuard(i32);
-    impl Drop for FdGuard {
-        fn drop(&mut self) {
-            unsafe {
-                close(self.0);
-            }
-        }
-    }
-    let _guard = FdGuard(fd);
-
+    let guard = FdGuard(fd);
     let rcvbuf: i32 = CW_RCVBUF_SZ;
     unsafe {
         if setsockopt(
@@ -117,7 +123,12 @@ pub fn wait_for_charger(online_path: &Path, target_online: bool) -> i32 {
             );
         }
     }
+    Ok(guard)
+}
 
+/// Subscribe to the kernel uevent multicast group. `Err(3)` = legacy `wait` bind failure code.
+#[cfg(target_os = "linux")]
+pub(crate) fn bind_uevent_socket(fd: i32) -> Result<(), i32> {
     let sa = SockAddrNl {
         nl_family: AF_NETLINK as u16,
         nl_pad: 0,
@@ -125,9 +136,79 @@ pub fn wait_for_charger(online_path: &Path, target_online: bool) -> i32 {
         nl_groups: NL_GROUP_KERNEL,
     };
     if unsafe { bind(fd, &sa, core::mem::size_of::<SockAddrNl>() as u32) } < 0 {
+        return Err(3);
+    }
+    Ok(())
+}
+
+/// Drain every pending datagram without blocking (`MSG_DONTWAIT`, no `fcntl` needed).
+/// `Err(5)` = `>= 64` consecutive `recvfrom()` errors (legacy `wait` fatal code).
+#[cfg(target_os = "linux")]
+pub(crate) fn drain_uevent_socket(fd: i32) -> Result<(), i32> {
+    let mut buf = [0u8; 16384];
+    let mut errs: usize = 0;
+    loop {
+        let mut src = SockAddrNl {
+            nl_family: 0,
+            nl_pad: 0,
+            nl_pid: 1,
+            nl_groups: 0,
+        };
+        let mut srclen = core::mem::size_of::<SockAddrNl>() as u32;
+        let n = unsafe {
+            recvfrom(
+                fd,
+                buf.as_mut_ptr(),
+                buf.len(),
+                MSG_DONTWAIT,
+                &mut src,
+                &mut srclen,
+            )
+        };
+        if n < 0 {
+            let err = last_errno();
+            if err == EAGAIN {
+                return Ok(());
+            }
+            if err == EINTR {
+                continue;
+            }
+            if err == ENOBUFS {
+                // Kernel dropped datagrams: clear the error and let the caller re-read sysfs.
+                errs = 0;
+                continue;
+            }
+            errs += 1;
+            if errs >= CW_MAX_ERRS {
+                return Err(5);
+            }
+            continue;
+        }
+        errs = 0;
+        if n == 0 {
+            // Zero-length datagram: nothing left to read.
+            return Ok(());
+        }
+    }
+}
+
+/// Block with 0% CPU until `online_path` equals `target_online` (normally true = plugged).
+#[cfg(target_os = "linux")]
+pub fn wait_for_charger(online_path: &Path, target_online: bool) -> i32 {
+    let guard = match open_uevent_socket() {
+        Ok(g) => g,
+        Err(rc) => {
+            let err = last_errno();
+            eprintln!("cvchg wait: socket(AF_NETLINK) failed (errno={})", err);
+            return rc;
+        }
+    };
+    let fd = guard.0;
+
+    if let Err(rc) = bind_uevent_socket(fd) {
         let err = last_errno();
         eprintln!("cvchg wait: bind(netlink, group=1) failed (errno={})", err);
-        return 3;
+        return rc;
     }
 
     // Critical ordering: re-check sysfs AFTER bind() so no edge event is ever missed.

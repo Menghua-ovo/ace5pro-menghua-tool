@@ -1,7 +1,7 @@
 id=menghua_ace5pro
 name=梦华 Ace 5 Pro 工具箱
-version=V3.2.0
-versionCode=30200
+version=V3.3.0
+versionCode=30300
 updateJson=https://raw.githubusercontent.com/Menghua-ovo/ace5pro-menghua-tool/main/update.json
 author=酷安@使一颗心免于哀伤_ / GitHub@Menghua-ovo
 description=梦华工具箱😋适配 Ace 5 Pro ColorOS 15–17，集恒压快充、55W PPS、LZ4KDS、高刷恢复与触控解容于一体

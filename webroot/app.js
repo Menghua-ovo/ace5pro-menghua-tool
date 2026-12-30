@@ -1,7 +1,7 @@
 /* 梦华 Ace 5 Pro 工具箱 MIUIX WebUI 前端控制逻辑（由 webroot-src 构建生成，请勿直接修改） */
 (() => {
 
-  // webroot-src/js/constants.js
+  // ace5pro-menghua-tool/webroot-src/js/constants.js
   var DEFAULT_MODULE_DIR = "/data/adb/modules/menghua_ace5pro";
   var POLL_MS = 2500;
   var OP_TIMEOUT_MS = 25000;
@@ -17,15 +17,24 @@
   var PROTO_MAP = {
     "0": "未接入",
     "1": "USB SDP",
-    "2": "USB CDP",
-    "4": "DCP 5V",
-    "6": "PD (不接管)",
+    "2": "DCP 5V",
+    "3": "USB CDP",
+    "4": "ACA",
+    "5": "Type-C",
+    "6": "PD",
+    "7": "PD DRP",
     "8": "PPS",
+    "9": "PD SDP",
+    "10": "Apple 5V",
+    "11": "QC 2.0",
+    "12": "QC 3.0",
+    "13": "VOOC",
     "14": "SVOOC",
     "15": "UFCS"
   };
   var PHASE_MAP = {
     engaged: { text: "控充接管", cls: "ok" },
+    pd_boost: { text: "PD 提速控充", cls: "ok" },
     cv_only: { text: "CV 只降不升", cls: "ok" },
     adsp_assist: { text: "SVOOC 辅助控温", cls: "ok" },
     terminated: { text: "满充待拔线", cls: "ok" },
@@ -42,8 +51,8 @@
     bypass: { text: "系统旁路供电", cls: "warn" },
     charge_limit: { text: "已达停充阈值", cls: "warn" },
     app_bypass: { text: "应用旁路停充", cls: "warn" },
-    unsupported: { text: "协议旁路", cls: "offline" },
-    no_cap: { text: "功率未知旁路", cls: "offline" },
+    unsupported: { text: "原厂供电 (未接管)", cls: "offline" },
+    no_cap: { text: "功率未识别 (未接管)", cls: "offline" },
     failsafe: { text: "过压锁存", cls: "danger" },
     failsafe_latched: { text: "过压熔断锁存", cls: "danger" },
     stopped: { text: "服务已停用", cls: "offline" },
@@ -79,7 +88,8 @@
     uv_conflict: "检测到外部解容模块（uvctl / uv2800）正在接管关机电压，本模块已自动让渡",
     invalid_module_id: "目标模块 ID 不合法",
     module_not_found: "未找到目标模块目录",
-    invalid_domains: "冲突功能域参数无效"
+    invalid_domains: "冲突功能域参数无效",
+    node_not_found: "该控制节点在当前内核中不存在或暂未就绪"
   };
   var CSV_SERIES_META = [
     { key: "power", label: "功率", unit: "W", color: "var(--mx-primary)", dec: 1 },
@@ -134,7 +144,9 @@
     ["NIGHT_CAP_MAX", "inNightCap", "夜间电流封顶", 1, 0, false],
     ["APP_CHARGE_GENTLE_THERMAL", "inAppChargeThermal", "前台联动温和控温目标", 10, 390, false],
     ["APP_CHARGE_CAP_MA", "inAppChargeCap", "前台联动限流上限", 1, 3000, false],
-    ["APP_CHARGE_BYPASS_MIN_SOC", "inAppChargeBypassSoc", "前台联动旁路最低电量", 1, 20, false]
+    ["APP_CHARGE_BYPASS_MIN_SOC", "inAppChargeBypassSoc", "前台联动旁路最低电量", 1, 20, false],
+    ["PD_WIRED_ICL_MA", "inPdWiredIcl", "固定档 PD 输入上限", 1, 2200, false],
+    ["PD_WIRED_FCC_MA", "inPdWiredFcc", "固定档 PD 电池端上限", 1, 2200, false]
   ];
   var NOTE_EVENT_MAP = {
     BUS_DROP: "掉 5V 释放",
@@ -475,9 +487,9 @@
       title: "协议开关与 55W PPS",
       badge: "拔插生效",
       guide: {
-        what: "管理 UFCS / SuperVOOC / PPS 三类快充协议开关与 55W PPS（5A）激活策略。",
-        recommend: "日常保持三协议与 55W PPS 开启即可，满足条件自动激活 55W，不满足自动回落 33W；多协议充电头想临时指定单一协议，建议用外层的「本次协议互斥预设」。",
-        effect: "协议开关变更需物理重新拔插充电线生效；至少需保留一种快充协议开启。"
+        what: "管理 UFCS / SuperVOOC / PPS 三类快充协议开关、55W PPS（5A）激活策略，以及普通固定档 PD（9V）有线提速。",
+        recommend: "日常保持三协议与 55W PPS 开启即可；若常用老款无 PPS 的固定 9V PD 充电头/充电宝且亮屏掉速严重，可按需开启「固定档 PD 提速」（默认关闭，绝不触碰 5V 电脑口）。",
+        effect: "协议开关变更需物理重新拔插充电线生效；固定档 PD 提速开关与电流上限均接入温控与停充仲裁，拔线或掉回 5V 自动释放。"
       }
     },
     "charging:limit": {
@@ -652,7 +664,7 @@
     }
   };
 
-  // webroot-src/js/bridge.js
+  // ace5pro-menghua-tool/webroot-src/js/bridge.js
   var notifyToast = function() {};
   function setBridgeToast(fn) {
     notifyToast = fn;
@@ -929,7 +941,7 @@
     return { supported: false, text: "" };
   }
 
-  // webroot-src/js/state.js
+  // ace5pro-menghua-tool/webroot-src/js/state.js
   var state = {
     appNames: {},
     tab: "overview",
@@ -990,7 +1002,7 @@
       bar.hidden = !on;
   }
 
-  // webroot-src/js/strategy.js
+  // ace5pro-menghua-tool/webroot-src/js/strategy.js
   var PROTO_PRESET_LABELS = {
     auto: "自动",
     ufcs: "仅 UFCS",
@@ -1028,19 +1040,44 @@
     var k = String(v == null ? "" : v).trim();
     return APP_CHARGE_PROFILE_LABELS[k] || (k || "—");
   }
+  function isValidConfPair(pair) {
+    return /^[A-Z][A-Z0-9_]*=(?:[A-Za-z0-9_-]+|(?:[01]\d|2[0-3]):[0-5]\d)$/.test(String(pair == null ? "" : pair));
+  }
   function parseHmStrict(s) {
     var m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(s == null ? "" : s).trim());
     if (!m)
       return null;
     return Number(m[1]) * 60 + Number(m[2]);
   }
+  function normalizeHmInput(raw) {
+    var s = String(raw == null ? "" : raw).trim();
+    if (!s)
+      return "";
+    var cleaned = s.replace(/[：.\-\s]+/g, ":");
+    var cand = "";
+    if (/^\d{1,4}$/.test(cleaned)) {
+      if (cleaned.length <= 2) {
+        cand = (cleaned.length === 1 ? "0" : "") + cleaned + ":00";
+      } else if (cleaned.length === 3) {
+        cand = "0" + cleaned.slice(0, 1) + ":" + cleaned.slice(1);
+      } else {
+        cand = cleaned.slice(0, 2) + ":" + cleaned.slice(2);
+      }
+    } else {
+      var m = /^(\d{1,2}):(\d{1,2})$/.exec(cleaned);
+      if (m) {
+        cand = (m[1].length === 1 ? "0" : "") + m[1] + ":" + (m[2].length === 1 ? "0" : "") + m[2];
+      }
+    }
+    return cand && parseHmStrict(cand) !== null ? cand : s;
+  }
   function validateNightWindow(start, end) {
     var a = parseHmStrict(start);
     if (a === null)
-      return { ok: false, error: "开始时间格式应为 HH:MM" };
+      return { ok: false, error: "开始时间格式应为 HH:MM（如 23:00 或 2300）" };
     var b = parseHmStrict(end);
     if (b === null)
-      return { ok: false, error: "结束时间格式应为 HH:MM" };
+      return { ok: false, error: "结束时间格式应为 HH:MM（如 07:00 或 0700）" };
     if (a === b)
       return { ok: false, error: "开始时间与结束时间不能相同" };
     return { ok: true, error: "" };
@@ -1140,9 +1177,134 @@
       sub: "接入 5A PPS 自动触发"
     };
   }
+  function pdWiredBoostViewState(d) {
+    d = d || {};
+    var masterOff = d.CFG_CHARGE_ENABLE === "0";
+    var enabled = d.CFG_PD_WIRED_BOOST_ENABLE === "1";
+    var active = !masterOff && enabled && (d.PD_WIRED_BOOST_ACTIVE === "1" || d.PD_WIRED_BOOST_STATE === "active");
+    var st = String(d.PD_WIRED_BOOST_STATE || "").trim();
+    var effIcl = Math.round(Number(d.PD_WIRED_EFF_ICL_MA) || Number(d.CFG_PD_WIRED_ICL_MA) || 2200);
+    var effFcc = Math.round(Number(d.PD_WIRED_EFF_FCC_MA) || Number(d.CFG_PD_WIRED_FCC_MA) || 2200);
+    if (masterOff) {
+      return {
+        key: "master_off",
+        tone: "offline",
+        enabled,
+        active: false,
+        pillText: "控充已停用",
+        dirTag: "",
+        protoLabel: "PD (不接管)",
+        hint: "充电接管总开关已关闭，固定档 PD 提速不会介入，所有节点保持原厂释放。"
+      };
+    }
+    if (!enabled) {
+      return {
+        key: "off",
+        tone: "offline",
+        enabled: false,
+        active: false,
+        pillText: "已关闭",
+        dirTag: "",
+        protoLabel: "PD (不接管)",
+        hint: "默认关闭。开启后仅在握手固定 9V PD（≥8V）且温度安全时受控提升 WIRED_ICL / WIRED_FCC；绝不误触电脑 5V USB 口，拔线或掉回 5V 自动释放。"
+      };
+    }
+    if (active) {
+      return {
+        key: "active",
+        tone: "ok",
+        enabled: true,
+        active: true,
+        pillText: "PD 提速生效中",
+        dirTag: "PD 提速中",
+        protoLabel: "PD 9V 提速",
+        hint: "固定档 PD (9V) 提速生效中：输入上限 " + effIcl + " mA · 电池端上限 " + effFcc + " mA，已同步接入温控闭环、亮屏上限与停充仲裁。"
+      };
+    }
+    if (st === "low_vbus") {
+      return {
+        key: "low_vbus",
+        tone: "warn",
+        enabled: true,
+        active: false,
+        pillText: "5V 未升压让渡",
+        dirTag: "PD 待升压",
+        protoLabel: "PD (5V 未升压)",
+        hint: "当前总线电压低于 8V（未握手 9V PD 档位），已主动保持原厂策略不强提电流，避免拉死 5V 弱头。"
+      };
+    }
+    if (st === "high_temp") {
+      return {
+        key: "high_temp",
+        tone: "warn",
+        enabled: true,
+        active: false,
+        pillText: "高温交还原厂",
+        dirTag: "PD 高温退回",
+        protoLabel: "PD (高温退回)",
+        hint: "电池温度已触达退回阈值，固定档 PD 提速已自动释放 WIRED_ICL / WIRED_FCC 交还原厂温控。"
+      };
+    }
+    if (st === "bypass") {
+      return {
+        key: "bypass",
+        tone: "warn",
+        enabled: true,
+        active: false,
+        pillText: "停充/旁路让渡",
+        dirTag: "PD 让渡中",
+        protoLabel: "PD (旁路让渡)",
+        hint: "当前处于自定义停充或旁路供电状态，固定档 PD 提速已自动释放节点让渡。"
+      };
+    }
+    if (st === "failsafe") {
+      return {
+        key: "failsafe",
+        tone: "danger",
+        enabled: true,
+        active: false,
+        pillText: "保护锁存",
+        dirTag: "PD 保护中",
+        protoLabel: "PD (保护中)",
+        hint: "已触发安全保护锁存，固定档 PD 提速已暂停并释放全部投票节点。"
+      };
+    }
+    if (st === "node_unavail") {
+      return {
+        key: "node_unavail",
+        tone: "offline",
+        enabled: true,
+        active: false,
+        pillText: "节点不可用",
+        dirTag: "PD 不可用",
+        protoLabel: "PD (不接管)",
+        hint: "当前内核未暴露 WIRED_ICL / WIRED_FCC 控制节点，固定档 PD 提速自动跳过。"
+      };
+    }
+    return {
+      key: "standby",
+      tone: "ok",
+      enabled: true,
+      active: false,
+      pillText: "已开启 · 待接入 9V PD",
+      dirTag: "PD 已开",
+      protoLabel: "PD (待升 9V)",
+      hint: "已开启。接入固定 9V PD 充电头/充电宝（VBUS ≥ 8V）时自动激活；接入 UFCS / SVOOC / PPS 或电脑 5V 口时自动旁路不介入。"
+    };
+  }
   function buildReasonItems(d) {
     d = d || {};
     var out = [];
+    if (d.PD_WIRED_BOOST_ACTIVE === "1" && d.CFG_CHARGE_ENABLE !== "0") {
+      var pdIcl = Math.round(Number(d.PD_WIRED_EFF_ICL_MA) || Number(d.CFG_PD_WIRED_ICL_MA) || 2200);
+      var pdFcc = Math.round(Number(d.PD_WIRED_EFF_FCC_MA) || Number(d.CFG_PD_WIRED_FCC_MA) || 2200);
+      out.push({
+        key: "pd_boost",
+        tone: "ok",
+        label: "固定档 PD 提速",
+        detail: "ICL " + pdIcl + "mA · FCC " + pdFcc + "mA"
+      });
+    }
     if (d.TEMP_FULL_ONCE_ACTIVE === "1") {
       out.push({ key: "temp_full", tone: "ok", label: "本次临时充满 100%", detail: "拔线还原" });
     }
@@ -1191,8 +1353,330 @@
     var p = Number(pad) || 0;
     return a.left - p < b.right && a.right + p > b.left && a.top - p < b.bottom && a.bottom + p > b.top;
   }
+  function formatTrueHealthSummary(d) {
+    d = d || {};
+    var coeffOk = d.BATT_TERM_COEFF_OK === "1";
+    var rawSohNum = Number(d.BATT_RAW_SOH);
+    var sohOff = Number(d.BATT_TERM_SOH_OFFSET);
+    var capped = d.BATT_RAW_SOH_CAPPED === "1";
+    var zeroOffset = coeffOk && d.BATT_TERM_SOH_OFFSET === "0" && d.BATT_TERM_FCC_OFFSET === "0";
+    var rawSohText = "—";
+    if (coeffOk && d.BATT_RAW_SOH !== undefined && d.BATT_RAW_SOH !== "" && isFinite(rawSohNum) && rawSohNum > 0) {
+      var sohStr = rawSohNum.toFixed(1) + " %";
+      if (capped) {
+        rawSohText = "≈ " + sohStr + "（表显封顶下界）";
+      } else if (isFinite(sohOff) && sohOff !== 0) {
+        rawSohText = sohStr + "（表显补偿 " + (sohOff > 0 ? "+" : "") + Math.round(sohOff) + "%）";
+      } else if (zeroOffset) {
+        rawSohText = sohStr + "（当前无补偿偏移）";
+      } else {
+        rawSohText = sohStr;
+      }
+    }
+    var rawFccNum = Number(d.BATT_RAW_FCC);
+    var fccOff = Number(d.BATT_TERM_FCC_OFFSET);
+    var designCap = Number(d.BATT_DESIGN_CAP);
+    var rawFccText = "—";
+    if (coeffOk && d.BATT_RAW_FCC !== undefined && d.BATT_RAW_FCC !== "" && isFinite(rawFccNum) && rawFccNum > 0) {
+      var fccParts = [Math.round(rawFccNum) + " mAh"];
+      if (isFinite(designCap) && designCap > 0) {
+        fccParts.push("占设计 " + (rawFccNum / designCap * 100).toFixed(1) + "%");
+      }
+      if (isFinite(fccOff) && fccOff !== 0) {
+        fccParts.push("补偿 " + (fccOff > 0 ? "+" : "") + Math.round(fccOff) + " mAh");
+      }
+      rawFccText = fccParts.length > 1 ? fccParts[0] + "（" + fccParts.slice(1).join(" · ") + "）" : fccParts[0];
+    }
+    var qmaxNum = Number(d.BATT_QMAX_MAH);
+    var qmaxText = d.BATT_QMAX_MAH !== undefined && d.BATT_QMAX_MAH !== "" && isFinite(qmaxNum) && qmaxNum > 0 ? Math.round(qmaxNum) + " mAh" : "—";
+    var c1 = Number(d.CELL1_MV);
+    var c2 = Number(d.CELL2_MV);
+    var cdiff = Number(d.CELL_DIFF_MV);
+    var cellsText = "—";
+    if (d.CELL1_MV !== undefined && d.CELL1_MV !== "" && d.CELL2_MV !== undefined && d.CELL2_MV !== "" && isFinite(c1) && isFinite(c2) && c1 > 0 && c2 > 0) {
+      var diffVal = d.CELL_DIFF_MV !== undefined && d.CELL_DIFF_MV !== "" && isFinite(cdiff) && cdiff >= 0 ? Math.round(cdiff) : Math.abs(Math.round(c1 - c2));
+      cellsText = Math.round(c1) + " / " + Math.round(c2) + " mV（压差 " + diffVal + " mV）";
+    }
+    var fvDecRaw = d.BATT_FV_DEC_MV;
+    var fvDecNum = Number(fvDecRaw);
+    var fvDecText = "—";
+    if (fvDecRaw !== undefined && fvDecRaw !== "" && isFinite(fvDecNum) && fvDecNum >= 0) {
+      fvDecText = Math.round(fvDecNum) === 0 ? "0 mV（尚未触发循环扣压）" : "-" + Math.round(fvDecNum) + " mV（原厂循环老化扣压）";
+    }
+    var estFcc = Number(d.CSV_EST_FCC_MAH);
+    var estSamples = Math.round(Number(d.CSV_EST_SAMPLES));
+    var avgIr = Number(d.CSV_AVG_IR_MOHM);
+    var csvTrendText = "—";
+    var trendBits = [];
+    if (d.CSV_EST_FCC_MAH !== undefined && d.CSV_EST_FCC_MAH !== "" && isFinite(estFcc) && estFcc > 0) {
+      trendBits.push(Math.round(estFcc) + " mAh" + (isFinite(estSamples) && estSamples > 0 ? "（近 " + estSamples + " 次）" : ""));
+    }
+    if (d.CSV_AVG_IR_MOHM !== undefined && d.CSV_AVG_IR_MOHM !== "" && isFinite(avgIr) && avgIr > 0) {
+      trendBits.push("阻抗 " + avgIr.toFixed(1) + " mΩ");
+    }
+    if (trendBits.length)
+      csvTrendText = trendBits.join(" · ");
+    var designCapText = d.BATT_DESIGN_CAP !== undefined && d.BATT_DESIGN_CAP !== "" && isFinite(designCap) && designCap > 0 ? Math.round(designCap) + " mAh" : "—";
+    var termVbat = Number(d.BATT_TERM_VBAT_UV);
+    var explainText = coeffOk ? zeroOffset ? "当前截止电压" + (isFinite(termVbat) && termVbat > 0 ? "（" + Math.round(termVbat / 1000) + " mV）" : "") + "低于设备树补偿起算档，内核未叠加偏移，系统表显即原始值（纯只读）。" : "已匹配设备树硅碳补偿档位（" + (isFinite(termVbat) && termVbat > 0 ? Math.round(termVbat / 1000) + " mV 档 · " : "") + "纯只读反推，不写入任何电池参数）。" : "欧加冰川硅碳电池表显健康度通常含正向补偿；升级或读取设备树补偿表后将自动反推未补偿原始值（纯只读）。";
+    return {
+      coeffOk,
+      capped,
+      designCapText,
+      rawSohText,
+      rawFccText,
+      qmaxText,
+      cellsText,
+      fvDecText,
+      csvTrendText,
+      explainText
+    };
+  }
+  var VOTABLE_ALLOWLIST = [
+    "UFCS_CURR",
+    "PPS_CURR",
+    "VOOC_CURR",
+    "WIRED_FCC",
+    "WIRED_ICL",
+    "FV_MAX",
+    "CHG_DISABLE",
+    "UFCS_DISABLE",
+    "PPS_DISABLE",
+    "VOOC_DISABLE",
+    "VOOC_NOT_ALLOW",
+    "PPS_NOT_ALLOW",
+    "UFCS_NOT_ALLOW",
+    "GAUGE_SHUTDOWN_VOLTAGE",
+    "GAUGE_TERM_VOLTAGE",
+    "TARGET_SHUTDOWN_VOLTAGE",
+    "TARGET_TERM_VOLTAGE",
+    "COOL_DOWN",
+    "PD_CURR",
+    "USB_ICL"
+  ];
+  var VOTABLE_QUICK_NODES = [
+    "UFCS_CURR",
+    "PPS_CURR",
+    "VOOC_CURR",
+    "WIRED_FCC",
+    "WIRED_ICL",
+    "FV_MAX",
+    "CHG_DISABLE"
+  ];
+  var OPLUS_VOTER_DICT = {
+    DEBUG_FORCE_CLIENT: "强制覆盖（工具箱/调试强控）",
+    BATT_TEMP_VOTER: "电池温控保护",
+    SHELL_TEMP_VOTER: "机身壳温温控",
+    THERMAL_VOTER: "系统温控策略",
+    SWITCH_TEMP_RANGE: "温度区间切换禁快充",
+    COOL_DOWN_VOTER: "系统温控降流档位（CoolDown）",
+    LED_ON_VOTER: "亮屏充电限流",
+    SCREEN_ON_VOTER: "亮屏充电限流",
+    ADAPTER_IMAX_VOTER: "充电头最大输出电流上限",
+    ADAPTER_POWER_VOTER: "适配器额定功率上限",
+    CABLE_MAX_VOTER: "数据线规格/eMark 上限",
+    EMARK_VOTER: "数据线 eMark 电流上限",
+    IBUS_OVER_VOTER: "输入总线过流保护",
+    VBAT_OVER_VOTER: "电芯过压保护",
+    TFG_VOTER: "电量计芯片高温保护（T_FG）",
+    CHG_FULL_VOTER: "满充截止保护",
+    BATT_FULL_VOTER: "满充截止保护",
+    BATT_BAL_VOTER: "双电芯均衡保护",
+    BATT_VOL_VOTER: "电芯电压阶梯限流",
+    BATT_CURVE_VOTER: "原厂恒流充电阶梯曲线",
+    STEP_CHG_VOTER: "原厂分阶梯充电曲线",
+    USER_VOTER: "用户态/系统策略配置",
+    CAMERA_VOTER: "相机运行中防发热限流",
+    CALL_VOTER: "通话中防发热限流",
+    GAME_VOTER: "游戏场景温控限流",
+    PLC_VOTER: "系统旁路供电（PLC）",
+    DEEP_COUNT_VOTER: "深度充放电循环寿命保护",
+    AGING_VOTER: "电池循环老化保护",
+    AGING_FFC_VOTER: "循环老化满充电压下调",
+    FFC_VOTER: "快充末段恒压（FFC）",
+    SPEC_VOTER: "硬件规格硬上限",
+    DEF_VOTER: "内核默认兜底值",
+    DEFAULT_VOTER: "内核默认兜底值",
+    HW_MAX_VOTER: "硬件电路上限",
+    COMM_VOTER: "充电通信管理模块",
+    MMI_CHG_VOTER: "停充开关（mmi_charging_enable）",
+    SUSPEND_VOTER: "充电挂起/停充保护",
+    WIRED_ONLINE_VOTER: "有线电源接入状态",
+    UFCS_VOTER: "UFCS 协议握手上限",
+    PPS_VOTER: "PPS 协议握手上限",
+    VOOC_VOTER: "SuperVOOC 协议管理",
+    PD_VOTER: "PD 协议握手上限",
+    CHG_PAUSE_VOTER: "系统智能暂停充电（如 80% 保护）",
+    PROTECT_VOTER: "电池安全保护机制",
+    WATCHDOG_VOTER: "看门狗异常保护"
+  };
+  function isVotableNodeName(name) {
+    var k = String(name == null ? "" : name).trim();
+    return VOTABLE_ALLOWLIST.indexOf(k) >= 0;
+  }
+  function voterClientLabel(client) {
+    var raw = String(client == null ? "" : client).trim();
+    if (!raw)
+      return "未知来源";
+    if (OPLUS_VOTER_DICT[raw])
+      return OPLUS_VOTER_DICT[raw];
+    var upper = raw.toUpperCase();
+    if (OPLUS_VOTER_DICT[upper])
+      return OPLUS_VOTER_DICT[upper];
+    if (upper.indexOf("FORCE") >= 0)
+      return "强制覆盖控制";
+    if (upper.indexOf("TEMP") >= 0 || upper.indexOf("THERM") >= 0 || upper.indexOf("COOL") >= 0)
+      return "温控策略限制";
+    if (upper.indexOf("LED_ON") >= 0 || upper.indexOf("SCREEN") >= 0)
+      return "亮屏状态限流";
+    if (upper.indexOf("FULL") >= 0)
+      return "满充保护限制";
+    if (upper.indexOf("ADAPTER") >= 0 || upper.indexOf("CABLE") >= 0 || upper.indexOf("EMARK") >= 0)
+      return "充电器/线材上限";
+    if (upper.indexOf("BAL") >= 0)
+      return "双电芯均衡限制";
+    if (upper.indexOf("CURVE") >= 0 || upper.indexOf("STEP") >= 0)
+      return "分阶梯电流曲线";
+    if (upper.indexOf("PLC") >= 0 || upper.indexOf("BYPASS") >= 0)
+      return "旁路供电策略";
+    if (upper.indexOf("CAMERA") >= 0)
+      return "相机场景限流";
+    if (upper.indexOf("CALL") >= 0)
+      return "通话场景限流";
+    return "内核投票来源";
+  }
+  function voteTypeLabel(voteType) {
+    var k = String(voteType == null ? "" : voteType).trim().toLowerCase();
+    if (k === "min")
+      return "取最小值 (Min)";
+    if (k === "max")
+      return "取最大值 (Max)";
+    if (k === "bool" || k === "set_any")
+      return "布尔或 (Bool)";
+    return voteType ? String(voteType) : "未知仲裁";
+  }
+  function formatVoterValue(nodeName, val) {
+    var raw = String(val == null ? "" : val).trim();
+    if (!raw || raw === "NA")
+      return "—";
+    var n = String(nodeName == null ? "" : nodeName).trim().toUpperCase();
+    if (n.indexOf("_DISABLE") >= 0 || n.indexOf("_NOT_ALLOW") >= 0 || n === "CHG_DISABLE") {
+      if (raw === "1")
+        return "1（禁用 / 拦截）";
+      if (raw === "0")
+        return "0（放行）";
+    }
+    if (n === "FV_MAX" || n.indexOf("_VOLTAGE") >= 0) {
+      return /^-?\d+$/.test(raw) ? raw + " mV" : raw;
+    }
+    if (n.indexOf("_CURR") >= 0 || n.indexOf("_FCC") >= 0 || n.indexOf("_ICL") >= 0) {
+      return /^-?\d+$/.test(raw) ? raw + " mA" : raw;
+    }
+    return raw;
+  }
+  function resolveLimitNodeName(d) {
+    d = d || {};
+    var code = String(d.LIMIT_CODE || "").trim().toLowerCase();
+    var ctype = String(d.CHARGE_TYPE || "").trim();
+    if (code.indexOf("suspend") >= 0 || code.indexOf("limit") >= 0 || code.indexOf("bypass") >= 0 || code.indexOf("plc") >= 0) {
+      return "CHG_DISABLE";
+    }
+    if (code.indexOf("bright") >= 0 || code.indexOf("screen") >= 0) {
+      if (ctype === "15")
+        return "UFCS_CURR";
+      if (ctype === "8")
+        return "PPS_CURR";
+      if (ctype === "14")
+        return "VOOC_CURR";
+      return "WIRED_FCC";
+    }
+    if (ctype === "15")
+      return "UFCS_CURR";
+    if (ctype === "8")
+      return "PPS_CURR";
+    if (ctype === "14")
+      return "VOOC_CURR";
+    if (ctype === "6" || ctype === "4" || ctype === "2" || ctype === "1")
+      return "WIRED_FCC";
+    return "UFCS_CURR";
+  }
+  function parseNodeVotersKv(kv) {
+    kv = kv || {};
+    var node = String(kv.NODE || "").trim();
+    var voteType = String(kv.VOTE_TYPE || "Unknown").trim();
+    var effectiveVal = String(kv.EFFECTIVE_VAL == null ? "" : kv.EFFECTIVE_VAL).trim();
+    var effectiveClient = String(kv.EFFECTIVE_CLIENT || "").trim();
+    var forceActive = kv.FORCE_ACTIVE === "1";
+    var forceVal = String(kv.FORCE_VAL == null ? "" : kv.FORCE_VAL).trim();
+    var count = Math.max(0, Math.min(64, Math.round(Number(kv.VOTER_COUNT) || 0)));
+    var voters = [];
+    for (var i = 1;i <= count; i++) {
+      var client = String(kv["VOTER_" + i + "_CLIENT"] || "").trim();
+      if (!client)
+        continue;
+      var val = String(kv["VOTER_" + i + "_VAL"] == null ? "" : kv["VOTER_" + i + "_VAL"]).trim();
+      var en = kv["VOTER_" + i + "_EN"] !== "0";
+      var isWinner = !forceActive && !!effectiveClient && client === effectiveClient;
+      voters.push({
+        client,
+        label: voterClientLabel(client),
+        val,
+        valText: formatVoterValue(node, val),
+        enabled: en,
+        isWinner
+      });
+    }
+    var vt = voteType.toLowerCase();
+    voters.sort(function(a, b) {
+      if (a.isWinner !== b.isWinner)
+        return a.isWinner ? -1 : 1;
+      if (a.enabled !== b.enabled)
+        return a.enabled ? -1 : 1;
+      var na = Number(a.val);
+      var nb = Number(b.val);
+      if (isFinite(na) && isFinite(nb) && na !== nb) {
+        if (vt === "min")
+          return na - nb;
+        if (vt === "max" || vt === "bool" || vt === "set_any")
+          return nb - na;
+      }
+      return a.client.localeCompare(b.client);
+    });
+    return {
+      node,
+      voteType,
+      voteTypeText: voteTypeLabel(voteType),
+      effectiveVal,
+      effectiveValText: formatVoterValue(node, effectiveVal),
+      effectiveClient,
+      effectiveClientLabel: effectiveClient ? voterClientLabel(effectiveClient) : "",
+      forceActive,
+      forceVal,
+      forceValText: formatVoterValue(node, forceVal),
+      voters
+    };
+  }
+  function formatVotersSnapshot(parsed) {
+    if (!parsed || !parsed.node)
+      return "";
+    var lines = [
+      "[MHT Votable Snapshot] " + parsed.node + " (" + parsed.voteTypeText + ")",
+      "effective=" + (parsed.effectiveVal || "NA") + (parsed.effectiveClient ? " winner=" + parsed.effectiveClient + " (" + parsed.effectiveClientLabel + ")" : ""),
+      "force=" + (parsed.forceActive ? "1:" + parsed.forceVal : "0")
+    ];
+    if (!parsed.voters.length) {
+      lines.push("voters=(none)");
+    } else {
+      for (var i = 0;i < parsed.voters.length; i++) {
+        var v = parsed.voters[i];
+        lines.push((v.isWinner ? "* " : "  ") + v.client + "=" + v.val + (v.enabled ? "" : " [disabled]") + " (" + v.label + ")");
+      }
+    }
+    return lines.join(`
+`);
+  }
 
-  // webroot-src/js/ui-core.js
+  // ace5pro-menghua-tool/webroot-src/js/ui-core.js
   var toastTimer = null;
   var layerBackStack = [];
   var layerBackPending = null;
@@ -1279,6 +1763,7 @@
     modalBackdrop: ".miuix-dialog",
     csvSheet: ".mx-sheet",
     healthSheet: ".mx-sheet",
+    voterSheet: ".mx-sheet",
     appPickerSheet: ".mx-sheet",
     ruleEditSheet: ".mx-sheet",
     wizardLayer: ".wizard-card",
@@ -1981,7 +2466,9 @@
     function sync() {
       ticking = false;
       var p = currentPanel();
-      var show = !!(p && p.scrollTop > THRESHOLD);
+      var scrollTop = p ? p.scrollTop || 0 : 0;
+      document.documentElement.classList.toggle("is-scrolled", scrollTop > 8);
+      var show = scrollTop > THRESHOLD;
       btn.hidden = false;
       btn.classList.toggle("is-visible", show);
       btn.style.setProperty("--back-top-shift", (show ? badgeShift(p) : 0) + "px");
@@ -2020,7 +2507,7 @@
   }
   setBridgeToast(toast);
 
-  // webroot-src/js/sharecode.js
+  // ace5pro-menghua-tool/webroot-src/js/sharecode.js
   var SHARE_PREFIX = "MHT1:";
   var SHARE_MAX_LEN = 1024;
   var SHARE_FIELD_RULES = {
@@ -2561,7 +3048,7 @@
     return String(value) + (rule.unit || "");
   }
 
-  // webroot-src/js/presets.js
+  // ace5pro-menghua-tool/webroot-src/js/presets.js
   var PRESET_FIELDS = [
     "THERMAL_TARGET",
     "DERATE_FLOOR_MA",
@@ -2718,7 +3205,7 @@
     return { ok: true, error: "" };
   }
 
-  // webroot-src/js/touch.js
+  // ace5pro-menghua-tool/webroot-src/js/touch.js
   function setEmptyTip(box, text) {
     if (!box)
       return;
@@ -3143,7 +3630,7 @@
     }, 240);
   }
 
-  // webroot-src/js/tuning.js
+  // ace5pro-menghua-tool/webroot-src/js/tuning.js
   var FORM_LIMITS = {
     UFCS_CAP_MAX: { min: 500, max: 13700 },
     PPS_CAP_MAX: { min: 500, max: 6000 },
@@ -3162,7 +3649,9 @@
     NIGHT_CAP_MAX: { min: 0, max: 9100 },
     APP_CHARGE_GENTLE_THERMAL: { min: 300, max: 500 },
     APP_CHARGE_CAP_MA: { min: 1000, max: 9100 },
-    APP_CHARGE_BYPASS_MIN_SOC: { min: 10, max: 90 }
+    APP_CHARGE_BYPASS_MIN_SOC: { min: 10, max: 90 },
+    PD_WIRED_ICL_MA: { min: 1000, max: 3000 },
+    PD_WIRED_FCC_MA: { min: 1000, max: 4500 }
   };
   function readNumInput(id, label, scale, confKey) {
     var el = $(id);
@@ -3496,7 +3985,7 @@
         var cap = num(d.NIGHT_EFF_CAP_MAX, 0);
         $("nightModeHint").textContent = "夜间慢充生效中：温控目标 " + th.toFixed(1) + "°C，电流上限 " + (cap > 0 ? cap + " mA" : "不限") + "。";
       } else {
-        $("nightModeHint").textContent = "仅在设定时段内生效（支持跨午夜），时段外自动恢复常规策略；开始与结束时间不能相同。";
+        $("nightModeHint").textContent = "仅在设定时段内生效（支持跨午夜），时段外自动恢复常规策略；时间可直接输入 4 位数字（如 0300）自动补冒号，开始与结束不能相同。";
       }
     }
   }
@@ -3789,7 +4278,7 @@
     try {
       var quotedPairs = [];
       for (var pi = 0;pi < pairs.length; pi++) {
-        if (!/^[A-Z][A-Z0-9_]*=[A-Za-z0-9_-]+$/.test(pairs[pi])) {
+        if (!isValidConfPair(pairs[pi])) {
           toast("无效的参数格式: " + pairs[pi]);
           if (opts.onRollback)
             opts.onRollback();
@@ -4378,6 +4867,38 @@
       }
     }
   }
+  function renderPdWiredBoost(d) {
+    var st = pdWiredBoostViewState(d);
+    var sw = $("pdBoostSwitch");
+    setSwitch("pdBoostSwitch", st.enabled);
+    if (sw)
+      sw.disabled = d.CFG_CHARGE_ENABLE === "0";
+    var pill = $("pdBoostPill");
+    if (pill) {
+      pill.className = "node-pill";
+      if (st.tone === "ok")
+        pill.classList.add("ok");
+      else if (st.tone === "warn" || st.tone === "danger")
+        pill.classList.add("warn");
+      else
+        pill.classList.add("offline");
+      pill.textContent = st.pillText;
+    }
+    if ($("pdBoostHint"))
+      $("pdBoostHint").textContent = st.hint;
+    var dis = !st.enabled || d.CFG_CHARGE_ENABLE === "0";
+    var icl = $("inPdWiredIcl");
+    if (icl)
+      icl.disabled = dis;
+    var fcc = $("inPdWiredFcc");
+    if (fcc)
+      fcc.disabled = dis;
+    var blk = $("pdBoostFields");
+    if (blk) {
+      blk.style.opacity = dis ? "0.55" : "";
+      blk.style.pointerEvents = dis ? "none" : "";
+    }
+  }
   function displayOcResultText(code) {
     var c = String(code || "").trim();
     if (!c)
@@ -4443,7 +4964,7 @@
       $("displayOcKickCount").textContent = String(num(d.DISPLAY_OC_KICK_COUNT, 0));
   }
 
-  // webroot-src/js/subpages.js
+  // ace5pro-menghua-tool/webroot-src/js/subpages.js
   var TAB_INDEX_ID = {
     charging: "chargingIndex",
     features: "featuresIndex",
@@ -4698,7 +5219,8 @@
     var protoShort = protos.length === 3 ? "三协议" : protos.length ? protos.join("/") : "无";
     var p55 = pps55wViewState(d);
     var ppsTag = p55.key === "active" ? "55W 已激活" : p55.key === "ready" ? "55W 可激活" : p55.key === "off" ? "55W 未开启" : "33W";
-    setDirVal("dirChargingProtoVal", protoShort + " · " + ppsTag, p55.tone === "ok" ? "ok" : "");
+    var pdSt = pdWiredBoostViewState(d);
+    setDirVal("dirChargingProtoVal", protoShort + " · " + ppsTag + (pdSt.dirTag ? " · " + pdSt.dirTag : ""), p55.tone === "ok" || pdSt.active ? "ok" : "");
     if (d.TEMP_FULL_ONCE_ACTIVE === "1") {
       setDirVal("dirChargingLimitVal", "临时充满 100%", "ok");
     } else if (d.CFG_CHARGE_LIMIT_ENABLE === "1") {
@@ -4834,7 +5356,7 @@
       guideBtn.addEventListener("click", toggleSubpageGuide);
   }
 
-  // webroot-src/js/sessions.js
+  // ace5pro-menghua-tool/webroot-src/js/sessions.js
   var csvScrubEls = null;
   var csvReadoutEls = null;
   var csvSheetBusy = false;
@@ -5881,7 +6403,7 @@
     svg.appendChild(mkLine(pwrs, 0, maxP, "var(--mx-primary)"));
   }
 
-  // webroot-src/js/overview.js
+  // ace5pro-menghua-tool/webroot-src/js/overview.js
   var polling = false;
   var statusGen = 0;
   var lastNoticeKey = null;
@@ -6679,7 +7201,7 @@
     var pwrW = (isDischarging && packMw >= 50 ? "-" : "") + (packMw / 1000).toFixed(1);
     $("heroPower").textContent = pwrW;
     $("heroKicker").textContent = d.WIRED_ONLINE === "1" ? isDischarging ? "2S 实时包功率 · 净放电" : "2S 实时包功率" : isDischarging ? "未接入电源 · 电池待机放电" : "未接入电源 · 电池待机";
-    var protoName = PROTO_MAP[d.CHARGE_TYPE] || "协议 " + d.CHARGE_TYPE;
+    var protoName = d.CHARGE_TYPE === "6" ? pdWiredBoostViewState(d).protoLabel : PROTO_MAP[d.CHARGE_TYPE] || "协议 " + d.CHARGE_TYPE;
     $("protoChip").textContent = "协议 " + protoName;
     $("socChip").textContent = "真实电量 " + (d.BATT_SOC || "—") + "%";
     var svoocActive = d.CHARGE_TYPE === "14" || d.SVOOC_WARM_HOOK === "1" || d.SVOOC_FULL_HOOK === "1";
@@ -7035,6 +7557,7 @@
     renderVolumeControls(d);
     renderZramControls(d);
     renderPps55w(d);
+    renderPdWiredBoost(d);
     renderDisplayOc(d);
     livePush(d);
     liveRender();
@@ -7088,6 +7611,16 @@
     setv("hsTemp", bt + " / " + st + " °C");
     setv("hsPower", (num(d.PACK_MW, 0) / 1000).toFixed(1) + " W");
     setv("hsSoh", d.HEALTH_SOH && d.HEALTH_SOH !== "0" ? d.HEALTH_SOH + " %" : d.BATT_SOH && d.BATT_SOH !== "0" ? d.BATT_SOH + " %" : "—");
+    var th = formatTrueHealthSummary(d);
+    setv("hsDesignCap", th.designCapText);
+    setv("hsRawSoh", th.rawSohText);
+    setv("hsRawFcc", th.rawFccText);
+    setv("hsQmax", th.qmaxText);
+    setv("hsCellsMv", th.cellsText);
+    setv("hsFvDec", th.fvDecText);
+    setv("hsCsvTrend", th.csvTrendText);
+    if ($("hsExplain"))
+      $("hsExplain").textContent = th.explainText;
     var hsCycle = String(d.BATT_CYCLE || d.HEALTH_CYCLE || "").trim();
     setv("hsCycle", hsCycle ? hsCycle + " 次" : "—");
     setv("hsRm", d.HEALTH_RM ? d.HEALTH_RM + " mAh" : d.BATT_RM ? d.BATT_RM + " mAh" : "—");
@@ -7165,7 +7698,259 @@
     }, 240);
   }
 
-  // webroot-src/js/diag.js
+  // ace5pro-menghua-tool/webroot-src/js/diag.js
+  var voterState = {
+    node: "",
+    parsed: null,
+    reqGen: 0
+  };
+  function renderVoterQuickBar(activeNode) {
+    var bar = $("voterQuickBar");
+    if (!bar)
+      return;
+    bar.textContent = "";
+    var list = VOTABLE_QUICK_NODES.slice();
+    if (activeNode && list.indexOf(activeNode) < 0 && isVotableNodeName(activeNode)) {
+      list.unshift(activeNode);
+    }
+    for (var i = 0;i < list.length; i++) {
+      var name = list[i];
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "voter-quick-chip" + (name === activeNode ? " is-active" : "");
+      btn.setAttribute("role", "tab");
+      btn.setAttribute("aria-selected", name === activeNode ? "true" : "false");
+      btn.textContent = name;
+      btn.addEventListener("click", function(targetName) {
+        return function() {
+          loadNodeVoters(targetName);
+        };
+      }(name));
+      bar.appendChild(btn);
+    }
+  }
+  function renderVoterEmpty(msg, isWarn) {
+    var list = $("voterList");
+    var sum = $("voterSummaryCard");
+    var fb = $("voterForceBanner");
+    if (sum)
+      sum.hidden = true;
+    if (fb)
+      fb.hidden = true;
+    if (!list)
+      return;
+    list.textContent = "";
+    var tip = document.createElement("div");
+    tip.className = isWarn ? "voter-empty-msg is-warn" : "voter-empty-msg";
+    tip.textContent = msg;
+    list.appendChild(tip);
+  }
+  function renderVoterResult(parsed) {
+    voterState.parsed = parsed;
+    if ($("voterSheetTitle"))
+      $("voterSheetTitle").textContent = (parsed.node || "节点") + " 实时选票";
+    if ($("voterSheetSub")) {
+      $("voterSheetSub").textContent = parsed.voteTypeText + " · " + parsed.voters.length + " 条活跃选票";
+    }
+    var sum = $("voterSummaryCard");
+    if (sum) {
+      sum.hidden = false;
+      if ($("voterEffVal"))
+        $("voterEffVal").textContent = parsed.effectiveValText || "—";
+      if ($("voterWinnerText")) {
+        $("voterWinnerText").textContent = parsed.forceActive ? "强制覆盖 · " + (parsed.forceValText || "—") : parsed.effectiveClient ? parsed.effectiveClientLabel + " (" + parsed.effectiveClient + ")" : "无活跃投票";
+      }
+    }
+    var fb = $("voterForceBanner");
+    if (fb) {
+      if (parsed.forceActive) {
+        fb.hidden = false;
+        fb.textContent = "当前节点处于强制覆盖态（DEBUG_FORCE_CLIENT = " + (parsed.forceValText || parsed.forceVal || "—") + "），下方普通内核选票已暂被旁路。";
+      } else {
+        fb.hidden = true;
+        fb.textContent = "";
+      }
+    }
+    var list = $("voterList");
+    if (!list)
+      return;
+    list.textContent = "";
+    if (!parsed.voters.length) {
+      var empty = document.createElement("div");
+      empty.className = "voter-empty-msg";
+      empty.textContent = "当前没有活跃的投票者（节点处于默认放行/空闲态）。";
+      list.appendChild(empty);
+      return;
+    }
+    for (var i = 0;i < parsed.voters.length; i++) {
+      var v = parsed.voters[i];
+      var row = document.createElement("div");
+      row.className = "voter-row" + (v.isWinner ? " is-winner" : "") + (!v.enabled ? " is-disabled" : "");
+      var left = document.createElement("div");
+      left.className = "voter-row-main";
+      var titleLine = document.createElement("div");
+      titleLine.className = "voter-row-title";
+      var labelEl = document.createElement("span");
+      labelEl.className = "voter-row-label";
+      labelEl.textContent = v.label;
+      titleLine.appendChild(labelEl);
+      if (v.isWinner) {
+        var badge = document.createElement("span");
+        badge.className = "voter-win-tag";
+        badge.textContent = "当前胜出";
+        titleLine.appendChild(badge);
+      }
+      var codeEl = document.createElement("span");
+      codeEl.className = "voter-row-client";
+      codeEl.textContent = v.client + (v.enabled ? "" : " · 未激活");
+      left.appendChild(titleLine);
+      left.appendChild(codeEl);
+      var valEl = document.createElement("b");
+      valEl.className = "voter-row-val";
+      valEl.textContent = v.valText;
+      row.appendChild(left);
+      row.appendChild(valEl);
+      list.appendChild(row);
+    }
+  }
+  async function loadNodeVoters(nodeName) {
+    var target = String(nodeName || "").trim();
+    if (!isVotableNodeName(target)) {
+      target = "UFCS_CURR";
+    }
+    voterState.node = target;
+    voterState.parsed = null;
+    var gen = ++voterState.reqGen;
+    renderVoterQuickBar(target);
+    if ($("voterSheetTitle"))
+      $("voterSheetTitle").textContent = target + " 实时选票";
+    if ($("voterSheetSub"))
+      $("voterSheetSub").textContent = "正在只读采集内核选票…";
+    renderVoterEmpty("正在读取 " + target + " 的实时投票者…", false);
+    if (!hasKsu()) {
+      if ($("voterSheetSub"))
+        $("voterSheetSub").textContent = "离线预览模式";
+      renderVoterEmpty("当前处于无 KernelSU 离线预览环境，实机打开后可按需读取内核实时选票。", false);
+      return false;
+    }
+    var res = await execAsync(sh("node_voters " + shQuote(target)), 12000);
+    if (gen !== voterState.reqGen)
+      return false;
+    var kv = parseKV(res.out);
+    if (!isCmdOk(res, kv)) {
+      var code = String(kv && kv.CODE || "").trim();
+      if (code === "unknown_cmd") {
+        if ($("voterSheetSub"))
+          $("voterSheetSub").textContent = "等待后端升级至 V3.3.0";
+        renderVoterEmpty("当前运行的模块后端尚未包含 node_voters 子命令；刷入 V3.3.0 主控后端后即可一键透视全部实时选票。", true);
+      } else if (code === "node_not_found") {
+        if ($("voterSheetSub"))
+          $("voterSheetSub").textContent = "节点不可用";
+        renderVoterEmpty("当前内核未暴露 " + target + " 投票节点，可点击上方快捷标签查看其他核心节点。", true);
+      } else {
+        if ($("voterSheetSub"))
+          $("voterSheetSub").textContent = "读取失败";
+        renderVoterEmpty(formatCmdError(res, kv, "读取实时选票失败"), true);
+      }
+      return false;
+    }
+    var parsed = parseNodeVotersKv(kv);
+    if (!parsed.node)
+      parsed.node = target;
+    renderVoterResult(parsed);
+    return true;
+  }
+  function openVoterSheet(nodeName) {
+    var layer = $("voterSheet");
+    if (!layer)
+      return;
+    var sheet = layer.querySelector(".mx-sheet");
+    if (!sheet)
+      return;
+    var wasHidden = layer.hidden;
+    layer.classList.remove("is-open");
+    sheet.classList.remove("is-in", "is-out");
+    layer.hidden = false;
+    if (wasHidden)
+      layerBackPush("voterSheet");
+    syncScrollLock();
+    var started = false;
+    function startAnim() {
+      if (started)
+        return;
+      started = true;
+      layer.classList.add("is-open");
+      sheet.classList.add("is-in");
+    }
+    requestAnimationFrame(function() {
+      requestAnimationFrame(startAnim);
+    });
+    setTimeout(startAnim, 32);
+    loadNodeVoters(nodeName || voterState.node || "UFCS_CURR").catch(function() {});
+  }
+  function closeVoterSheet() {
+    var layer = $("voterSheet");
+    if (!layer || layer.hidden)
+      return;
+    if (layerBackRequestClose("voterSheet"))
+      return;
+    voterState.reqGen++;
+    var sheet = layer.querySelector(".mx-sheet");
+    if (sheet) {
+      sheet.classList.remove("is-in");
+      sheet.classList.add("is-out");
+    }
+    layer.classList.remove("is-open");
+    setTimeout(function() {
+      layer.hidden = true;
+      if (sheet)
+        sheet.classList.remove("is-out");
+      syncScrollLock();
+    }, 240);
+  }
+  function refreshVoterSheet() {
+    if (!voterState.node)
+      return;
+    loadNodeVoters(voterState.node).then(function(ok) {
+      if (ok)
+        toast("实时选票已刷新");
+    }).catch(function() {});
+  }
+  function copyVoterSnapshot() {
+    if (!voterState.parsed) {
+      toast("暂无可复制的选票快照");
+      return;
+    }
+    var text = formatVotersSnapshot(voterState.parsed);
+    if (!text) {
+      toast("暂无可复制的选票快照");
+      return;
+    }
+    var fallback = function() {
+      try {
+        var ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        var ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+        toast(ok ? "已复制选票排障快照" : "复制失败，请手动截图");
+      } catch (e) {
+        toast("复制失败，请手动截图");
+      }
+    };
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function() {
+          toast("已复制选票排障快照");
+        }, fallback);
+        return;
+      }
+    } catch (e) {}
+    fallback();
+  }
   function renderNodesFromLines(lines) {
     var host = $("nodesList");
     var mmiVal = null;
@@ -7184,9 +7969,16 @@
       }
     }
     host.textContent = "";
-    function appendNodeRow(name, isForced, metaPrefix, metaBold, metaSuffix) {
-      var row = document.createElement("div");
-      row.className = "node-item" + (isForced ? " forced" : "");
+    function appendNodeRow(name, isForced, metaPrefix, metaBold, metaSuffix, tappable) {
+      var row = document.createElement(tappable ? "button" : "div");
+      if (tappable) {
+        row.type = "button";
+        row.setAttribute("data-voter-node", name);
+        row.addEventListener("click", function() {
+          openVoterSheet(name);
+        });
+      }
+      row.className = "node-item" + (isForced ? " forced" : "") + (tappable ? " is-tappable" : "");
       var nEl = document.createElement("span");
       nEl.className = "node-name";
       nEl.textContent = name;
@@ -7200,19 +7992,26 @@
         mEl.appendChild(document.createTextNode(metaSuffix));
       row.appendChild(nEl);
       row.appendChild(mEl);
+      if (tappable) {
+        var chev = document.createElement("span");
+        chev.className = "node-chev";
+        chev.setAttribute("aria-hidden", "true");
+        chev.textContent = "›";
+        row.appendChild(chev);
+      }
       host.appendChild(row);
     }
     if (mmiVal !== null) {
-      appendNodeRow("mmi_charging_enable", mmiVal === "0", "当前 ", mmiVal, "");
+      appendNodeRow("mmi_charging_enable", mmiVal === "0", "当前 ", mmiVal, "", false);
     }
     for (var j = 0;j < favs.length; j++) {
       var n = favs[j];
       var eff = effMap[n.name] || "NA";
-      appendNodeRow(n.name, n.fa === "1", "force=", n.fa + ":" + n.fv, " · eff=" + eff);
+      appendNodeRow(n.name, n.fa === "1", "force=", n.fa + ":" + n.fv, " · eff=" + eff, isVotableNodeName(n.name));
     }
     var subEl = $("nodesSubtitle");
     if (subEl && favs.length > 0) {
-      subEl.textContent = favs.length + " 个核心强控节点实时状态";
+      subEl.textContent = favs.length + " 个核心强控节点 · 点击查看实时选票";
     }
     if (!host.childNodes.length) {
       var empty = document.createElement("div");
@@ -8551,7 +9350,7 @@
     onEl("runWizardBtn", "click", wizProbeAndStart);
   }
 
-  // webroot-src/js/shell.js
+  // ace5pro-menghua-tool/webroot-src/js/shell.js
   var TILE_BINDINGS = {
     bright_cap: "亮屏快充开关",
     "preset:daily": "日常均衡",
@@ -8746,7 +9545,7 @@
     bindPermissionCallback();
   }
 
-  // webroot-src/js/wallpaper.js
+  // ace5pro-menghua-tool/webroot-src/js/wallpaper.js
   var WP_BLUR_KEY = "mht_wp_blur";
   var WP_SCRIM_KEY = "mht_wp_scrim";
   var WP_CARD_ALPHA_KEY = "mht_wp_card_alpha";
@@ -9558,7 +10357,7 @@
     refreshWallpaperStatus().catch(function() {});
   }
 
-  // webroot-src/js/main.js
+  // ace5pro-menghua-tool/webroot-src/js/main.js
   function copyAboutText(val, label) {
     var tipOk = "已复制" + (label ? label + "：" : "：") + val;
     var fallback = function() {
@@ -9780,6 +10579,7 @@
     var reasonBar = $("strategyReasonBar");
     if (reasonBar) {
       var reasonMap = {
+        pd_boost: ["charging", "charging:proto", "pdBoostCard"],
         temp_full: ["charging", "charging:limit", "chargeLimitCard"],
         charge_limit: ["charging", "charging:limit", "chargeLimitCard"],
         limit: ["charging", "charging:limit", "chargeLimitCard"],
@@ -9914,6 +10714,26 @@
               state.status.CFG_PPS_55W_KO_ENABLE = prevKo;
             }
             setSwitch("pps5aSwitch", cur.enabled);
+          }
+        });
+      });
+    });
+    onEl("pdBoostSwitch", "click", function() {
+      enqueueMutation(async function() {
+        if (!state.status || state.status.CFG_CHARGE_ENABLE === "0")
+          return;
+        var prev = state.status.CFG_PD_WIRED_BOOST_ENABLE === "1" ? "1" : "0";
+        var next = prev === "1" ? "0" : "1";
+        setSwitch("pdBoostSwitch", next === "1");
+        state.status.CFG_PD_WIRED_BOOST_ENABLE = next;
+        await applyConfPairs(["PD_WIRED_BOOST_ENABLE=" + next], {
+          quiet: true,
+          revertOnFail: true,
+          keepDirty: true,
+          onRollback: function() {
+            if (state.status)
+              state.status.CFG_PD_WIRED_BOOST_ENABLE = prev;
+            setSwitch("pdBoostSwitch", prev === "1");
           }
         });
       });
@@ -11140,6 +11960,17 @@
       if (e.target.hasAttribute("data-close"))
         closeHealthSheet();
     });
+    onEl("voterSheet", "click", function(e) {
+      if (e.target && e.target.hasAttribute && e.target.hasAttribute("data-close"))
+        closeVoterSheet();
+    });
+    onEl("voterRefreshBtn", "click", refreshVoterSheet);
+    onEl("voterCopyBtn", "click", copyVoterSnapshot);
+    onEl("chargeLimitVotersBtn", "click", function(e) {
+      if (e && typeof e.stopPropagation === "function")
+        e.stopPropagation();
+      openVoterSheet(resolveLimitNodeName(state.status));
+    });
     onEl("csvChartTrigger", "click", openCsvModal);
     onEl("csvChartTrigger", "keydown", function(e) {
       if (e.key === "Enter" || e.key === " ") {
@@ -11248,6 +12079,10 @@
         }
         if ($("shareSheet") && !$("shareSheet").hidden) {
           closeShareSheet();
+          return;
+        }
+        if ($("voterSheet") && !$("voterSheet").hidden) {
+          closeVoterSheet();
           return;
         }
         if ($("healthSheet") && !$("healthSheet").hidden) {
@@ -11360,6 +12195,8 @@
         e.stopPropagation();
       if (code === "bright_fcc" || code === "screen_on") {
         jumpToCard("charging", "charging:thermal", "brightCapCard");
+      } else if (/pd_boost/i.test(code)) {
+        jumpToCard("charging", "charging:proto", "pdBoostCard");
       } else if (code === "dtbo_3a") {
         jumpToCard("charging", "charging:proto", "protoCard");
       } else if (/thermal|temp|tfg|cool/i.test(code)) {
@@ -11509,18 +12346,27 @@
       });
     });
     function bindNightTime(inputId, confKey) {
+      onEl(inputId, "keydown", function(ev) {
+        if (ev && ev.key === "Enter") {
+          ev.preventDefault();
+          this.blur();
+        }
+      });
       onEl(inputId, "change", function() {
         if (!state.status)
           return;
-        var s = $("inNightStart") ? $("inNightStart").value : "";
-        var e = $("inNightEnd") ? $("inNightEnd").value : "";
+        var sEl = $("inNightStart");
+        var eEl = $("inNightEnd");
+        var s = normalizeHmInput(sEl ? sEl.value : "");
+        var e = normalizeHmInput(eEl ? eEl.value : "");
         var vr = validateNightWindow(s, e);
         if (!vr.ok) {
           toast(vr.error);
           this.value = confKey === "NIGHT_START_HM" ? state.status.CFG_NIGHT_START_HM || "23:00" : state.status.CFG_NIGHT_END_HM || "07:00";
           return;
         }
-        var val = confKey === "NIGHT_START_HM" ? String(s).trim() : String(e).trim();
+        var val = confKey === "NIGHT_START_HM" ? s : e;
+        this.value = val;
         enqueueMutation(async function() {
           await applyConfPairs([confKey + "=" + val], {
             quiet: true,
@@ -11692,6 +12538,7 @@
   bindCardJumps();
   bindLayerBack({
     healthSheet: closeHealthSheet,
+    voterSheet: closeVoterSheet,
     csvSheet: closeCsvSheet,
     csvModal: closeCsvModal,
     modal: closeModal,

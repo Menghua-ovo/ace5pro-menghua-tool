@@ -6,6 +6,46 @@
 
 ---
 
+## V3.3.0
+
+`versionCode=30300`（联动 APK 外壳 **`V2.5.1` / `versionCode=20501`**）
+
+### 新增
+
+- **冰川硅碳电池「去虚标真健康度体检」（纯只读 · 零后台轮询）**：
+  - 新增独立只读模块 `src/rust/batt_health.rs`，开机按需解析 `/proc/device-tree/soc/oplus,mms_gauge/**/deep_spec,term_coeff` 大端三元组表（同时兼容 mV 与 µV 并落盘 `logs/.dt_term_coeff_cache` 跨刷新缓存，重启自动失效），优先直读 `/proc/oplus-votable/GAUGE_TERM_VOLTAGE/status` 真实生效截止电压，严格对齐内核整数补偿规则反推未补偿 **原始健康度（`Raw SOH`）** 与 **原始满充容量（`Raw FCC`）**；解容低于起算档（如 `2800 mV < 3000 mV`）时自动按零偏移处理，不误扣未虚标的真实健康度；
+  - 新增双电芯独立电压及实时压差（`bcc_parms` 19 列校验提取列 6 / 列 11）、化学容量 `Qmax`（`battery_log` 量纲归一化）、原厂循环老化浮充扣压 `FV_DEC`（`/proc/charger/dec_cv_cc` 纯只读展示，绝不修改电压）以及历史充电 CSV 库仑积分容量 / 链路阻抗趋势（`ΔSOC ≥ 30%` 增量缓存）；
+  - WebUI「电池核心 → 全部数据弹层（`#healthSheet`）」并列展示设计容量、表显与原始健康度/容量、化学容量 Qmax、双电芯电压差、原厂循环扣压与历史积分趋势，附带白话补偿原理解释。
+- **固定档 `PD(6)` 9V 有线充电提速（`WIRED_ICL` + `WIRED_FCC` · 默认关闭可选）**：
+  - 新增 `PD_WIRED_BOOST_ENABLE`（默认 `0`）、`PD_WIRED_ICL_MA`（`1000..=3000 mA`，默认 `2200`）与 `PD_WIRED_FCC_MA`（`1000..=4500 mA`，默认 `2200`）；
+  - 仅在 `charge_type == PD(6)` 且 `VBUS ≥ 8000 mV`（施密特回差 `< 7500 mV` 退出，100% 规避 5V 电脑口/弱头拉死）、零 `.ko` 钩子介入下受控写入 `WIRED_ICL` / `WIRED_FCC`，完整接入速度型 PI 温控、亮屏/夜间/前台/自定义停充仲裁与 5 秒看门狗；拔线、切协议、掉回 5V、超温或关闭总开关时同拍 100% 释放；
+  - WebUI「充电 → 协议开关与 55W PPS」新增「固定档 PD (9V) 有线提速」开关与可折叠电流微调区，首页协议胶囊、策略归因条与 APK 壳实时充电通知同步支持 `pd_boost` 相位。
+- **核心控制节点与限流条「实时 Votable 选票透视抽屉（`mx-sheet`）」**：
+  - 新增按需只读命令 `webui node_voters <NODE>`（20 节点白名单防路径穿越，含 `VOOC/PPS/UFCS_NOT_ALLOW` 原厂协议禁入票面，绝不参与后台常规轮询），精准解析 `/proc/oplus-votable/<NODE>/status` 聚合方式（Min/Max/Bool）、强制覆盖态（`DEBUG_FORCE_CLIENT`）与全部活跃选票；同步在 `nodes` / `snapshot` / 脱敏诊断包 `03_votable.txt` 只读补充 `*_NOT_ALLOW` 票面证据；
+  - 前端内置 40+ 项欧加选票中文白话字典，支持在诊断页点击任一控制节点或首页限流条右侧「选票 ›」秒开 `mx-sheet` 抽屉，置顶高亮真正限制充电的「胜出选票（Winning Voter）」并支持一键复制选票快照发群排障。
+- **Rust 主控模块化重构与 `epoll` 零周期唤醒事件驱动**：
+  - 将原 4,000+ 行 `src/rust/webui.rs` 拆分为 `src/rust/webui/{mod,status,conf,csv,ops}.rs` 五子模块，并将电池解容 / DDRC 事务守卫收口为独立 `src/rust/uv_unlock.rs`，CLI 接口与行为 100% 零回归；
+  - 新增 `src/rust/event_wait.rs` 统一单 `epoll` 等待循环（`NETLINK_KOBJECT_UEVENT` + `inotify` 监控配置目录 + 异步信号安全 `self-pipe`），消除待机期间 200ms `try_wait` 子进程与 3 秒周期轮询，达成真正待机 0 周期唤醒；未插电改配置或切换 `CHARGE_ENABLE` 秒级热响应，异常环境自动回落 legacy 路径。
+- **APK 外壳同步升级至 `V2.5.1`（`20501`）**：
+  - 开启 Edge-to-Edge 真沉浸透明状态栏与手势导航栏（`setDecorFitsSystemWindows(false)` / `setNavigationBarContrastEnforced(false)`），`syncSystemBars` 恒透明仅动态切换系统栏图标明暗色，修复 `updateInsets()` 物理像素按 `density` 转 CSS px 换算，彻底消除自定义壁纸顶部实心灰白条断层；
+  - `ChargingNotifyService` 补齐 `pd_boost` 实时通知相位文案。
+
+### 修复与优化
+
+- **修复分时段 / 夜间慢充起止时间（`NIGHT_START_HM` / `NIGHT_END_HM`）报「无效的参数格式」Bug**：修复前端 `applyConfPairs` 防注入白名单正则漏放行半角冒号 `:` 导致合法 `HH:MM`（如 `03:00`）被拦截回滚的问题；同时新增 `normalizeHmInput` 智能归一化，支持手机九宫格纯数字键盘直接输入 `0300`、`300`、`3:00`、全角 `03：00` 或 `03.00` 自动格式化为标准 `HH:MM` 并保存。
+- **WebUI 壁纸首屏零白雾滚动感知顶栏**：页面位于顶部（`scrollTop ≤ 8px`）时 `.topbar` 保持 100% 完全透明，还原自定义壁纸通透色彩；向下滚动（`html.is-scrolled`）时才通过 `.topbar::before` 与 `mask-image` 羽化渐显柔和毛玻璃护底，消除首屏顶部白雾与硬切边。
+- **进程治理与解容协同加固**：适配内联 `epoll` 等待态（`wait_pid == svc_pid`），修复 `CHARGE_ENABLE 1→0`、冲突域重置与 `kill_module_procs` 的守护进程保护与等待判定，防止误杀守护本体或白等 3 秒超时。
+- **状态文案去歧义与协议枚举补齐**：将 `CTL_PHASE=unsupported` / `no_cap` 文案由「协议旁路 / 功率未知旁路」修正为「原厂供电 (未接管) / 功率未识别 (未接管)」，消除与 ColorOS 系统旁路供电（PLC）的撞词误导；按 `oplus_chg_v2.ko` `enum oplus_chg_usb_type` 修正并补全 `PROTO_MAP`（含 `DCP 5V` / `USB CDP` / `ACA` / `Type-C` / `PD` / `QC 2.0` / `QC 3.0` / `VOOC` 等完整 0–15 枚举）。
+
+### 兼容与升级
+
+- 覆盖升级自动保留全部配置、规则、日志与自定义壁纸，新增配置项 `PD_WIRED_BOOST_ENABLE` 默认关闭（`0`），既有充电体验零破坏。
+- **内核底座不变**：`src/cvchg.c` 维持 `ko_abi=10`，内置双变体 LZ4KDS ZRAM 驱动与七重门禁保持不变。
+- **APK 壳联动更新**：升级至 `V2.5.1`（`20501`），建议覆盖安装以启用自定义壁纸 Edge-to-Edge 真沉浸透明状态栏与 `pd_boost` 实时通知相位。
+- **回退**：管理器内刷回 `V3.2.0` ZIP（保留配置与日志）→ 重启即可。
+
+---
+
 ## V3.2.0
 
 `versionCode=30200`（联动 APK 外壳 **`V2.5.0` / `versionCode=20500`**）

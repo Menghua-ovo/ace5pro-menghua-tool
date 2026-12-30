@@ -156,6 +156,7 @@
           <span class="charge-limit-label">限流</span>
           <b id="chargeLimitText">—</b>
           <span class="charge-limit-voter" id="chargeLimitVoter" hidden></span>
+          <button type="button" class="charge-limit-voters-btn" id="chargeLimitVotersBtn" aria-label="查看当前限流节点实时选票">选票 ›</button>
         </div>
 
         <div class="tele-grid hero-tele-grid">
@@ -433,7 +434,7 @@
               </span>
               <span class="mx-row__center">
                 <span class="mx-row__title">协议开关与 55W PPS</span>
-                <span class="mx-row__summary">UFCS / SVOOC / PPS 开关与 55W PPS 状态</span>
+                <span class="mx-row__summary">UFCS / SVOOC / PPS、55W PPS 与固定档 PD 9V 提速</span>
               </span>
               <span class="mx-row__end">
                 <span class="mx-row__value dir-val" id="dirChargingProtoVal">—</span>
@@ -639,6 +640,42 @@
               </div>
               <button class="miuix-switch" id="pps5aSwitch" type="button" role="switch" aria-checked="true"><span></span></button>
             </div>
+          </section>
+
+          <section class="miuix-card" id="pdBoostCard">
+            <div class="card-head">
+              <div>
+                <h2>固定档 PD (9V) 充电提速</h2>
+                <p>适配老款无 PPS 固定 9V PD 头、便携充电宝与车载 C 口，缓解亮屏锁 7–15W 掉速</p>
+              </div>
+              <span class="node-pill offline" id="pdBoostPill">已关闭</span>
+            </div>
+            <div class="miuix-row">
+              <div class="row-text">
+                <div class="row-title-line">
+                  <b>启用固定档 PD 提速</b>
+                </div>
+                <span id="pdBoostHint">默认关闭。开启后仅在握手固定 9V PD（≥8V）且温度安全时受控提升 WIRED_ICL / WIRED_FCC；绝不误触电脑 5V USB 口，拔线或掉回 5V 自动释放。</span>
+              </div>
+              <button class="miuix-switch" id="pdBoostSwitch" type="button" role="switch" aria-checked="false" aria-label="启用固定档 PD 提速"><span></span></button>
+            </div>
+            <details class="sub-fold" id="pdBoostFold">
+              <summary class="sub-fold-head">
+                <span>输入 / 电池端电流微调（可选）</span>
+                <span class="accordion-chev" aria-hidden="true">▾</span>
+              </summary>
+              <div class="form-grid" id="pdBoostFields">
+                <label class="field">
+                  <span>输入端电流上限 WIRED_ICL (mA, 1000–3000)</span>
+                  <input id="inPdWiredIcl" type="number" inputmode="numeric" step="100" min="1000" max="3000">
+                </label>
+                <label class="field">
+                  <span>电池端电流上限 WIRED_FCC (mA, 1000–4500)</span>
+                  <input id="inPdWiredFcc" type="number" inputmode="numeric" step="100" min="1000" max="4500">
+                </label>
+              </div>
+              <p class="card-tip">修改上方数值后请点击底部「应用参数」保存；实际电流同时受温控闭环、亮屏上限、夜间慢充与停充策略共同约束。</p>
+            </details>
           </section>
         </div>
 
@@ -2584,15 +2621,23 @@
         <div class="health-kv"><span>电池 / 壳温</span><b id="hsTemp">—</b></div>
         <div class="health-kv"><span>实时包功率</span><b id="hsPower">—</b></div>
 
-        <div class="health-sheet-group">电量计健康度</div>
-        <div class="health-kv"><span>健康度 SOH</span><b id="hsSoh">—</b></div>
+        <div class="health-sheet-group">电量计健康度 · 去虚标体检</div>
+        <div class="health-kv"><span>系统表显健康度 SOH</span><b id="hsSoh">—</b></div>
+        <div class="health-kv advice is-highlight"><span>未补偿原始健康度</span><b id="hsRawSoh">—</b></div>
+        <div class="health-kv"><span>设计容量</span><b id="hsDesignCap">—</b></div>
+        <div class="health-kv"><span>系统表显满充容量 FCC</span><b id="hsFcc">—</b></div>
+        <div class="health-kv advice is-highlight"><span>未补偿原始容量</span><b id="hsRawFcc">—</b></div>
+        <div class="health-kv"><span>化学容量 Qmax</span><b id="hsQmax">—</b></div>
+        <div class="health-kv advice"><span>双电芯独立电压</span><b id="hsCellsMv">—</b></div>
+        <div class="health-kv advice"><span>原厂循环老化扣压</span><b id="hsFvDec">—</b></div>
+        <div class="health-kv advice"><span>历史满充估算容量</span><b id="hsCsvTrend">—</b></div>
         <div class="health-kv"><span>循环次数</span><b id="hsCycle">—</b></div>
         <div class="health-kv"><span>剩余容量 RM</span><b id="hsRm">—</b></div>
-        <div class="health-kv"><span>满充容量 FCC</span><b id="hsFcc">—</b></div>
         <div class="health-kv"><span>最大压差</span><b id="hsVdiff">—</b></div>
         <div class="health-kv"><span>真实满充容量 FCC</span><b id="hsRealFcc">—</b></div>
         <div class="health-kv"><span>真实 FCC 来源</span><b id="hsRealFccSrc">—</b></div>
         <div class="health-kv"><span>深度放电次数</span><b id="hsDeep">—</b></div>
+        <div class="health-explain" id="hsExplain">欧加冰川硅碳电池表显健康度通常含正向补偿；升级或读取设备树补偿表后将自动反推未补偿原始值（纯只读）。</div>
 
         <div class="health-sheet-group">解容</div>
         <div class="health-kv"><span>软件关机电压</span><b id="hsCutoff">—</b></div>
@@ -2609,6 +2654,37 @@
         <div class="health-kv"><span>预估充满时间</span><b id="hsTtf">—</b></div>
       </div>
       <div class="mx-sheet__actions">
+        <button type="button" class="mx-btn" data-close>关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- V3.3.0 阶段 4C：Votable 实时选票透视底部抽屉 -->
+  <div class="mx-sheet-layer" id="voterSheet" hidden>
+    <div class="mx-sheet-dim" data-close></div>
+    <div class="mx-sheet" role="dialog" aria-modal="true" aria-labelledby="voterSheetTitle">
+      <h2 class="mx-sheet__title" id="voterSheetTitle">实时选票透视</h2>
+      <p class="mx-sheet__sub" id="voterSheetSub">正在读取节点选票…</p>
+      <div class="voter-quick-bar" id="voterQuickBar" role="tablist" aria-label="快捷切换核心节点"></div>
+      <div class="voter-sheet-body">
+        <div class="voter-summary" id="voterSummaryCard" hidden>
+          <div class="voter-summary-cell">
+            <span>当前生效值</span>
+            <b id="voterEffVal">—</b>
+          </div>
+          <div class="voter-summary-cell">
+            <span>当前胜出选票</span>
+            <b id="voterWinnerText">—</b>
+          </div>
+        </div>
+        <div class="voter-force-banner" id="voterForceBanner" hidden></div>
+        <div class="voter-list" id="voterList">
+          <div class="empty-tip">点击节点后加载实时选票</div>
+        </div>
+      </div>
+      <div class="mx-sheet__actions voter-sheet-actions">
+        <button type="button" class="mx-btn" id="voterRefreshBtn">刷新</button>
+        <button type="button" class="mx-btn" id="voterCopyBtn">复制快照</button>
         <button type="button" class="mx-btn" data-close>关闭</button>
       </div>
     </div>

@@ -30,7 +30,7 @@ use crate::control::thresholds::{
 use crate::device::{DevicePolicy, PlatformCaps};
 use crate::power::{cap_for_proto_req, ProtoCapReq};
 use crate::sys::{is_valid_cell_vbat_mv, BatteryLog, MODULE_VERSION};
-use crate::units::{BusMa, CellMa, CellMv, Temp01C};
+use crate::units::{BusMa, CellMa, CellMv, CellSeries, Temp01C};
 
 pub const FAILSAFE_MAX_TRIPS: u8 = 2;
 pub const FAILSAFE_RECOVER_DERATE_PCT: i64 = 80;
@@ -220,6 +220,9 @@ pub enum ControlOut {
     /// optional `svooc_warm_hook` 49.5°C & `shell_back` injection; never touches `FV_MAX`,
     /// `GAUGE_UPDATE`, or `full`/`ladder`/`pdo`/`svooc_full`).
     AdspAssist { vooc_curr_ma: i64 },
+    /// V3.3.0 4B 固定档 PD(6) 9V 提速：仅驱动 `WIRED_ICL` / `WIRED_FCC`（不碰 `FV_MAX` /
+    /// `COOL_DOWN` / `GAUGE_UPDATE` / `*_CURR` 与任何 `.ko` 钩子）。
+    PdBoost { icl_ma: i64, fcc_ma: i64 },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -356,6 +359,11 @@ pub struct StateSnapshot {
     pub limit_text: String,
     pub limit_voter: String,
     pub limit_val_ma: i64,
+    /// V3.3.0 4B：固定档 PD 提速运行态（写入 `.state` 供 `webui status` 零 I/O 透传）。
+    pub pd_boost_active: bool,
+    pub pd_boost_state: &'static str,
+    pub pd_eff_icl_ma: i64,
+    pub pd_eff_fcc_ma: i64,
 }
 
 /// 梦华 UI-1：实时限流归因结果（口径对齐现网 Shell `diagnose_charge_limit`）。
@@ -485,12 +493,94 @@ pub struct AdspAssistSession {
     pub safety_shadow: KernelSafetyShadowTracker,
 }
 
+// ============================================================================
+// V3.3.0 4B：普通有线 / 固定档 PD(6) 9V 充电提速（默认关闭，仅 WIRED_ICL / WIRED_FCC）
+// ============================================================================
+
+/// Oplus `charge_type` for fixed-PDO PD (9V / 12V standard PD, no PPS).
+pub const PD_BOOST_CHGTYPE: i64 = 6;
+/// 施密特进入门槛：必须确认已握手 9V 及以上固定 PD 档。
+pub const PD_BOOST_ENTER_VBUS_MV: i64 = 8000;
+/// 施密特回差退出门槛：掉回 5V 区间即释放，防 8V 附近反复抖动。
+pub const PD_BOOST_EXIT_VBUS_MV: i64 = 7500;
+pub const PD_BOOST_ICL_MIN_MA: i64 = 1000;
+pub const PD_BOOST_ICL_MAX_MA: i64 = 3000;
+pub const PD_BOOST_FCC_MIN_MA: i64 = 1000;
+pub const PD_BOOST_FCC_MAX_MA: i64 = 4500;
+
+/// 固定档 PD(6) 9V 提速会话态（仅存在于 `ChargePhase::PdBoost` 期间）。
+#[derive(Clone, Debug)]
+pub struct PdBoostSession {
+    /// 已仲裁的逻辑目标（写值时再除以 `votable_div`）。
+    pub icl_ma: i64,
+    pub fcc_ma: i64,
+    /// 当前生效的温控上限（与 `fcc_ma` 同口径），仅用于日志/状态透出。
+    pub thermal_ceil_ma: i64,
+}
+
+/// 纯函数入参：固定档 PD 提速对外状态枚举判定（`webui status` 与 `.state` 共用）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PdBoostClassifyInput {
+    pub charge_enable: u8,
+    pub pd_enable: u8,
+    /// `caps.has_wired_icl && caps.has_wired_fcc`
+    pub nodes_ok: bool,
+    /// `batt.wired_online == 1`
+    pub online: bool,
+    pub charge_type: i64,
+    pub vbus_mv: i64,
+    pub failsafe: bool,
+    /// `Hold(HighTemp)` 或 `batt_temp >= engage_max`
+    pub high_temp: bool,
+    /// `PlcBypass` / `ChargeLimit` / `AppChargeBypass`
+    pub bypass: bool,
+    pub in_boost: bool,
+    pub write_fail: bool,
+}
+
+/// 契约第三节枚举：`off / active / standby / low_vbus / high_temp / bypass / failsafe / node_unavail`。
+/// 优先级：`off → failsafe → node_unavail → high_temp → bypass → active → low_vbus → standby`。
+/// 低温（`LowTemp` hold）契约未定义枚举，归入 `standby`。
+pub fn classify_pd_boost_state(i: &PdBoostClassifyInput) -> &'static str {
+    if i.charge_enable != 1 || i.pd_enable != 1 {
+        return "off";
+    }
+    if i.failsafe {
+        return "failsafe";
+    }
+    if !i.nodes_ok || i.write_fail {
+        return "node_unavail";
+    }
+    if i.high_temp {
+        return "high_temp";
+    }
+    if i.bypass {
+        return "bypass";
+    }
+    if i.in_boost {
+        return "active";
+    }
+    if i.online && i.charge_type == PD_BOOST_CHGTYPE && i.vbus_mv < PD_BOOST_ENTER_VBUS_MV {
+        return "low_vbus";
+    }
+    "standby"
+}
+
+/// `CellSeries::cell_to_bus` 的逆换算：仅 1S + 高压电荷泵时 bus = cell/2（2S 恒等）。
+const fn pd_bus_to_cell_ma(series: CellSeries, high_v: bool, bus_ma: i64) -> i64 {
+    match (series, high_v) {
+        (CellSeries::S1, true) => bus_ma * 2,
+        _ => bus_ma,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum ChargePhase {
     Idle,
     Hold(HoldState),
     Active(Box<ActiveSession>),
     AdspVoocAssist(Box<AdspAssistSession>),
+    PdBoost(Box<PdBoostSession>),
 }
 
 /// Hysteresis battery-temperature gate for `shell_back/emul_temp` injection (0.1°C).
@@ -772,6 +862,10 @@ impl ControlEngine {
         matches!(self.phase, ChargePhase::AdspVoocAssist(_))
     }
 
+    pub fn is_pd_boost(&self) -> bool {
+        matches!(self.phase, ChargePhase::PdBoost(_))
+    }
+
     pub fn is_failsafe_latched(&self) -> bool {
         matches!(self.phase, ChargePhase::Hold(HoldState::FailsafeLatch { .. }))
     }
@@ -784,6 +878,7 @@ impl ControlEngine {
         match &self.phase {
             ChargePhase::Active(a) => a.target.0,
             ChargePhase::AdspVoocAssist(adsp) => adsp.vooc_curr_ma.0,
+            ChargePhase::PdBoost(pd) => pd.fcc_ma,
             _ => 0,
         }
     }
@@ -802,6 +897,7 @@ impl ControlEngine {
             ChargePhase::Active(a) if a.cv_stage.is_cv_only() => "cv_only",
             ChargePhase::Active(_) => "engaged",
             ChargePhase::AdspVoocAssist(_) => "adsp_assist",
+            ChargePhase::PdBoost(_) => "pd_boost",
             ChargePhase::Idle if self.session.failsafe_trip_count >= FAILSAFE_MAX_TRIPS => {
                 "failsafe_latched"
             }
@@ -835,12 +931,24 @@ impl ControlEngine {
                 },
                 if self.session.thermal.init { self.session.thermal.pred } else { self.batt.batt_temp },
             ),
+            ChargePhase::PdBoost(pd) => (
+                false,
+                false,
+                pd.fcc_ma,
+                if pd.thermal_ceil_ma > 0 {
+                    pd.thermal_ceil_ma
+                } else {
+                    pd.fcc_ma
+                },
+                if self.session.thermal.init { self.session.thermal.pred } else { self.batt.batt_temp },
+            ),
             _ => (false, false, 0, 0, 0),
         };
         let mask = u8::from(self.cfg.ufcs_enable != self.boot_proto.0)
             | (u8::from(self.cfg.vooc_enable != self.boot_proto.1) << 1)
             | (u8::from(self.cfg.pps_enable != self.boot_proto.2) << 2);
         let lim = self.limit_attribution();
+        let (pd_active, pd_state, pd_eff_icl, pd_eff_fcc) = self.pd_boost_status();
         StateSnapshot {
             phase: self.phase_name(),
             charge_limit_mode: match self.phase {
@@ -864,6 +972,45 @@ impl ControlEngine {
             limit_text: lim.text,
             limit_voter: lim.voter,
             limit_val_ma: lim.val_ma,
+            pd_boost_active: pd_active,
+            pd_boost_state: pd_state,
+            pd_eff_icl_ma: pd_eff_icl,
+            pd_eff_fcc_ma: pd_eff_fcc,
+        }
+    }
+
+    /// V3.3.0 4B：固定档 PD 提速运行态快照（ACTIVE / STATE / EFF_ICL / EFF_FCC）。
+    pub fn pd_boost_status(&self) -> (bool, &'static str, i64, i64) {
+        let (icl, fcc) = match &self.phase {
+            ChargePhase::PdBoost(pd) => (pd.icl_ma, pd.fcc_ma),
+            _ => (0, 0),
+        };
+        let engage_max = self.temp_bounds(None, None).engage_max.0;
+        let state = classify_pd_boost_state(&PdBoostClassifyInput {
+            charge_enable: self.cfg.charge_enable,
+            pd_enable: self.cfg.pd_wired_boost_enable,
+            nodes_ok: self.caps.has_wired_icl && self.caps.has_wired_fcc,
+            online: self.batt.wired_online == 1,
+            charge_type: self.batt.charge_type,
+            vbus_mv: self.batt.wired_vbus_mv,
+            failsafe: self.is_failsafe_latched()
+                || matches!(self.phase, ChargePhase::Hold(HoldState::FailsafeBreaker))
+                || self.session.failsafe_trip_count >= FAILSAFE_MAX_TRIPS,
+            high_temp: self.is_high_temp_hold()
+                || (self.batt.batt_temp > 0 && self.batt.batt_temp >= engage_max),
+            bypass: matches!(
+                self.phase,
+                ChargePhase::Hold(HoldState::PlcBypass { .. })
+                    | ChargePhase::Hold(HoldState::ChargeLimit { .. })
+                    | ChargePhase::Hold(HoldState::AppChargeBypass)
+            ),
+            in_boost: self.is_pd_boost(),
+            write_fail: self.write_fail,
+        });
+        if self.is_pd_boost() && !self.write_fail && state == "active" {
+            (true, state, icl, fcc)
+        } else {
+            (false, state, 0, 0)
         }
     }
 
@@ -971,6 +1118,44 @@ impl ControlEngine {
                 return mk("done_full", "ok", "已充满，进入涓流待拔线状态", "", 0);
             }
             _ => {}
+        }
+        if let ChargePhase::PdBoost(pd) = &self.phase {
+            let cfg_fcc = self.cfg.pd_wired_fcc_ma;
+            if pd.fcc_ma < cfg_fcc {
+                return mk(
+                    "pd_boost_cap",
+                    "info",
+                    &format!("固定档 PD 提速受策略/温控封顶（WIRED_FCC {}mA）", pd.fcc_ma),
+                    "WIRED_FCC",
+                    pd.fcc_ma,
+                );
+            }
+            return mk(
+                "pd_boost_active",
+                "ok",
+                &format!(
+                    "固定档 PD 9V 提速生效中（ICL {}mA · FCC {}mA）",
+                    pd.icl_ma, pd.fcc_ma
+                ),
+                "WIRED_FCC",
+                pd.fcc_ma,
+            );
+        }
+        if self.cfg.charge_enable == 1
+            && self.cfg.pd_wired_boost_enable == 1
+            && self.caps.has_wired_icl
+            && self.caps.has_wired_fcc
+            && self.batt.wired_online == 1
+            && self.batt.charge_type == PD_BOOST_CHGTYPE
+            && self.batt.wired_vbus_mv < PD_BOOST_ENTER_VBUS_MV
+        {
+            return mk(
+                "pd_boost_low_vbus",
+                "warn",
+                "固定档 PD 仍停在 5V（等待 9V 升压），未写入 WIRED_ICL / WIRED_FCC",
+                "",
+                0,
+            );
         }
         if proto == 14 {
             if self.is_adsp_assist() {
@@ -1419,6 +1604,13 @@ impl ControlEngine {
                 },
                 false,
             ),
+            ChargePhase::PdBoost(pd) => (
+                ControlOut::PdBoost {
+                    icl_ma: pd.icl_ma,
+                    fcc_ma: pd.fcc_ma,
+                },
+                false,
+            ),
             _ => (
                 ControlOut::Released {
                     clear_proto_disables: ht,
@@ -1466,6 +1658,8 @@ impl ControlEngine {
             && !matches!(self.phase, ChargePhase::Hold(_))
             && !svooc_hard_stopped
             && svooc_init_temp_ok
+            // V3.3.0 4B：pd_boost 期间严禁开启任何快充 .ko 钩子/参数（含 svooc_init_cap_ma）。
+            && !self.is_pd_boost()
         {
             crate::power::desired_svooc_init_cap_ma(
                 self.cfg.svooc_cv_enable,
@@ -1551,7 +1745,7 @@ impl ControlEngine {
         let ui_soc = self.batt.ui_soc;
         let is_controlling = matches!(
             self.phase,
-            ChargePhase::Active(_) | ChargePhase::AdspVoocAssist(_)
+            ChargePhase::Active(_) | ChargePhase::AdspVoocAssist(_) | ChargePhase::PdBoost(_)
         );
         if is_controlling {
             self.session.csv_tail.quiet_since_ms = None;
@@ -1996,6 +2190,13 @@ impl ControlEngine {
             }
         } else {
             self.proto_safety_logged = false;
+        }
+        // V3.3.0 4B：运行期关闭 PD 提速开关 / 关闭充电接管时立即退相（本拍即走 Released 清理）。
+        if self.is_pd_boost()
+            && (self.cfg.pd_wired_boost_enable != 1 || self.cfg.charge_enable != 1)
+        {
+            Self::log(&mut ev, "PD_BOOST_EXIT reason=cfg_disabled".to_string());
+            self.enter_phase(ChargePhase::Idle, false);
         }
         self.refresh_eff(cvchg_loaded);
         ev
@@ -2454,7 +2655,7 @@ impl ControlEngine {
             }
             self.session.app_charge = AppChargeDecision::default();
             self.session.app_charge_fg_pkg.clear();
-            if self.is_engaged() || self.is_adsp_assist() {
+            if self.is_engaged() || self.is_adsp_assist() || self.is_pd_boost() {
                 self.enter_phase(ChargePhase::Idle, false);
             }
             Self::log(&mut ev, format!("unplugged (usb_online={}), exit", usb_str));
@@ -2490,7 +2691,7 @@ impl ControlEngine {
             }
             return self.finish_tick(obs, ev, 2000, false);
         }
-        if self.is_engaged() || self.is_adsp_assist() {
+        if self.is_engaged() || self.is_adsp_assist() || self.is_pd_boost() {
             self.enter_phase(ChargePhase::Idle, false);
             self.session.proto_lost_hits += 1;
             Self::log(
@@ -2694,6 +2895,9 @@ impl ControlEngine {
                 self.csv(ev, "HIGH_TEMP_RELEASE");
             } else if self.is_adsp_assist() {
                 Self::log(ev, format!("HIGH_TEMP_RELEASE temp={} >= {} (adsp_vooc_assist) -> stock", temp, tb.engage_max.0));
+                self.csv(ev, "HIGH_TEMP_RELEASE");
+            } else if self.is_pd_boost() {
+                Self::log(ev, format!("HIGH_TEMP_RELEASE temp={} >= {} (pd_boost) -> stock", temp, tb.engage_max.0));
                 self.csv(ev, "HIGH_TEMP_RELEASE");
             }
             if !in_ht || !obs.ht_hold_exists {
@@ -3011,6 +3215,10 @@ impl ControlEngine {
         let proto = FastProto::from_chgtype(self.batt.charge_type)
             .filter(|&p| self.proto_eligible(p, obs.cvchg_loaded, obs.svooc_stat.as_ref()));
         let Some(proto) = proto else {
+            // V3.3.0 4B：固定档 PD(6) 走独立轻型控流相位（不进入 UFCS/PPS/SVOOC 协议表）。
+            if self.batt.charge_type == PD_BOOST_CHGTYPE {
+                return Some(self.step_pd_wired_boost(obs, std::mem::take(ev)));
+            }
             if self.batt.charge_type == FastProto::Svooc.chgtype()
                 && self.cfg.vooc_enable == 1
                 && self.cfg.svooc_cv_enable == 1
@@ -3018,13 +3226,17 @@ impl ControlEngine {
             {
                 return Some(self.step_adsp_vooc_assist(obs, std::mem::take(ev)));
             }
-            if self.is_engaged() || self.is_adsp_assist() {
+            if self.is_engaged() || self.is_adsp_assist() || self.is_pd_boost() {
                 Self::log(ev, format!("unsupported protocol type={} -> release", self.batt.charge_type));
                 self.enter_phase(ChargePhase::Idle, false);
             }
             return Some(self.finish_tick(obs, std::mem::take(ev), 5000, false));
         };
         if self.is_adsp_assist() {
+            self.enter_phase(ChargePhase::Idle, false);
+        }
+        if self.is_pd_boost() {
+            Self::log(ev, format!("PD_BOOST_EXIT reason=proto_switch type={}", self.batt.charge_type));
             self.enter_phase(ChargePhase::Idle, false);
         }
         if !self.cap_valid {
@@ -3942,6 +4154,157 @@ impl ControlEngine {
             );
         }
         self.csv(&mut ev, &format!("adsp_assist ceil={}", eff_ceil.0));
+        self.finish_tick(obs, ev, 1000, false)
+    }
+
+    /// 固定档 PD 提速：仅在相位内退相时打日志（避免空闲拍刷屏）。
+    fn pd_boost_exit(&mut self, ev: &mut Vec<TickEvent>, reason: &str) {
+        if self.is_pd_boost() {
+            Self::log(ev, format!("PD_BOOST_EXIT reason={}", reason));
+            self.enter_phase(ChargePhase::Idle, false);
+        }
+    }
+
+    /// 统一仲裁：返回 `(fcc, icl, thermal_ceil_cell)`，均为电池端 / 逻辑目标 mA。
+    /// `fcc = min(cfg, 温控PI, 亮屏/息屏, 夜间, 前台)`；温控项已由 `ThermalState` 钳在
+    /// `[min(DERATE_FLOOR_MA, cfg), cfg]`，其余策略上限是硬上限（允许低于 floor）。
+    fn compute_pd_boost_targets(&mut self, screen_on: bool, now_ms: u64) -> (i64, i64, i64) {
+        let series = self.policy.cell_series;
+        let v_high = self.v_high_ok();
+        let cfg_fcc = self
+            .cfg
+            .pd_wired_fcc_ma
+            .clamp(PD_BOOST_FCC_MIN_MA, PD_BOOST_FCC_MAX_MA);
+        let cfg_icl = self
+            .cfg
+            .pd_wired_icl_ma
+            .clamp(PD_BOOST_ICL_MIN_MA, PD_BOOST_ICL_MAX_MA);
+
+        // 1) 速度型 PI 温控闭环（与 Active 共用 ThermalState / THERMAL_TARGET / ENGAGE_MAX_TEMP）
+        let fcc_cap_bus = series.cell_to_bus(CellMa(cfg_fcc), v_high);
+        let floor_bus = BusMa(self.cfg.derate_floor_ma.min(fcc_cap_bus.0));
+        let ceil_bus = self.session.thermal.step(ThermalInput {
+            temp: Temp01C(self.batt.batt_temp),
+            cap: fcc_cap_bus,
+            floor: floor_bus,
+            target: Temp01C(self.effective_thermal_target()),
+            now_ms,
+            cv_only: false,
+            discharging: self.batt.discharging,
+            v_high_ok: v_high,
+            ibat_ibus: self.ibat_ibus(),
+            bypass_anti_windup: false,
+        });
+        let thermal_ceil_cell = pd_bus_to_cell_ma(series, v_high, ceil_bus.0);
+
+        // 2) 亮屏/息屏软上限；3) 夜间附加封顶；4) 前台应用联动封顶
+        let bright_cell = self
+            .bright_cap_for_screen(screen_on)
+            .map(|c| pd_bus_to_cell_ma(series, v_high, c.0));
+        let night_cell = if self.session.night_active && self.cfg.night_cap_max > 0 {
+            Some(pd_bus_to_cell_ma(series, v_high, self.cfg.night_cap_max))
+        } else {
+            None
+        };
+        let app_cell = self
+            .session
+            .app_charge
+            .curr_cap
+            .map(|c| pd_bus_to_cell_ma(series, v_high, c));
+
+        let mut fcc = cfg_fcc.min(thermal_ceil_cell);
+        if let Some(c) = bright_cell {
+            fcc = fcc.min(c);
+        }
+        if let Some(c) = night_cell {
+            fcc = fcc.min(c);
+        }
+        if let Some(c) = app_cell {
+            fcc = fcc.min(c);
+        }
+        let fcc = fcc.min(cfg_fcc);
+
+        // 5) ICL：默认取配置值；仅当 FCC 被压到配置值以下（严重降流）时按功率等效协同下调。
+        let mut icl = cfg_icl;
+        if fcc < cfg_fcc {
+            let pack_mv = series.as_u8() as i64 * self.batt.vbat_mv;
+            let icl_equiv = if self.batt.wired_vbus_mv > 0 {
+                fcc * pack_mv * 10 / (self.batt.wired_vbus_mv * 9)
+            } else {
+                cfg_icl
+            };
+            icl = icl.min(icl_equiv.max(PD_BOOST_ICL_MIN_MA));
+        }
+        let icl = icl.clamp(PD_BOOST_ICL_MIN_MA.min(cfg_icl), cfg_icl);
+        (fcc, icl, thermal_ceil_cell)
+    }
+
+    /// 固定档 PD(6) 9V 提速：仅写 `WIRED_ICL` / `WIRED_FCC`，绝不触碰其他节点与 `.ko` 钩子。
+    fn step_pd_wired_boost(&mut self, obs: &TickObs, mut ev: Vec<TickEvent>) -> TickOutput {
+        let now = obs.now_ms;
+        let in_phase = self.is_pd_boost();
+
+        // 0) 节点能力（fail-closed）
+        if !(self.caps.has_wired_icl && self.caps.has_wired_fcc) {
+            self.pd_boost_exit(&mut ev, "node_unavail");
+            return self.finish_tick(obs, ev, 2000, false);
+        }
+        // 1) 配置总闸（热重载后首拍即退）
+        if self.cfg.charge_enable != 1 || self.cfg.pd_wired_boost_enable != 1 {
+            self.pd_boost_exit(&mut ev, "cfg_disabled");
+            return self.finish_tick(obs, ev, 5000, false);
+        }
+        // 2) 协议严格限定 PD(6)
+        if self.batt.charge_type != PD_BOOST_CHGTYPE {
+            self.pd_boost_exit(&mut ev, "proto_switch");
+            return self.finish_tick(obs, ev, 2000, false);
+        }
+        // 3) VBUS 施密特：进入 >= 8000mV，保持 >= 7500mV
+        let vbus = self.batt.wired_vbus_mv;
+        let vbus_ok = if in_phase {
+            vbus >= PD_BOOST_EXIT_VBUS_MV
+        } else {
+            vbus >= PD_BOOST_ENTER_VBUS_MV
+        };
+        if !vbus_ok {
+            self.pd_boost_exit(&mut ev, "low_vbus");
+            return self.finish_tick(obs, ev, 2000, false);
+        }
+        // 4) 温度兜底（step_holds 已先拦截，此处防御性复核）
+        let tb = self.temp_bounds(obs.warm_stat.as_ref(), obs.svooc_stat.as_ref());
+        if self.batt.batt_temp >= tb.engage_max.0 || self.batt.batt_temp < LOW_TEMP_HOLD_01C {
+            self.pd_boost_exit(&mut ev, "temp_gate");
+            return self.finish_tick(obs, ev, 5000, false);
+        }
+
+        // 5) 先进入相位（enter_phase 会清空 ThermalState），再计算目标并回填，避免清掉刚算出的温控结果。
+        if !in_phase {
+            self.enter_phase(
+                ChargePhase::PdBoost(Box::new(PdBoostSession {
+                    icl_ma: 0,
+                    fcc_ma: 0,
+                    thermal_ceil_ma: 0,
+                })),
+                false,
+            );
+            self.session.csv_tail.arm();
+        }
+        let (fcc, icl, thermal_ceil) = self.compute_pd_boost_targets(obs.screen_on, now);
+        if let ChargePhase::PdBoost(pd) = &mut self.phase {
+            pd.icl_ma = icl;
+            pd.fcc_ma = fcc;
+            pd.thermal_ceil_ma = thermal_ceil;
+        }
+        if !in_phase {
+            Self::log(
+                &mut ev,
+                format!(
+                    "PD_BOOST on type=6 vbus={} temp={} soc={} icl={} fcc={} thermal_ceil={}",
+                    vbus, self.batt.batt_temp, self.batt.ui_soc, icl, fcc, thermal_ceil
+                ),
+            );
+        }
+        self.csv(&mut ev, &format!("pd_boost icl={} fcc={}", icl, fcc));
         self.finish_tick(obs, ev, 1000, false)
     }
 

@@ -1385,18 +1385,35 @@ html[data-ui-style="material"].has-wallpaper body {
   background: transparent;
 }
 html[data-ui-style="material"].has-wallpaper .topbar {
-  background: color-mix(in srgb, var(--md-surface) 78%, transparent);
+  background: transparent;
   border-bottom-color: transparent;
 }
-html[data-ui-style="material"].has-wallpaper.prog-blur .topbar {
+html[data-ui-style="material"].has-wallpaper .topbar::before {
   background: linear-gradient(180deg,
-    color-mix(in srgb, var(--md-surface) 90%, transparent) 0%,
-    color-mix(in srgb, var(--md-surface) 58%, transparent) 72%,
+    color-mix(in srgb, var(--md-surface) 40%, transparent) 0%,
+    color-mix(in srgb, var(--md-surface) 18%, transparent) 68%,
     transparent 100%);
 }
-html[data-ui-style="material"].wp-glass.prog-blur .topbar {
-  backdrop-filter: blur(16px) saturate(140%);
-  -webkit-backdrop-filter: blur(16px) saturate(140%);
+html[data-ui-style="material"][data-theme="dark"].has-wallpaper .topbar::before {
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--md-surface) 54%, transparent) 0%,
+    color-mix(in srgb, var(--md-surface) 24%, transparent) 68%,
+    transparent 100%);
+}
+@media (prefers-color-scheme: dark) {
+  html[data-ui-style="material"]:not([data-theme="light"]).has-wallpaper .topbar::before {
+    background: linear-gradient(180deg,
+      color-mix(in srgb, var(--md-surface) 54%, transparent) 0%,
+      color-mix(in srgb, var(--md-surface) 24%, transparent) 68%,
+      transparent 100%);
+  }
+}
+html[data-ui-style="material"].has-wallpaper.wp-glass.prog-blur .topbar::before {
+  backdrop-filter: blur(14px) saturate(135%);
+  -webkit-backdrop-filter: blur(14px) saturate(135%);
+}
+html[data-ui-style="material"].has-wallpaper.is-scrolled .topbar::before {
+  opacity: 1;
 }
 html[data-ui-style="material"].has-wallpaper .miuix-card {
   background: color-mix(in srgb, var(--md-surface-container-lowest) var(--wp-card-pct, 62%), transparent);
@@ -1636,4 +1653,52 @@ html[data-ui-style="material"] .conflict-domain-badge {
 }
 html[data-ui-style="material"] .conflict-actions .miuix-btn {
   border-radius: 12px;
+}
+
+/* ================= V3.3.0 阶段 4A + 4C：Material 3 适配 ================= */
+html[data-ui-style="material"] .health-kv.is-highlight b {
+  color: var(--md-primary);
+}
+html[data-ui-style="material"] .health-explain {
+  background: var(--md-surface-container);
+  color: var(--md-on-surface-variant);
+}
+html[data-ui-style="material"].has-hero-bg .hero-card .charge-limit-voters-btn {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.34);
+  color: #ffffff;
+}
+html[data-ui-style="material"] .voter-quick-chip {
+  background: var(--md-surface-container);
+  border-color: var(--md-outline-variant);
+  color: var(--md-on-surface-variant);
+}
+html[data-ui-style="material"] .voter-quick-chip.is-active {
+  background: var(--md-primary-container);
+  border-color: transparent;
+  color: var(--md-on-primary-container);
+}
+html[data-ui-style="material"] .voter-summary-cell,
+html[data-ui-style="material"] .voter-row,
+html[data-ui-style="material"] .voter-empty-msg {
+  background: var(--md-surface-container);
+}
+html[data-ui-style="material"] .voter-row.is-winner {
+  background: var(--md-primary-container);
+  border-color: transparent;
+}
+html[data-ui-style="material"] .voter-row.is-winner .voter-row-label,
+html[data-ui-style="material"] .voter-row.is-winner .voter-row-val {
+  color: var(--md-on-primary-container);
+}
+html[data-ui-style="material"] .voter-win-tag {
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+}
+html[data-ui-style="material"] .sub-fold {
+  background: var(--md-surface-container);
+  border-radius: var(--radius-inner);
+}
+html[data-ui-style="material"] .sub-fold-head {
+  color: var(--md-on-surface-variant);
 }

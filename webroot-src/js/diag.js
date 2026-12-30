@@ -2,8 +2,247 @@
 import { UPDATE_ERR, UPDATE_HOSTS, UPDATE_URLS } from "./constants.js";
 import { $, execAsync, formatCmdError, hasKsu, isCmdOk, moduleDir, onEl, openExternal, parseKV, sh, shQuote } from "./bridge.js";
 import { hooks, setBusy, state } from "./state.js";
-import { openModal, toast } from "./ui-core.js";
+import { openModal, layerBackPush, layerBackRequestClose, syncScrollLock, toast } from "./ui-core.js";
 import { loadCsvData, renderCsvSelectFromLines } from "./sessions.js";
+import { VOTABLE_QUICK_NODES, formatVotersSnapshot, isVotableNodeName, parseNodeVotersKv } from "./strategy.js";
+
+var voterState = {
+  node: "",
+  parsed: null,
+  reqGen: 0
+};
+
+function renderVoterQuickBar(activeNode) {
+  var bar = $("voterQuickBar");
+  if (!bar) return;
+  bar.textContent = "";
+  var list = VOTABLE_QUICK_NODES.slice();
+  if (activeNode && list.indexOf(activeNode) < 0 && isVotableNodeName(activeNode)) {
+    list.unshift(activeNode);
+  }
+  for (var i = 0; i < list.length; i++) {
+    var name = list[i];
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "voter-quick-chip" + (name === activeNode ? " is-active" : "");
+    btn.setAttribute("role", "tab");
+    btn.setAttribute("aria-selected", name === activeNode ? "true" : "false");
+    btn.textContent = name;
+    btn.addEventListener("click", (function (targetName) {
+      return function () { loadNodeVoters(targetName); };
+    })(name));
+    bar.appendChild(btn);
+  }
+}
+
+function renderVoterEmpty(msg, isWarn) {
+  var list = $("voterList");
+  var sum = $("voterSummaryCard");
+  var fb = $("voterForceBanner");
+  if (sum) sum.hidden = true;
+  if (fb) fb.hidden = true;
+  if (!list) return;
+  list.textContent = "";
+  var tip = document.createElement("div");
+  tip.className = isWarn ? "voter-empty-msg is-warn" : "voter-empty-msg";
+  tip.textContent = msg;
+  list.appendChild(tip);
+}
+
+function renderVoterResult(parsed) {
+  voterState.parsed = parsed;
+  if ($("voterSheetTitle")) $("voterSheetTitle").textContent = (parsed.node || "节点") + " 实时选票";
+  if ($("voterSheetSub")) {
+    $("voterSheetSub").textContent = parsed.voteTypeText + " · " + parsed.voters.length + " 条活跃选票";
+  }
+  var sum = $("voterSummaryCard");
+  if (sum) {
+    sum.hidden = false;
+    if ($("voterEffVal")) $("voterEffVal").textContent = parsed.effectiveValText || "—";
+    if ($("voterWinnerText")) {
+      $("voterWinnerText").textContent = parsed.forceActive
+        ? ("强制覆盖 · " + (parsed.forceValText || "—"))
+        : (parsed.effectiveClient
+          ? (parsed.effectiveClientLabel + " (" + parsed.effectiveClient + ")")
+          : "无活跃投票");
+    }
+  }
+  var fb = $("voterForceBanner");
+  if (fb) {
+    if (parsed.forceActive) {
+      fb.hidden = false;
+      fb.textContent = "当前节点处于强制覆盖态（DEBUG_FORCE_CLIENT = " +
+        (parsed.forceValText || parsed.forceVal || "—") + "），下方普通内核选票已暂被旁路。";
+    } else {
+      fb.hidden = true;
+      fb.textContent = "";
+    }
+  }
+  var list = $("voterList");
+  if (!list) return;
+  list.textContent = "";
+  if (!parsed.voters.length) {
+    var empty = document.createElement("div");
+    empty.className = "voter-empty-msg";
+    empty.textContent = "当前没有活跃的投票者（节点处于默认放行/空闲态）。";
+    list.appendChild(empty);
+    return;
+  }
+  for (var i = 0; i < parsed.voters.length; i++) {
+    var v = parsed.voters[i];
+    var row = document.createElement("div");
+    row.className = "voter-row" + (v.isWinner ? " is-winner" : "") + (!v.enabled ? " is-disabled" : "");
+    var left = document.createElement("div");
+    left.className = "voter-row-main";
+    var titleLine = document.createElement("div");
+    titleLine.className = "voter-row-title";
+    var labelEl = document.createElement("span");
+    labelEl.className = "voter-row-label";
+    labelEl.textContent = v.label;
+    titleLine.appendChild(labelEl);
+    if (v.isWinner) {
+      var badge = document.createElement("span");
+      badge.className = "voter-win-tag";
+      badge.textContent = "当前胜出";
+      titleLine.appendChild(badge);
+    }
+    var codeEl = document.createElement("span");
+    codeEl.className = "voter-row-client";
+    codeEl.textContent = v.client + (v.enabled ? "" : " · 未激活");
+    left.appendChild(titleLine);
+    left.appendChild(codeEl);
+
+    var valEl = document.createElement("b");
+    valEl.className = "voter-row-val";
+    valEl.textContent = v.valText;
+
+    row.appendChild(left);
+    row.appendChild(valEl);
+    list.appendChild(row);
+  }
+}
+
+async function loadNodeVoters(nodeName) {
+  var target = String(nodeName || "").trim();
+  if (!isVotableNodeName(target)) {
+    target = "UFCS_CURR";
+  }
+  voterState.node = target;
+  voterState.parsed = null;
+  var gen = ++voterState.reqGen;
+  renderVoterQuickBar(target);
+  if ($("voterSheetTitle")) $("voterSheetTitle").textContent = target + " 实时选票";
+  if ($("voterSheetSub")) $("voterSheetSub").textContent = "正在只读采集内核选票…";
+  renderVoterEmpty("正在读取 " + target + " 的实时投票者…", false);
+  if (!hasKsu()) {
+    if ($("voterSheetSub")) $("voterSheetSub").textContent = "离线预览模式";
+    renderVoterEmpty("当前处于无 KernelSU 离线预览环境，实机打开后可按需读取内核实时选票。", false);
+    return false;
+  }
+  var res = await execAsync(sh("node_voters " + shQuote(target)), 12000);
+  if (gen !== voterState.reqGen) return false;
+  var kv = parseKV(res.out);
+  if (!isCmdOk(res, kv)) {
+    var code = String((kv && kv.CODE) || "").trim();
+    if (code === "unknown_cmd") {
+      if ($("voterSheetSub")) $("voterSheetSub").textContent = "等待后端升级至 V3.3.0";
+      renderVoterEmpty("当前运行的模块后端尚未包含 node_voters 子命令；刷入 V3.3.0 主控后端后即可一键透视全部实时选票。", true);
+    } else if (code === "node_not_found") {
+      if ($("voterSheetSub")) $("voterSheetSub").textContent = "节点不可用";
+      renderVoterEmpty("当前内核未暴露 " + target + " 投票节点，可点击上方快捷标签查看其他核心节点。", true);
+    } else {
+      if ($("voterSheetSub")) $("voterSheetSub").textContent = "读取失败";
+      renderVoterEmpty(formatCmdError(res, kv, "读取实时选票失败"), true);
+    }
+    return false;
+  }
+  var parsed = parseNodeVotersKv(kv);
+  if (!parsed.node) parsed.node = target;
+  renderVoterResult(parsed);
+  return true;
+}
+
+export function openVoterSheet(nodeName) {
+  var layer = $("voterSheet");
+  if (!layer) return;
+  var sheet = layer.querySelector(".mx-sheet");
+  if (!sheet) return;
+  var wasHidden = layer.hidden;
+  layer.classList.remove("is-open");
+  sheet.classList.remove("is-in", "is-out");
+  layer.hidden = false;
+  if (wasHidden) layerBackPush("voterSheet");
+  syncScrollLock();
+  var started = false;
+  function startAnim() {
+    if (started) return;
+    started = true;
+    layer.classList.add("is-open");
+    sheet.classList.add("is-in");
+  }
+  requestAnimationFrame(function () { requestAnimationFrame(startAnim); });
+  setTimeout(startAnim, 32);
+  loadNodeVoters(nodeName || voterState.node || "UFCS_CURR").catch(function () {});
+}
+
+export function closeVoterSheet() {
+  var layer = $("voterSheet");
+  if (!layer || layer.hidden) return;
+  if (layerBackRequestClose("voterSheet")) return;
+  voterState.reqGen++;
+  var sheet = layer.querySelector(".mx-sheet");
+  if (sheet) {
+    sheet.classList.remove("is-in");
+    sheet.classList.add("is-out");
+  }
+  layer.classList.remove("is-open");
+  setTimeout(function () {
+    layer.hidden = true;
+    if (sheet) sheet.classList.remove("is-out");
+    syncScrollLock();
+  }, 240);
+}
+
+export function refreshVoterSheet() {
+  if (!voterState.node) return;
+  loadNodeVoters(voterState.node).then(function (ok) {
+    if (ok) toast("实时选票已刷新");
+  }).catch(function () {});
+}
+
+export function copyVoterSnapshot() {
+  if (!voterState.parsed) {
+    toast("暂无可复制的选票快照");
+    return;
+  }
+  var text = formatVotersSnapshot(voterState.parsed);
+  if (!text) {
+    toast("暂无可复制的选票快照");
+    return;
+  }
+  var fallback = function () {
+    try {
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      toast(ok ? "已复制选票排障快照" : "复制失败，请手动截图");
+    } catch (e) {
+      toast("复制失败，请手动截图");
+    }
+  };
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { toast("已复制选票排障快照"); }, fallback);
+      return;
+    }
+  } catch (e) {}
+  fallback();
+}
 
 function renderNodesFromLines(lines) {
   var host = $("nodesList");
@@ -23,9 +262,14 @@ function renderNodesFromLines(lines) {
     }
   }
   host.textContent = "";
-  function appendNodeRow(name, isForced, metaPrefix, metaBold, metaSuffix) {
-    var row = document.createElement("div");
-    row.className = "node-item" + (isForced ? " forced" : "");
+  function appendNodeRow(name, isForced, metaPrefix, metaBold, metaSuffix, tappable) {
+    var row = document.createElement(tappable ? "button" : "div");
+    if (tappable) {
+      row.type = "button";
+      row.setAttribute("data-voter-node", name);
+      row.addEventListener("click", function () { openVoterSheet(name); });
+    }
+    row.className = "node-item" + (isForced ? " forced" : "") + (tappable ? " is-tappable" : "");
     var nEl = document.createElement("span");
     nEl.className = "node-name";
     nEl.textContent = name;
@@ -38,19 +282,26 @@ function renderNodesFromLines(lines) {
     if (metaSuffix) mEl.appendChild(document.createTextNode(metaSuffix));
     row.appendChild(nEl);
     row.appendChild(mEl);
+    if (tappable) {
+      var chev = document.createElement("span");
+      chev.className = "node-chev";
+      chev.setAttribute("aria-hidden", "true");
+      chev.textContent = "›";
+      row.appendChild(chev);
+    }
     host.appendChild(row);
   }
   if (mmiVal !== null) {
-    appendNodeRow("mmi_charging_enable", mmiVal === "0", "当前 ", mmiVal, "");
+    appendNodeRow("mmi_charging_enable", mmiVal === "0", "当前 ", mmiVal, "", false);
   }
   for (var j = 0; j < favs.length; j++) {
     var n = favs[j];
     var eff = effMap[n.name] || "NA";
-    appendNodeRow(n.name, n.fa === "1", "force=", n.fa + ":" + n.fv, " · eff=" + eff);
+    appendNodeRow(n.name, n.fa === "1", "force=", n.fa + ":" + n.fv, " · eff=" + eff, isVotableNodeName(n.name));
   }
   var subEl = $("nodesSubtitle");
   if (subEl && favs.length > 0) {
-    subEl.textContent = favs.length + " 个核心强控节点实时状态";
+    subEl.textContent = favs.length + " 个核心强控节点 · 点击查看实时选票";
   }
   if (!host.childNodes.length) {
     var empty = document.createElement("div");
