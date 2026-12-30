@@ -8,49 +8,110 @@ var toastTimer = null;
 
 var layerBackStack = [];
 var layerBackPending = null;
+var layerBackPendingTimer = 0;
 var layerBackQuietSkip = 0;
+var layerBackClosers = null;
+
+function clearLayerBackPending() {
+  layerBackPending = null;
+  if (layerBackPendingTimer) {
+    clearTimeout(layerBackPendingTimer);
+    layerBackPendingTimer = 0;
+  }
+}
+
 export function layerBackPush(id) {
-  layerBackStack.push(id);
-  try { history.pushState({ mhtLayer: id }, ""); } catch (e) {}
+  var hasHistory = false;
+  try {
+    if (typeof history !== "undefined" && history && typeof history.pushState === "function") {
+      history.pushState({ mhtLayer: id }, "");
+      hasHistory = true;
+    }
+  } catch (e) {
+    hasHistory = false;
+  }
+  layerBackStack.push({ id: id, hasHistory: hasHistory });
 }
+
 export function layerBackRequestClose(id) {
-  // 上一次 history.back() 尚未触发 popstate 时，忽略重复关闭请求，避免连续 back 误关下层弹层
-  if (layerBackPending) return true;
-  if (layerBackStack.length && layerBackStack[layerBackStack.length - 1] === id) {
-    layerBackPending = id;
-    try { history.back(); return true; } catch (e) { layerBackPending = null; }
-  }
-  return false;
-}
-/* 静默移除栈顶占位（如在二级页直接点底栏切 Tab 时清理历史槽位，避免 popstate 误关新页） */
-export function layerBackDropQuiet(id) {
-  if (layerBackStack.length && layerBackStack[layerBackStack.length - 1] === id) {
+  if (!layerBackStack.length) return false;
+  var top = layerBackStack[layerBackStack.length - 1];
+  if (!top || top.id !== id) return false;
+  // 若该层未压入真实浏览器历史（如 file:// 或离线 DOM 替身），直接同步弹栈交给调用方关闭 DOM
+  if (!top.hasHistory) {
     layerBackStack.pop();
-    layerBackQuietSkip++;
-    try { history.back(); } catch (e) { layerBackQuietSkip = Math.max(0, layerBackQuietSkip - 1); }
+    return false;
+  }
+  // 同一层上一次 history.back() 尚未触发 popstate 时忽略重复点击
+  if (layerBackPending === id) return true;
+  if (layerBackPending) clearLayerBackPending();
+  layerBackPending = id;
+  layerBackPendingTimer = setTimeout(function () {
+    if (layerBackPending !== id) return;
+    clearLayerBackPending();
+    if (layerBackStack.length && layerBackStack[layerBackStack.length - 1].id === id) {
+      layerBackStack.pop();
+    }
+    var fn = layerBackClosers && layerBackClosers[id];
+    if (typeof fn === "function") {
+      try { fn(); } catch (e) {}
+    }
+  }, 120);
+  try {
+    history.back();
+    return true;
+  } catch (e) {
+    clearLayerBackPending();
+    layerBackStack.pop();
+    return false;
   }
 }
+
+/* 静默移除栈顶占位（如在二级页切 Tab 或确认弹窗同步执行回调前清理历史槽位，避免 popstate 误关或 pending 阻塞） */
+export function layerBackDropQuiet(id) {
+  clearLayerBackPending();
+  if (layerBackStack.length && layerBackStack[layerBackStack.length - 1].id === id) {
+    var item = layerBackStack.pop();
+    if (item && item.hasHistory) {
+      layerBackQuietSkip++;
+      try { history.back(); } catch (e) { layerBackQuietSkip = Math.max(0, layerBackQuietSkip - 1); }
+    }
+    return;
+  }
+  for (var i = layerBackStack.length - 1; i >= 0; i--) {
+    if (layerBackStack[i].id === id) {
+      layerBackStack.splice(i, 1);
+      break;
+    }
+  }
+}
+
 export function bindLayerBack(closers) {
+  layerBackClosers = closers || null;
   window.addEventListener("popstate", function () {
-    layerBackPending = null;
+    clearLayerBackPending();
     if (layerBackQuietSkip > 0) {
       layerBackQuietSkip--;
       return;
     }
-    var id = layerBackStack.pop();
-    if (!id) return;
-    var fn = closers && closers[id];
+    var item = layerBackStack.pop();
+    if (!item || !item.id) return;
+    var fn = layerBackClosers && layerBackClosers[item.id];
     if (typeof fn === "function") fn();
   });
-  /* V3.2.0：供 APK 壳返回手势同步查询并消费当前弹层/二级页；按顶层优先顺序兜底可见弹层 */
+  /* V3.2.0 / V3.3.0 4G：供 APK 壳返回手势同步查询并消费当前弹层/二级页/非首页 Tab；按顶层优先顺序兜底可见弹层 */
   window.__menghuaHandleBack = function () {
     if (layerBackStack.length) {
       var top = layerBackStack[layerBackStack.length - 1];
-      if (layerBackRequestClose(top)) return true;
-      var id = layerBackStack.pop();
-      var fn = closers && closers[id];
-      if (typeof fn === "function") fn();
-      return true;
+      if (top && layerBackRequestClose(top.id)) return true;
+      if (top && layerBackStack.length && layerBackStack[layerBackStack.length - 1] === top) {
+        layerBackStack.pop();
+      }
+      var fn = top && layerBackClosers && layerBackClosers[top.id];
+      if (typeof fn === "function") {
+        fn();
+        return true;
+      }
     }
     var fallbacks = [
       ["modalBackdrop", "modal"],
@@ -68,15 +129,19 @@ export function bindLayerBack(closers) {
     for (var i = 0; i < fallbacks.length; i++) {
       var el = $(fallbacks[i][0]);
       if (el && !el.hidden) {
-        var cfn = closers && closers[fallbacks[i][1]];
+        var cfn = layerBackClosers && layerBackClosers[fallbacks[i][1]];
         if (typeof cfn === "function") {
           cfn();
           return true;
         }
       }
     }
-    if (state.subpage && closers && typeof closers.subpage === "function") {
-      closers.subpage();
+    if (state.subpage && layerBackClosers && typeof layerBackClosers.subpage === "function") {
+      layerBackClosers.subpage();
+      return true;
+    }
+    if (state.tab && state.tab !== "overview") {
+      switchTab("overview");
       return true;
     }
     return false;
@@ -123,10 +188,226 @@ function overlayAnyOpen() {
   return false;
 }
 
+/* ================= V3.3.0 4G U10：通用弹层焦点栈管理（inert 隔离 + 焦点移入/循环/归还） ================= */
+var modalFocusStack = [];
+var modalBgSaved = null;
+var FOCUSABLE_SELECTOR = 'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function getBackgroundRoots() {
+  var out = [];
+  var ids = ["app", "saveBar", "backTopBtn"];
+  for (var i = 0; i < ids.length; i++) {
+    var el = $(ids[i]);
+    if (el) out.push(el);
+  }
+  if (typeof document !== "undefined" && typeof document.querySelector === "function") {
+    var nav = document.querySelector(".floating-nav");
+    if (nav) out.push(nav);
+  }
+  return out;
+}
+
+function setElemInert(el, on) {
+  if (!el || typeof el.setAttribute !== "function") return;
+  if (on) {
+    el.setAttribute("inert", "");
+    el.setAttribute("aria-hidden", "true");
+    try { el.inert = true; } catch (e) {}
+  } else {
+    if (typeof el.removeAttribute === "function") {
+      el.removeAttribute("inert");
+      el.removeAttribute("aria-hidden");
+    }
+    try { el.inert = false; } catch (e) {}
+  }
+}
+
+function lockBackgroundRoots() {
+  if (modalBgSaved) return;
+  var roots = getBackgroundRoots();
+  modalBgSaved = [];
+  for (var i = 0; i < roots.length; i++) {
+    var r = roots[i];
+    modalBgSaved.push({
+      el: r,
+      hadInert: !!(r.hasAttribute && r.hasAttribute("inert")),
+      prevAria: r.getAttribute ? r.getAttribute("aria-hidden") : null
+    });
+    setElemInert(r, true);
+  }
+}
+
+function unlockBackgroundRoots() {
+  if (!modalBgSaved) return;
+  for (var i = 0; i < modalBgSaved.length; i++) {
+    var rec = modalBgSaved[i];
+    if (!rec.el) continue;
+    if (!rec.hadInert) {
+      if (typeof rec.el.removeAttribute === "function") rec.el.removeAttribute("inert");
+      try { rec.el.inert = false; } catch (e) {}
+    }
+    if (rec.prevAria === null) {
+      if (typeof rec.el.removeAttribute === "function") rec.el.removeAttribute("aria-hidden");
+    } else if (typeof rec.el.setAttribute === "function") {
+      rec.el.setAttribute("aria-hidden", rec.prevAria);
+    }
+  }
+  modalBgSaved = null;
+}
+
+function isVisibleFocusable(el, root) {
+  if (!el || el.hidden || el.disabled) return false;
+  if (el.getAttribute && (el.getAttribute("aria-hidden") === "true" || el.getAttribute("tabindex") === "-1")) return false;
+  var cur = el;
+  while (cur && cur !== root) {
+    if (cur.hidden) return false;
+    cur = cur.parentNode;
+  }
+  return true;
+}
+
+function getFocusableElements(overlayEl) {
+  if (!overlayEl || typeof overlayEl.querySelectorAll !== "function") return [];
+  var nodes = overlayEl.querySelectorAll(FOCUSABLE_SELECTOR);
+  var out = [];
+  for (var i = 0; i < nodes.length; i++) {
+    if (isVisibleFocusable(nodes[i], overlayEl)) out.push(nodes[i]);
+  }
+  return out;
+}
+
+function focusIntoOverlay(overlayEl) {
+  if (!overlayEl) return;
+  var list = getFocusableElements(overlayEl);
+  var target = null;
+  if (list.length) {
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].hasAttribute && (list[i].hasAttribute("data-close") || list[i].id === "modalCancel" || list[i].id === "csvModalClose")) {
+        target = list[i];
+        break;
+      }
+    }
+    if (!target) target = list[0];
+  } else if (typeof overlayEl.querySelector === "function") {
+    target = overlayEl.querySelector('[role="dialog"], h2, h3') || overlayEl;
+    if (target && typeof target.setAttribute === "function" && (!target.hasAttribute || !target.hasAttribute("tabindex"))) {
+      target.setAttribute("tabindex", "-1");
+    }
+  }
+  if (target && typeof target.focus === "function") {
+    try { target.focus({ preventScroll: true }); } catch (e) { try { target.focus(); } catch (e2) {} }
+  }
+}
+
+export function pushModalFocus(overlayEl) {
+  if (!overlayEl) return;
+  var existingIdx = -1;
+  for (var i = 0; i < modalFocusStack.length; i++) {
+    if (modalFocusStack[i].overlay === overlayEl) { existingIdx = i; break; }
+  }
+  if (existingIdx >= 0) {
+    if (existingIdx !== modalFocusStack.length - 1) {
+      var prevTop = modalFocusStack[modalFocusStack.length - 1];
+      if (prevTop && prevTop.overlay) setElemInert(prevTop.overlay, true);
+      var moved = modalFocusStack.splice(existingIdx, 1)[0];
+      modalFocusStack.push(moved);
+    }
+    setElemInert(overlayEl, false);
+    focusIntoOverlay(overlayEl);
+    return;
+  }
+  if (modalFocusStack.length === 0) {
+    lockBackgroundRoots();
+  } else {
+    var curTop = modalFocusStack[modalFocusStack.length - 1];
+    if (curTop && curTop.overlay) setElemInert(curTop.overlay, true);
+  }
+  var opener = (typeof document !== "undefined" && document.activeElement) ? document.activeElement : null;
+  modalFocusStack.push({ overlay: overlayEl, opener: opener });
+  setElemInert(overlayEl, false);
+  focusIntoOverlay(overlayEl);
+}
+
+export function popModalFocus(overlayEl) {
+  var idx = -1;
+  if (overlayEl) {
+    for (var i = modalFocusStack.length - 1; i >= 0; i--) {
+      if (modalFocusStack[i].overlay === overlayEl) { idx = i; break; }
+    }
+  } else if (modalFocusStack.length) {
+    idx = modalFocusStack.length - 1;
+  }
+  if (idx < 0) {
+    if (modalFocusStack.length === 0 && !overlayAnyOpen()) unlockBackgroundRoots();
+    return;
+  }
+  var removed = modalFocusStack.splice(idx, 1)[0];
+  if (modalFocusStack.length > 0) {
+    var nextTop = modalFocusStack[modalFocusStack.length - 1];
+    if (nextTop && nextTop.overlay) setElemInert(nextTop.overlay, false);
+  } else {
+    unlockBackgroundRoots();
+  }
+  var opener = removed && removed.opener;
+  if (opener && typeof opener.focus === "function" && !opener.disabled && !opener.hidden) {
+    var connected = opener.isConnected !== false;
+    if (connected) {
+      try { opener.focus({ preventScroll: true }); } catch (e) { try { opener.focus(); } catch (e2) {} }
+    }
+  }
+}
+
+function pruneHiddenModalFocus() {
+  var changed = false;
+  for (var i = modalFocusStack.length - 1; i >= 0; i--) {
+    var ov = modalFocusStack[i].overlay;
+    if (!ov || ov.hidden) {
+      modalFocusStack.splice(i, 1);
+      changed = true;
+    }
+  }
+  if (modalFocusStack.length > 0) {
+    setElemInert(modalFocusStack[modalFocusStack.length - 1].overlay, false);
+  } else if (changed || !overlayAnyOpen()) {
+    unlockBackgroundRoots();
+  }
+}
+
+document.addEventListener("keydown", function (e) {
+  if (!e || e.key !== "Tab" || !modalFocusStack.length) return;
+  var top = modalFocusStack[modalFocusStack.length - 1];
+  if (!top || !top.overlay || top.overlay.hidden) return;
+  var list = getFocusableElements(top.overlay);
+  if (!list.length) {
+    e.preventDefault();
+    return;
+  }
+  var first = list[0];
+  var last = list[list.length - 1];
+  var active = document.activeElement;
+  var inside = top.overlay.contains ? top.overlay.contains(active) : false;
+  if (e.shiftKey) {
+    if (!inside || active === first) {
+      e.preventDefault();
+      if (typeof last.focus === "function") last.focus();
+    }
+  } else {
+    if (!inside || active === last) {
+      e.preventDefault();
+      if (typeof first.focus === "function") first.focus();
+    }
+  }
+});
+
 export function syncScrollLock() {
   var anyOpen = overlayAnyOpen();
-  document.documentElement.classList.toggle("modal-open", !!anyOpen);
-  document.body.classList.toggle("modal-open", !!anyOpen);
+  if (document.documentElement && document.documentElement.classList) {
+    document.documentElement.classList.toggle("modal-open", !!anyOpen);
+  }
+  if (document.body && document.body.classList) {
+    document.body.classList.toggle("modal-open", !!anyOpen);
+  }
+  pruneHiddenModalFocus();
 }
 
 // touchmove guard：任一弹层打开时，起点落在弹层内容区外的拖动直接拦截，防止穿透滚动底层面板
@@ -311,6 +592,7 @@ export function openOptionSheet(opts) {
   var trig = optionSheet.triggerId ? $(optionSheet.triggerId) : null;
   if (trig) trig.setAttribute("aria-expanded", "true");
   syncScrollLock();
+  pushModalFocus(layer);
   var started = false;
   function startAnim() {
     if (started) return;
@@ -340,6 +622,7 @@ export function closeOptionSheet() {
     layer.hidden = true;
     sheet.classList.remove("is-out");
     optionSheet.busy = false;
+    popModalFocus(layer);
     syncScrollLock();
   }, 270);
 }
@@ -348,18 +631,25 @@ export function openModal(title, body, onConfirm) {
   $("modalTitle").textContent = title;
   $("modalBody").textContent = body;
   runtime.modalCallback = onConfirm || null;
-  var wasHidden = $("modalBackdrop").hidden;
-  $("modalBackdrop").hidden = false;
+  var mb = $("modalBackdrop");
+  var wasHidden = mb.hidden;
+  mb.hidden = false;
   if (wasHidden) layerBackPush("modal");
   syncScrollLock();
+  pushModalFocus(mb);
 }
 
-export function closeModal() {
+export function closeModal(opts) {
   var mb = $("modalBackdrop");
   if (!mb || mb.hidden) { runtime.modalCallback = null; return; }
-  if (layerBackRequestClose("modal")) return;
-  $("modalBackdrop").hidden = true;
+  if (opts && opts.immediate) {
+    layerBackDropQuiet("modal");
+  } else if (layerBackRequestClose("modal")) {
+    return;
+  }
+  mb.hidden = true;
   runtime.modalCallback = null;
+  popModalFocus(mb);
   syncScrollLock();
 }
 

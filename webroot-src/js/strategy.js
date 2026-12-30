@@ -102,16 +102,136 @@ export function formatZramRatio(orig, compr) {
   return (o / c).toFixed(2) + "x";
 }
 
-export function zramSelftestState(codec, io) {
-  var c = String(codec == null ? "" : codec).trim();
-  var i = String(io == null ? "" : io).trim();
-  if ((c === "" && i === "") || c === "-1" || i === "-1") return "unrun";
-  if (c === "0" && i === "0") return "ok";
+export function zramSelftestItemState(v) {
+  var s = String(v == null ? "" : v).trim();
+  if (s === "" || s === "-1") return "unrun";
+  if (s === "0") return "ok";
   return "bad";
+}
+
+export function zramSelftestState(codec, io) {
+  var cs = zramSelftestItemState(codec);
+  var is = zramSelftestItemState(io);
+  if (cs === "bad" || is === "bad") return "bad";
+  if (cs === "ok" && is === "ok") return "ok";
+  return "unrun";
 }
 
 export function zramSelftestOk(codec, io) {
   return zramSelftestState(codec, io) === "ok";
+}
+
+/* set_conf 统一回执解释器（供普通保存、分享码导入与首次向导共用） */
+export function summarizeSetConfOutcome(kv, stateStatus, opts) {
+  kv = kv || {};
+  var st = stateStatus || {};
+  opts = opts || {};
+  var fmtSize = typeof opts.formatSize === "function"
+    ? opts.formatSize
+    : function (mb) {
+      var n = Number(mb);
+      if (!isFinite(n) || n <= 0) return "—";
+      if (n % 1024 === 0) return (n / 1024) + " GB";
+      return Math.round(n) + " MB";
+    };
+
+  var partialFails = [];
+  var lzAction = String(kv.ZRAM_LZ4KDS_ACTION || "");
+  var lzMsg = "";
+  if (lzAction === "enabled") lzMsg = "已自动启用内置 LZ4KDS 内核侧载，重启后生效";
+  else if (lzAction === "updated") lzMsg = "已同步内置 LZ4KDS 侧载参数，重启后生效";
+  else if (lzAction === "disabled") lzMsg = "已自动清理内置 LZ4KDS 侧载，重启后还原原厂";
+  else if (lzAction === "blocked") {
+    var lzReason = lz4kdsBlockReasonText(kv.ZRAM_LZ4KDS_BLOCK_REASON || "") || "条件不满足";
+    lzMsg = "内置 LZ4KDS 门禁未通过（" + lzReason + "）";
+    if (kv.ZRAM_LZ4KDS_ALGO_REVERTED) lzMsg += "，已保持原算法 " + kv.ZRAM_LZ4KDS_ALGO_REVERTED;
+    partialFails.push(lzMsg);
+  }
+
+  var resolveRc7Msg = function () {
+    var deferSrc = String(kv.ZRAM_LZ4KDS_DEFER_SOURCE || st.ZRAM_LZ4KDS_DEFER_SOURCE || "").trim();
+    if (deferSrc === "builtin") {
+      return "内置 lz4kds 已由 preinit 托管，重启后按新参数生效";
+    }
+    if (deferSrc === "sddc") {
+      return "检测到当前 ZRAM 已激活 SDDC 压缩，已安全跳过工具箱重建";
+    }
+    if (deferSrc === "external" || deferSrc === "both") {
+      return "检测到独立 lz4kds 模块活跃，已安全跳过工具箱重建";
+    }
+    if (kv.ZRAM_LZ4KDS_CONFLICT_KIND === "sddc" || st.ZRAM_LZ4KDS_CONFLICT_KIND === "sddc") {
+      return "检测到当前 ZRAM 已激活 SDDC 压缩，已安全跳过工具箱重建";
+    }
+    var builtinOwned = kv.ZRAM_LZ4KDS_BUILTIN_OWNED === "1" ||
+      st.ZRAM_LZ4KDS_BUILTIN_OWNED === "1" ||
+      (st.ZRAM_LZ4KDS_BUILTIN_ENABLED === "1" && !String(st.ZRAM_LZ4KDS_EXT_ID || "").trim() && st.ZRAM_LZ4KDS_CONFLICT !== "1");
+    if (builtinOwned) {
+      return "内置 lz4kds 已由 preinit 托管，重启后按新参数生效";
+    }
+    return "检测到独立 lz4kds 模块活跃，已安全跳过工具箱重建";
+  };
+
+  var zramMsg = "";
+  var zramRc = String(kv.ZRAM_APPLY_RC == null ? "" : kv.ZRAM_APPLY_RC).trim();
+  if (zramRc === "7") {
+    zramMsg = resolveRc7Msg();
+  } else if (kv.ZRAM_CHANGED === "1") {
+    if (zramRc === "0") {
+      if (opts.successMsg) {
+        zramMsg = "ZRAM 已按新参数重建" + (kv.ZRAM_FALLBACK === "1" ? "（配置算法不可用，已自动回退）" : "");
+      } else {
+        zramMsg = "ZRAM 已立即应用：" + fmtSize(kv.ZRAM_APPLIED_MB) + " · " + (kv.ZRAM_APPLIED_ALGO || "—");
+        if (kv.ZRAM_FALLBACK === "1") zramMsg += "（配置算法不可用，已自动回退）";
+      }
+    } else {
+      zramMsg = opts.successMsg
+        ? ("ZRAM 配置已保存，但立即重建失败（rc=" + (zramRc || "?") + "），重启后将重试")
+        : ("ZRAM 配置已保存，但立即应用失败（rc=" + (zramRc || "?") + "），重启后将重试");
+      partialFails.push(zramMsg);
+    }
+  }
+
+  var subsysFails = [];
+  if (kv.TOUCH_APPLY_OK === "0") subsysFails.push("触控采样率立即应用/恢复失败");
+  if (kv.VOLUME_SYNC_OK === "0") subsysFails.push("媒体音量 system.prop 同步失败");
+  if (kv.LOW_BATT_SYNC_OK === "0") subsysFails.push("防超级省电策略同步失败");
+  if (kv.CHARGE_CLEANUP_OK === "0") subsysFails.push("停用充电接管后的节点释放未完全确认");
+  for (var si = 0; si < subsysFails.length; si++) partialFails.push(subsysFails[si]);
+
+  var msg = "";
+  if (opts.successMsg) {
+    var parts = [opts.successMsg];
+    if (kv.VOLUME_REBOOT_REQUIRED === "1") parts.push("音量阶数需重启生效");
+    if (lzMsg) parts.push(lzMsg);
+    if (zramMsg) parts.push(zramMsg);
+    for (var fi = 0; fi < subsysFails.length; fi++) parts.push(subsysFails[fi]);
+    if (kv.ZRAM_LZ4KDS_REBOOT_REQUIRED === "1" && parts.join("；").indexOf("重启") < 0) {
+      parts.push("内置 LZ4KDS 侧载将在重启后生效");
+    }
+    msg = parts.join("；");
+  } else if (kv.VOLUME_REBOOT_REQUIRED === "1" || kv.ZRAM_CHANGED === "1" || zramRc === "7" || lzMsg || subsysFails.length) {
+    var msgs = [];
+    if (kv.VOLUME_REBOOT_REQUIRED === "1") msgs.push("媒体音量档位已保存，重启后生效");
+    if (lzMsg) msgs.push(lzMsg);
+    if (zramMsg) msgs.push(zramMsg);
+    if (subsysFails.length) {
+      if (!msgs.length) msgs.push("配置已保存，但部分子系统未立即生效：" + subsysFails.join("、"));
+      else msgs.push(subsysFails.join("、"));
+    }
+    msg = msgs.join("；");
+  } else if (kv.DEFERRED_HIGH_TEMP === "1") {
+    msg = "配置已保存；当前处于高温退回原厂状态，降温恢复后自动生效";
+  } else if (kv.REPLUG_REQUIRED === "1") {
+    msg = "配置已保存，请物理重新拔插充电器使其生效";
+  } else {
+    msg = "配置已应用并生效";
+  }
+
+  return {
+    message: msg,
+    hasPartialFail: partialFails.length > 0,
+    partialFails: partialFails
+  };
 }
 
 export function lz4kdsBlockReasonText(code) {
@@ -165,10 +285,11 @@ export function pps55wViewState(d) {
   }
   var notOffline = d.WIRED_ONLINE !== "0";
   var ppsEff = Number(d.PPS_CAP_EFF);
-  var activeNow = notOffline && enabled && (
-    d.PPS_55W_KO_ACTIVE === "1" ||
-    (d.CHARGE_TYPE === "8" && isFinite(ppsEff) && ppsEff >= 4000)
-  );
+  var ppsCap5a = d.CHARGE_TYPE === "8" && isFinite(ppsEff) && ppsEff >= 4000;
+  var koAct = d.PPS_55W_KO_ACTIVE === "1";
+  var dynRaw = d.DYN_CAP;
+  var dynNum = (dynRaw !== undefined && dynRaw !== "") ? Number(dynRaw) : NaN;
+  var hasDyn = isFinite(dynNum) && dynNum > 0;
   if (!canActivate) {
     return {
       key: "unavailable",
@@ -189,14 +310,34 @@ export function pps55wViewState(d) {
       sub: "可以激活 · 点击开启 55W"
     };
   }
-  if (activeNow) {
+  if (notOffline && (koAct || ppsCap5a)) {
+    if (hasDyn && dynNum < 4000) {
+      return {
+        key: "limited",
+        tone: "warn",
+        canActivate: true,
+        enabled: true,
+        label: "当前受限",
+        sub: "当前动态上限 " + Math.round(dynNum) + " mA（未运行在 5A 满血档）"
+      };
+    }
+    if (koAct || (ppsCap5a && hasDyn && dynNum >= 4000)) {
+      return {
+        key: "active",
+        tone: "ok",
+        canActivate: true,
+        enabled: true,
+        label: "已激活",
+        sub: "55W PPS 运行中"
+      };
+    }
     return {
-      key: "active",
+      key: "ready",
       tone: "ok",
       canActivate: true,
       enabled: true,
-      label: "已激活",
-      sub: "55W PPS 运行中"
+      label: "可以激活",
+      sub: "已握手 PPS · 等待 5A 满血档"
     };
   }
   return {
@@ -424,12 +565,13 @@ export function formatTrueHealthSummary(d) {
   }
   var rawFccMin = (d.BATT_RAW_FCC_MIN !== undefined && d.BATT_RAW_FCC_MIN !== "") ? Number(d.BATT_RAW_FCC_MIN) : NaN;
   var rawFccMax = (d.BATT_RAW_FCC_MAX !== undefined && d.BATT_RAW_FCC_MAX !== "") ? Number(d.BATT_RAW_FCC_MAX) : NaN;
+  var hasCappedRange = capped && isFinite(rawFccMin) && rawFccMin > 0 && isFinite(rawFccMax) && rawFccMax > rawFccMin;
   var rawFccText = "—";
   if (coeffOk && d.BATT_RAW_FCC !== undefined && d.BATT_RAW_FCC !== "" && isFinite(rawFccNum) && rawFccNum > 0) {
     var fccHead = "";
     var fccNotes = [];
     if (capped) {
-      if (isFinite(rawFccMin) && rawFccMin > 0 && isFinite(rawFccMax) && rawFccMax > rawFccMin) {
+      if (hasCappedRange) {
         fccHead = Math.round(rawFccMin) + "–" + Math.round(rawFccMax) + " mAh";
         fccNotes.push("表显封顶估算区间");
       } else {
@@ -441,9 +583,42 @@ export function formatTrueHealthSummary(d) {
       fccHead = Math.round(rawFccNum) + " mAh";
     }
     if (isFinite(designCap) && designCap > 0) {
-      fccNotes.push("占设计 " + ((rawFccNum / designCap) * 100).toFixed(1) + "%");
+      if (hasCappedRange) {
+        var pctLo = ((rawFccMin / designCap) * 100).toFixed(1);
+        var pctHi = ((rawFccMax / designCap) * 100).toFixed(1);
+        fccNotes.push("占设计 " + (pctLo === pctHi ? (pctLo + "%") : (pctLo + "–" + pctHi + "%")));
+      } else {
+        fccNotes.push("占设计 " + ((rawFccNum / designCap) * 100).toFixed(1) + "%");
+      }
     }
-    if (isFinite(actualDeltaNum) && actualDeltaNum !== 0) {
+    if (hasCappedRange) {
+      var dMin = (d.BATT_FCC_DELTA_MIN !== undefined && d.BATT_FCC_DELTA_MIN !== "" && isFinite(Number(d.BATT_FCC_DELTA_MIN)))
+        ? Math.round(Number(d.BATT_FCC_DELTA_MIN)) : NaN;
+      var dMax = (d.BATT_FCC_DELTA_MAX !== undefined && d.BATT_FCC_DELTA_MAX !== "" && isFinite(Number(d.BATT_FCC_DELTA_MAX)))
+        ? Math.round(Number(d.BATT_FCC_DELTA_MAX)) : NaN;
+      if ((!isFinite(dMin) || !isFinite(dMax)) && dispFccRaw !== undefined && dispFccRaw !== "" && isFinite(dispFccNum) && dispFccNum > 0) {
+        var da = Math.round(dispFccNum) - Math.round(rawFccMax);
+        var db = Math.round(dispFccNum) - Math.round(rawFccMin);
+        dMin = Math.min(da, db);
+        dMax = Math.max(da, db);
+      }
+      if (isFinite(dMin) && isFinite(dMax) && (dMin !== 0 || dMax !== 0)) {
+        if (dMin > dMax) { var tmpD = dMin; dMin = dMax; dMax = tmpD; }
+        if (dMin !== dMax) {
+          var rangeSign = dMin >= 0 ? "+" : "";
+          var rangeStr = rangeSign + dMin + "–" + dMax + " mAh";
+          if (isFinite(fccOff) && fccOff !== 0 && (Math.round(fccOff) < dMin || Math.round(fccOff) > dMax)) {
+            fccNotes.push("实际补偿 " + rangeStr + " / 档位系数 " + (fccOff > 0 ? "+" : "") + Math.round(fccOff) + " mAh");
+          } else {
+            fccNotes.push("实际补偿 " + rangeStr);
+          }
+        } else if (isFinite(fccOff) && fccOff !== 0) {
+          fccNotes.push("档位系数 " + (fccOff > 0 ? "+" : "") + Math.round(fccOff) + " mAh");
+        }
+      } else if (isFinite(fccOff) && fccOff !== 0) {
+        fccNotes.push("档位系数 " + (fccOff > 0 ? "+" : "") + Math.round(fccOff) + " mAh");
+      }
+    } else if (isFinite(actualDeltaNum) && actualDeltaNum !== 0) {
       var dSign = actualDeltaNum > 0 ? "+" : "";
       if (isFinite(fccOff) && fccOff !== 0 && Math.round(fccOff) !== actualDeltaNum) {
         var cSign = fccOff > 0 ? "+" : "";
@@ -503,18 +678,26 @@ export function formatTrueHealthSummary(d) {
     : "—";
 
   var termVbat = Number(d.BATT_TERM_VBAT_UV);
-  var termVbatLabel = (isFinite(termVbat) && termVbat > 0) ? ("（" + Math.round(termVbat / 1000) + " mV）") : "";
+  var termVbatMv = (isFinite(termVbat) && termVbat > 0) ? Math.round(termVbat / 1000) : 0;
+  var termVbatLabel = termVbatMv > 0 ? ("（" + termVbatMv + " mV）") : "";
   var belowMinFlag = d.BATT_TERM_BELOW_MIN;
+  var vbatSrc = String(d.BATT_TERM_VBAT_SRC || "").trim();
+  var isEstimatedSrc = vbatSrc === "default_3100" || vbatSrc === "config";
+  var estMv = termVbatMv > 0 ? termVbatMv : 3100;
   var explainText = coeffOk
-    ? (zeroOffset
-      ? (belowMinFlag === "1"
-        ? ("当前截止电压" + termVbatLabel + "低于设备树补偿起算档，内核未叠加偏移，系统表显即原始值（纯只读）。")
-        : (belowMinFlag === "0"
-          ? ("当前截止电压" + termVbatLabel + "已命中设备树档位，但该档补偿系数为 0，系统表显即原始值（纯只读）。")
-          : ("当前截止电压" + termVbatLabel + "无补偿偏移（低于设备树补偿起算档或该档系数为 0），系统表显即原始值（纯只读）。")))
-      : ("已匹配设备树硅碳补偿档位（" +
-        (isFinite(termVbat) && termVbat > 0 ? (Math.round(termVbat / 1000) + " mV 档 · ") : "") +
-        "纯只读反推，不写入任何电池参数）。"))
+    ? (isEstimatedSrc
+      ? (zeroOffset
+        ? ("按" + (vbatSrc === "config" ? "配置" : "默认") + " " + estMv + " mV 截止电压估算（未读到实时选票），当前档位无补偿偏移，系统表显即原始值（纯只读）。")
+        : ("按" + (vbatSrc === "config" ? "配置" : "默认") + " " + estMv + " mV 截止电压估算硅碳补偿档位（未读到实时选票 · 纯只读）。"))
+      : (zeroOffset
+        ? (belowMinFlag === "1"
+          ? ("当前截止电压" + termVbatLabel + "低于设备树补偿起算档，内核未叠加偏移，系统表显即原始值（纯只读）。")
+          : (belowMinFlag === "0"
+            ? ("当前截止电压" + termVbatLabel + "已命中设备树档位，但该档补偿系数为 0，系统表显即原始值（纯只读）。")
+            : ("当前截止电压" + termVbatLabel + "无补偿偏移（低于设备树补偿起算档或该档系数为 0），系统表显即原始值（纯只读）。")))
+        : ("已匹配设备树硅碳补偿档位（" +
+          (termVbatMv > 0 ? (termVbatMv + " mV 档 · ") : "") +
+          "纯只读反推，不写入任何电池参数）。")))
     : "欧加冰川硅碳电池表显健康度通常含正向补偿；升级或读取设备树补偿表后将自动反推未补偿原始值（纯只读）。";
 
   return {

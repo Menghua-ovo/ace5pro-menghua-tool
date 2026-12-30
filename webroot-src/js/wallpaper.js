@@ -7,7 +7,7 @@
  */
 import { $, execAsync, formatCmdError, isCmdOk, onEl, parseKV, sh } from "./bridge.js";
 import { readUiPref, setBusy, writeUiPref } from "./state.js";
-import { layerBackPush, layerBackRequestClose, setSwitch, syncNativeSystemBars, syncScrollLock, toast } from "./ui-core.js";
+import { layerBackPush, layerBackRequestClose, popModalFocus, pushModalFocus, setSwitch, syncNativeSystemBars, syncScrollLock, toast } from "./ui-core.js";
 
 var WP_BLUR_KEY = "mht_wp_blur";
 var WP_SCRIM_KEY = "mht_wp_scrim";
@@ -317,6 +317,7 @@ export function closeCropModal() {
   cropState.dragging = false;
   cropState.pinching = false;
   layer.hidden = true;
+  popModalFocus(layer);
   syncScrollLock();
 }
 
@@ -350,6 +351,7 @@ function openCropperWithImage(img, slot) {
   cropState.open = true;
   if (wasHidden) layerBackPush("cropModal");
   syncScrollLock();
+  pushModalFocus(layer);
 
   requestAnimationFrame(function () {
     layoutCropFrame();

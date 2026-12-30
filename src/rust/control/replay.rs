@@ -586,7 +586,7 @@ fn replay_csv_records(
             local_hhmm: None,
             app_charge_fg_pkg: None,
             app_charge_rule: None,
-            wired_boost_oem_gate: Default::default(),
+            wired_boost_oem_gate: crate::control::thresholds::verified_bench_gate(),
         };
 
         let pre_eff_cap = engine.effective_cap_ma();

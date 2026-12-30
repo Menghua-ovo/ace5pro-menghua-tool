@@ -221,6 +221,8 @@ pub fn sync_shutdown_voltage_with_opts(
     let vbat_mv = read_live_vbat_cell_mv(env, cell_series).unwrap_or(0);
     let mut ok = true;
     let mut guard_blocked = false;
+    let mut seen_shutdown = 0usize;
+    let mut seen_term = 0usize;
     for node in SHUTDOWN_VOLT_NODES {
         let is_term = node == "GAUGE_TERM_VOLTAGE" || node == "TARGET_TERM_VOLTAGE";
         let force = enable == 1 && (!is_term || term_enable == 1);
@@ -228,6 +230,11 @@ pub fn sync_shutdown_voltage_with_opts(
         let fv = env.vot_dir.join(node).join("force_val");
         if !fa.exists() || !fv.exists() {
             continue;
+        }
+        if is_term {
+            seen_term += 1;
+        } else {
+            seen_shutdown += 1;
         }
         if !is_term && conflict != "none" {
             // 让渡给独立 uvctl/uv2800 模块：不覆写关机电压节点。
@@ -262,10 +269,30 @@ pub fn sync_shutdown_voltage_with_opts(
             ok &= vset(env, &fv, "0");
         }
     }
+    // V3.3.0 4G（B01/纠偏 3）：按「关机电压组 / 截止电压组」分组判定缺节点，绝不因别名节点缺失误伤。
+    if enable == 1 && conflict == "none" && seen_shutdown == 0 {
+        ok = false;
+    }
+    if enable == 1 && term_enable == 1 && seen_term == 0 {
+        ok = false;
+    }
     if !guard_blocked {
         clear_uv_guard(env);
     }
     ok
+}
+
+/// V3.3.0 4G（B01）：现场是否存在任一「关机电压组」/「截止电压组」节点文件对。
+pub fn shutdown_nodes_present(env: &SysEnv, term: bool) -> bool {
+    let nodes: &[&str] = if term {
+        &["GAUGE_TERM_VOLTAGE", "TARGET_TERM_VOLTAGE"]
+    } else {
+        &["GAUGE_SHUTDOWN_VOLTAGE", "TARGET_SHUTDOWN_VOLTAGE"]
+    };
+    nodes.iter().any(|n| {
+        let d = env.vot_dir.join(n);
+        d.join("force_active").exists() && d.join("force_val").exists()
+    })
 }
 
 /// 读取 `.uv_guard` 拦截原因；无文件 / 空文件返回 `None`。

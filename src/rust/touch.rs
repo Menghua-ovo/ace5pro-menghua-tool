@@ -152,16 +152,38 @@ pub fn write_state(
     note: &str,
 ) -> bool {
     let body = format!(
-        "available={}\nenabled={}\nrate={}\napplied={}\nnote={}\npid={}\nupdated={}\n",
+        "available={}\nenabled={}\nrate={}\napplied={}\nnote={}\npid={}\nupdated={}\nboot_id={}\n",
         available,
         enabled,
         rate,
         applied,
         note,
         std::process::id(),
-        epoch_secs()
+        epoch_secs(),
+        crate::zram::boot_id(env)
     );
     write_atomic(&env.log_dir.join(".touch_state"), &body, 0o644, false).is_ok()
+}
+
+/// V3.3.0 4G（A05）：本模块是否曾实际接管并写入过采样率（有效 `.touch_state` 且 boot_id 匹配）。
+pub fn owned_state(env: &SysEnv) -> bool {
+    let Some(txt) = read_full(&env.log_dir.join(".touch_state")) else {
+        return false;
+    };
+    let (mut enabled, mut applied, mut bid) = (None, None, None);
+    for l in txt.lines() {
+        if let Some((k, v)) = l.split_once('=') {
+            match k.trim() {
+                "enabled" => enabled = v.trim().parse::<u8>().ok(),
+                "applied" => applied = v.trim().parse::<u8>().ok(),
+                "boot_id" => bid = Some(v.trim().to_string()),
+                _ => {}
+            }
+        }
+    }
+    enabled == Some(1)
+        && applied == Some(1)
+        && bid.as_deref().map_or(true, |b| b == crate::zram::boot_id(env))
 }
 
 #[cfg(test)]
@@ -186,6 +208,33 @@ pub fn fg_pkg(env: &SysEnv) -> Option<String> {
     }
 }
 
+/// V3.3.0 4G（B04）：前台包名缓存有效期（ms）。
+pub const FG_TTL_MS: i64 = 15_000;
+
+fn fg_ok_file(env: &SysEnv) -> PathBuf {
+    env.log_dir.join(".touch_fg.ok")
+}
+
+fn write_fg_ok_ms(env: &SysEnv) {
+    let _ = write_atomic(
+        &fg_ok_file(env),
+        &format!("{}\n", crate::sys::now_ms()),
+        0o644,
+        false,
+    );
+}
+
+/// 仅当最近一次**成功**查询时间在 TTL 内才返回包名；过期/缺失即清缓存并按无命中回退。
+pub fn fg_pkg_fresh(env: &SysEnv, ttl_ms: i64) -> Option<String> {
+    let ok_ms = read_trimmed(&fg_ok_file(env)).and_then(|s| s.parse::<i64>().ok())?;
+    let now = crate::sys::now_ms() as i64;
+    if ok_ms <= 0 || now < ok_ms || now.saturating_sub(ok_ms) > ttl_ms {
+        clear_fg_cache(env);
+        return None;
+    }
+    fg_pkg(env)
+}
+
 fn write_fg_ts(env: &SysEnv) {
     let _ = write_atomic(
         &env.log_dir.join(".touch_fg.ts"),
@@ -198,7 +247,8 @@ fn write_fg_ts(env: &SysEnv) {
 /// V3.3.0 4F（B04）：`.touch_fg.fail` 连续失败计数与阈值。
 const FG_FAIL_FILE: &str = ".touch_fg.fail";
 const FG_FAIL_THRESHOLD: u32 = 3;
-const FG_QUERY_TIMEOUT_SECS: i64 = 5;
+/// V3.3.0 4G（B04）：`dumpsys` 查询子进程可中止超时（ms）。
+const FG_QUERY_TIMEOUT_MS: u64 = 5_000;
 
 pub fn fg_fail_threshold_reached(fail_streak: u32) -> bool {
     fail_streak >= FG_FAIL_THRESHOLD
@@ -283,6 +333,10 @@ pub fn clear_fg_cache(env: &SysEnv) {
     if ts.exists() {
         let _ = fs::remove_file(&ts);
     }
+    let ok = fg_ok_file(env);
+    if ok.exists() {
+        let _ = fs::remove_file(&ok);
+    }
 }
 
 /// 按 ≥6s 节流刷新 `.touch_fg`；只调用 `fg_pkg_query`（dumpsys），绝不写触控寄存器。
@@ -298,23 +352,54 @@ pub fn refresh_fg_if_due(env: &SysEnv, now_secs: i64) -> bool {
     true
 }
 
-/// 查询一次前台应用并写缓存（对齐 `fg_pkg_query`）。
-pub fn fg_pkg_query(env: &SysEnv) -> Option<String> {
-    write_fg_ts(env);
-    let t0 = mono_secs();
-    let out = Command::new(find_cmd("dumpsys"))
+/// V3.3.0 4G（B04）：带可中止超时的 `dumpsys` 子进程（stdout 落临时文件防管道阻塞；超时 kill+wait 回收）。
+fn run_dumpsys_timeout(env: &SysEnv, bin: &Path, timeout_ms: u64) -> Option<String> {
+    let _ = fs::create_dir_all(&env.log_dir);
+    let out_path = env.log_dir.join(".touch_fg.out");
+    let _ = fs::remove_file(&out_path);
+    let f = fs::File::create(&out_path).ok()?;
+    let mut child = Command::new(bin)
         .args(["activity", "activities"])
-        .output();
-    let elapsed = mono_secs().saturating_sub(t0);
-    let Ok(out) = out else {
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(f))
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => {
+                let _ = child.wait();
+                let text = fs::read_to_string(&out_path).unwrap_or_default();
+                let _ = fs::remove_file(&out_path);
+                return if st.success() { Some(text) } else { None };
+            }
+            Ok(None) => {
+                if start.elapsed().as_millis() as u64 >= timeout_ms {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = fs::remove_file(&out_path);
+                    return None;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = fs::remove_file(&out_path);
+                return None;
+            }
+        }
+    }
+}
+
+/// 可注入命令路径与超时的前台查询（单测零全局 PATH 竞态）。
+pub fn fg_pkg_query_with_bin(env: &SysEnv, bin: &Path, timeout_ms: u64) -> Option<String> {
+    write_fg_ts(env);
+    let Some(text) = run_dumpsys_timeout(env, bin, timeout_ms) else {
         note_fg_query_failure(env);
         return None;
     };
-    if !out.status.success() || elapsed > FG_QUERY_TIMEOUT_SECS {
-        note_fg_query_failure(env);
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
     for line in text.lines() {
         if !line.contains("ResumedActivity") {
             continue;
@@ -332,6 +417,7 @@ pub fn fg_pkg_query(env: &SysEnv) -> Option<String> {
             {
                 clear_fg_fail(env);
                 let _ = fs::write(env.log_dir.join(".touch_fg"), "");
+                write_fg_ok_ms(env);
                 return None;
             }
             clear_fg_fail(env);
@@ -341,11 +427,17 @@ pub fn fg_pkg_query(env: &SysEnv) -> Option<String> {
                 0o644,
                 false,
             );
+            write_fg_ok_ms(env);
             return Some(pkg.to_string());
         }
     }
     note_fg_query_failure(env);
     None
+}
+
+/// 查询一次前台应用并写缓存（对齐 `fg_pkg_query`）。
+pub fn fg_pkg_query(env: &SysEnv) -> Option<String> {
+    fg_pkg_query_with_bin(env, &find_cmd("dumpsys"), FG_QUERY_TIMEOUT_MS)
 }
 
 /// 按规则表取该应用的档位；未命中返回 `None`。
@@ -432,6 +524,11 @@ pub fn restore_rate(bin: &Path) -> bool {
 
 pub fn apply_once(env: &SysEnv) -> i32 {
     let cfg = read_touch_conf(env);
+    // V3.3.0 4G（A05）：关闭态且无本轮有效接管记录时绝不盲写 120Hz、绝不创建 .touch_state。
+    if cfg.enable == 0 && !owned_state(env) {
+        log_touch(env, "apply_once: disabled & no owned touch state -> skip");
+        return 0;
+    }
     let Some(bin) = find_touch_bin() else {
         write_state(env, 0, cfg.enable, cfg.rate, 0, "bin_missing");
         log_touch(env, "apply failed: touchHidlTest not found");
@@ -453,8 +550,20 @@ pub fn apply_once(env: &SysEnv) -> i32 {
             );
         }
     } else {
+        // V3.3.0 4G（A05）：从未实际接管过采样率时绝不盲写 120Hz、绝不创建 .touch_state。
+        if !owned_state(env) {
+            log_touch(env, "apply_once: disabled & no owned touch state -> skip restore 120Hz");
+            return 0;
+        }
         let ok = restore_rate(&bin);
-        write_state(env, 1, 0, cfg.rate, 0, if ok { "restored" } else { "restore_error" });
+        write_state(
+            env,
+            1,
+            0,
+            cfg.rate,
+            0,
+            if ok { "restored" } else { "restore_failed" },
+        );
         if !ok {
             return 1;
         }
@@ -463,6 +572,11 @@ pub fn apply_once(env: &SysEnv) -> i32 {
 }
 
 pub fn restore(env: &SysEnv) -> i32 {
+    // V3.3.0 4G（A05）：仅本模块曾实际接管（有效 .touch_state）时才执行恢复 120Hz。
+    if !owned_state(env) {
+        log_touch(env, "restore skipped: no owned touch state");
+        return 0;
+    }
     let cfg = read_touch_conf(env);
     if let Some(bin) = find_touch_bin() {
         let ok = restore_rate(&bin);
@@ -472,7 +586,7 @@ pub fn restore(env: &SysEnv) -> i32 {
             0,
             cfg.rate,
             0,
-            if ok { "restored" } else { "restore_error" },
+            if ok { "restored" } else { "restore_failed" },
         );
         log_touch(
             env,
@@ -612,19 +726,40 @@ pub fn run_loop(env: &SysEnv, parent_pid: u32) -> i32 {
                 )
             }
         } else {
-            if last_en != 0 {
-                if restore_rate(&bin) {
-                    log_touch(env, "disabled; restore 120Hz");
-                } else {
-                    log_touch(env, "disabled; restore warning: some registers failed");
+            // V3.3.0 4G（A05）：关闭态首轮且无本轮有效 `.touch_state` 接管记录时，
+            // 绝不盲写 120Hz、绝不创建 `.touch_state`。
+            let owned = last_en == 1 || owned_state(env);
+            if !owned {
+                if last_sig != "disabled|idle" {
+                    log_touch(
+                        env,
+                        "disabled; no owned touch state -> skip restore 120Hz & state write",
+                    );
                 }
+                last_sig = "disabled|idle".to_string();
+                last_en = cfg.enable;
+                rotate_touch_log(env);
+                thread::sleep(Duration::from_secs(2));
+                continue;
             }
-            (
-                format!("1|0|{}|0|restored", cfg.rate),
-                cfg.rate,
-                0u8,
-                "restored",
-            )
+            if restore_rate(&bin) {
+                log_touch(env, "disabled; restore 120Hz");
+                (
+                    format!("1|0|{}|0|restored", cfg.rate),
+                    cfg.rate,
+                    0u8,
+                    "restored",
+                )
+            } else {
+                // 失败：保留 `.touch_state` 并记 restore_failed，下拍继续重试。
+                log_touch(env, "disabled; restore failed -> keep state & retry");
+                (
+                    format!("1|0|{}|0|restore_failed", cfg.rate),
+                    cfg.rate,
+                    0u8,
+                    "restore_failed",
+                )
+            }
         };
         if sig != last_sig {
             match note {
@@ -636,12 +771,14 @@ pub fn run_loop(env: &SysEnv, parent_pid: u32) -> i32 {
                     env,
                     &format!("apply warning rate={}Hz (some registers failed)", rate),
                 ),
+                "restore_failed" => log_touch(env, "disabled; restore failed (retry next tick)"),
                 _ => {}
             }
             write_state(env, 1, cfg.enable, rate, applied, note);
             last_sig = sig;
         }
-        last_en = cfg.enable;
+        // restore_failed 时保留 last_en=1 以便下一拍重试恢复。
+        last_en = if note == "restore_failed" { 1 } else { cfg.enable };
         rotate_touch_log(env);
         thread::sleep(Duration::from_secs(2));
     }

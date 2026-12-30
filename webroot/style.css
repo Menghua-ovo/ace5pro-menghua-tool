@@ -17,6 +17,7 @@
   --mx-primary-text: color-mix(in srgb, var(--accent-base, #3482ff) 78%, #000);
 
   --mx-green: #22b368;
+  --mx-green-text: #126f47;
   --mx-green-tint: rgba(34, 179, 104, 0.12);
   --mx-amber: #f08c00;
   --mx-amber-tint: rgba(240, 140, 0, 0.12);
@@ -35,6 +36,7 @@
   --radius-btn: 14px;
   --top-inset: max(env(safe-area-inset-top, 0px), var(--window-inset-top, 0px));
   --bottom-inset: max(env(safe-area-inset-bottom, 0px), var(--window-inset-bottom, 0px));
+  --panel-bottom-pad: calc(96px + var(--bottom-inset));
   --mx-spring-sheet: linear(0,.0253,.0878,.1718,.2658,.362,.455,.5416,.6198,.6889,
     .7488,.7999,.8427,.8781,.907,.9303,.9489,.9634,.9746,.9832,.9896,.9942,
     .9975,.9998,1.0013,1.0023,1.0028);
@@ -58,6 +60,7 @@
     --mx-primary-text: color-mix(in srgb, var(--accent-base, #3d89ff) 42%, #ffffff);
 
     --mx-green: #30d158;
+    --mx-green-text: #30d158;
     --mx-green-tint: rgba(48, 209, 88, 0.16);
     --mx-amber: #ff9f0a;
     --mx-amber-tint: rgba(255, 159, 10, 0.16);
@@ -88,6 +91,7 @@
   --mx-primary-tint: color-mix(in srgb, var(--accent-base, #3d89ff) 17%, transparent);
   --mx-primary-text: color-mix(in srgb, var(--accent-base, #3d89ff) 42%, #ffffff);
   --mx-green: #30d158;
+  --mx-green-text: #30d158;
   --mx-green-tint: rgba(48, 209, 88, 0.16);
   --mx-amber: #ff9f0a;
   --mx-amber-tint: rgba(255, 159, 10, 0.16);
@@ -493,10 +497,22 @@ html, body {
   -webkit-overflow-scrolling: touch;
   overscroll-behavior-y: auto;
   touch-action: pan-y;
-  padding: 10px 16px calc(96px + var(--bottom-inset));
+  padding: 10px 16px var(--panel-bottom-pad);
+}
+html.has-save-bar {
+  --panel-bottom-pad: calc(172px + var(--bottom-inset));
 }
 html.has-save-bar .tab-panel {
-  padding-bottom: calc(164px + var(--bottom-inset));
+  padding-bottom: var(--panel-bottom-pad);
+}
+.card-head p,
+.touch-tip,
+.row-text span,
+.hint,
+.guide-row-text,
+code {
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .tab-panel[aria-hidden="true"] { pointer-events: none; }
 
@@ -2776,7 +2792,7 @@ html[data-ui-style="material"] .bright-preset-group .chip-btn.bright-preset {
   opacity: 0.72;
   font-variant-numeric: tabular-nums;
 }
-.charge-limit-bar.level-ok { background: var(--mx-green-tint); color: var(--mx-green); border-color: color-mix(in srgb, var(--mx-green) 26%, transparent); }
+.charge-limit-bar.level-ok { background: var(--mx-green-tint); color: var(--mx-green-text); border-color: color-mix(in srgb, var(--mx-green) 26%, transparent); }
 .charge-limit-bar.level-ok .charge-limit-dot { background: var(--mx-green); }
 .charge-limit-bar.level-warn { background: var(--mx-amber-tint); color: var(--mx-amber); border-color: color-mix(in srgb, var(--mx-amber) 30%, transparent); }
 .charge-limit-bar.level-warn .charge-limit-dot { background: var(--mx-amber); }

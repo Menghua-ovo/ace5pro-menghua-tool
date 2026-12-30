@@ -322,14 +322,19 @@ public final class ChargingNotifyService extends Service {
             if (!running) {
                 return;
             }
-            double powerW = parseDouble(kv.get("PACK_MW")) / 1000.0;
+            double packMw = parseDouble(kv.get("PACK_MW"));
+            double powerW = packMw / 1000.0;
+            double ibatMa = parseDouble(kv.get("IBAT_MA"));
+            boolean netDischarging = ibatMa > 0.0 && packMw >= 50.0;
             double tempC = parseDouble(kv.get("BATT_TEMP")) / 10.0;
             String phase = phaseLabel(kv.get("CTL_PHASE"));
             String limit = kv.get("LIMIT_TEXT");
             if (limit == null) {
                 limit = "";
             }
-            String title = String.format(Locale.US, "%.1f W · %.1f°C", powerW, tempC);
+            String title = netDischarging
+                    ? String.format(Locale.US, "净放电 -%.1f W · %.1f°C", powerW, tempC)
+                    : String.format(Locale.US, "%.1f W · %.1f°C", powerW, tempC);
             String text = limit.length() > 0 ? phase + " · " + limit : phase;
             Notification n = buildNotification(title, text);
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);

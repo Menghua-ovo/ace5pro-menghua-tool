@@ -186,43 +186,98 @@ _set_conf_key() {
     fi
 }
 
-# 原地安装（MODPATH 即模块目录）时，现有配置就是用户配置
-[ "$_modpath_norm" = "/data/adb/modules/menghua_ace5pro" ] && [ -f "$_new_conf" ] && _have_conf=1
+# 安全复制单个文件并校验退出码
+_mh_cp_checked() {
+    local _src=$1 _dst=$2 _label=$3
+    if cp -af "$_src" "$_dst" && [ -e "$_dst" ]; then
+        return 0
+    fi
+    ui_print "- 警告: 保留 ${_label} 失败（$_src -> $_dst）"
+    return 1
+}
 
-# 覆盖升级：保留当前新模块目录中的配置与历史记录
-if [ -n "$_modpath_norm" ] && [ "$_modpath_norm" != "/data/adb/modules/menghua_ace5pro" ]; then
-    _cur=/data/adb/modules/menghua_ace5pro
-    if [ -f "$_cur/menghua_ace5pro.conf" ]; then
+# 跨 ID 迁移单文件：目标不存在直接复制；同名则先 cmp -s，内容一致跳过，内容不同改名保留
+_mh_migrate_file_safe() {
+    local _src=$1 _dst=$2 _old_id=$3 _alt _idx
+    [ -f "$_src" ] || return 0
+    if [ ! -e "$_dst" ]; then
+        cp -af "$_src" "$_dst" && [ -f "$_dst" ] && return 0
+        ui_print "- 警告: 迁移失败: ${_src##*/} -> ${_dst##*/}"
+        return 1
+    fi
+    if cmp -s "$_src" "$_dst" 2>/dev/null; then
+        return 0
+    fi
+    _alt="${_dst}.migrated_${_old_id}"
+    if [ -e "$_alt" ]; then
+        _idx=1
+        while [ -e "${_alt}.${_idx}" ] && [ "$_idx" -lt 100 ]; do
+            _idx=$((_idx + 1))
+        done
+        _alt="${_alt}.${_idx}"
+    fi
+    if cp -af "$_src" "$_alt" && [ -f "$_alt" ]; then
+        ui_print "- [迁移保留] 同名异内容，已保留为: ${_alt##*/}"
+        return 0
+    fi
+    ui_print "- 警告: 迁移同名异内容文件失败: ${_src##*/} -> ${_alt##*/}"
+    return 1
+}
+
+# 确定覆盖升级/原地备份保留源（支持 update-binary 原地备份目录 MHT_INPLACE_BAK）
+_upgrade_src=""
+_upgrade_from_bak=0
+if [ -n "${MHT_INPLACE_BAK:-}" ] && [ -d "$MHT_INPLACE_BAK" ]; then
+    _upgrade_src="$MHT_INPLACE_BAK"
+    _upgrade_from_bak=1
+elif [ -n "$_modpath_norm" ] && [ "$_modpath_norm" != "/data/adb/modules/menghua_ace5pro" ] && [ -d "/data/adb/modules/menghua_ace5pro" ]; then
+    _upgrade_src="/data/adb/modules/menghua_ace5pro"
+elif [ "$_modpath_norm" = "/data/adb/modules/menghua_ace5pro" ] && [ -f "$_new_conf" ]; then
+    # 原地安装且未经过备份时，现有配置即用户配置
+    _have_conf=1
+fi
+
+# 覆盖升级 / 原地恢复：逐项复制并校验配置、规则、自定义图片与历史日志
+_upgrade_ok=1
+if [ -n "$_upgrade_src" ]; then
+    if [ -f "$_upgrade_src/menghua_ace5pro.conf" ]; then
         ui_print "- 保留已有配置: menghua_ace5pro.conf"
-        cp -af "$_cur/menghua_ace5pro.conf" "$_new_conf"
-        _have_conf=1
+        if _mh_cp_checked "$_upgrade_src/menghua_ace5pro.conf" "$_new_conf" "menghua_ace5pro.conf" && [ -s "$_new_conf" ]; then
+            _have_conf=1
+        else
+            _upgrade_ok=0
+        fi
     fi
-    # 触控按应用规则与应用名称映射（用户数据，必须跨升级保留）
-    if [ -f "$_cur/touch_rules.conf" ]; then
-        ui_print "- 保留触控按应用规则: touch_rules.conf"
-        cp -af "$_cur/touch_rules.conf" "$MODPATH/touch_rules.conf"
-    fi
-    # 前台应用联动充电规则（用户数据，必须跨升级保留）
-    if [ -f "$_cur/app_charge_rules.conf" ]; then
-        ui_print "- 保留前台应用联动规则: app_charge_rules.conf"
-        cp -af "$_cur/app_charge_rules.conf" "$MODPATH/app_charge_rules.conf"
-    fi
-    if [ -f "$_cur/app_names.conf" ]; then
-        ui_print "- 保留应用名称映射: app_names.conf"
-        cp -af "$_cur/app_names.conf" "$MODPATH/app_names.conf"
-    fi
-    # V3.2.0 3E：保留自定义模块内壁纸与首页状态卡背景图
-    for _img in custom_wallpaper.jpg custom_hero_bg.jpg; do
-        if [ -f "$_cur/webroot/$_img" ]; then
-            ui_print "- 保留自定义图片: webroot/$_img"
-            mkdir -p "$MODPATH/webroot"
-            cp -af "$_cur/webroot/$_img" "$MODPATH/webroot/$_img"
+    # 触控按应用规则、前台联动规则、冲突裁决与应用名称映射（用户数据，必须跨升级保留并逐项验错）
+    for _ufile in touch_rules.conf touch_app_rules.conf app_charge_rules.conf app_names.conf conflict_decisions.conf; do
+        if [ -f "$_upgrade_src/$_ufile" ]; then
+            ui_print "- 保留用户规则: $_ufile"
+            _mh_cp_checked "$_upgrade_src/$_ufile" "$MODPATH/$_ufile" "$_ufile" || _upgrade_ok=0
         fi
     done
-    if [ -d "$_cur/logs" ]; then
+    # V3.2.0 3E：保留自定义模块内壁纸与首页状态卡背景图（含可能后缀变体）
+    for _img in custom_wallpaper.jpg custom_hero_bg.jpg; do
+        if [ -f "$_upgrade_src/webroot/$_img" ]; then
+            ui_print "- 保留自定义图片: webroot/$_img"
+            if mkdir -p "$MODPATH/webroot"; then
+                _mh_cp_checked "$_upgrade_src/webroot/$_img" "$MODPATH/webroot/$_img" "webroot/$_img" || _upgrade_ok=0
+            else
+                _upgrade_ok=0
+                ui_print "- 警告: 创建 $MODPATH/webroot 失败"
+            fi
+        fi
+    done
+    if [ -d "$_upgrade_src/logs" ]; then
         ui_print "- 保留历史日志与充电记录: logs/"
-        mkdir -p "$MODPATH/logs"
-        cp -af "$_cur/logs/." "$MODPATH/logs/" 2>/dev/null
+        if mkdir -p "$MODPATH/logs" && cp -af "$_upgrade_src/logs/." "$MODPATH/logs/"; then
+            if [ -f "$_upgrade_src/logs/conflict_decisions.conf" ] && [ ! -f "$MODPATH/logs/conflict_decisions.conf" ]; then
+                _upgrade_ok=0
+                ui_print "- 警告: 冲突裁决记录 conflict_decisions.conf 复制校验失败"
+            fi
+        else
+            _upgrade_ok=0
+            ui_print "- 警告: 保留 logs/ 历史记录时发生复制错误，请检查存储空间"
+        fi
         rm -rf "$MODPATH/logs/.menghua_ace5pro.lock" \
                "$MODPATH/logs/.service.lock" \
                "$MODPATH/logs/.conf.lock" \
@@ -241,6 +296,8 @@ if [ -n "$_modpath_norm" ] && [ "$_modpath_norm" != "/data/adb/modules/menghua_a
               "$MODPATH/logs/.temp_full_once" \
               "$MODPATH/logs/.wait.pid" \
               "$MODPATH/logs/.dt_term_coeff_cache" \
+              "$MODPATH/logs/.zram_managed" \
+              "$MODPATH/logs/.csv_rows.cache" \
               "$MODPATH/logs/.thermal.tmp."* \
               "$MODPATH/logs/.state.tmp."* 2>/dev/null
         # 安装期避让记录每次重扫；用户二选一裁决记录必须保留
@@ -250,6 +307,9 @@ fi
 # ---- 覆盖升级：按本机导出 CRC 选包刷新内置 LZ4KDS preinit（零侵入，默认不创建）----
 _old_mod=/data/adb/modules/menghua_ace5pro
 _old_preinit_conf="$_old_mod/preinit/preinit.conf"
+if [ "$_upgrade_from_bak" = "1" ] && [ -f "$MHT_INPLACE_BAK/preinit/preinit.conf" ]; then
+    _old_preinit_conf="$MHT_INPLACE_BAK/preinit/preinit.conf"
+fi
 _ext_conflict=0
 for _root in /data/adb/modules /data/adb/modules_update; do
     for _id in lz4kds lz4kds_sidecar op13_zram_extend ace5pro_lz4kds Easy_ZRAM; do
@@ -284,9 +344,9 @@ if [ -f "$_old_preinit_conf" ] && [ "$_ext_conflict" = "0" ]; then
     if [ -n "$_ko_rel" ] && [ -f "$MODPATH/$_ko_rel" ]; then
         mkdir -p "$MODPATH/preinit"
         cp -f "$MODPATH/$_ko_rel" "$MODPATH/preinit/oplus_bsp_hybridswap_zram.ko"
-        # 原地安装时 MODPATH 与旧模块目录相同，禁止同文件自拷贝
-        if [ "$_modpath_norm" != "$_old_mod" ]; then
-            cp -f "$_old_preinit_conf" "$MODPATH/preinit/preinit.conf"
+        # 原地安装且未从备份目录读取时禁止同文件自拷贝
+        if [ "$_old_preinit_conf" != "$MODPATH/preinit/preinit.conf" ]; then
+            cp -f "$_old_preinit_conf" "$MODPATH/preinit/preinit.conf" || _upgrade_ok=0
         fi
         ui_print "- 已按本机内核导出 CRC 刷新内置 LZ4KDS KO（$_ko_rel）"
     else
@@ -301,18 +361,30 @@ else
         ui_print "- 检测到外部 ZRAM/LZ4KDS 模块活跃，本模块已自动避让并清理自身 preinit 与 metadata 副本（原模块文件完整保留）"
     fi
 fi
-# ---- 从旧 pkr110_menghuaovo 模块迁移配置、日志与 CSV ----
+# 仅在全部恢复项核验无误后清理原地安装临时备份目录；有任一失败则保留目录供手工找回
+if [ "$_upgrade_from_bak" = "1" ]; then
+    if [ "$_upgrade_ok" = "1" ]; then
+        rm -rf "$MHT_INPLACE_BAK" 2>/dev/null
+    else
+        ui_print "- 警告: 部分旧数据恢复校验未通过，已保留备份目录 $MHT_INPLACE_BAK 供手工核查"
+    fi
+fi
+# ---- 从旧 pkr110_menghuaovo 模块迁移配置、日志与 CSV（同名异内容改名保留，绝不丢数）----
 _old=/data/adb/modules/pkr110_menghuaovo
 if [ -d "$_old" ] && [ "$_old" != "$_modpath_norm" ]; then
     ui_print "- 检测到旧 PKR110-menghuaovo 模块，迁移配置与历史记录"
     _mig_ok=1
-    if [ "$_have_conf" = "0" ] && [ -f "$_old/pkr110.conf" ]; then
-        if cp -af "$_old/pkr110.conf" "$_new_conf" && [ -s "$_new_conf" ]; then
-            _have_conf=1
-            ui_print "- 已迁移旧配置: pkr110.conf -> menghua_ace5pro.conf"
+    if [ -f "$_old/pkr110.conf" ]; then
+        if [ "$_have_conf" = "0" ]; then
+            if cp -af "$_old/pkr110.conf" "$_new_conf" && [ -s "$_new_conf" ]; then
+                _have_conf=1
+                ui_print "- 已迁移旧配置: pkr110.conf -> menghua_ace5pro.conf"
+            else
+                _mig_ok=0
+                ui_print "- 警告: 旧配置 pkr110.conf 复制失败，已保留原目录"
+            fi
         else
-            _mig_ok=0
-            ui_print "- 警告: 旧配置 pkr110.conf 复制失败，已保留原目录"
+            _mh_migrate_file_safe "$_old/pkr110.conf" "$_new_conf" "pkr110_menghuaovo" || _mig_ok=0
         fi
     fi
     if [ -d "$_old/logs" ]; then
@@ -324,18 +396,22 @@ if [ -d "$_old" ] && [ "$_old" != "$_modpath_norm" ]; then
                     pkr110.log.*) _dst="$MODPATH/logs/menghua_ace5pro.log.${f##*.}" ;;
                     *) continue ;;
                 esac
-                if [ ! -e "$_dst" ]; then
-                    cp -af "$f" "$_dst" || _mig_ok=0
-                fi
+                _mh_migrate_file_safe "$f" "$_dst" "pkr110_menghuaovo" || _mig_ok=0
             done
             for f in "$_old"/logs/pkr110-run-*.csv*; do
                 [ -f "$f" ] || continue
                 _b=${f##*/}
                 _b=${_b#pkr110-run-}
                 _dst="$MODPATH/logs/menghua_ace5pro-run-$_b"
-                if [ ! -e "$_dst" ]; then
-                    cp -af "$f" "$_dst" || _mig_ok=0
-                fi
+                _mh_migrate_file_safe "$f" "$_dst" "pkr110_menghuaovo" || _mig_ok=0
+            done
+            for f in "$_old"/logs/*.csv "$_old"/logs/*.csv.gz "$_old"/logs/*.log; do
+                [ -f "$f" ] || continue
+                case "${f##*/}" in
+                    pkr110.log|pkr110.log.*|pkr110-run-*) continue ;;
+                esac
+                _dst="$MODPATH/logs/${f##*/}"
+                _mh_migrate_file_safe "$f" "$_dst" "pkr110_menghuaovo" || _mig_ok=0
             done
             if [ "$_mig_ok" = "1" ]; then
                 ui_print "- 已迁移历史日志与 CSV"
@@ -347,7 +423,7 @@ if [ -d "$_old" ] && [ "$_old" != "$_modpath_norm" ]; then
             ui_print "- 警告: 无法创建日志目录，已保留原目录"
         fi
     fi
-    if [ "$_mig_ok" = "1" ]; then
+    if [ "$_mig_ok" = "1" ] && [ "$_upgrade_ok" = "1" ]; then
         touch "$_old/disable" "$_old/remove" 2>/dev/null
         rm -rf "$_old" 2>/dev/null
         if [ -d "$_old" ]; then
@@ -357,7 +433,7 @@ if [ -d "$_old" ] && [ "$_old" != "$_modpath_norm" ]; then
         fi
     else
         touch "$_old/disable" 2>/dev/null
-        ui_print "- 警告: 迁移未完全成功，已仅停用旧模块并保留 $_old 文件供手工备份"
+        ui_print "- 警告: 迁移或升级校验未完全通过，已仅停用旧模块并保留 $_old 文件供手工备份"
     fi
 fi
 

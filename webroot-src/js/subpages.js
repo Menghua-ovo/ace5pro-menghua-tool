@@ -266,13 +266,17 @@ export function renderSubpageSummaries(d) {
   if (d.CFG_PPS_ENABLE !== "0") protos.push("PPS");
   var protoShort = protos.length === 3 ? "三协议" : (protos.length ? protos.join("/") : "无");
   var p55 = pps55wViewState(d);
-  var ppsTag = p55.key === "active" ? "55W 已激活"
-    : (p55.key === "ready" ? "55W 可激活"
-      : (p55.key === "off" ? "55W 未开启" : "33W"));
+  var ppsTag = p55.key === "master_off" ? "未接管"
+    : (p55.key === "limited" ? "受限"
+      : (p55.key === "active" ? "55W 已激活"
+        : (p55.key === "ready" ? "55W 可激活"
+          : (p55.key === "off" ? "55W 未开启" : "33W"))));
   var pdSt = pdWiredBoostViewState(d);
   setDirVal("dirChargingProtoVal",
     protoShort + " · " + ppsTag + (pdSt.dirTag ? (" · " + pdSt.dirTag) : ""),
-    (p55.tone === "ok" || pdSt.active) ? "ok" : "");
+    p55.key === "master_off" ? "muted"
+      : (p55.key === "limited" ? "warn"
+        : ((p55.tone === "ok" || pdSt.active) ? "ok" : "")));
 
   // 3. 自定义停充与临时充满
   if (d.TEMP_FULL_ONCE_ACTIVE === "1") {
@@ -318,8 +322,9 @@ export function renderSubpageSummaries(d) {
 
   // 7. ZRAM 与 LZ4KDS 内存压缩
   var bState = zramLz4kdsState(d);
+  var isSddcDefer = d.ZRAM_LZ4KDS_CONFLICT_KIND === "sddc" || d.ZRAM_LZ4KDS_DEFER_SOURCE === "sddc";
   if (d.ZRAM_LZ4KDS_CONFLICT === "1") {
-    setDirVal("dirFeaturesZramVal", "外挂接管 · 已让渡", "warn");
+    setDirVal("dirFeaturesZramVal", isSddcDefer ? "SDDC 已激活 · 已让渡" : "外挂接管 · 已让渡", "warn");
   } else if (bState.key === "active") {
     setDirVal("dirFeaturesZramVal", fmtSizeShort(d.ZRAM_SIZE_ACTIVE_MB || d.CFG_ZRAM_SIZE_MB) + " · 内置 LZ4KDS", "ok");
   } else if (bState.key === "pending") {
@@ -391,7 +396,8 @@ export function renderSubpageSummaries(d) {
   if (d.RUN_MODE === "disabled") {
     setDirVal("dirDiagHooksVal", "充电接管已停用", "muted");
   } else if (d.RUN_MODE === "failsafe") {
-    setDirVal("dirDiagHooksVal", "过压锁存", "warn");
+    var isFsBreaker = d.FAILSAFE_MODE === "breaker" || d.CTL_PHASE === "failsafe_latched" || d.LIMIT_CODE === "failsafe_breaker";
+    setDirVal("dirDiagHooksVal", isFsBreaker ? "过压熔断交还" : "过压锁存", "warn");
   } else if (d.RUN_MODE === "watchdog") {
     setDirVal("dirDiagHooksVal", "看门狗熔断", "warn");
   } else if (d.RUN_MODE === "user_fallback") {

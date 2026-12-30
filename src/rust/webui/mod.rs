@@ -41,7 +41,9 @@ pub(crate) use status::{
 };
 
 // bundle.rs 经 crate::webui:: 引用的 crate 内工具（原 pub(crate) 可见性不变）。
-pub(crate) use csv::{count_csv_rows, list_csv_files_sorted, load_csv_row_cache, read_csv_text};
+pub(crate) use csv::{
+    count_csv_rows, csv_data_rows, list_csv_files_sorted, load_csv_row_cache, read_csv_text,
+};
 pub(crate) use status::read_tail_text;
 
 // 仅测试引用的 crate 内符号（tests.rs 经 crate::webui:: 访问）。

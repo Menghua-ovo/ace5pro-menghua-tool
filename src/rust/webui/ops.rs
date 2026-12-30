@@ -12,7 +12,7 @@ use crate::config::{conf_update_keys, load_config_and_policy};
 use crate::sys::{
     clear_all_forces, clear_control_forces, clear_kernel_hooks, find_cmd, find_module_pids,
     find_module_pids_fast, format_compact_ts, format_ymd_hms, ht_hold_clear, kill_module_procs,
-    parse_u64_strict, read_full, read_trimmed, shell_temp_inject_clear, sync_plc_force_buck,
+    parse_u64_strict, read_trimmed, shell_temp_inject_clear, sync_plc_force_buck,
     write_atomic, SysEnv,
 };
 
@@ -192,21 +192,9 @@ fn validate_pkg(pkg: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
 }
 
+/// V3.3.0 4G（N31）：仅用于只读列表类入口（读失败按空列表展示，不参与覆盖写）。
 fn read_kv_file(path: &Path) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    if let Some(txt) = read_full(path) {
-        for raw in txt.lines() {
-            let line = raw.split('#').next().unwrap_or("").trim();
-            if let Some((k, v)) = line.split_once('=') {
-                let k = k.trim();
-                let v = v.trim();
-                if !k.is_empty() {
-                    out.push((k.to_string(), v.to_string()));
-                }
-            }
-        }
-    }
-    out
+    crate::sys::try_read_kv_file(path).unwrap_or_default()
 }
 
 fn write_kv_file(path: &Path, pairs: &[(String, String)]) -> bool {
@@ -251,7 +239,10 @@ pub fn cmd_touch_rules(env: &SysEnv, args: &[String]) -> (i32, String) {
     let rules_path = env.mod_dir.join("touch_rules.conf");
     match act {
         "list" => {
-            let rules = read_kv_file(&rules_path);
+            let rules = match crate::sys::try_read_kv_file(&rules_path) {
+                Ok(v) => v,
+                Err(_) => return (1, err_out("read_failed", None)),
+            };
             let mut out = String::from("RESULT=ok\n");
             for (i, (k, v)) in rules.iter().enumerate() {
                 out.push_str(&format!(
@@ -275,7 +266,10 @@ pub fn cmd_touch_rules(env: &SysEnv, args: &[String]) -> (i32, String) {
                 return (1, "RESULT=err\nCODE=bad_rate\n".into());
             };
             let rate = rate.clamp(60, 1000);
-            let mut rules = read_kv_file(&rules_path);
+            let mut rules = match crate::sys::try_read_kv_file(&rules_path) {
+                Ok(v) => v,
+                Err(_) => return (1, err_out("read_failed", None)),
+            };
             rules.retain(|(k, _)| k != pkg);
             rules.push((pkg.to_string(), rate.to_string()));
             if write_kv_file(&rules_path, &rules) {
@@ -290,7 +284,10 @@ pub fn cmd_touch_rules(env: &SysEnv, args: &[String]) -> (i32, String) {
             if !validate_pkg(pkg) {
                 return (1, "RESULT=err\nCODE=bad_pkg\n".into());
             }
-            let mut rules = read_kv_file(&rules_path);
+            let mut rules = match crate::sys::try_read_kv_file(&rules_path) {
+                Ok(v) => v,
+                Err(_) => return (1, err_out("read_failed", None)),
+            };
             rules.retain(|(k, _)| k != pkg);
             if write_kv_file(&rules_path, &rules) {
                 let _ = crate::touch::apply_once(env);
@@ -412,44 +409,24 @@ pub fn cmd_super_ps_backup(env: &SysEnv) -> (i32, String) {
             "RESULT=err\nCODE=already_applied\nERR=already_applied\nDETAIL=restore_first\n".into(),
         );
     }
-    let _ = fs::create_dir_all(&env.log_dir);
-    let backup = env.log_dir.join("devicepolicy.orig.xml");
-    let orig_state = env.log_dir.join(".devicepolicy.orig");
     let src = Path::new(SUPER_PS_POLICY_XML);
-    if src.is_file() {
-        let copy_res = fs::copy(src, &backup);
-        if copy_res.is_err() {
-            return (1, "RESULT=err\nCODE=backup_failed\nERR=backup_failed\n".into());
-        }
-        let _ = fs::write(&orig_state, "existed\n");
-    } else {
-        let _ = fs::remove_file(&backup);
-        let _ = fs::write(&orig_state, "absent\n");
+    if !crate::low_batt::backup(env, src) {
+        return (1, "RESULT=err\nCODE=backup_failed\nERR=backup_failed\n".into());
     }
-    let _ = fs::write(
-        env.log_dir.join(".devicepolicy.ver"),
-        getprop_value("ro.build.display.id"),
-    );
     (0, "RESULT=ok\nCODE=ok\n".into())
 }
 
 pub fn cmd_super_ps_restore(env: &SysEnv) -> (i32, String) {
-    let backup = env.log_dir.join("devicepolicy.orig.xml");
-    let orig_state = read_trimmed(&env.log_dir.join(".devicepolicy.orig")).unwrap_or_default();
     let src = Path::new(SUPER_PS_POLICY_XML);
-    if orig_state == "existed" && backup.is_file() {
-        // V3.3.0 4F（A09）：还原失败保留备份与 applied 标记，明确返回 err。
-        if fs::copy(&backup, src).is_err() {
-            return (1, "RESULT=err\nCODE=restore_failed\nERR=restore_failed\n".into());
-        }
-    } else if orig_state == "absent" && src.is_file() && fs::remove_file(src).is_err() {
+    // V3.3.0 4G（A09）：走键值级安全还原；失败保留备份与 applied 标记并明确返回 err。
+    if !crate::low_batt::native_restore(env, src) {
         return (1, "RESULT=err\nCODE=restore_failed\nERR=restore_failed\n".into());
     }
-    let _ = fs::remove_file(env.log_dir.join(".devicepolicy.applied"));
     let _ = conf_update_keys(env, &["LOW_BATT_HOLD_ENABLE=0".to_string()], false);
     let _ = Command::new(find_cmd("dumpsys"))
         .args(["battery", "reset"])
         .output();
+    let _ = fs::remove_file(crate::low_batt::faked_marker(env));
     (0, "RESULT=ok\nCODE=ok\n".into())
 }
 
@@ -593,7 +570,10 @@ pub(super) fn cmd_app_charge_rules(env: &SysEnv, args: &[String]) -> (i32, Strin
             let Some(profile) = crate::app_charge::AppChargeProfile::from_str(prof_s) else {
                 return (1, "RESULT=err\nCODE=bad_profile\n".into());
             };
-            let mut rules = read_kv_file(&path);
+            let mut rules = match crate::sys::try_read_kv_file(&path) {
+                Ok(v) => v,
+                Err(_) => return (1, err_out("read_failed", None)),
+            };
             rules.retain(|(k, _)| k != pkg);
             rules.push((pkg.to_string(), profile.as_str().to_string()));
             if write_kv_file(&path, &rules) {
@@ -607,7 +587,10 @@ pub(super) fn cmd_app_charge_rules(env: &SysEnv, args: &[String]) -> (i32, Strin
             if !crate::app_charge::valid_pkg(pkg) {
                 return (1, "RESULT=err\nCODE=bad_pkg\n".into());
             }
-            let mut rules = read_kv_file(&path);
+            let mut rules = match crate::sys::try_read_kv_file(&path) {
+                Ok(v) => v,
+                Err(_) => return (1, err_out("read_failed", None)),
+            };
             rules.retain(|(k, _)| k != pkg);
             if write_kv_file(&path, &rules) {
                 (0, "RESULT=ok\n".into())
@@ -616,7 +599,10 @@ pub(super) fn cmd_app_charge_rules(env: &SysEnv, args: &[String]) -> (i32, Strin
             }
         }
         "clear" => {
-            let _ = fs::write(&path, "");
+            // V3.3.0 4G（N31）：前台充电规则 clear 补齐写入结果校验。
+            if fs::write(&path, "").is_err() {
+                return (1, err_out("write_failed", None));
+            }
             (0, "RESULT=ok\n".into())
         }
         _ => (1, "RESULT=err\nCODE=unknown_action\n".into()),

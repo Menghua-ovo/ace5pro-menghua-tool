@@ -122,6 +122,46 @@ pub(crate) enum TermLevelSource {
     BelowMin,
 }
 
+/// V3.3.0 4G（B09）：截止电压来源（供 `BATT_TERM_VBAT_SRC`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TermVbatSrc {
+    Votable,
+    Sysfs,
+    Config,
+    Default3100,
+}
+
+impl TermVbatSrc {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Votable => "votable",
+            Self::Sysfs => "sysfs",
+            Self::Config => "config",
+            Self::Default3100 => "default_3100",
+        }
+    }
+}
+
+/// V3.3.0 4G（B09）：DT 截止系数表匹配方式（供 `BATT_TERM_TABLE_MATCH`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TermTableMatch {
+    ExactModel,
+    SingleFallback,
+    ConsensusFallback,
+    NoMatch,
+}
+
+impl TermTableMatch {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::ExactModel => "exact_model",
+            Self::SingleFallback => "single_fallback",
+            Self::ConsensusFallback => "consensus_fallback",
+            Self::NoMatch => "none",
+        }
+    }
+}
+
 pub(crate) fn select_term_level_src(
     table: &[TermCoeff],
     target_uv: u32,
@@ -572,13 +612,13 @@ fn valid_batt_type(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-pub(crate) fn probe_term_coeff_path(env: &SysEnv) -> Option<PathBuf> {
+pub(crate) fn probe_term_coeff_path_kind(env: &SysEnv) -> (Option<PathBuf>, TermTableMatch) {
     let gauge_dir = env.dt_root.join("soc/oplus,mms_gauge");
     let batt_type = read_trimmed(&env.batt_dir.join("battery_type")).unwrap_or_default();
     if valid_batt_type(&batt_type) {
         let p = gauge_dir.join(&batt_type).join("deep_spec,term_coeff");
         if p.is_file() {
-            return Some(p);
+            return (Some(p), TermTableMatch::ExactModel);
         }
     }
     // V3.3.0 4F（B09）：多电池子节点无精确型号命中时，仅当所有候选表内容一致才采用，
@@ -601,21 +641,26 @@ pub(crate) fn probe_term_coeff_path(env: &SysEnv) -> Option<PathBuf> {
         }
     }
     if candidates.len() == 1 {
-        return Some(candidates.remove(0).0);
+        return (Some(candidates.remove(0).0), TermTableMatch::SingleFallback);
     }
     if candidates.len() > 1 {
         let first = &candidates[0].1;
         if candidates.iter().all(|(_, b)| b == first) {
-            return Some(candidates.remove(0).0);
+            return (Some(candidates.remove(0).0), TermTableMatch::ConsensusFallback);
         }
-        return None;
+        return (None, TermTableMatch::NoMatch);
     }
     let fallback = gauge_dir.join("deep_spec,term_coeff");
     if fallback.is_file() {
-        Some(fallback)
+        (Some(fallback), TermTableMatch::SingleFallback)
     } else {
-        None
+        (None, TermTableMatch::NoMatch)
     }
+}
+
+#[cfg(test)]
+pub(crate) fn probe_term_coeff_path(env: &SysEnv) -> Option<PathBuf> {
+    probe_term_coeff_path_kind(env).0
 }
 
 pub(crate) struct TermCache {
@@ -716,7 +761,7 @@ fn read_term_file(path: &Path) -> Option<Vec<TermCoeff>> {
     }
 }
 
-fn term_coeff_table(env: &SysEnv) -> Option<Vec<TermCoeff>> {
+fn term_coeff_table(env: &SysEnv) -> (Option<Vec<TermCoeff>>, TermTableMatch) {
     let boot_id = read_trimmed(&env.boot_id_file)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "noboot".to_string());
@@ -741,45 +786,53 @@ fn term_coeff_table(env: &SysEnv) -> Option<Vec<TermCoeff>> {
     };
 
     if let Some(p) = env.dt_term_coeff_file.clone() {
-        let (mtime, size) = file_sig(&p)?;
+        let Some((mtime, size)) = file_sig(&p) else {
+            return (None, TermTableMatch::NoMatch);
+        };
         if let Some(t) = hit(Some(&p), mtime, size) {
-            return non_empty(t);
+            return (non_empty(t), TermTableMatch::ExactModel);
         }
         let table = read_term_file(&p).unwrap_or_default();
+        // V3.3.0 4G（B09）：仅有效解析出表才落盘缓存，空表不写永久负缓存。
+        if table.is_empty() {
+            return (None, TermTableMatch::NoMatch);
+        }
         write_term_cache(env, &boot_id, &dt_root, Some(&p), mtime, size, &table);
-        return non_empty(table);
+        return (Some(table), TermTableMatch::ExactModel);
     }
 
-    // 缓存命中快路径：同 boot_id + dt_root 下先校验缓存路径或负缓存，跳过 battery_type 读取与目录遍历。
+    // 正向缓存命中快路径（同 boot_id + dt_root + 路径/mtime/size 且表非空）。
     if let Some(ref c) = cached {
-        if c.boot_id == boot_id && c.dt_root == dt_root {
-            match c.path.as_deref() {
-                Some(p) if file_sig(p) == Some((c.mtime, c.size)) => {
-                    return non_empty(c.table.clone());
-                }
-                None => return None,
-                _ => {}
-            }
+        if c.boot_id == boot_id
+            && c.dt_root == dt_root
+            && !c.table.is_empty()
+            && c.path
+                .as_deref()
+                .is_some_and(|p| file_sig(p) == Some((c.mtime, c.size)))
+        {
+            let (_, kind) = probe_term_coeff_path_kind(env);
+            return (Some(c.table.clone()), kind);
         }
     }
 
-    match probe_term_coeff_path(env) {
+    let (path, kind) = probe_term_coeff_path_kind(env);
+    match path {
         Some(p) => {
-            let (mtime, size) = file_sig(&p)?;
+            let Some((mtime, size)) = file_sig(&p) else {
+                return (None, kind);
+            };
             if let Some(t) = hit(Some(&p), mtime, size) {
-                return non_empty(t);
+                return (non_empty(t), kind);
             }
             let table = read_term_file(&p).unwrap_or_default();
-            write_term_cache(env, &boot_id, &dt_root, Some(&p), mtime, size, &table);
-            non_empty(table)
-        }
-        None => {
-            if let Some(t) = hit(None, 0, 0) {
-                return non_empty(t);
+            if table.is_empty() {
+                return (None, kind);
             }
-            write_term_cache(env, &boot_id, &dt_root, None, 0, 0, &[]);
-            None
+            write_term_cache(env, &boot_id, &dt_root, Some(&p), mtime, size, &table);
+            (Some(table), kind)
         }
+        // V3.3.0 4G（B09）：无表时不落盘负缓存，后续刷新可重新探测。
+        None => (None, TermTableMatch::NoMatch),
     }
 }
 
@@ -803,17 +856,17 @@ pub(crate) fn parse_votable_effective_mv(status: &str) -> Option<u32> {
     None
 }
 
-fn term_target_uv(env: &SysEnv, cfg: &Config) -> u32 {
+fn term_target_uv(env: &SysEnv, cfg: &Config) -> (u32, TermVbatSrc) {
     let dir = env.vot_dir.join("GAUGE_TERM_VOLTAGE");
     // 1) 优先直读内核当前生效选票（无论由工具箱解容、原厂 DEEP_COUNT_VOTER 还是第三方设置）。
     if let Some(mv) = read_full(&dir.join("status")).and_then(|s| parse_votable_effective_mv(&s)) {
-        return mv * 1000;
+        return (mv * 1000, TermVbatSrc::Votable);
     }
     // 2) 回退同目录 force_active / force_val。
     if read_trimmed(&dir.join("force_active")).as_deref() == Some("1") {
         if let Some(v) = read_trimmed(&dir.join("force_val")).and_then(|s| parse_i64_strict(&s)) {
             if (2400..=3600).contains(&v) {
-                return (v as u32) * 1000;
+                return ((v as u32) * 1000, TermVbatSrc::Votable);
             }
         }
     }
@@ -822,19 +875,19 @@ fn term_target_uv(env: &SysEnv, cfg: &Config) -> u32 {
         && cfg.shutdown_term_enable == 1
         && (2400..=3600).contains(&cfg.gauge_term_voltage)
     {
-        return (cfg.gauge_term_voltage as u32) * 1000;
+        return ((cfg.gauge_term_voltage as u32) * 1000, TermVbatSrc::Config);
     }
     // 4) 回退 sysfs vbat_uv（真机实测为 mV，同时兼容 µV）。
     if let Some(v) = read_trimmed(&env.batt_dir.join("vbat_uv")).and_then(|s| parse_i64_strict(&s))
     {
         if (2400..=3600).contains(&v) {
-            return (v as u32) * 1000;
+            return ((v as u32) * 1000, TermVbatSrc::Sysfs);
         }
         if (2_400_000..=3_600_000).contains(&v) {
-            return v as u32;
+            return (v as u32, TermVbatSrc::Sysfs);
         }
     }
-    3_100_000
+    (3_100_000, TermVbatSrc::Default3100)
 }
 
 fn design_cap(env: &SysEnv) -> Option<i64> {
@@ -1002,11 +1055,12 @@ pub fn status_kv<F>(
 where
     F: Fn(&Path) -> Option<String>,
 {
-    let table = term_coeff_table(env);
+    let (table, table_match) = term_coeff_table(env);
     let term_ok = table.is_some();
+    let (target_uv, vbat_src) = term_target_uv(env, cfg);
     let (level, below_min) = match table
         .as_deref()
-        .and_then(|t| select_term_level_src(t, term_target_uv(env, cfg)))
+        .and_then(|t| select_term_level_src(t, target_uv))
     {
         Some((lv, src)) => (Some(lv), matches!(src, TermLevelSource::BelowMin)),
         None => (None, false),
@@ -1025,8 +1079,9 @@ where
         (Some(lv), Some(s)) => soh_is_capped(s, lv.soh_offset),
         _ => false,
     };
-    // V3.3.0 4F（纠偏 4）：封顶态输出合法整数区间；`BATT_RAW_FCC` 取保守下界 `raw_fcc_min`。
-    let (raw_fcc, raw_fcc_min, raw_fcc_max, fcc_delta) = match (level, fcc_comp, raw_soh) {
+    // V3.3.0 4G（B08）：封顶态区间两端显式按数值重排（负系数防倒序），并输出差额区间。
+    let (raw_fcc, raw_fcc_min, raw_fcc_max, fcc_delta, fcc_delta_min, fcc_delta_max) =
+        match (level, fcc_comp, raw_soh) {
         (Some(lv), Some(f), Some(rs)) => {
             let capped_range = if capped {
                 soh_comp.and_then(|s| raw_soh_range(s, lv.soh_offset))
@@ -1035,19 +1090,35 @@ where
             };
             match capped_range {
                 Some((r_min, r_max)) => {
-                    let max_v = raw_fcc_for_raw_soh(f, lv.fcc_offset, r_min);
-                    let min_v = raw_fcc_for_raw_soh(f, lv.fcc_offset, r_max);
-                    let chosen = min_v;
-                    let delta = chosen.map(|c| f - c);
-                    (chosen, min_v, max_v, delta)
+                    let a = raw_fcc_for_raw_soh(f, lv.fcc_offset, r_min);
+                    let b = raw_fcc_for_raw_soh(f, lv.fcc_offset, r_max);
+                    match (a, b) {
+                        (Some(x), Some(y)) => {
+                            let min_v = x.min(y);
+                            let max_v = x.max(y);
+                            let chosen = min_v;
+                            let d1 = f - max_v;
+                            let d2 = f - min_v;
+                            (
+                                Some(chosen),
+                                Some(min_v),
+                                Some(max_v),
+                                Some(f - chosen),
+                                Some(d1.min(d2)),
+                                Some(d1.max(d2)),
+                            )
+                        }
+                        _ => (None, None, None, None, None, None),
+                    }
                 }
                 None => {
                     let v = compute_raw_fcc(f, lv.fcc_offset, rs);
-                    (v, v, v, v.map(|c| f - c))
+                    let delta = v.map(|c| f - c);
+                    (v, v, v, delta, delta, delta)
                 }
             }
         }
-        _ => (None, None, None, None),
+        _ => (None, None, None, None, None, None),
     };
 
     let dcap = design_cap(env);
@@ -1096,6 +1167,13 @@ where
     out.push_str(&format!("BATT_RAW_FCC_MIN={}\n", opt_i(raw_fcc_min)));
     out.push_str(&format!("BATT_RAW_FCC_MAX={}\n", opt_i(raw_fcc_max)));
     out.push_str(&format!("BATT_FCC_ACTUAL_DELTA={}\n", opt_i(fcc_delta)));
+    out.push_str(&format!("BATT_FCC_DELTA_MIN={}\n", opt_i(fcc_delta_min)));
+    out.push_str(&format!("BATT_FCC_DELTA_MAX={}\n", opt_i(fcc_delta_max)));
+    out.push_str(&format!("BATT_TERM_VBAT_SRC={}\n", vbat_src.as_str()));
+    out.push_str(&format!(
+        "BATT_TERM_TABLE_MATCH={}\n",
+        table_match.as_str()
+    ));
     out.push_str(&format!("BATT_QMAX_MAH={}\n", opt_i(qmax)));
     out.push_str(&format!("CELL1_MV={}\n", opt_i(cell1)));
     out.push_str(&format!("CELL2_MV={}\n", opt_i(cell2)));

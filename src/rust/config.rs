@@ -106,6 +106,9 @@ pub struct Config {
     pub zram_enable: u8,
     pub zram_algo: String,
     pub zram_size_mb: i64,
+    /// V3.3.0 4G（N21）：磁盘配置中旧版遗留的越界 `ZRAM_SIZE_MB` 原值（正常为 0）。
+    /// 存在越界值时 `zram_enable` 被钳为 0（暂停开机自动重建，待用户确认新容量后保存清零）。
+    pub zram_size_out_of_range_mb: i64,
     // ---- 亮屏/解锁自动跳板恢复超频刷新率（V3.0.1 1C，默认全部保守关闭）----
     pub display_oc_restore_enable: u8,
     pub display_oc_target_hz: i64,
@@ -229,6 +232,7 @@ impl Config {
             zram_enable: 0,
             zram_algo: "zstd".to_string(),
             zram_size_mb: 16384,
+            zram_size_out_of_range_mb: 0,
             display_oc_restore_enable: 0,
             display_oc_target_hz: 0,
             display_oc_step_hz: 130,
@@ -802,8 +806,12 @@ impl Config {
         {
             self.zram_algo = "zstd".to_string();
         }
+        // V3.3.0 4G（N21）：旧版遗留越界容量不得静默替换成 16384 触发开机重建；
+        // 记录原值并钳掉 zram_enable，等待用户在 WebUI 确认新容量后保存清零越界态。
         if !(self.zram_size_mb == 0 || (512..=32768).contains(&self.zram_size_mb)) {
+            self.zram_size_out_of_range_mb = self.zram_size_mb;
             self.zram_size_mb = 16384;
+            self.zram_enable = 0;
         }
         if self.display_oc_restore_enable > 1 {
             self.display_oc_restore_enable = 0;

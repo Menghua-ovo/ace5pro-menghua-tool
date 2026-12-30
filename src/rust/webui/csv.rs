@@ -81,17 +81,53 @@ pub(crate) fn read_csv_text(path: &Path) -> Option<String> {
     }
 }
 
-/// V3.3.0 4F（A08）：读取或 `gzip -dc` 失败返回 `None`，调用方绝不当作 `0` 行处理。
-pub(crate) fn count_csv_rows(path: &Path) -> Option<usize> {
-    read_csv_text(path).map(|text| text.lines().count().saturating_sub(1))
+/// V3.3.0 4G（A08）：真实数据采样行数——跳过空行、CSV 表头行、`#` 注释行与 `init` 初始化行。
+pub(crate) fn csv_data_rows(text: &str) -> usize {
+    text.lines()
+        .filter(|raw| {
+            let l = raw.trim();
+            if l.is_empty() || l.starts_with('#') {
+                return false;
+            }
+            let mut cols = l.split(',');
+            let c0 = cols.next().unwrap_or("").trim();
+            let c1 = cols.next().unwrap_or("").trim();
+            if c0.eq_ignore_ascii_case("epoch")
+                || c0.eq_ignore_ascii_case("timestamp")
+                || c0.eq_ignore_ascii_case("ts")
+                || c0.eq_ignore_ascii_case("time")
+            {
+                return false;
+            }
+            if c0.eq_ignore_ascii_case("init") || c1.eq_ignore_ascii_case("init") {
+                return false;
+            }
+            true
+        })
+        .count()
 }
 
+/// V3.3.0 4G（A08）：读取或 `gzip -dc` 失败返回 `None`，调用方绝不当作 `0` 行处理。
+pub(crate) fn count_csv_rows(path: &Path) -> Option<usize> {
+    read_csv_text(path).map(|text| csv_data_rows(&text))
+}
+
+/// V3.3.0 4G（A08）：行数缓存版本头（旧无版本 `.csv_rows.cache` 一律作废并清理）。
+const CSV_CACHE_HEADER: &str = "#v2";
 
 pub(crate) fn load_csv_row_cache(cache_path: &Path) -> (HashMap<String, (u64, i64, usize)>, usize) {
     let mut cache = HashMap::new();
     let mut lines = 0usize;
     if let Some(c_text) = read_full(cache_path) {
-        for line in c_text.lines() {
+        let mut it = c_text.lines();
+        if it.next().map(str::trim) != Some(CSV_CACHE_HEADER) {
+            let _ = fs::remove_file(cache_path);
+            return (cache, 0);
+        }
+        for line in it {
+            if line.trim().is_empty() {
+                continue;
+            }
             lines += 1;
             let p: Vec<&str> = line.split('|').collect();
             if p.len() >= 4 {
@@ -112,7 +148,12 @@ fn save_csv_row_cache(cache_path: &Path, body: &str) {
     if body.is_empty() {
         let _ = fs::remove_file(cache_path);
     } else {
-        let _ = write_atomic(cache_path, body, 0o644, false);
+        let _ = write_atomic(
+            cache_path,
+            &format!("{}\n{}", CSV_CACHE_HEADER, body),
+            0o644,
+            false,
+        );
     }
 }
 
@@ -620,30 +661,24 @@ pub fn cmd_csv_prune_empty(env: &SysEnv) -> (i32, String) {
 
     for (bn, path, sz, mt) in &files {
         let is_gz = bn.ends_with(".csv.gz");
-        let rows = if is_gz {
+        // V3.3.0 4G（A08/纠偏 2）：`#v2` 缓存命中且已知含真实采样行（>=1）→ 免解压直接保留。
+        if is_gz {
             if let Some(&(c_sz, c_mt, c_rows)) = cache.get(bn) {
-                if c_sz == *sz && c_mt == *mt {
+                if c_sz == *sz && c_mt == *mt && c_rows >= 1 {
                     hit_gz += 1;
-                    Some(c_rows)
-                } else {
-                    cache_dirty = true;
-                    count_csv_rows(path)
+                    new_cache.push_str(&format!("{}|{}|{}|{}\n", bn, sz, mt, c_rows));
+                    skipped += 1;
+                    continue;
                 }
-            } else {
-                cache_dirty = true;
-                count_csv_rows(path)
             }
-        } else {
-            count_csv_rows(path)
-        };
-
-        // V3.3.0 4F（A08）：读取失败一律跳过保留原文件，不写缓存、不删除。
-        let Some(rows) = rows else {
+        }
+        // 凡拟删除候选（缓存 0 行 / 未命中 / 非 gz）必须绕过缓存实时重读全文并确认 0 条真实数据行。
+        let Some(text) = read_csv_text(path) else {
             skipped += 1;
             continue;
         };
-
-        if rows <= 1 {
+        let rows = csv_data_rows(&text);
+        if rows == 0 {
             if !active_csv.is_empty() && active_csv == *bn {
                 skipped += 1;
                 if is_gz {
@@ -658,11 +693,15 @@ pub fn cmd_csv_prune_empty(env: &SysEnv) -> (i32, String) {
                 }
                 continue;
             }
+            skipped += 1;
+            continue;
         }
 
         if is_gz {
+            cache_dirty = true;
             new_cache.push_str(&format!("{}|{}|{}|{}\n", bn, sz, mt, rows));
         }
+        skipped += 1;
     }
 
     if cache_lines != hit_gz {

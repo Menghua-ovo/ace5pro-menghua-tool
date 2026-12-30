@@ -1717,7 +1717,7 @@ function bindEvents() {
   });
   onEl("modalConfirm", "click", function () {
     var cb = runtime.modalCallback;
-    closeModal();
+    closeModal({ immediate: true });
     if (cb) {
       try { cb(); } catch (e) { console.error(e); }
     }

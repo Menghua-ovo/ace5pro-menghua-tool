@@ -92,8 +92,11 @@ export var ERR_MAP = {
   invalid_domains: "冲突功能域参数无效",
   node_not_found: "该控制节点在当前内核中不存在或暂未就绪",
   sync_failed: "同步内核节点失败，未修改磁盘配置",
+  sync_rollback_failed: "同步内核节点失败且回滚未确认，请检查设备状态或重启恢复",
   restore_failed: "还原原生策略文件失败，已安全保留备份",
-  apply_failed: "写入成功，但立即应用到内核节点失败"
+  apply_failed: "写入成功，但立即应用到内核节点失败",
+  invalid_zram_size: "无效的 ZRAM 容量（0 仅限内置 LZ4KDS 模式代表厂商默认，普通算法请填 512–32768 MB）",
+  read_failed: "读取现有规则文件失败，已中止操作以保护原有列表"
 };
 
 export var CSV_SERIES_META = [

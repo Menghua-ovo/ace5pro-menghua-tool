@@ -2,10 +2,10 @@
 import { UPDATE_ERR, UPDATE_HOSTS, UPDATE_URLS } from "./constants.js";
 import { $, execAsync, formatCmdError, hasKsu, isCmdOk, moduleDir, onEl, openExternal, parseKV, sh, shQuote } from "./bridge.js";
 import { hooks, setBusy, state } from "./state.js";
-import { openModal, layerBackPush, layerBackRequestClose, syncScrollLock, toast } from "./ui-core.js";
+import { openModal, layerBackPush, layerBackRequestClose, popModalFocus, pushModalFocus, syncScrollLock, toast } from "./ui-core.js";
 import { loadCsvData, renderCsvSelectFromLines } from "./sessions.js";
 import { PRESET_FIELDS, presetById } from "./presets.js";
-import { VOTABLE_QUICK_NODES, formatVotersSnapshot, isVotableNodeName, parseNodeVotersKv } from "./strategy.js";
+import { VOTABLE_QUICK_NODES, formatVotersSnapshot, isVotableNodeName, parseNodeVotersKv, summarizeSetConfOutcome } from "./strategy.js";
 
 var voterState = {
   node: "",
@@ -183,6 +183,7 @@ export function openVoterSheet(nodeName) {
   layer.hidden = false;
   if (wasHidden) layerBackPush("voterSheet");
   syncScrollLock();
+  pushModalFocus(layer);
   var started = false;
   function startAnim() {
     if (started) return;
@@ -209,6 +210,7 @@ export function closeVoterSheet() {
   setTimeout(function () {
     layer.hidden = true;
     if (sheet) sheet.classList.remove("is-out");
+    popModalFocus(layer);
     syncScrollLock();
   }, 240);
 }
@@ -1244,7 +1246,11 @@ function wizConclusion(p) {
 
 function wizClose() {
   var layer = $("wizardLayer");
-  if (layer) layer.hidden = true;
+  if (layer) {
+    layer.hidden = true;
+    popModalFocus(layer);
+    syncScrollLock();
+  }
 }
 
 function wizMarkDone() {
@@ -1355,13 +1361,32 @@ function wizRender() {
     });
     body.appendChild(list);
   } else if (page === 2) {
-    var itChg = wizItem(body, "选择起步充电温控档位", "直接复用场景预设单一参数源，默认「日常均衡」（50.0°C 温控 + 亮屏 8A 快充 + 开启 55W PPS），也可按偏好选择其他预设：");
+    var itChg = wizItem(body, "选择起步充电温控档位", "直接复用场景预设单一参数源，与底栏「充电 → 一键场景预设」和 APK 磁贴完全同参，默认「日常均衡」（50.0°C 温控 + 亮屏 8A 快充）：");
+    var summaryEl = document.createElement("div");
+    summaryEl.className = "wizard-concl";
+    var updatePresetPreview = function () {
+      var pid = wizard.values.chargePreset === "full" ? "daily" : (wizard.values.chargePreset || "daily");
+      var pr = presetById(pid) || presetById("daily");
+      if (!pr || !pr.values) return;
+      var pv = pr.values;
+      summaryEl.textContent = "将写入「" + pr.name + "」参数：温控目标 " + (pv.THERMAL_TARGET / 10).toFixed(1) +
+        "°C · 亮屏上限 " + (pv.BRIGHT_SCREEN_CAP_ENABLE ? (pv.BRIGHT_SCREEN_CAP_MAX + " mA") : "原厂") +
+        " · 息屏上限 " + pv.SCREEN_OFF_CAP_MAX + " mA · UFCS " + pv.UFCS_CAP_MAX + " / PPS " + pv.PPS_CAP_MAX + " / SVOOC " + pv.SVOOC_CAP_MAX + " mA" +
+        (wizard.values.pps55wKoOptIn === true ? " · 并额外开启免 DTBO 55W PPS" : "") + "。";
+    };
     wizOpts(itChg, [
       { label: "日常均衡（默认 · 50°C / 亮屏 8A）", value: "daily" },
       { label: "极速快充（50°C / 亮屏 10A）", value: "turbo" },
       { label: "低温护电池（41°C / 亮屏 4.5A）", value: "gentle" },
       { label: "边玩边充（39°C / 亮屏 3.5A）", value: "gaming" }
-    ], "chargePreset");
+    ], "chargePreset", updatePresetPreview);
+    var itPps = wizItem(body, "免 DTBO 55W PPS 补丁（独立选项）", "仅当显式勾选开启时才会写入 PPS_55W_KO_ENABLE=1；默认保持当前设置，不改动预设字段。");
+    wizOpts(itPps, [
+      { label: "保持当前设置（默认）", value: false },
+      { label: "同时开启免 DTBO 55W PPS", value: true }
+    ], "pps55wKoOptIn", updatePresetPreview);
+    updatePresetPreview();
+    body.appendChild(summaryEl);
     var tipChg = document.createElement("div");
     tipChg.className = "wizard-concl";
     tipChg.textContent = "提示：自定义停充、夜间慢充、前台应用联动、本次协议互斥预设、55W PPS 与专家参数均整理在底栏「充电」页，可随时按需探索，每页顶部都有「💡 如何设置」指引。";
@@ -1457,9 +1482,9 @@ function wizBuildPairs() {
         pairs.push(key + "=" + preset.values[key]);
       }
     }
-    if (preset.id === "daily" || preset.id === "turbo") {
-      pairs.push("PPS_55W_KO_ENABLE=1");
-    }
+  }
+  if (v.pps55wKoOptIn === true) {
+    pairs.push("PPS_55W_KO_ENABLE=1");
   }
   if (v.zramChoice === "lz4kds") {
     pairs.push("ZRAM_ENABLE=1", "ZRAM_SIZE_MB=16384", "ZRAM_ALGO=lz4kds");
@@ -1493,8 +1518,8 @@ async function wizFinish() {
     wizClose();
     await hooks.loadStatus(true);
     if (ok) {
-      if (kv.ZRAM_LZ4KDS_REBOOT_REQUIRED === "1") toast("设置已应用；内置 LZ4KDS 侧载将在重启后生效");
-      else toast("首次设置已应用");
+      var outcome = summarizeSetConfOutcome(kv, state.status, { successMsg: "首次设置已应用" });
+      toast(outcome.hasPartialFail ? outcome.partialFails.join("；") : outcome.message);
     }
   } catch (e) {
     toast("保存失败：" + ((e && e.message) || e));
@@ -1517,6 +1542,8 @@ function wizStart(p) {
   var layer = $("wizardLayer");
   if (!layer) return;
   layer.hidden = false;
+  syncScrollLock();
+  pushModalFocus(layer);
   wizRender();
 }
 

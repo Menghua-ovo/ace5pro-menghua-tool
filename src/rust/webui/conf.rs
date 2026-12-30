@@ -111,6 +111,17 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
         return (1, err_out(e.code, Some(&e.detail)));
     }
 
+    // V3.3.0 4G（N21/B06）：普通 ZRAM 模式（非内置 lz4kds/lz4kd）禁止落盘容量 0。
+    if !crate::zram_lz4kds::is_lz4kds_algo(&cfg.zram_algo)
+        && cfg.zram_enable == 1
+        && cfg.zram_size_mb == 0
+    {
+        return (
+            1,
+            err_out("invalid_zram_size", Some("0_only_for_builtin_lz4kds")),
+        );
+    }
+
     // ---- 解容事务：写盘之前完成 50mV 低压校验与节点热同步（失败绝不改写磁盘）----
     let shutdown_touched = conf_pairs.iter().any(|a| {
         a.starts_with("SHUTDOWN_ENABLE=")
@@ -151,6 +162,14 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
         if let UvConfGuardDecision::Block { detail } = decision {
             return (1, err_out("uv_low_vbat", Some(&detail)));
         }
+        // V3.3.0 4G（B01/纠偏 3）：从开启切关闭需释放节点，但现场连一个目标组节点都不存在 → 视为失败。
+        let releasing_shutdown = old_shutdown_enable == 1 && cfg.shutdown_enable == 0;
+        let releasing_term = old_shutdown_enable == 1
+            && old_shutdown_term_enable == 1
+            && (cfg.shutdown_enable == 0 || cfg.shutdown_term_enable == 0);
+        let release_missing = (releasing_shutdown
+            && !crate::uv_unlock::shutdown_nodes_present(env, false))
+            || (releasing_term && !crate::uv_unlock::shutdown_nodes_present(env, true));
         // 校验通过：先热同步 4 个内核节点（透传 uv_force=true 避免 1mV 边界差二次拦截）。
         let synced = crate::service::sync_shutdown_voltage_with_opts(
             env,
@@ -160,10 +179,10 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
             cfg.shutdown_term_enable,
             cell_series,
             true,
-        );
-        // V3.3.0 4F（B01/纠偏 5）：热同步失败先回滚已写节点，再拒绝落盘。
+        ) && !release_missing;
+        // V3.3.0 4G（B01）：热同步失败先回滚并核验回滚结果，再拒绝落盘。
         if !synced {
-            let _ = crate::service::sync_shutdown_voltage_with_opts(
+            let rolled = crate::service::sync_shutdown_voltage_with_opts(
                 env,
                 old_shutdown_enable,
                 old_gauge_shutdown,
@@ -172,7 +191,17 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
                 cell_series,
                 true,
             );
-            return (1, err_out("sync_failed", None));
+            return if rolled {
+                (1, err_out("sync_failed", None))
+            } else {
+                (
+                    1,
+                    err_out(
+                        "sync_rollback_failed",
+                        Some("shutdown_voltage_rollback_unconfirmed"),
+                    ),
+                )
+            };
         }
     }
 
@@ -192,6 +221,7 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
     }
 
     // ---- 充电接管总开关热切换（1->0 精准停控充释节点；0->1 拉起 service-daemon）----
+    let mut charge_cleanup_ok = 1u8;
     if cfg.charge_enable != old_charge_enable {
         if cfg.charge_enable == 0 {
             let pids = find_module_pids_fast(env);
@@ -207,11 +237,23 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
             shell_temp_inject_clear(env);
             // V3.3.0 4F（A04）：已持有 conf_lock_dir，必须走 unlocked 版本避免同进程重入自锁。
             clear_all_forces_unlocked(env, false);
-            let _ = sync_plc_force_buck_unlocked(env, false);
+            let plc_ok = sync_plc_force_buck_unlocked(env, false);
             let _ = crate::sys::mmi_set_enable(env, true);
+            let mut rmmod_ok = true;
             if !cfg!(test) && cvchg_loaded(env) {
-                let _ = Command::new(find_cmd("rmmod")).arg("cvchg").output();
+                if crate::sys::cvchg_module_owned(env) {
+                    rmmod_ok = Command::new(find_cmd("rmmod"))
+                        .arg("cvchg")
+                        .output()
+                        .map(|o| o.status.success() || !cvchg_loaded(env))
+                        .unwrap_or(false);
+                } else {
+                    rmmod_ok = false;
+                }
             }
+            charge_cleanup_ok = u8::from(
+                plc_ok && rmmod_ok && crate::sys::controlled_votables_released(env),
+            );
         } else if !cfg!(test) {
             let pids = find_module_pids_fast(env);
             if pids.svc_pid == 0 {
@@ -241,7 +283,10 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
 
     // Keep conf_lock held across protocol/PLC node sync via *_unlocked to prevent race window.
     if cfg.ufcs_enable != old_ufcs || cfg.vooc_enable != old_vooc || cfg.pps_enable != old_pps {
-        if ht_hold {
+        // V3.3.0 4G（A03）：CHARGE_ENABLE=0 时统一禁止下发协议禁用节点。
+        if cfg.charge_enable != 1 {
+            // 仅保存配置供下次开启使用，绝不写节点。
+        } else if ht_hold {
             deferred_ht = 1;
         } else if pids.ctl_pid == 0 {
             let preset = crate::proto_preset::proto_preset_read(env);
@@ -258,13 +303,20 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
                 crate::proto_preset::defer_online_conflict_proto(online, preset, cur_ct, raw);
             let _ = sync_protocol_disables_unlocked(env, eu, ev, ep);
         }
-        if read_trimmed(&env.usb_online_file).as_deref() == Some("1") {
+        if cfg.charge_enable == 1
+            && read_trimmed(&env.usb_online_file).as_deref() == Some("1")
+        {
             replug = 1;
         }
     }
 
     if cfg.bypass_force_buck != old_bypass_buck {
-        if ht_hold {
+        // V3.3.0 4G（A03）：CHARGE_ENABLE=0 时禁止写 PLC 强制降压节点（仅保存配置）。
+        if cfg.charge_enable != 1 {
+            if pids.ctl_pid == 0 {
+                let _ = sync_plc_force_buck_unlocked(env, false);
+            }
+        } else if ht_hold {
             deferred_ht = 1;
         } else if pids.ctl_pid == 0 {
             let _ = sync_plc_force_buck_unlocked(env, cfg.bypass_force_buck == 1);
@@ -275,14 +327,18 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
         || cfg.svooc_cap_max != old_svooc_cap
         || cfg.vooc_enable != old_vooc
     {
-        if ht_hold {
+        // V3.3.0 4G（A03）：CHARGE_ENABLE=0 时禁止写 SVOOC init cap 节点。
+        if cfg.charge_enable != 1 {
+            // 仅保存配置供下次开启使用。
+        } else if ht_hold {
             deferred_ht = 1;
         } else if pids.ctl_pid == 0 {
             let _ = crate::service::sync_svooc_init_cap_for(env, &cfg, &policy);
         }
     }
 
-    if cfg.shell_temp_inject == 0 && pids.ctl_pid == 0 {
+    // V3.3.0 4G（A03）：总开关关闭或显式关闭壳温注入时，仅释放（清理）节点。
+    if (cfg.shell_temp_inject == 0 || cfg.charge_enable == 0) && pids.ctl_pid == 0 {
         shell_temp_inject_clear(env);
     }
 
@@ -292,18 +348,24 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
     let mut zram_applied_mb: i64 = 0;
     let mut zram_applied_algo = String::new();
     let mut zram_fallback = 0u8;
+    let mut low_batt_sync_ok = 1u8;
+    let mut touch_apply_ok = 1u8;
     if cfg.touch_enable != old_touch_en
         || cfg.touch_rate != old_touch_rate
         || cfg.touch_auto_switch != old_touch_auto
         || cfg.touch_rate_global != old_touch_global
     {
-        let _ = crate::touch::apply_once(env);
+        touch_apply_ok = u8::from(crate::touch::apply_once(env) == 0);
     }
+    let mut volume_sync_ok = 1u8;
     if cfg.media_volume_steps != old_media
         || (cfg.media_volume_steps != 0 && !crate::volume::system_prop_path(env).is_file())
     {
         vol_changed = 1;
-        let _ = crate::volume::sync_media_volume_prop(env, cfg.media_volume_steps);
+        volume_sync_ok = u8::from(crate::volume::sync_media_volume_prop(
+            env,
+            cfg.media_volume_steps,
+        ));
     }
     let zram_touched = cfg.zram_enable != old_zram_en
         || cfg.zram_algo != old_zram_algo
@@ -367,17 +429,22 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
     let preinit_action = preinit_res.action;
     let preinit_block = preinit_res.block_reason.unwrap_or_default();
     if cfg.low_batt_hold_enable != old_low_batt || cfg.low_batt_hold_mode != old_low_batt_mode {
+        let mut lb_ok = true;
         if cfg.low_batt_hold_enable != 1 {
-            let _ = Command::new(find_cmd("dumpsys"))
+            lb_ok = Command::new(find_cmd("dumpsys"))
                 .args(["battery", "reset"])
-                .output();
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+                || cfg!(test);
         }
-        let _ = crate::low_batt::sync(
+        lb_ok &= crate::low_batt::sync(
             env,
             cfg.low_batt_hold_enable,
             &cfg.low_batt_hold_mode,
             &crate::low_batt::policy_xml(),
         );
+        low_batt_sync_ok = u8::from(lb_ok);
     }
     let doc_touched = args
         .iter()
@@ -396,7 +463,7 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
     (
         0,
         format!(
-            "RESULT=ok\nCODE=ok\nREPLUG_REQUIRED={}\nDEFERRED_HIGH_TEMP={}\nVOLUME_REBOOT_REQUIRED={}\nZRAM_CHANGED={}\nZRAM_APPLY_RC={}\nZRAM_APPLIED_MB={}\nZRAM_APPLIED_ALGO={}\nZRAM_FALLBACK={}\nZRAM_LZ4KDS_PREINIT_SYNCED={}\nZRAM_LZ4KDS_REBOOT_REQUIRED={}\nZRAM_LZ4KDS_ACTION={}\nZRAM_LZ4KDS_BLOCK_REASON={}\nZRAM_LZ4KDS_ALGO_REVERTED={}\n",
+            "RESULT=ok\nCODE=ok\nREPLUG_REQUIRED={}\nDEFERRED_HIGH_TEMP={}\nVOLUME_REBOOT_REQUIRED={}\nZRAM_CHANGED={}\nZRAM_APPLY_RC={}\nZRAM_APPLIED_MB={}\nZRAM_APPLIED_ALGO={}\nZRAM_FALLBACK={}\nZRAM_LZ4KDS_PREINIT_SYNCED={}\nZRAM_LZ4KDS_REBOOT_REQUIRED={}\nZRAM_LZ4KDS_ACTION={}\nZRAM_LZ4KDS_BLOCK_REASON={}\nZRAM_LZ4KDS_ALGO_REVERTED={}\nTOUCH_APPLY_OK={}\nVOLUME_SYNC_OK={}\nLOW_BATT_SYNC_OK={}\nCHARGE_CLEANUP_OK={}\n",
             replug,
             deferred_ht,
             vol_changed,
@@ -409,7 +476,11 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
             preinit_reboot,
             preinit_action,
             preinit_block,
-            lz4kds_algo_reverted
+            lz4kds_algo_reverted,
+            touch_apply_ok,
+            volume_sync_ok,
+            low_batt_sync_ok,
+            charge_cleanup_ok
         ),
     )
 }
@@ -425,7 +496,13 @@ pub fn cmd_reset_conf(env: &SysEnv) -> (i32, String) {
     }
     let (cfg, policy) = load_config_and_policy(env);
     // V3.2.0 3G：恢复默认后同步清理内置 LZ4KDS preinit 与一次性暂存标记。
-    let _ = crate::zram_lz4kds::disable_builtin_preinit(env);
+    if let Err(code) = crate::zram_lz4kds::disable_builtin_preinit(env) {
+        crate::sys::append_module_log(
+            env,
+            "webui",
+            &format!("reset_conf: disable_builtin_preinit failed code={}", code),
+        );
+    }
     let _ = fs::remove_file(env.log_dir.join(".temp_full_once"));
     let _ = fs::remove_file(env.log_dir.join(".proto_preset_once"));
     // 充电接管总开关由 0 恢复为默认 1 时，若无 service 则拉起守护（主循环 3s 内接管加载 KO）。
@@ -448,11 +525,12 @@ pub fn cmd_reset_conf(env: &SysEnv) -> (i32, String) {
     let ht_hold = ht_hold_status(env, &cfg, &policy, None, None, pids.ctl_pid, ht_active);
 
     let mut deferred_ht = 0u8;
+    let mut plc_release_ok = true;
     if ht_hold {
         deferred_ht = 1;
     } else if pids.ctl_pid == 0 {
         let _ = sync_protocol_disables_unlocked(env, 1, 1, 1);
-        let _ = sync_plc_force_buck_unlocked(env, false);
+        plc_release_ok = sync_plc_force_buck_unlocked(env, false);
     }
     if pids.ctl_pid == 0 {
         clear_kernel_hooks(env);
@@ -471,13 +549,17 @@ pub fn cmd_reset_conf(env: &SysEnv) -> (i32, String) {
         0
     };
     let mut vol_changed = 0u8;
+    let mut volume_sync_ok = 1u8;
     if cfg.media_volume_steps != old.media_volume_steps
         || !crate::volume::system_prop_path(env).is_file()
     {
         vol_changed = 1;
-        let _ = crate::volume::sync_media_volume_prop(env, cfg.media_volume_steps);
+        volume_sync_ok = u8::from(crate::volume::sync_media_volume_prop(
+            env,
+            cfg.media_volume_steps,
+        ));
     }
-    let _ = crate::touch::apply_once(env);
+    let touch_apply_ok = u8::from(crate::touch::apply_once(env) == 0);
     let _ = crate::service::sync_shutdown_voltage(
         env,
         cfg.shutdown_enable,
@@ -485,21 +567,36 @@ pub fn cmd_reset_conf(env: &SysEnv) -> (i32, String) {
         cfg.gauge_term_voltage,
         cfg.shutdown_term_enable,
     );
-    let _ = crate::low_batt::sync(
+    let lb_sync_ok = crate::low_batt::sync(
         env,
         cfg.low_batt_hold_enable,
         &cfg.low_batt_hold_mode,
         &crate::low_batt::policy_xml(),
     );
     let _ = crate::display_oc::ensure(env);
-    let _ = Command::new(find_cmd("dumpsys"))
+    let dumpsys_reset_ok = Command::new(find_cmd("dumpsys"))
         .args(["battery", "reset"])
-        .output();
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+        || cfg!(test);
+    let low_batt_sync_ok = u8::from(lb_sync_ok && dumpsys_reset_ok);
+    let charge_cleanup_ok = if pids.ctl_pid != 0 {
+        1u8
+    } else {
+        u8::from(plc_release_ok && crate::sys::controlled_votables_released(env))
+    };
     (
         0,
         format!(
-            "RESULT=ok\nCODE=ok\nREPLUG_REQUIRED={}\nDEFERRED_HIGH_TEMP={}\nVOLUME_REBOOT_REQUIRED={}\nZRAM_CHANGED=0\nZRAM_APPLY_RC=0\n",
-            replug, deferred_ht, vol_changed
+            "RESULT=ok\nCODE=ok\nREPLUG_REQUIRED={}\nDEFERRED_HIGH_TEMP={}\nVOLUME_REBOOT_REQUIRED={}\nZRAM_CHANGED=0\nZRAM_APPLY_RC=0\nTOUCH_APPLY_OK={}\nVOLUME_SYNC_OK={}\nLOW_BATT_SYNC_OK={}\nCHARGE_CLEANUP_OK={}\n",
+            replug,
+            deferred_ht,
+            vol_changed,
+            touch_apply_ok,
+            volume_sync_ok,
+            low_batt_sync_ok,
+            charge_cleanup_ok
         ),
     )
 }
@@ -965,7 +1062,7 @@ pub(super) fn cmd_conflict_resolve(env: &SysEnv, args: &[String]) -> (i32, Strin
         clear_all_forces_unlocked(env, false);
         let _ = sync_plc_force_buck_unlocked(env, false);
         let _ = crate::sys::mmi_set_enable(env, true);
-        if !cfg!(test) && cvchg_loaded(env) {
+        if !cfg!(test) && cvchg_loaded(env) && crate::sys::cvchg_module_owned(env) {
             let _ = Command::new(find_cmd("rmmod")).arg("cvchg").output();
         }
     }

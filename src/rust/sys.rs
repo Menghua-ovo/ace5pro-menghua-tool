@@ -659,6 +659,37 @@ pub fn read_full(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok()
 }
 
+/// V3.3.0 4G（N31）：读取 KV 规则文件；仅 `NotFound` 视为合法空列表，
+/// 其余任何 I/O 错误（权限拒绝、目录顶替、读错误）一律返回 `Err`，调用方必须中止写入。
+pub fn try_read_kv_file(path: &Path) -> std::io::Result<Vec<(String, String)>> {
+    let txt = match fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
+    let mut out = Vec::new();
+    for raw in txt.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if let Some((k, v)) = line.split_once('=') {
+            let k = k.trim();
+            let v = v.trim();
+            if !k.is_empty() {
+                out.push((k.to_string(), v.to_string()));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// V3.3.0 4G（A05/M04）：轻量模块日志追加（供 webui 等非守护路径记录明确错误）。
+pub fn append_module_log(env: &SysEnv, tag: &str, msg: &str) {
+    let _ = fs::create_dir_all(&env.log_dir);
+    let path = env.log_dir.join(format!("{}.log", tag));
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "[{}] {}", format_ymd_hms(), msg);
+    }
+}
+
 pub fn read_num_val(path: &Path) -> i64 {
     read_trimmed(path)
         .and_then(|s| parse_u64_strict(&s))
@@ -1468,7 +1499,36 @@ pub fn cvchg_loaded(env: &SysEnv) -> bool {
 }
 
 pub fn loaded_ko_abi(env: &SysEnv) -> Option<i64> {
-    read_trimmed(&env.cvchg_param_dir.join("ko_abi")).and_then(|s| parse_i64_strict(&s))
+    // V3.3.0 4G（B12）：文件为空、非数字或 <= 0 一律视为未知（绝不回退伪造 10）。
+    read_trimmed(&env.cvchg_param_dir.join("ko_abi"))
+        .and_then(|s| parse_i64_strict(&s))
+        .filter(|&v| v > 0)
+}
+
+/// V3.3.0 4G（A05）：`/sys/module/cvchg/parameters/` 是否具备本模块专属参数特征。
+/// 早期第三方同名模块没有 `ko_abi` + `pps_unlock_stat`/`svooc_canary`，绝不盲目 `rmmod`。
+pub fn cvchg_module_owned(env: &SysEnv) -> bool {
+    let p = &env.cvchg_param_dir;
+    p.join("ko_abi").exists()
+        && (p.join("pps_unlock_stat").exists() || p.join("svooc_canary").exists())
+}
+
+/// V3.3.0 4G（M04）：回读确认所有存在的受控 votable 节点均已释放（force_active == "0"）。
+pub fn controlled_votables_released(env: &SysEnv) -> bool {
+    for node in CONTROL_VOT_NODES
+        .iter()
+        .chain(STOCK_HANDOVER_NODES.iter())
+        .chain(PROTO_DISABLE_NODES.iter())
+    {
+        let fa = env.vot_dir.join(node).join("force_active");
+        if !fa.exists() {
+            continue;
+        }
+        if read_trimmed(&fa).as_deref() != Some("0") {
+            return false;
+        }
+    }
+    true
 }
 
 pub fn cv_set(env: &SysEnv, param: &str, want: &str) -> bool {

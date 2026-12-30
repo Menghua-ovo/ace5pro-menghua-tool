@@ -2,7 +2,7 @@
 import { CSV_SERIES_META, NOTE_EVENT_MAP, PROTO_MAP } from "./constants.js";
 import { $, enqueueMutation, execAsync, formatCmdError, isCmdOk, isValidCsvName, num, parseKV, sh, valOr } from "./bridge.js";
 import { hooks, runtime, setBusy, state } from "./state.js";
-import { dSvgRect, layerBackPush, layerBackRequestClose, openModal, syncScrollLock, toast } from "./ui-core.js";
+import { dSvgRect, layerBackPush, layerBackRequestClose, openModal, popModalFocus, pushModalFocus, syncScrollLock, toast } from "./ui-core.js";
 
 var csvScrubEls = null;
 var csvReadoutEls = null;
@@ -235,6 +235,7 @@ export function openCsvSheet() {
   if (wasHidden) layerBackPush("csvSheet");
   $("csvSelectTrigger").setAttribute("aria-expanded", "true");
   syncScrollLock();
+  pushModalFocus(layer);
   var started = false;
   function startAnim() {
     if (started) return;
@@ -263,6 +264,7 @@ export function closeCsvSheet() {
     sheet.classList.remove("is-out");
     if ($("csvSelectTrigger")) $("csvSelectTrigger").setAttribute("aria-expanded", "false");
     csvSheetBusy = false;
+    popModalFocus(layer);
     syncScrollLock();
   }, 270);
 }
@@ -776,10 +778,12 @@ export function openCsvModal() {
   syncSeriesChipsUi();
   renderCsvDetailKpis(kv, detail.points);
   try { renderCsvDetailChart(); } catch (e) { runtime.csvDetailPlot = null; }
-  var wasHidden = $("csvModalBackdrop").hidden;
-  $("csvModalBackdrop").hidden = false;
+  var bd = $("csvModalBackdrop");
+  var wasHidden = bd.hidden;
+  bd.hidden = false;
   if (wasHidden) layerBackPush("csvModal");
   syncScrollLock();
+  pushModalFocus(bd);
 }
 
 export function closeCsvModal() {
@@ -790,6 +794,7 @@ export function closeCsvModal() {
   runtime.csvScrubbing = false;
   runtime.scrubPending = false;
   if (runtime.csvDetailPlot) runtime.csvDetailPlot.rect = null;
+  popModalFocus(bd);
   syncScrollLock();
 }
 

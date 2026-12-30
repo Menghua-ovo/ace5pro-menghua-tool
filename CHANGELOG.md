@@ -8,7 +8,7 @@
 
 ## V3.3.0
 
-`versionCode=30300`（联动 APK 外壳 **`V2.5.1` / `versionCode=20501`**）
+`versionCode=30300`（联动 APK 外壳 **`V2.5.2` / `versionCode=20502`**）
 
 ### 新增
 
@@ -26,9 +26,9 @@
 - **Rust 主控模块化重构与 `epoll` 零周期唤醒事件驱动**：
   - 将原 4,000+ 行 `src/rust/webui.rs` 拆分为 `src/rust/webui/{mod,status,conf,csv,ops}.rs` 五子模块，并将电池解容 / DDRC 事务守卫收口为独立 `src/rust/uv_unlock.rs`，CLI 接口与行为 100% 零回归；
   - 新增 `src/rust/event_wait.rs` 统一单 `epoll` 等待循环（`NETLINK_KOBJECT_UEVENT` + `inotify` 监控配置目录 + 异步信号安全 `self-pipe`），消除待机期间 200ms `try_wait` 子进程与 3 秒周期轮询，达成真正待机 0 周期唤醒；未插电改配置或切换 `CHARGE_ENABLE` 秒级热响应，异常环境自动回落 legacy 路径。
-- **APK 外壳同步升级至 `V2.5.1`（`20501`）**：
+- **APK 外壳同步升级至 `V2.5.2`（`20502`）**：
   - 开启 Edge-to-Edge 真沉浸透明状态栏与手势导航栏（`setDecorFitsSystemWindows(false)` / `setNavigationBarContrastEnforced(false)`），`syncSystemBars` 恒透明仅动态切换系统栏图标明暗色，修复 `updateInsets()` 物理像素按 `density` 转 CSS px 换算，彻底消除自定义壁纸顶部实心灰白条断层；
-  - `ChargingNotifyService` 补齐 `pd_boost` 实时通知相位文案。
+  - `MainActivity` 返回键优先走统一顶层栈 `__menghuaHandleBack()` 并修正 DOM 兜底层级顺序（顶层确认框优先于底层会话详情），回前台自动同步通知开关状态；`ChargingNotifyService` 补齐 `pd_boost` 实时通知相位并统一插电净放电负号展示口径。
 
 ### 修复与优化
 
@@ -36,13 +36,13 @@
 - **WebUI 壁纸首屏零白雾滚动感知顶栏**：页面位于顶部（`scrollTop ≤ 8px`）时 `.topbar` 保持 100% 完全透明，还原自定义壁纸通透色彩；向下滚动（`html.is-scrolled`）时才通过 `.topbar::before` 与 `mask-image` 羽化渐显柔和毛玻璃护底，消除首屏顶部白雾与硬切边。
 - **进程治理与解容协同加固**：适配内联 `epoll` 等待态（`wait_pid == svc_pid`），修复 `CHARGE_ENABLE 1→0`、冲突域重置与 `kill_module_procs` 的守护进程保护与等待判定，防止误杀守护本体或白等 3 秒超时。
 - **状态文案去歧义与协议枚举补齐**：将 `CTL_PHASE=unsupported` / `no_cap` 文案由「协议旁路 / 功率未知旁路」修正为「原厂供电 (未接管) / 功率未识别 (未接管)」，消除与 ColorOS 系统旁路供电（PLC）的撞词误导；按 `oplus_chg_v2.ko` `enum oplus_chg_usb_type` 修正并补全 `PROTO_MAP`（含 `DCP 5V` / `USB CDP` / `ACA` / `Type-C` / `PD` / `QC 2.0` / `QC 3.0` / `VOOC` 等完整 0–15 枚举）。
-- **发版前全链路综合加固（安全、UI、安装与防损）**：固定档 PD 提速补齐 `WIRED_ICL` / `WIRED_FCC` 原厂安全选票三分类门控、满充（100% SOC）让渡、非 Active 相位过压熔断及双节点写入失败原子回滚；修复 `conf_lock` 同进程重入死锁、解容热同步失败自动回滚不落盘、CSV 读异常跳过防误删、ZRAM swap 真实挂载判定与重建失败自动回滚、卸载按本模块托管标记保护第三方 ZRAM/触控、以及降级安装器 `update-binary` 防原地覆写老配置；修复 WebUI 触控规则选应用回填与删除穿透、深色/Material 3 输入框与壁纸顶栏 `.prog-blur` 开关、Hero 背景图策略条提层、电池健康实际补偿差额与封顶区间展示、选票抽屉多票并列胜出、无障碍与返回栈兜底，并补齐 APK `V2.5.1` 回前台通知状态同步与 `action.sh` 全协议映射。
+- **发版前全链路综合加固（安全、UI、安装与防损）**：固定档 PD 提速补齐 `WIRED_ICL` / `WIRED_FCC` 原厂安全选票三分类门控、满充（100% SOC）让渡、非 Active 相位过压熔断及双节点写入失败原子回滚；修复 `conf_lock` 同进程重入死锁、解容热同步失败自动回滚不落盘、CSV 读异常跳过防误删、ZRAM swap 真实挂载判定与重建失败自动回滚、卸载按本模块托管标记保护第三方 ZRAM/触控、以及降级安装器 `update-binary` 防原地覆写老配置；修复 WebUI 触控规则选应用回填与删除穿透、深色/Material 3 输入框与壁纸顶栏 `.prog-blur` 开关、Hero 背景图策略条提层、电池健康实际补偿差额与封顶区间展示、选票抽屉多票并列胜出、无障碍与返回栈兜底，并补齐 APK `V2.5.2` 回前台通知状态同步、返回键顶层确认框优先、净放电方向一致与 `action.sh` 全协议映射。
 
 ### 兼容与升级
 
 - 覆盖升级自动保留全部配置、规则、日志与自定义壁纸，新增配置项 `PD_WIRED_BOOST_ENABLE` 默认关闭（`0`），既有充电体验零破坏。
 - **内核底座不变**：`src/cvchg.c` 维持 `ko_abi=10`，内置双变体 LZ4KDS ZRAM 驱动与七重门禁保持不变。
-- **APK 壳联动更新**：升级至 `V2.5.1`（`20501`），建议覆盖安装以启用自定义壁纸 Edge-to-Edge 真沉浸透明状态栏与 `pd_boost` 实时通知相位。
+- **APK 壳联动更新**：升级至 `V2.5.2`（`20502`），建议覆盖安装以启用自定义壁纸 Edge-to-Edge 真沉浸透明状态栏、嵌套弹层返回键修复与 `pd_boost`/净放电实时通知。
 - **回退**：管理器内刷回 `V3.2.0` ZIP（保留配置与日志）→ 重启即可。
 
 ---

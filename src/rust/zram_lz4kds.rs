@@ -56,6 +56,12 @@ pub const MEMCG_EXPORT_CRCS: [(&str, u32, u32); 4] = [
 /// 探测变体时优先读取的下游模块（C16/C17 存在，C15 不存在）。
 pub const PROBE_DOWNSTREAM_MODULES: [&str; 2] = ["oplus_exit_mm_optimize", "oplus_bsp_fg_protect"];
 pub const ZRAM_OPT_MODULE: &str = "oplus_bsp_zram_opt";
+/// V3.3.0 4G（B07）：侧载刷新待完成标记（`ksud initrc refresh` 成功核验后才删除）。
+pub const REFRESH_PENDING_FILE: &str = ".lz4kds_refresh_pending";
+
+pub fn refresh_pending_path(env: &SysEnv) -> PathBuf {
+    env.log_dir.join(REFRESH_PENDING_FILE)
+}
 
 /// 内置 KO 变体：C17 = ColorOS 17（6.6.118 导出 CRC 集），C16 = ColorOS 15/16（6.6.89 导出 CRC 集）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -545,6 +551,27 @@ pub fn sync_algo_driven_preinit_with(
     zram_size_mb: i64,
     zram_algo: &str,
 ) -> PreinitSyncOutcome {
+    sync_algo_driven_preinit_paths(
+        env,
+        gate,
+        zram_enable,
+        zram_size_mb,
+        zram_algo,
+        Path::new(KSUD_PATH),
+        !cfg!(test) && !env.dry_run,
+    )
+}
+
+/// V3.3.0 4G（B07）：可注入 `ksud` 路径的刷新版本（离线单测注入 mock 脚本，不改全局 PATH）。
+pub fn sync_algo_driven_preinit_paths(
+    env: &SysEnv,
+    gate: &PreinitGateContext,
+    zram_enable: u8,
+    zram_size_mb: i64,
+    zram_algo: &str,
+    ksud: &Path,
+    run_external: bool,
+) -> PreinitSyncOutcome {
     let preinit_dir = env.mod_dir.join(PREINIT_DIR);
     let preinit_conf = preinit_dir.join(PREINIT_CONF);
     let had_preinit = preinit_conf.is_file() || preinit_dir.is_dir();
@@ -580,9 +607,24 @@ pub fn sync_algo_driven_preinit_with(
                 }
             };
             if conf_same {
-                // V3.3.0 4F（B07）：仅 `.ko` 变更同样必须刷新 `ksud initrc` 并核验结果。
-                if ko_copied && !cfg!(test) && !env.dry_run {
-                    let ksud_ok = run_ksud_refresh(Path::new(KSUD_PATH));
+                // V3.3.0 4G（B07）：仅 `.ko` 变更或存在待刷新标记时都必须刷新 `ksud initrc` 并核验结果。
+                let pending = refresh_pending_path(env).is_file();
+                if !ko_copied && !pending {
+                    return PreinitSyncOutcome {
+                        synced: false,
+                        action: "none",
+                        reboot_required: false,
+                        block_reason: None,
+                    };
+                }
+                if run_external {
+                    let _ = crate::sys::write_atomic(
+                        &refresh_pending_path(env),
+                        "refresh\n",
+                        0o644,
+                        false,
+                    );
+                    let ksud_ok = run_ksud_refresh_at(ksud);
                     if !ksud_ok {
                         return PreinitSyncOutcome {
                             synced: false,
@@ -591,27 +633,28 @@ pub fn sync_algo_driven_preinit_with(
                             block_reason: Some("ksud_refresh_failed".to_string()),
                         };
                     }
+                    let _ = fs::remove_file(refresh_pending_path(env));
                 }
                 return PreinitSyncOutcome {
-                    synced: ko_copied,
-                    action: if ko_copied { "updated" } else { "none" },
+                    synced: ko_copied || pending,
+                    action: "updated",
                     reboot_required: ko_copied,
                     block_reason: None,
                 };
             }
-            if sync_preinit_conf(env, size, zram_algo) {
-                return PreinitSyncOutcome {
+            return match sync_preinit_conf_paths(env, size, zram_algo, ksud, run_external) {
+                Ok(()) => PreinitSyncOutcome {
                     synced: true,
                     action: "updated",
                     reboot_required: true,
                     block_reason: None,
-                };
-            }
-            return PreinitSyncOutcome {
-                synced: false,
-                action: "blocked",
-                reboot_required: false,
-                block_reason: Some("conf_write_failed".to_string()),
+                },
+                Err(reason) => PreinitSyncOutcome {
+                    synced: false,
+                    action: "blocked",
+                    reboot_required: false,
+                    block_reason: Some(reason),
+                },
             };
         }
         match enable_builtin_preinit_with(env, gate, size, zram_algo) {
@@ -864,26 +907,61 @@ pub fn enable_builtin_preinit_with(
     chown_root(&preinit_dir);
     chown_root(&ko_dst);
     chown_root(&preinit_dir.join(PREINIT_CONF));
-    if !cfg!(test) && !env.dry_run && !run_ksud_refresh(Path::new(KSUD_PATH)) {
-        return Err("ksud_refresh_failed".to_string());
+    if !cfg!(test) && !env.dry_run {
+        // V3.3.0 4G（B07）：刷新前写 pending 标记，ksud 成功核验后才删除。
+        let _ = crate::sys::write_atomic(
+            &refresh_pending_path(env),
+            "enable\n",
+            0o644,
+            false,
+        );
+        if !run_ksud_refresh(Path::new(KSUD_PATH)) {
+            return Err("ksud_refresh_failed".to_string());
+        }
+        let _ = fs::remove_file(refresh_pending_path(env));
     }
     Ok(())
 }
 
 /// 热同步 preinit.conf（Fail-Closed：先校验白名单，非法则拒绝覆写）。
-pub fn sync_preinit_conf(env: &SysEnv, size_mb: i64, algo: &str) -> bool {
+/// V3.3.0 4G（B07）：`Err` 明确区分 `conf_write_failed` 与 `ksud_refresh_failed`。
+#[cfg(test)]
+pub fn sync_preinit_conf(env: &SysEnv, size_mb: i64, algo: &str) -> Result<(), String> {
+    sync_preinit_conf_paths(
+        env,
+        size_mb,
+        algo,
+        Path::new(KSUD_PATH),
+        !cfg!(test) && !env.dry_run,
+    )
+}
+
+pub fn sync_preinit_conf_paths(
+    env: &SysEnv,
+    size_mb: i64,
+    algo: &str,
+    ksud: &Path,
+    run_external: bool,
+) -> Result<(), String> {
     let Some(conf) = render_preinit_conf(size_mb, algo) else {
-        return false;
+        return Err("conf_write_failed".to_string());
     };
     let preinit_dir = env.mod_dir.join(PREINIT_DIR);
     if !preinit_dir.join(PREINIT_CONF).is_file() {
-        return false;
+        return Err("conf_write_failed".to_string());
     }
     if write_conf_atomic(&preinit_dir, &conf).is_err() {
-        return false;
+        return Err("conf_write_failed".to_string());
     }
     chown_root(&preinit_dir.join(PREINIT_CONF));
-    cfg!(test) || env.dry_run || run_ksud_refresh(Path::new(KSUD_PATH))
+    if run_external {
+        let _ = crate::sys::write_atomic(&refresh_pending_path(env), "conf\n", 0o644, false);
+        if !run_ksud_refresh_at(ksud) {
+            return Err("ksud_refresh_failed".to_string());
+        }
+        let _ = fs::remove_file(refresh_pending_path(env));
+    }
+    Ok(())
 }
 
 /// 清理指定 preinit 目录与 metadata 根（路径全部可注入）。
@@ -915,12 +993,17 @@ pub fn disable_builtin_preinit(env: &SysEnv) -> Result<(), String> {
     } else {
         Vec::new()
     };
-    cleanup_at(
+    let res = cleanup_at(
         &env.mod_dir.join(PREINIT_DIR),
         &roots,
         Path::new(KSUD_PATH),
         live,
-    )
+    );
+    if res.is_ok() {
+        // V3.3.0 4G（B07）：清理成功后待刷新标记一并作废。
+        let _ = fs::remove_file(refresh_pending_path(env));
+    }
+    res
 }
 
 /// 卸载清理入口（`service.rs::run_uninstall` 调用）。

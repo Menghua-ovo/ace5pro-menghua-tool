@@ -747,6 +747,14 @@ pub(crate) fn plan_ko_load(env: &SysEnv, osrel: &str, ctl_running: bool) -> KoLo
 }
 
 fn try_rmmod_cvchg(env: &SysEnv, log_path: &Path) -> bool {
+    // V3.3.0 4G（A05）：同名模块归属核验，绝不卸载无本模块参数特征的第三方 cvchg。
+    if !crate::sys::cvchg_module_owned(env) {
+        append_log(
+            log_path,
+            "cvchg rmmod skipped: module parameters lack our signature (foreign same-name module)",
+        );
+        return false;
+    }
     let rmmod_cmd = find_cmd("rmmod");
     for attempt in 0..2 {
         let out = Command::new(&rmmod_cmd).arg("cvchg").output();
@@ -1136,14 +1144,26 @@ pub(crate) fn clear_unplug_runtime_state(env: &SysEnv, log_path: &Path) -> bool 
     ok
 }
 
-pub(crate) fn service_sync_lifecycle(env: &SysEnv, log_path: &Path, force_clear: bool) -> (bool, Config) {
+/// V3.3.0 4G（A03）：生命周期同步结果显式枚举，调用方不得把 `Disabled` 当作高温继续启动控制器。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LifecycleSync {
+    Ready,
+    Disabled,
+    HighTempHold,
+}
+
+pub(crate) fn service_sync_lifecycle(
+    env: &SysEnv,
+    log_path: &Path,
+    force_clear: bool,
+) -> (LifecycleSync, Config) {
     let (cfg, policy) = load_config_and_policy(env);
     // V3.3.0 4F（A03）：充电接管总开关关闭时只清理本模块钩子与强控票，绝不调用 apply_protocol_modes。
     if cfg.charge_enable == 0 {
         service_clear_hooks(env);
         let _ = sync_plc_force_buck(env, false);
         clear_all_forces(env, false);
-        return (false, cfg);
+        return (LifecycleSync::Disabled, cfg);
     }
     let batt = read_battery_log(env);
     let bt = batt.as_ref().map(|b| b.batt_temp);
@@ -1167,7 +1187,7 @@ pub(crate) fn service_sync_lifecycle(env: &SysEnv, log_path: &Path, force_clear:
         service_clear_hooks(env);
         let _ = sync_plc_force_buck(env, false);
         clear_all_forces(env, false);
-        return (false, cfg);
+        return (LifecycleSync::HighTempHold, cfg);
     }
     if ht_hold_exists(env) {
         ht_hold_clear(env);
@@ -1184,7 +1204,12 @@ pub(crate) fn service_sync_lifecycle(env: &SysEnv, log_path: &Path, force_clear:
         clear_control_forces(env, false);
     }
     let cfg = apply_protocol_modes(env, log_path);
-    (true, cfg)
+    (LifecycleSync::Ready, cfg)
+}
+
+/// V3.3.0 4G（A03）：真正拉起控制器前的最终门禁（插线且总开关开启）。
+pub(crate) fn controller_start_allowed(usb_online: bool, charge_enable: u8) -> bool {
+    usb_online && charge_enable == 1
 }
 
 pub fn run_service_daemon(env: SysEnv) -> i32 {
@@ -1578,13 +1603,25 @@ pub fn run_service(mut env: SysEnv) -> i32 {
         Path::new(zram::ZRAM_ROOT),
         Path::new(zram::ZRAM_DEV),
     );
+    let lz4kds = zram::detect_lz4kds(&env);
     if zram_rc == zram::APPLY_RC_DEFERRED_LZ4KDS {
+        // V3.3.0 4G（B05）：按 DEFER_SOURCE 区分内置托管与外部/SDDC 冲突。
+        let src = zram::lz4kds_defer_source(&lz4kds);
+        let reason = match src {
+            "builtin" => "builtin_preinit_owned",
+            "external" => "external_lz4kds_module_active",
+            "sddc" => "sddc_owned_by_kernel_or_unknown",
+            "both" => "external_and_builtin_coexist",
+            _ => "unknown",
+        };
         append_log(
             &log_path,
-            "ZRAM_DEFER rc=7 reason=lz4kds_module_active (third-party lz4kds module owns zram0; skip toolbox auto rebuild)",
+            &format!(
+                "ZRAM_DEFER rc=7 source={} reason={} (skip toolbox auto rebuild)",
+                src, reason
+            ),
         );
     } else {
-        let lz4kds = zram::detect_lz4kds(&env);
         if cfg0.zram_enable == 1 && lz4kds.sddc_present && !lz4kds.module_active {
             append_log(
                 &log_path,
@@ -1809,20 +1846,45 @@ pub fn run_service(mut env: SysEnv) -> i32 {
             continue;
         }
 
-        let (ok_sync, cfg) = service_sync_lifecycle(&env, &log_path, true);
-        if ok_sync {
+        let (sync, cfg) = service_sync_lifecycle(&env, &log_path, true);
+        match sync {
+            LifecycleSync::Disabled => {
+                append_log(
+                    &log_path,
+                    "pre-start CHARGE_ENABLE=0 -> skip cvchg run",
+                );
+                charge_disabled = true;
+                continue;
+            }
+            LifecycleSync::HighTempHold => {
+                append_log(
+                    &log_path,
+                    "pre-start high-temp hold -> keep stock (forces released)",
+                );
+            }
+            LifecycleSync::Ready => {
+                append_log(
+                    &log_path,
+                    &format!(
+                        "pre-start clear forces + protocol mode (UFCS_ENABLE={} VOOC_ENABLE={} PPS_ENABLE={} BYPASS_FORCE_BUCK={})",
+                        cfg.ufcs_enable, cfg.vooc_enable, cfg.pps_enable, cfg.bypass_force_buck
+                    ),
+                );
+            }
+        }
+        // V3.3.0 4G（A03）：真正拉起 run 前最后一次复查插线与总开关。
+        let (cfg_final, _) = load_config_and_policy(&env);
+        let usb_now = read_trimmed(&env.usb_online_file).as_deref() == Some("1");
+        if !controller_start_allowed(usb_now, cfg_final.charge_enable) {
             append_log(
                 &log_path,
                 &format!(
-                    "pre-start clear forces + protocol mode (UFCS_ENABLE={} VOOC_ENABLE={} PPS_ENABLE={} BYPASS_FORCE_BUCK={})",
-                    cfg.ufcs_enable, cfg.vooc_enable, cfg.pps_enable, cfg.bypass_force_buck
+                    "pre-start final gate blocked usb_online={} charge_enable={} -> skip cvchg run",
+                    u8::from(usb_now),
+                    cfg_final.charge_enable
                 ),
             );
-        } else {
-            append_log(
-                &log_path,
-                "pre-start high-temp hold -> keep stock (forces released)",
-            );
+            continue;
         }
 
         append_log(&log_path, "charger online -> start cvchg run");
@@ -1860,6 +1922,10 @@ pub fn run_service(mut env: SysEnv) -> i32 {
             break;
         }
 
+        // V3.3.0 4G（B03）：`rc==42`（已有实例运行）走统一窗口函数清空异常滑窗，不累计崩溃。
+        if rc == 42 {
+            let _ = watchdog_window(&mut wd_exits, crate::sys::mono_secs(), 42);
+        }
         if rc == 42 || controller_running(&env) {
             append_log(
                 &log_path,
@@ -1921,8 +1987,11 @@ pub fn run_service(mut env: SysEnv) -> i32 {
             let _ = write_atomic(
                 &env.log_dir.join(".watchdog"),
                 &format!(
-                    "tripped_at={}\nrc={}\nstreak={}\ncooldown=300\n",
-                    wd_now, rc, wd_len
+                    "tripped_at={}\nrc={}\nstreak={}\ncooldown=300\nuntil_mono={}\n",
+                    wd_now,
+                    rc,
+                    wd_len,
+                    wd_now.saturating_add(300)
                 ),
                 0o644,
                 false,
@@ -1982,7 +2051,7 @@ pub fn run_uninstall(env: SysEnv) -> i32 {
     }
     clear_kernel_hooks(&env);
     shell_temp_inject_clear(&env);
-    if cvchg_loaded(&env) {
+    if cvchg_loaded(&env) && crate::sys::cvchg_module_owned(&env) {
         let rmmod_cmd = find_cmd("rmmod");
         let ok = Command::new(&rmmod_cmd)
             .arg("cvchg")
@@ -2002,6 +2071,8 @@ pub fn run_uninstall(env: SysEnv) -> i32 {
                 );
             }
         }
+    } else if cvchg_loaded(&env) {
+        eprintln!("cvchg uninstall: skip rmmod (foreign same-name module without our parameters)");
     }
     clear_all_forces(&env, false);
     let _ = mmi_set_enable(&env, true);
@@ -2019,6 +2090,7 @@ pub fn run_uninstall(env: SysEnv) -> i32 {
         let _ = touch::restore(&env);
     }
     let _ = crate::zram_lz4kds::cleanup_preinit_and_metadata(&env);
+    // reset() 内部做归属核验：仅本模块真实接管才 swapoff/reset，陈旧/被接手的标记只清理标记。
     if zram::managed_marker(&env).is_file() {
         let _ = zram::reset(&env, Path::new(zram::ZRAM_ROOT), Path::new(zram::ZRAM_DEV));
     }

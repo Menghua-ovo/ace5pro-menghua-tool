@@ -125,6 +125,7 @@ fallback_install() {
   [ -n "$MODPATH" ] && [ "$MODPATH" != "/" ] || return 1
 
   # For modules_update target: clean old dir, create update marker + sync module.prop
+  _inplace_bak=""
   case "$MODPATH" in
     /data/adb/modules_update/*)
       _mid=${MODPATH#/data/adb/modules_update/}
@@ -135,13 +136,76 @@ fallback_install() {
       touch "/data/adb/modules/$_mid/update" 2>/dev/null
       unzip -p "$ZIPFILE" module.prop > "/data/adb/modules/$_mid/module.prop" 2>/dev/null
       ;;
+    /data/adb/modules/*)
+      _mid=${MODPATH#/data/adb/modules/}
+      case "$_mid" in ''|*/*|*..*) fallback_ui_print "! 非法的模块 id: $_mid"; return 1 ;; esac
+      if [ -d "$MODPATH" ]; then
+        _has_user_data=0
+        for _uf in menghua_ace5pro.conf pkr110.conf touch_rules.conf touch_app_rules.conf app_charge_rules.conf app_names.conf \
+                   webroot/custom_wallpaper.jpg webroot/custom_hero_bg.jpg preinit/preinit.conf; do
+          [ -f "$MODPATH/$_uf" ] && _has_user_data=1
+        done
+        [ -d "$MODPATH/logs" ] && _has_user_data=1
+        if [ "$_has_user_data" = "1" ]; then
+          _inplace_bak="/data/adb/.mht_inplace_bak_$$"
+          rm -rf "$_inplace_bak" 2>/dev/null
+          mkdir -p "$_inplace_bak" 2>/dev/null || abort "原地安装创建备份目录失败，已中止覆盖"
+          _bak_ok=1
+          for _uf in menghua_ace5pro.conf pkr110.conf touch_rules.conf touch_app_rules.conf app_charge_rules.conf app_names.conf; do
+            if [ -f "$MODPATH/$_uf" ]; then
+              cp -af "$MODPATH/$_uf" "$_inplace_bak/$_uf" || _bak_ok=0
+            fi
+          done
+          for _uf in custom_wallpaper.jpg custom_hero_bg.jpg; do
+            if [ -f "$MODPATH/webroot/$_uf" ]; then
+              mkdir -p "$_inplace_bak/webroot" 2>/dev/null || _bak_ok=0
+              cp -af "$MODPATH/webroot/$_uf" "$_inplace_bak/webroot/$_uf" || _bak_ok=0
+            fi
+          done
+          if [ -f "$MODPATH/preinit/preinit.conf" ]; then
+            mkdir -p "$_inplace_bak/preinit" 2>/dev/null || _bak_ok=0
+            cp -af "$MODPATH/preinit/preinit.conf" "$_inplace_bak/preinit/preinit.conf" || _bak_ok=0
+          fi
+          if [ -d "$MODPATH/logs" ]; then
+            mkdir -p "$_inplace_bak/logs" 2>/dev/null || _bak_ok=0
+            cp -af "$MODPATH/logs/." "$_inplace_bak/logs/" || _bak_ok=0
+          fi
+          if [ "$_bak_ok" != "1" ]; then
+            rm -rf "$_inplace_bak" 2>/dev/null
+            abort "原地安装备份旧配置/数据失败，已中止覆盖"
+          fi
+          export MHT_INPLACE_BAK="$_inplace_bak"
+          fallback_ui_print "- 原地安装检测：已先备份现有配置、规则、壁纸与日志"
+        fi
+      fi
+      mkdir -p "$MODPATH" 2>/dev/null || return 1
+      ;;
     *)
       mkdir -p "$MODPATH" 2>/dev/null || return 1
       ;;
   esac
 
   export MODPATH BOOTMODE=true NVBASE=/data/adb
-  unzip -o "$ZIPFILE" -x 'META-INF/*' -d "$MODPATH" >/dev/null 2>&1 || return 1
+  if ! unzip -o "$ZIPFILE" -x 'META-INF/*' -d "$MODPATH" >/dev/null 2>&1; then
+    if [ -n "$_inplace_bak" ] && [ -d "$_inplace_bak" ]; then
+      fallback_ui_print "! 解压安装包失败，正在从备份恢复原目录用户数据"
+      for _uf in menghua_ace5pro.conf pkr110.conf touch_rules.conf touch_app_rules.conf app_charge_rules.conf app_names.conf; do
+        [ -f "$_inplace_bak/$_uf" ] && cp -af "$_inplace_bak/$_uf" "$MODPATH/$_uf" 2>/dev/null
+      done
+      for _uf in custom_wallpaper.jpg custom_hero_bg.jpg; do
+        if [ -f "$_inplace_bak/webroot/$_uf" ]; then
+          mkdir -p "$MODPATH/webroot" 2>/dev/null
+          cp -af "$_inplace_bak/webroot/$_uf" "$MODPATH/webroot/$_uf" 2>/dev/null
+        fi
+      done
+      if [ -d "$_inplace_bak/logs" ]; then
+        mkdir -p "$MODPATH/logs" 2>/dev/null
+        cp -af "$_inplace_bak/logs/." "$MODPATH/logs/" 2>/dev/null
+      fi
+      rm -rf "$_inplace_bak" 2>/dev/null
+    fi
+    return 1
+  fi
   [ -f "$MODPATH/customize.sh" ] || return 1
   . "$MODPATH/customize.sh"
   return 0

@@ -49,8 +49,10 @@ import {
   pps55wViewState,
   protoPresetLabel,
   rectsIntersect,
+  summarizeSetConfOutcome,
   validateNightWindow,
   zramLz4kdsState,
+  zramSelftestItemState,
   zramSelftestOk,
   zramSelftestState
 } from "./strategy.js";
@@ -466,8 +468,9 @@ var uiCoreText = readFileSync(join(jsDir, "ui-core.js"), "utf8");
 check("ui-core exports openOptionSheet", uiCoreText.indexOf("export function openOptionSheet") >= 0);
 check("ui-core exports closeOptionSheet", uiCoreText.indexOf("export function closeOptionSheet") >= 0);
 var tuningText = readFileSync(join(jsDir, "tuning.js"), "utf8");
-check("tuning handles ZRAM_APPLY_RC 7", tuningText.indexOf('ZRAM_APPLY_RC === "7"') >= 0);
-check("tuning lz4kds toast text", tuningText.indexOf("检测到独立 lz4kds 模块活跃，已安全跳过工具箱重建") >= 0);
+var strategyText = readFileSync(join(jsDir, "strategy.js"), "utf8");
+check("tuning/strategy handles ZRAM_APPLY_RC 7", (tuningText + strategyText).indexOf('zramRc === "7"') >= 0 || (tuningText + strategyText).indexOf('ZRAM_APPLY_RC === "7"') >= 0);
+check("tuning/strategy lz4kds toast text", (tuningText + strategyText).indexOf("检测到独立 lz4kds 模块活跃，已安全跳过工具箱重建") >= 0);
 check("tuning FORM_LIMITS display oc",
   tuningText.indexOf("DISPLAY_OC_DELAY_MS: { min: 200, max: 3000 }") >= 0 &&
   tuningText.indexOf("DISPLAY_OC_STEP_GAP_MS: { min: 50, max: 1000 }") >= 0);
@@ -562,7 +565,7 @@ for (var r3i = 0; r3i < requiredIds3a.length; r3i++) {
 }
 check("index.html superPsCard title has no 2% prefix", htmlText.indexOf("2% 防超级省电") < 0);
 check("index.html has no standalone zramBuiltinSwitch", htmlText.indexOf('id="zramBuiltinSwitch"') < 0);
-check("tuning handles ZRAM_LZ4KDS_ACTION", tuningText.indexOf("ZRAM_LZ4KDS_ACTION") >= 0);
+check("tuning/strategy handles ZRAM_LZ4KDS_ACTION", (tuningText + strategyText).indexOf("ZRAM_LZ4KDS_ACTION") >= 0);
 
 /* ---- V3.2.0 3C：新版状态主页功能落地总览 + 充电通道 2×2 + 设置首页平铺关于/生态/鸣谢 ---- */
 var requiredIds3c = [
@@ -638,7 +641,7 @@ var mainJava = readFileSync(join(rootDir, "apk", "src", "com", "menghua", "ace5p
 check("MainActivity implements onShowFileChooser", mainJava.indexOf("onShowFileChooser") >= 0 && mainJava.indexOf("onActivityResult") >= 0);
 check("MainActivity Java 8 zero lambda", mainJava.indexOf("->") < 0);
 var shellProp = readFileSync(join(rootDir, "apk", "shell.prop"), "utf8");
-check("shell.prop bumped to V2.5.1 / 20501", shellProp.indexOf("versionName=V2.5.1") >= 0 && shellProp.indexOf("versionCode=20501") >= 0);
+check("shell.prop bumped to V2.5.2 / 20502", shellProp.indexOf("versionName=V2.5.2") >= 0 && shellProp.indexOf("versionCode=20502") >= 0);
 
 check("ui-core exports layerBackDropQuiet", uiCoreText.indexOf("export function layerBackDropQuiet") >= 0);
 check("ui-core exposes __menghuaHandleBack", uiCoreText.indexOf("__menghuaHandleBack") >= 0);
@@ -737,7 +740,7 @@ var notifyJava = readFileSync(join(apkJavaDir, "ChargingNotifyService.java"), "u
 var shellStateJava = readFileSync(join(apkJavaDir, "ShellState.java"), "utf8");
 check("ShellState presets use UFCS_CAP_MAX and SVOOC_CAP_MAX", shellStateJava.indexOf('"UFCS_CAP_MAX"') >= 0 && shellStateJava.indexOf('"SVOOC_CAP_MAX"') >= 0);
 var manifestXml = readFileSync(join(rootDir, "apk", "AndroidManifest.xml"), "utf8");
-check("AndroidManifest version 20501 / V2.5.1", manifestXml.indexOf('android:versionCode="20501"') >= 0 && manifestXml.indexOf('android:versionName="V2.5.1"') >= 0);
+check("AndroidManifest version 20502 / V2.5.2", manifestXml.indexOf('android:versionCode="20502"') >= 0 && manifestXml.indexOf('android:versionName="V2.5.2"') >= 0);
 var nightTheme = readFileSync(join(rootDir, "apk", "res", "values-night", "themes.xml"), "utf8");
 check("values-night theme disables light status bar", nightTheme.indexOf("windowLightStatusBar") >= 0 && nightTheme.indexOf("false") >= 0);
 check("values-night theme uses transparent system bars", nightTheme.indexOf('name="android:statusBarColor">@android:color/transparent') >= 0 && nightTheme.indexOf('name="android:navigationBarColor">@android:color/transparent') >= 0);
@@ -873,7 +876,7 @@ var fullCl330 = readFileSync(join(rootDir, "CHANGELOG.md"), "utf8");
 check("V3.3.0 module.prop version=V3.3.0 versionCode=30300", modProp330.indexOf("version=V3.3.0") >= 0 && modProp330.indexOf("versionCode=30300") >= 0);
 check("V3.3.0 Cargo.toml version=3.3.0", cargoToml330.indexOf('version = "3.3.0"') >= 0);
 check("V3.3.0 sys.rs MODULE_VERSION=v3.3.0", sysRs330.indexOf('pub const MODULE_VERSION: &str = "v3.3.0";') >= 0);
-check("V3.3.0 changelog exists and covers highlights", cl330.indexOf("V3.3.0（30300）") >= 0 && cl330.indexOf("V2.5.1（20501）") >= 0 && fullCl330.indexOf("## V3.3.0") >= 0);
+check("V3.3.0 changelog exists and covers highlights", cl330.indexOf("V3.3.0（30300）") >= 0 && cl330.indexOf("V2.5.2（20502）") >= 0 && fullCl330.indexOf("## V3.3.0") >= 0);
 
 check("4C VOTABLE_ALLOWLIST >= 15 nodes", VOTABLE_ALLOWLIST.length >= 15);
 check("4C VOTABLE_ALLOWLIST covers *_NOT_ALLOW", ["VOOC_NOT_ALLOW", "PPS_NOT_ALLOW", "UFCS_NOT_ALLOW"].every(function (n) { return isVotableNodeName(n); }));
@@ -1114,7 +1117,7 @@ checkEq("4F U09 zramSelftestState -1 unrun", zramSelftestState("-1", "-1"), "unr
 checkEq("4F U09 zramSelftestState 0/0 ok", zramSelftestState("0", "0"), "ok");
 checkEq("4F U09 zramSelftestState 1/0 bad", zramSelftestState("1", "0"), "bad");
 check("4F U09 tuning checks NODEGRADE via ^(y|1)$", tuningText.indexOf("/^(y|1)$/i.test") >= 0 && htmlText.indexOf("忽略外部向 comp_algorithm 写入并回退到其他算法") >= 0);
-check("4F U08 tuning handles ZRAM_APPLY_RC fail and builtin owned in successMsg", tuningText.indexOf("ZRAM 配置已保存，但立即重建失败") >= 0 && tuningText.indexOf("ZRAM_LZ4KDS_BUILTIN_OWNED") >= 0);
+check("4F U08 tuning and diag delegate set_conf outcome to summarizeSetConfOutcome", tuningText.indexOf("summarizeSetConfOutcome") >= 0 && diagText.indexOf("summarizeSetConfOutcome") >= 0);
 checkEq("4F B06 ZRAM_SIZE_MB min is 512", SHARE_FIELD_RULES.ZRAM_SIZE_MB.min, 512);
 check("4F B06 sharecode rejects 256 and accepts 512", !validateShareValue("ZRAM_SIZE_MB", 256).ok && validateShareValue("ZRAM_SIZE_MB", 512).ok);
 check("4F B06 HTML and main.js enforce 512 min", htmlText.indexOf('min="512" max="32768"') >= 0 && mainJsText.indexOf("mb < 512 || mb > 32768") >= 0);
@@ -1138,6 +1141,149 @@ check("4F A07 customize.sh adds PD_WIRED_* keys, cleans .wait.pid/.dt_term_coeff
 check("4F M02 release.yml runs selftest.mjs", releaseYmlText.indexOf("bun webroot-src/js/selftest.mjs") >= 0);
 check("4F M01 conf comment aligns DCP(2)", confTplText.indexOf("SDP(1)/DCP(2)/CDP(3)/ACA(4)") >= 0);
 check("4F B07 lz4kdsBlockReasonText covers ksud_refresh_failed and metadata_remove_failed", lz4kdsBlockReasonText("ksud_refresh_failed").indexOf("initrc") >= 0 && lz4kdsBlockReasonText("metadata_remove_failed").indexOf("metadata") >= 0);
+
+// 11) V3.3.0 阶段 4G-UI-SHELL 封版前复测清零与终审加固回归门禁
+// R01 / U04：55W PPS 动态受限不谎报运行中，subpages 支持 master_off / limited
+var p55Limited = pps55wViewState({
+  CFG_CHARGE_ENABLE: "1",
+  WIRED_ONLINE: "1",
+  DTBO_PPS_5A: "1",
+  CFG_PPS_5A_ENABLE: "1",
+  CHARGE_TYPE: "8",
+  PPS_CAP_EFF: "5000",
+  DYN_CAP: "3000",
+  PPS_55W_KO_ACTIVE: "0"
+});
+check("4G U04 R01 pps55wViewState limited when DYN_CAP < 4000", p55Limited.key === "limited" && p55Limited.tone === "warn" && p55Limited.sub.indexOf("3000 mA") >= 0);
+var p55FullDyn = pps55wViewState({
+  CFG_CHARGE_ENABLE: "1",
+  WIRED_ONLINE: "1",
+  DTBO_PPS_5A: "1",
+  CFG_PPS_5A_ENABLE: "1",
+  CHARGE_TYPE: "8",
+  PPS_CAP_EFF: "5000",
+  DYN_CAP: "5000",
+  PPS_55W_KO_ACTIVE: "0"
+});
+checkEq("4G U04 pps55wViewState active when DYN_CAP >= 4000", p55FullDyn.key, "active");
+var p55NoDynNoKo = pps55wViewState({
+  CFG_CHARGE_ENABLE: "1",
+  WIRED_ONLINE: "1",
+  DTBO_PPS_5A: "1",
+  CFG_PPS_5A_ENABLE: "1",
+  CHARGE_TYPE: "8",
+  PPS_CAP_EFF: "5000",
+  PPS_55W_KO_ACTIVE: "0"
+});
+check("4G U04 pps55wViewState does not claim active without runtime cap or ko active", p55NoDynNoKo.key !== "active");
+var spText4g = readFileSync(join(jsDir, "subpages.js"), "utf8");
+check("4G U04 subpages handles master_off and limited", spText4g.indexOf('p55.key === "master_off"') >= 0 && spText4g.indexOf('p55.key === "limited"') >= 0);
+
+// R02 / B08 / B09 / B01：封顶区间补偿推算 + 默认 3100mV 估算标注 + 解容实读
+var thR02 = formatTrueHealthSummary({
+  BATT_TERM_COEFF_OK: "1",
+  BATT_RAW_SOH: "96.0",
+  BATT_RAW_SOH_CAPPED: "1",
+  BATT_TERM_SOH_OFFSET: "5",
+  BATT_TERM_FCC_OFFSET: "200",
+  BATT_FCC_ACTUAL_DELTA: "200",
+  BATT_FCC: "6000",
+  BATT_RAW_FCC: "5800",
+  BATT_RAW_FCC_MIN: "5800",
+  BATT_RAW_FCC_MAX: "5808",
+  BATT_DESIGN_CAP: "6100"
+});
+check("4G B08 R02 capped range outputs 192-200 mAh delta and never single +200 mAh",
+  thR02.rawFccText.indexOf("5800–5808 mAh") >= 0 &&
+  thR02.rawFccText.indexOf("+192–200 mAh") >= 0 &&
+  thR02.rawFccText.indexOf("实际补偿 +200 mAh") < 0 &&
+  thR02.rawFccText.indexOf("95.1–95.2%") >= 0);
+var thDefaultSrc = formatTrueHealthSummary({
+  BATT_TERM_COEFF_OK: "1",
+  BATT_TERM_VBAT_UV: "3100000",
+  BATT_TERM_VBAT_SRC: "default_3100",
+  BATT_TERM_SOH_OFFSET: "3",
+  BATT_TERM_FCC_OFFSET: "210",
+  BATT_RAW_SOH: "96.8",
+  BATT_RAW_FCC: "5860"
+});
+check("4G B09 default_3100 src explains estimated fallback", thDefaultSrc.explainText.indexOf("按默认 3100 mV") >= 0 && thDefaultSrc.explainText.indexOf("未读到实时选票") >= 0);
+check("4G B01 ERR_MAP has sync_rollback_failed, invalid_zram_size, read_failed",
+  constText.indexOf("sync_rollback_failed:") >= 0 &&
+  constText.indexOf("invalid_zram_size:") >= 0 &&
+  constText.indexOf("read_failed:") >= 0);
+check("4G B01 fillHealthSheet reads EFF_SHUTDOWN_VOLTAGE_SRC and EFF_GAUGE_TERM_VOLTAGE_SRC",
+  ovText.indexOf("EFF_SHUTDOWN_VOLTAGE_SRC") >= 0 && ovText.indexOf("EFF_GAUGE_TERM_VOLTAGE_SRC") >= 0);
+
+// R03 / U09：自测错误优先 + 分项文案
+checkEq("4G U09 R03 zramSelftestState -22/-1 is bad", zramSelftestState("-22", "-1"), "bad");
+checkEq("4G U09 zramSelftestState -1/-5 is bad", zramSelftestState("-1", "-5"), "bad");
+checkEq("4G U09 zramSelftestState 0/-1 is unrun", zramSelftestState("0", "-1"), "unrun");
+checkEq("4G U09 zramSelftestItemState checks", zramSelftestItemState("-1") + "/" + zramSelftestItemState("0") + "/" + zramSelftestItemState("-22"), "unrun/ok/bad");
+check("4G U09 tuning renders codec/io split descriptions", tuningText.indexOf("编解码") >= 0 && tuningText.indexOf("I/O ") >= 0);
+
+// R04 / U05 + U08 / M04：向导无硬塞字段 + 统一回执解释器
+check("4G U05 R04 wizBuildPairs only adds PPS_55W_KO_ENABLE on explicit opt-in",
+  diagText.indexOf('v.pps55wKoOptIn === true') >= 0 && diagText.indexOf('preset.id === "daily" || preset.id === "turbo"') < 0);
+var outRc6 = summarizeSetConfOutcome({ ZRAM_CHANGED: "1", ZRAM_APPLY_RC: "6" }, {}, { successMsg: "首次设置已应用" });
+check("4G U08 summarizeSetConfOutcome flags rc=6 partial failure", outRc6.hasPartialFail && outRc6.message.indexOf("失败") >= 0 && outRc6.message.indexOf("rc=6") >= 0);
+var outSubFail = summarizeSetConfOutcome({ TOUCH_APPLY_OK: "0", LOW_BATT_SYNC_OK: "0" }, {}, {});
+check("4G M04 summarizeSetConfOutcome flags subsystem partial failures", outSubFail.hasPartialFail && outSubFail.message.indexOf("触控") >= 0 && outSubFail.message.indexOf("防超级省电") >= 0);
+var outSddc = summarizeSetConfOutcome({ ZRAM_CHANGED: "1", ZRAM_APPLY_RC: "7", ZRAM_LZ4KDS_DEFER_SOURCE: "sddc" }, {}, {});
+check("4G B05 summarizeSetConfOutcome handles sddc defer", !outSddc.hasPartialFail && outSddc.message.indexOf("SDDC") >= 0);
+
+// B03 / B05 / B11 / B12 / M04 / N21
+check("4G B12 KO_ABI unknown fallback without hardcoded 10", ovText.indexOf('"ko_abi=未知"') >= 0 && ovText.indexOf('KO_TARGET_ABI') >= 0);
+check("4G B12 TFG_FRESH stale and TFG_DERATING checks", ovText.indexOf("TFG_FRESH") >= 0 && ovText.indexOf("TFG_DERATING") >= 0 && ovText.indexOf("样本陈旧 >15s") >= 0);
+check("4G B05 SDDC defer rendering", ovText.indexOf("SDDC 已激活 · 已让渡") >= 0 && spText4g.indexOf("SDDC 已激活 · 已让渡") >= 0);
+check("4G B03 WATCHDOG_COOLDOWN_REMAIN_SEC", ovText.indexOf("WATCHDOG_COOLDOWN_REMAIN_SEC") >= 0);
+check("4G B11 FAILSAFE breaker in runModeState without CHG_DISABLE=1", ovText.indexOf('"FAILSAFE 熔断交还"') >= 0 && spText4g.indexOf('"过压熔断交还"') >= 0);
+check("4G M04 TOUCH_RESTORE_FAILED pill", ovText.indexOf("TOUCH_RESTORE_FAILED") >= 0 && ovText.indexOf("恢复 120Hz 失败") >= 0);
+check("4G N21 ZRAM_SIZE_OUT_OF_RANGE_MB notice", ovText.indexOf("ZRAM_SIZE_OUT_OF_RANGE_MB") >= 0);
+
+// U06：净放电三端方向一致 + 10 分钟时间戳裁切
+check("4G U06 overview livePush signed discharge & 10-min cutoff",
+  ovText.indexOf("10 * 60 * 1000") >= 0 && ovText.indexOf("W（净放电）") >= 0 && ovText.indexOf("discharging") >= 0);
+check("4G U06 ChargingNotifyService net discharge sign",
+  notifyJavaText.indexOf('kv.get("IBAT_MA")') >= 0 && notifyJavaText.indexOf("净放电 -%.1f W") >= 0);
+
+// U10 / U11：焦点栈管理器 + 返回键优先级 + 防 layerBackPending 卡死
+check("4G U10 ui-core exports pushModalFocus and popModalFocus with inert and Tab trap",
+  uiCoreText.indexOf("export function pushModalFocus") >= 0 &&
+  uiCoreText.indexOf("export function popModalFocus") >= 0 &&
+  uiCoreText.indexOf("lockBackgroundRoots") >= 0 &&
+  uiCoreText.indexOf('e.key !== "Tab"') >= 0);
+check("4G U11 ui-core layerBack timeout guard and modalConfirm immediate close",
+  uiCoreText.indexOf("layerBackPendingTimer") >= 0 &&
+  uiCoreText.indexOf('state.tab !== "overview"') >= 0 &&
+  mainJsText.indexOf("closeModal({ immediate: true })") >= 0);
+check("4G U11 MainActivity prioritizes __menghuaHandleBack and checks confirm modal before csv modal",
+  mainJava.indexOf("window.__menghuaHandleBack()") > 0 &&
+  mainJava.indexOf("window.__menghuaHandleBack()") < mainJava.indexOf(".csv-modal-backdrop") &&
+  mainJava.indexOf(".modal-backdrop:not(.csv-modal-backdrop):not([hidden])") < mainJava.indexOf(".csv-modal-backdrop:not([hidden])"));
+
+// U12 / N33：双主题保存栏留白、长属性折行、MIUIX 亮色正常绿色限流条高对比
+check("4G U12 shared --panel-bottom-pad and material.css has-save-bar",
+  styleCss.indexOf("--panel-bottom-pad:") >= 0 &&
+  styleCss.indexOf("overflow-wrap: anywhere") >= 0 &&
+  materialCss.indexOf("var(--panel-bottom-pad)") >= 0 &&
+  materialCss.indexOf('html[data-ui-style="material"].has-save-bar .tab-panel') >= 0);
+check("4G N33 light mode ok charge-limit-bar uses #126f47 contrast text",
+  styleCss.indexOf("--mx-green-text: #126f47;") >= 0 &&
+  styleCss.indexOf("color: var(--mx-green-text);") >= 0);
+
+// A07：update-binary 原地先备份（纯 POSIX 无 local）+ customize.sh 跨 ID cmp -s 保留与缓存清理
+check("4G A07 update-binary inplace backup without bash/local",
+  updateBinText.indexOf("MHT_INPLACE_BAK") >= 0 &&
+  updateBinText.indexOf("abort \"原地安装备份旧配置/数据失败，已中止覆盖\"") >= 0 &&
+  !/^\s*local\s+/m.test(updateBinText));
+check("4G A07 customize.sh cmp -s migrated preservation and .zram_managed/.csv_rows.cache cleanup",
+  custSh.indexOf("_mh_migrate_file_safe") >= 0 &&
+  custSh.indexOf("cmp -s") >= 0 &&
+  custSh.indexOf(".migrated_") >= 0 &&
+  custSh.indexOf(".zram_managed") >= 0 &&
+  custSh.indexOf(".csv_rows.cache") >= 0 &&
+  custSh.indexOf("MHT_INPLACE_BAK") >= 0);
 
 if (failed > 0) {
   console.error("selftest: " + passed + " passed, " + failed + " failed");

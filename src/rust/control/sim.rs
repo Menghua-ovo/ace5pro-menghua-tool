@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 use crate::config::Config;
 use crate::control::arbiter::VoteSource;
 use crate::control::engine::{
-    ControlEngine, ControlOut, StartupObs, TickEvent, TickObs, FAILSAFE_MAX_TRIPS,
+    ControlEngine, ControlOut, StartupObs, TickEvent, TickObs,
 };
 use crate::control::proto::FastProto;
 use crate::control::thresholds::{
@@ -1050,7 +1050,7 @@ fn run_closed_loop_sim(sc: &SimScenario) -> SimReport {
             local_hhmm: None,
             app_charge_fg_pkg: None,
             app_charge_rule: None,
-            wired_boost_oem_gate: Default::default(),
+            wired_boost_oem_gate: crate::control::thresholds::verified_bench_gate(),
         };
 
         let pre_eff_cap = engine.effective_cap_ma();
@@ -1508,7 +1508,8 @@ fn sim_08_aging_high_r_cell_and_two_trip_failsafe_breaker_handover() {
     );
 
     // 2. Hardware runaway OVP fault (e.g. defective PMIC/cell pushing +380mV whenever charging):
-    //    must trip FAILSAFE twice and permanently latch `failsafe_latched` circuit breaker to stock!
+    //    V3.3.0 4G（N11/N12）：过压故障期间只锁存 1 次；Idle 首拍已达 FAILSAFE 过压线时
+    //    严禁再次进入受控相位（不再“带病接管→第二次过压”），故障窗口结束后恢复常规接管。
     let mut sc_fault = SimScenario::base_op13(8, 55_000);
     sc_fault.start_soc = 72.0;
     sc_fault.base_r_mohm = 80.0;
@@ -1520,12 +1521,16 @@ fn sim_08_aging_high_r_cell_and_two_trip_failsafe_breaker_handover() {
     });
     let rep_fault = run_closed_loop_sim(&sc_fault);
     assert_eq!(
-        rep_fault.failsafe_latches, FAILSAFE_MAX_TRIPS as usize,
-        "runaway OVP fault must latch exactly {} times then stop re-engaging, rep={:?}",
-        FAILSAFE_MAX_TRIPS, rep_fault
+        rep_fault.failsafe_latches, 1,
+        "runaway OVP fault must latch once and refuse re-engage while over failsafe, rep={:?}",
+        rep_fault
     );
-    assert!(rep_fault.failsafe_breaker, "must emit FAILSAFE_BREAKER event");
-    assert_eq!(rep_fault.final_phase, "failsafe_latched");
+    assert!(
+        !rep_fault.failsafe_breaker,
+        "over-voltage admission block must avoid re-engage trips, rep={:?}",
+        rep_fault
+    );
+    assert_ne!(rep_fault.final_phase, "failsafe_latched");
 }
 
 #[test]

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::config::Config;
-use crate::sys::{find_cmd, read_full, read_trimmed, SysEnv};
+use crate::sys::{find_cmd, read_full, read_trimmed, write_atomic, SysEnv};
 
 pub const ZRAM_ROOT: &str = "/sys/block/zram0";
 pub const ZRAM_DEV: &str = "/dev/block/zram0";
@@ -39,11 +39,29 @@ pub fn active_algo(root: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// 当前生效算法名：真实内核回读带 `[algo]`；离线假节点写入单 token 时按内容回退。
+fn current_algo_name(root: &Path) -> String {
+    let a = active_algo(root);
+    if !a.is_empty() {
+        return a;
+    }
+    let txt = read_trimmed(&root.join("comp_algorithm")).unwrap_or_default();
+    if txt.split_whitespace().count() == 1 {
+        txt
+    } else {
+        String::new()
+    }
+}
+
+/// 当前容量（MB）：真实 sysfs 回读为字节数，离线假节点可能保留 `16384M` 文本。
 pub fn current_mb(root: &Path) -> i64 {
-    read_trimmed(&root.join("disksize"))
-        .and_then(|s| s.parse::<i64>().ok())
-        .unwrap_or(0)
-        / MIB
+    let Some(s) = read_trimmed(&root.join("disksize")) else {
+        return 0;
+    };
+    if let Some(m) = s.strip_suffix('M') {
+        return m.parse::<i64>().unwrap_or(0);
+    }
+    s.parse::<i64>().unwrap_or(0) / MIB
 }
 
 /// 优先配置值，其次 zstd/lz4/lzo/deflate/zstdn，最后列表首个。
@@ -97,16 +115,98 @@ fn run_cmd(cmd: &str, arg: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// V3.3.0 4G（A05）：当前启动会话 `boot_id`（缺失时回落 `noboot`）。
+pub fn boot_id(env: &SysEnv) -> String {
+    read_trimmed(&env.boot_id_file)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "noboot".to_string())
+}
+
+/// V3.3.0 4G（A05）：写入真实接管凭证（boot_id + 实写 algo/size + 改前原值 + 实写后回读值）。
+pub fn write_managed_marker(
+    env: &SysEnv,
+    root: &Path,
+    algo: &str,
+    size_mb: i64,
+    old_mb: i64,
+    old_algo: &str,
+) {
+    let body = format!(
+        "boot_id={}\nalgo={}\nsize_mb={}\nold_mb={}\nold_algo={}\ncur_mb={}\ncur_algo={}\n",
+        boot_id(env),
+        algo,
+        size_mb,
+        old_mb,
+        old_algo,
+        current_mb(root),
+        current_algo_name(root)
+    );
+    let _ = write_atomic(&managed_marker(env), &body, 0o644, false);
+}
+
+/// V3.3.0 4G（A05）：归属核验——boot_id 一致且当前算法/容量仍与本模块实写记录匹配。
+pub fn managed_owned(env: &SysEnv, root: &Path) -> bool {
+    let Some(txt) = read_full(&managed_marker(env)) else {
+        return false;
+    };
+    let get = |key: &str| -> Option<String> {
+        txt.lines().find_map(|l| {
+            l.split_once('=')
+                .filter(|(k, _)| k.trim() == key)
+                .map(|(_, v)| v.trim().to_string())
+        })
+    };
+    let (Some(b), Some(cur_mb), Some(cur_algo)) = (
+        get("boot_id"),
+        get("cur_mb").and_then(|v| v.parse::<i64>().ok()),
+        get("cur_algo"),
+    ) else {
+        return false;
+    };
+    b == boot_id(env) && current_mb(root) == cur_mb && current_algo_name(root) == cur_algo
+}
+
+/// V3.3.0 4G（A06）：apply 可注入执行器（便于离线单测失败与回滚路径）。
+pub(crate) trait ZramOps {
+    fn swap_active(&self) -> bool;
+    fn run(&self, cmd: &str, arg: &str) -> bool;
+    fn write(&self, path: &Path, content: &str) -> bool;
+}
+
+pub(crate) struct RealZramOps;
+
+impl ZramOps for RealZramOps {
+    fn swap_active(&self) -> bool {
+        swap_active()
+    }
+    fn run(&self, cmd: &str, arg: &str) -> bool {
+        run_cmd(cmd, arg)
+    }
+    fn write(&self, path: &Path, content: &str) -> bool {
+        fs::write(path, content).is_ok()
+    }
+}
+
 /// 按配置应用 zram0。返回 0=成功/已匹配 1=参数无效 2=内核不支持 3=算法写入失败
-/// 4=容量写入失败 5=mkswap 失败 6=swapon 失败（与 Shell 一致）。
+/// 4=容量写入失败 5=mkswap 失败 6=swapon 失败 7=让渡 8=回滚失败 9=swapoff 失败。
 pub fn apply(env: &SysEnv, cfg: &Config, root: &Path, dev: &Path) -> i32 {
+    apply_with(env, cfg, root, dev, &RealZramOps)
+}
+
+pub(crate) fn apply_with(
+    env: &SysEnv,
+    cfg: &Config,
+    root: &Path,
+    dev: &Path,
+    ops: &dyn ZramOps,
+) -> i32 {
     if cfg.zram_enable != 1 {
         return 0;
     }
     if !supported(root) {
         return 2;
     }
-    if cfg.zram_size_mb < 512 {
+    if !(512..=32768).contains(&cfg.zram_size_mb) {
         return 1;
     }
     let avail = available_algos(root);
@@ -114,72 +214,108 @@ pub fn apply(env: &SysEnv, cfg: &Config, root: &Path, dev: &Path) -> i32 {
         return 3;
     };
     let cur_mb = current_mb(root);
-    let cur_algo = active_algo(root);
-    let swap_ok = if env.dry_run { false } else { swap_active() };
+    let cur_algo = current_algo_name(root);
+    let swap_ok = if env.dry_run { false } else { ops.swap_active() };
     if cur_mb == cfg.zram_size_mb && cur_algo == algo && swap_ok {
         // V3.3.0 4F（A05）：初始即匹配的既有 swap 不声明为本模块托管，卸载时不越界 reset。
         return 0;
     }
-    let old_mb = cur_mb;
-    let old_algo = cur_algo.clone();
-    let was_swap = swap_ok;
-    if !env.dry_run {
-        let _ = Command::new(find_cmd("swapoff")).arg(dev).output();
-        let _ = Command::new(find_cmd("swapoff"))
-            .arg("/dev/block/zram0")
-            .output();
+    let (old_mb, old_algo, was_swap) = (cur_mb, cur_algo, swap_ok);
+    let dev_str = dev.to_string_lossy().to_string();
+    if !env.dry_run && was_swap {
+        // V3.3.0 4G（A06）：已挂载态 swapoff 失败立即中止，绝不继续写 reset。
+        if !ops.run("swapoff", &dev_str) {
+            return APPLY_RC_SWAPOFF_FAILED;
+        }
+        let _ = ops.run("swapoff", "/dev/block/zram0");
     }
+    let fail = |rc: i32| -> i32 {
+        // V3.3.0 4G（A06）：一旦执行过 swapoff/reset，任何失败分支都必须统一回滚并回读核验。
+        if rollback_zram_verified(root, dev, old_mb, &old_algo, was_swap, ops) {
+            rc
+        } else {
+            let _ = fs::remove_file(managed_marker(env));
+            APPLY_RC_ROLLBACK_FAILED
+        }
+    };
     if root.join("reset").exists() {
-        let _ = fs::write(root.join("reset"), "1");
+        let _ = ops.write(&root.join("reset"), "1");
     }
     if root.join("mem_limit").exists() {
-        let _ = fs::write(root.join("mem_limit"), "0");
+        let _ = ops.write(&root.join("mem_limit"), "0");
     }
     if !root.join("comp_algorithm").exists() {
-        return 3;
+        return fail(3);
     }
-    if fs::write(root.join("comp_algorithm"), &algo).is_err() {
-        return 3;
+    if !ops.write(&root.join("comp_algorithm"), &algo) {
+        return fail(3);
     }
-    if fs::write(root.join("disksize"), disksize_value(cfg.zram_size_mb)).is_err() {
-        return 4;
+    if !ops.write(&root.join("disksize"), &disksize_value(cfg.zram_size_mb)) {
+        return fail(4);
     }
     if !env.dry_run {
-        let dev_s = dev.to_string_lossy().to_string();
-        if !run_cmd("mkswap", &dev_s) {
-            rollback_zram(root, dev, old_mb, &old_algo, was_swap);
-            return 5;
+        if !ops.run("mkswap", &dev_str) {
+            return fail(5);
         }
-        if !run_cmd("swapon", &dev_s) {
-            rollback_zram(root, dev, old_mb, &old_algo, was_swap);
-            return 6;
+        if !ops.run("swapon", &dev_str) {
+            return fail(6);
+        }
+        // 成功应用也必须回读确认 swap 已真实上线。
+        if !ops.swap_active() {
+            return fail(6);
         }
         let _ = Command::new(find_cmd("stop")).arg("lmkd").output();
         let _ = Command::new(find_cmd("start")).arg("lmkd").output();
     }
-    let _ = fs::write(managed_marker(env), "");
+    write_managed_marker(env, root, &algo, cfg.zram_size_mb, old_mb, &old_algo);
     0
 }
 
-/// V3.3.0 4F（A06）：`swapoff`/`reset` 后 `mkswap`/`swapon` 失败时，按旧容量与旧算法 best-effort 恢复。
-pub(crate) fn rollback_zram(root: &Path, dev: &Path, old_mb: i64, old_algo: &str, was_swap: bool) {
+/// V3.3.0 4G（A06）：按旧容量/旧算法回滚并回读核验 `swap_active`、算法与容量。
+/// 无旧态可回滚时返回 true；回滚动作或核验失败返回 false。
+pub(crate) fn rollback_zram_verified(
+    root: &Path,
+    dev: &Path,
+    old_mb: i64,
+    old_algo: &str,
+    was_swap: bool,
+    ops: &dyn ZramOps,
+) -> bool {
     if !was_swap || old_mb <= 0 || old_algo.is_empty() {
-        return;
+        return true;
     }
     if root.join("reset").exists() {
-        let _ = fs::write(root.join("reset"), "1");
+        let _ = ops.write(&root.join("reset"), "1");
     }
-    let _ = fs::write(root.join("comp_algorithm"), old_algo);
-    let _ = fs::write(root.join("disksize"), disksize_value(old_mb));
+    let _ = ops.write(&root.join("comp_algorithm"), old_algo);
+    let _ = ops.write(&root.join("disksize"), &disksize_value(old_mb));
     let dev_s = dev.to_string_lossy().to_string();
-    if run_cmd("mkswap", &dev_s) && run_cmd("swapon", &dev_s) {
+    if !(ops.run("mkswap", &dev_s) && ops.run("swapon", &dev_s)) {
+        return false;
+    }
+    let verified =
+        ops.swap_active() && current_algo_name(root) == old_algo && current_mb(root) == old_mb;
+    if verified {
         let _ = Command::new(find_cmd("stop")).arg("lmkd").output();
         let _ = Command::new(find_cmd("start")).arg("lmkd").output();
     }
+    verified
+}
+
+/// 兼容旧单测签名的 best-effort 回滚包装。
+#[cfg(test)]
+pub(crate) fn rollback_zram(root: &Path, dev: &Path, old_mb: i64, old_algo: &str, was_swap: bool) {
+    let _ = rollback_zram_verified(root, dev, old_mb, old_algo, was_swap, &RealZramOps);
 }
 
 /// 卸载时安全重置 zram0 并清理托管标记。
+/// V3.3.0 4G（A05）：仅本模块真实接管（boot_id 与实写 algo/size 均匹配）才重置，
+/// 陈旧/被外部接手的标记只清理标记本身，绝不越界 reset 对方状态。
 pub fn reset(env: &SysEnv, root: &Path, dev: &Path) -> i32 {
+    if !managed_owned(env, root) {
+        let _ = fs::remove_file(managed_marker(env));
+        return 0;
+    }
     if !env.dry_run {
         let _ = Command::new(find_cmd("swapoff")).arg(dev).output();
         let _ = Command::new(find_cmd("swapoff"))
@@ -199,6 +335,10 @@ pub fn reset(env: &SysEnv, root: &Path, dev: &Path) -> i32 {
 
 /// 让渡返回码：外部 `lz4kds` 模块活跃或内置 `preinit` 已开启时跳过工具箱运行期重建。
 pub const APPLY_RC_DEFERRED_LZ4KDS: i32 = 7;
+/// V3.3.0 4G（A06）：回滚后仍无法确认旧 swap 恢复上线。
+pub const APPLY_RC_ROLLBACK_FAILED: i32 = 8;
+/// V3.3.0 4G（A06）：已挂载态 `swapoff` 失败，立即中止。
+pub const APPLY_RC_SWAPOFF_FAILED: i32 = 9;
 
 /// 外部独立 LZ4KDS 类 ZRAM 模块目录白名单（按优先级排列）。
 pub const EXTERNAL_LZ4KDS_IDS: &[&str] = &[
@@ -260,27 +400,41 @@ pub fn detect_lz4kds(env: &SysEnv) -> Lz4kdsStatus {
     detect_lz4kds_at(Path::new(MODULES_DIR), Path::new(ZRAM_ROOT), &env.mod_dir)
 }
 
-/// V3.3.0 4F（B06）：区分冲突来源——`none` / `external`（外部 lz4kds 模块）/ `sddc`（SDDC 痕迹且内置 preinit 未开启）。
-/// 内置 `preinit` 属本模块自身托管，不算外部冲突。
+/// V3.3.0 4G（B05）：让渡来源（正交定义：`module_active` × `builtin_preinit_enabled` × `sddc_present`）。
+/// 真机上外部模块生效时 `sddc_stat` 必然同时存在，仍归 `"external"`；
+/// `"both"` 仅表示外部模块与本模块内置 preinit 二者共存。
+pub fn lz4kds_defer_source(status: &Lz4kdsStatus) -> &'static str {
+    match (
+        status.module_active,
+        status.builtin_preinit_enabled,
+        status.sddc_present,
+    ) {
+        (true, true, _) => "both",
+        (true, false, _) => "external",
+        (false, true, _) => "builtin",
+        (false, false, true) => "sddc",
+        (false, false, false) => "none",
+    }
+}
+
+/// V3.3.0 4G（B05）：冲突种类 `none | external | sddc | both`（内置 preinit 属本模块托管不算冲突）。
 pub fn lz4kds_conflict_kind(status: &Lz4kdsStatus, cfg_zram_enable: u8) -> &'static str {
     if cfg_zram_enable != 1 {
         return "none";
     }
-    if status.module_active {
-        "external"
-    } else if !status.builtin_preinit_enabled && status.sddc_present {
-        "sddc"
-    } else {
-        "none"
+    match lz4kds_defer_source(status) {
+        "builtin" | "none" => "none",
+        other => other,
     }
 }
 
-/// 冲突判定：开启工具箱 ZRAM 且外部模块活跃，或存在 SDDC 接管痕迹但内置 preinit 未开启。
+/// 冲突判定：开启工具箱 ZRAM 且存在外部模块 / 未知 SDDC 接管痕迹（内置 preinit 不算冲突）。
 pub fn lz4kds_conflict(status: &Lz4kdsStatus, cfg_zram_enable: u8) -> bool {
     lz4kds_conflict_kind(status, cfg_zram_enable) != "none"
 }
 
 /// 可注入模块目录与自身模块目录的让渡应用（开机与 `webui set_conf` 使用）。
+/// V3.3.0 4G（B05/纠偏 1）：`builtin | external | sddc | both` 四态统一返回 7 让渡。
 pub fn apply_guarded_at(
     env: &SysEnv,
     cfg: &Config,
@@ -293,7 +447,7 @@ pub fn apply_guarded_at(
         return 0;
     }
     let status = detect_lz4kds_at(modules_dir, root, self_mod_dir);
-    if status.module_active || status.builtin_preinit_enabled {
+    if lz4kds_defer_source(&status) != "none" {
         return APPLY_RC_DEFERRED_LZ4KDS;
     }
     apply(env, cfg, root, dev)

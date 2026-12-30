@@ -667,16 +667,20 @@ pub struct WiredBoostOemGate {
     pub blocker: Option<String>,
     pub icl_oem_cap_ma: Option<i64>,
     pub fcc_oem_cap_ma: Option<i64>,
+    /// V3.3.0 4G（N14）：仅当 `WIRED_ICL/status` 与 `WIRED_FCC/status` 两路均成功读取
+    /// 且各自至少解析出 1 条格式合法的选票行时为 true；否则按 Fail-Closed 禁止进入 PdBoost。
+    pub verified: bool,
 }
 
 fn parse_wired_boost_node_gate(
     status: Option<&str>,
     out_cap: &mut Option<i64>,
     blocker: &mut Option<String>,
-) {
+) -> usize {
     let Some(text) = status else {
-        return;
+        return 0;
     };
+    let mut vote_lines = 0usize;
     for line in text.lines() {
         let VotableStatusLine::Vote {
             client,
@@ -686,6 +690,7 @@ fn parse_wired_boost_node_gate(
         else {
             continue;
         };
+        vote_lines += 1;
         if !enabled || client == "DEBUG_FORCE_CLIENT" {
             continue;
         }
@@ -705,17 +710,29 @@ fn parse_wired_boost_node_gate(
             }
         }
     }
+    vote_lines
 }
 
-/// 分别解析 `WIRED_ICL/status` 与 `WIRED_FCC/status`；`None`/无 Vote 行时返回 `Default`（不阻断）。
+/// 分别解析 `WIRED_ICL/status` 与 `WIRED_FCC/status`；`verified` 要求两路均成功读取且各有
+/// 至少 1 条合法 Vote 行（V3.3.0 4G N14 Fail-Closed）。
 pub fn parse_wired_boost_oem_gate(
     icl_status: Option<&str>,
     fcc_status: Option<&str>,
 ) -> WiredBoostOemGate {
     let mut gate = WiredBoostOemGate::default();
-    parse_wired_boost_node_gate(icl_status, &mut gate.icl_oem_cap_ma, &mut gate.blocker);
-    parse_wired_boost_node_gate(fcc_status, &mut gate.fcc_oem_cap_ma, &mut gate.blocker);
+    let n_icl = parse_wired_boost_node_gate(icl_status, &mut gate.icl_oem_cap_ma, &mut gate.blocker);
+    let n_fcc = parse_wired_boost_node_gate(fcc_status, &mut gate.fcc_oem_cap_ma, &mut gate.blocker);
+    gate.verified = icl_status.is_some() && fcc_status.is_some() && n_icl > 0 && n_fcc > 0;
     gate
+}
+
+/// V3.3.0 4G（N14）：仿真/回放/单测的“正常环境”夹具（两路均含合法默认选票行）。
+#[cfg(test)]
+pub fn verified_bench_gate() -> WiredBoostOemGate {
+    parse_wired_boost_oem_gate(
+        Some("WIRED_ICL: DEFAULT_VOTER:\t\t\ten=1 v=2000\nWIRED_ICL: effective=DEFAULT_VOTER type=MIN v=2000\n"),
+        Some("WIRED_FCC: DEFAULT_VOTER:\t\t\ten=1 v=2000\nWIRED_FCC: effective=DEFAULT_VOTER type=MIN v=2000\n"),
+    )
 }
 
 /// Deduplicates active `KERNEL_SAFETY_ACTIVE` and one-shot parse-malformed warning logs.

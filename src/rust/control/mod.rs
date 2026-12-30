@@ -340,9 +340,47 @@ struct HwReconciler {
     /// V3.3.0 4B：WIRED_ICL / WIRED_FCC 最近一次成功下发的原始写入值（`-1` = 需重写）。
     last_pd_icl: i64,
     last_pd_fcc: i64,
+    /// V3.3.0 4G（A02）：写失败后双节点未确认释放，后续拍只重试回收、不重新下发新目标。
+    pd_cleanup_pending: bool,
 }
 
 impl HwReconciler {
+    /// V3.3.0 4G（A02）：回读确认 `WIRED_ICL` / `WIRED_FCC` 两项均已释放。
+    fn pd_nodes_released(env: &SysEnv) -> bool {
+        ["WIRED_ICL", "WIRED_FCC"].iter().all(|n| {
+            let d = env.vot_dir.join(n);
+            if !d.join("force_active").exists() {
+                return true;
+            }
+            let a = read_trimmed(&d.join("force_active")).unwrap_or_default();
+            let v = read_trimmed(&d.join("force_val")).unwrap_or_default();
+            a == "0" && (v == "0" || v.is_empty())
+        })
+    }
+
+    /// 同时清理并回读核验双节点；返回是否确认释放。
+    fn cleanup_pd_nodes(&mut self, env: &SysEnv) -> bool {
+        let mut ok = true;
+        for n in ["WIRED_ICL", "WIRED_FCC"] {
+            ok &= clear_vot_pair(env, n);
+        }
+        self.last_pd_icl = -1;
+        self.last_pd_fcc = -1;
+        ok && Self::pd_nodes_released(env)
+    }
+
+    /// V3.3.0 4G（A02）：写失败当场全量撤销 ICL+FCC，未确认释放则挂起等待后续拍重试。
+    fn abort_pd_boost(&mut self, env: &SysEnv, engine: &mut ControlEngine) {
+        if !self.cleanup_pd_nodes(env) {
+            self.pd_cleanup_pending = true;
+            log_line("PD_BOOST_CLEANUP_PENDING (nodes not confirmed released)");
+        }
+        self.mode = ReconcilerMode::Released;
+        self.forces_applied = false;
+        self.last_hw_ma = -1;
+        engine.mark_write_fail();
+    }
+
     fn sync_proto_switches(&mut self, env: &SysEnv, want: (u8, u8, u8, u8), force: bool) {
         if force || self.last_proto_switches != Some(want) {
             // V3.3.0 4F（B02）：仅在底层同步全部成功时才更新缓存，失败保留待重试。
@@ -556,6 +594,17 @@ impl HwReconciler {
             self.chg_disabled = false;
         }
 
+        // V3.3.0 4G（A02）：上一拍写失败残留的双节点回收重试；确认释放前不重新下发新目标。
+        if self.pd_cleanup_pending {
+            if self.cleanup_pd_nodes(env) {
+                self.pd_cleanup_pending = false;
+                log_line("PD_BOOST_CLEANUP_DONE");
+            } else {
+                log_line("PD_BOOST_CLEANUP_RETRY (nodes not confirmed released)");
+                return;
+            }
+        }
+
         // 2. High-temp hold marker file
         if hw.ht_hold {
             if !ht_hold_exists(env) {
@@ -616,6 +665,7 @@ impl HwReconciler {
                     || self.mode != ReconcilerMode::Released
                     || (clear_proto_disables && self.last_proto_switches.is_some());
                 if need_release {
+                    let was_pd = matches!(self.mode, ReconcilerMode::PdBoost);
                     self.clear_hooks(env, hw.hooks.svooc_init_cap_ma > 0);
                     self.ladder_mv_last = 0;
                     self.ladder_fail_logged = false;
@@ -630,6 +680,10 @@ impl HwReconciler {
                         self.last_proto_switches = None;
                     } else {
                         clear_control_forces(env, self.chg_disabled);
+                    }
+                    if was_pd && !Self::pd_nodes_released(env) {
+                        self.pd_cleanup_pending = true;
+                        log_line("PD_BOOST_CLEANUP_PENDING on release");
                     }
                     let _ = fs::remove_file(env.thermal_file());
                     self.mode = ReconcilerMode::Released;
@@ -648,8 +702,13 @@ impl HwReconciler {
                 if matches!(self.mode, ReconcilerMode::Active(_) | ReconcilerMode::PdBoost)
                     || self.forces_applied
                 {
+                    let was_pd = matches!(self.mode, ReconcilerMode::PdBoost);
                     self.clear_hooks(env, false);
                     clear_control_forces(env, self.chg_disabled);
+                    if was_pd && !Self::pd_nodes_released(env) {
+                        self.pd_cleanup_pending = true;
+                        log_line("PD_BOOST_CLEANUP_PENDING on adsp switch");
+                    }
                     self.mode = ReconcilerMode::Released;
                     self.forces_applied = false;
                     self.last_hw_ma = -1;
@@ -720,10 +779,7 @@ impl HwReconciler {
                 if !(self.last_pd_icl == icl_val && vot_force_active_is_on(env, "WIRED_ICL")) {
                     if !set_vot_pair(env, "WIRED_ICL", &icl_val.to_string(), "1") {
                         log_line(&format!("WRITE_FAIL WIRED_ICL val={}", icl_val));
-                        let _ = clear_vot_pair(env, "WIRED_ICL");
-                        self.last_pd_icl = -1;
-                        self.last_pd_fcc = -1;
-                        engine.mark_write_fail();
+                        self.abort_pd_boost(env, engine);
                         return;
                     }
                     self.last_pd_icl = icl_val;
@@ -731,13 +787,10 @@ impl HwReconciler {
                 if !(self.last_pd_fcc == fcc_val && vot_force_active_is_on(env, "WIRED_FCC")) {
                     if !set_vot_pair(env, "WIRED_FCC", &fcc_val.to_string(), "1") {
                         log_line(&format!(
-                            "WRITE_FAIL WIRED_FCC val={} -> rollback WIRED_ICL",
+                            "WRITE_FAIL WIRED_FCC val={} -> rollback WIRED_ICL+WIRED_FCC",
                             fcc_val
                         ));
-                        let _ = clear_vot_pair(env, "WIRED_ICL");
-                        self.last_pd_icl = -1;
-                        self.last_pd_fcc = -1;
-                        engine.mark_write_fail();
+                        self.abort_pd_boost(env, engine);
                         return;
                     }
                     self.last_pd_fcc = fcc_val;
@@ -752,8 +805,10 @@ impl HwReconciler {
                 }
                 // V3.3.0 4B：从固定档 PD 提速直切 UFCS/PPS/SVOOC 时，必须同拍释放两个 WIRED 投票节点。
                 if self.mode == ReconcilerMode::PdBoost {
-                    let _ = clear_vot_pair(env, "WIRED_ICL");
-                    let _ = clear_vot_pair(env, "WIRED_FCC");
+                    if !self.cleanup_pd_nodes(env) {
+                        self.pd_cleanup_pending = true;
+                        log_line("PD_BOOST_CLEANUP_PENDING on active switch");
+                    }
                     self.last_pd_icl = -1;
                     self.last_pd_fcc = -1;
                     self.mode = ReconcilerMode::Released;
@@ -933,6 +988,8 @@ pub(crate) struct Controller {
     adv_worker: crate::adv_info::AdvAsyncWorker,
     app_rules: crate::app_charge::AppChargeRulesCache,
     cleanup_done: bool,
+    /// V3.3.0 4G（A03）：控制器入口发现 `CHARGE_ENABLE=0` 时退出且零触碰任何节点。
+    skip_cleanup: bool,
 }
 
 impl Controller {
@@ -973,6 +1030,7 @@ impl Controller {
             adv_worker: crate::adv_info::AdvAsyncWorker::default(),
             app_rules: crate::app_charge::AppChargeRulesCache::default(),
             cleanup_done: false,
+            skip_cleanup: false,
         }
     }
 
@@ -983,12 +1041,11 @@ impl Controller {
             let p = entry.path();
             let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
             if p != self.log_csv && p.is_file() && name.starts_with("cvchg-run-") && name.ends_with(".csv") {
-                // V3.3.0 4F（A08）：读取失败跳过保留原文件，绝不按 0 行删除。
+                // V3.3.0 4G（A08）：读取失败跳过保留原文件；仅当真实数据采样行为 0 才删除。
                 let Ok(text) = fs::read_to_string(&p) else {
                     continue;
                 };
-                let n = text.lines().count();
-                if n <= 2 {
+                if crate::webui::csv_data_rows(&text) == 0 {
                     let _ = fs::remove_file(&p);
                 } else {
                     let _ = Command::new(&gzip_cmd).arg("-9").arg(&p).status();
@@ -1035,11 +1092,12 @@ impl Controller {
             ""
         };
         let body = format!(
-            "PHASE={}\nCHARGE_LIMIT_MODE={}\nNIGHT_ACTIVE={}\nAPP_CHARGE_ACTIVE={}\nAPP_CHARGE_FG_PKG={}\nAPP_CHARGE_PROFILE={}\nENGAGED={}\nCV_ONLY={}\nTARGET_MA={}\nCEILING_MA={}\nTHERMAL_PRED={}\nTIMER_COUNT={}\nDROP_COUNT={}\nPROTO_REPLUG_MASK={}\nCSV_FILE={}\nLIMIT_CODE={}\nLIMIT_LEVEL={}\nLIMIT_TEXT={}\nLIMIT_VOTER={}\nLIMIT_VAL_MA={}\nPD_WIRED_BOOST_ACTIVE={}\nPD_WIRED_BOOST_STATE={}\nPD_WIRED_EFF_ICL_MA={}\nPD_WIRED_EFF_FCC_MA={}\n",
+            "PHASE={}\nCHARGE_LIMIT_MODE={}\nNIGHT_ACTIVE={}\nAPP_CHARGE_ACTIVE={}\nAPP_CHARGE_FG_PKG={}\nAPP_CHARGE_PROFILE={}\nENGAGED={}\nCV_ONLY={}\nTARGET_MA={}\nCEILING_MA={}\nTHERMAL_PRED={}\nTIMER_COUNT={}\nDROP_COUNT={}\nPROTO_REPLUG_MASK={}\nCSV_FILE={}\nLIMIT_CODE={}\nLIMIT_LEVEL={}\nLIMIT_TEXT={}\nLIMIT_VOTER={}\nLIMIT_VAL_MA={}\nPD_WIRED_BOOST_ACTIVE={}\nPD_WIRED_BOOST_STATE={}\nPD_WIRED_EFF_ICL_MA={}\nPD_WIRED_EFF_FCC_MA={}\nTFG_FRESH={}\nTFG_DERATING={}\n",
             st.phase, st.charge_limit_mode, u8::from(st.night_active), u8::from(st.app_charge_active), st.app_charge_fg_pkg, st.app_charge_profile, u8::from(st.engaged), u8::from(st.cv_only), st.target_ma,
             st.ceiling_ma, st.thermal_pred, st.timer_count, st.drop_count, st.proto_replug_mask, csv_base,
             st.limit_code, st.limit_level, st.limit_text, st.limit_voter, st.limit_val_ma,
-            u8::from(st.pd_boost_active), st.pd_boost_state, st.pd_eff_icl_ma, st.pd_eff_fcc_ma
+            u8::from(st.pd_boost_active), st.pd_boost_state, st.pd_eff_icl_ma, st.pd_eff_fcc_ma,
+            u8::from(st.tfg_fresh), u8::from(st.tfg_derating)
         );
         let path = self.env.state_file();
         if (body != self.last_state_line || !path.is_file())
@@ -1137,7 +1195,8 @@ impl Controller {
             }
         });
         let (app_charge_fg_pkg, app_charge_rule) = if self.engine.cfg.app_charge_enable == 1 {
-            let fg = crate::touch::fg_pkg(&self.env);
+            // V3.3.0 4G（B04）：校验 LAST_OK_MONO_MS TTL，查询卡死/持续失败即按无命中回退。
+            let fg = crate::touch::fg_pkg_fresh(&self.env, crate::touch::FG_TTL_MS);
             self.app_rules
                 .refresh_from_file(&self.env.mod_dir.join("app_charge_rules.conf"));
             let rule = fg.as_deref().and_then(|p| self.app_rules.lookup(p));
@@ -1623,6 +1682,9 @@ impl Controller {
     }
 
     fn cleanup(&mut self) {
+        if self.skip_cleanup {
+            return;
+        }
         self.rec.clear_hooks(&self.env, false);
         let _ = self.engine.bright_fcc_release();
         if self.cleanup_done {
@@ -1714,6 +1776,13 @@ impl Controller {
     }
 
     fn run_loop(&mut self) -> i32 {
+        // V3.3.0 4G（A03）：控制器入口加载配置后再次校验总开关，关闭时零触碰任何节点立即退出。
+        let (cfg_entry, _) = load_config_and_policy(&self.env);
+        if cfg_entry.charge_enable != 1 {
+            log_line("CHARGE_ENABLE=0 at controller entry -> exit without touching nodes");
+            self.skip_cleanup = true;
+            return 0;
+        }
         if !self.check_nodes() {
             log_line("NODE_CHECK failed -> exit");
             return 1;
@@ -1770,6 +1839,11 @@ impl Controller {
     #[cfg(test)]
     pub(crate) fn disarm_cleanup_for_test(&mut self) {
         self.cleanup_done = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn run_loop_for_test(&mut self) -> i32 {
+        self.run_loop()
     }
 }
 

@@ -45,24 +45,50 @@ pub fn decide_run_mode(
     charge_enable: u8,
     ctl_phase: &str,
     watchdog_active: u8,
+    watchdog_remain_sec: u64,
     hook_ld: u8,
     ko_fb: u8,
-) -> (&'static str, &'static str) {
+) -> (&'static str, String) {
     if charge_enable == 0 {
-        ("disabled", "充电接管总开关已关闭（仅运行独立功能）")
-    } else if ctl_phase == "failsafe" || ctl_phase == "failsafe_latched" {
-        ("failsafe", "FAILSAFE 锁存：CHG_DISABLE=1，等待重新插拔")
+        (
+            "disabled",
+            "充电接管总开关已关闭（仅运行独立功能）".to_string(),
+        )
+    } else if ctl_phase == "failsafe" {
+        (
+            "failsafe",
+            "FAILSAFE 过压锁存：已请求停充（CHG_DISABLE=1），待电压回落或重新插拔".to_string(),
+        )
+    } else if ctl_phase == "failsafe_latched" {
+        (
+            "failsafe",
+            "FAILSAFE 过压熔断：已释放停充并交还原厂接管，本次插电不再重接管".to_string(),
+        )
     } else if watchdog_active == 1 {
+        let suffix = if watchdog_remain_sec > 0 {
+            format!("（剩余 {}s）", watchdog_remain_sec)
+        } else {
+            String::new()
+        };
         (
             "watchdog",
-            "内核钩子连续异常触发看门狗冷却，当前临时降级用户态控制",
+            format!(
+                "内核钩子连续异常触发看门狗熔断，冷却期内已交还原厂充电，冷却结束后降级用户态恢复{}",
+                suffix
+            ),
         )
     } else if hook_ld == 0 {
-        ("user_fallback", "KO 未加载，当前运行在用户态基础降级模式")
+        (
+            "user_fallback",
+            "KO 未加载，当前运行在用户态基础降级模式".to_string(),
+        )
     } else if ko_fb == 1 {
-        ("user_fallback", "KO 阶梯钩子未就绪，当前运行在保守安全降级模式")
+        (
+            "user_fallback",
+            "KO 阶梯钩子未就绪，当前运行在保守安全降级模式".to_string(),
+        )
     } else {
-        ("ko_ready", "内核钩子与主控协同就绪")
+        ("ko_ready", "内核钩子与主控协同就绪".to_string())
     }
 }
 
@@ -78,6 +104,7 @@ fn pd_state_static(s: &str) -> Option<&'static str> {
         "bypass" => Some("bypass"),
         "failsafe" => Some("failsafe"),
         "node_unavail" => Some("node_unavail"),
+        "oem_unverified" => Some("oem_unverified"),
         _ => None,
     }
 }
@@ -240,6 +267,8 @@ pub fn cmd_status(env: &SysEnv) -> String {
     let mut st_pd_state = String::new();
     let mut st_pd_eff_icl: i64 = 0;
     let mut st_pd_eff_fcc: i64 = 0;
+    let mut st_tfg_fresh: Option<bool> = None;
+    let mut st_tfg_derating: Option<bool> = None;
 
     if pids.ctl_pid != 0 {
         if let Some(st_text) = read_full(&env.state_file()) {
@@ -292,6 +321,8 @@ pub fn cmd_status(env: &SysEnv) -> String {
                                 st_pd_eff_fcc = n as i64;
                             }
                         }
+                        "TFG_FRESH" => st_tfg_fresh = Some(v == "1"),
+                        "TFG_DERATING" => st_tfg_derating = Some(v == "1"),
                         _ => {}
                     }
                 }
@@ -771,6 +802,8 @@ pub fn cmd_status(env: &SysEnv) -> String {
         charge_enable: cfg.charge_enable,
         pd_enable: cfg.pd_wired_boost_enable,
         nodes_ok: caps.has_wired_icl && caps.has_wired_fcc,
+        // 现场单次只读无法核实原厂选票；`.state` 路径由控制器透传真实判定。
+        oem_unverified: false,
         online: online == 1,
         charge_type: chgtype,
         vbus_mv,
@@ -930,25 +963,30 @@ pub fn cmd_status(env: &SysEnv) -> String {
     }
 
     let mut watchdog_active = 0u8;
+    let mut watchdog_remain_sec: u64 = 0;
     if let Some(wd) = read_full(&env.log_dir.join(".watchdog")) {
         let mut tripped_at: i64 = 0;
         let mut cooldown: i64 = 0;
+        let mut until_mono: i64 = 0;
         for line in wd.lines() {
             if let Some((k, v)) = line.split_once('=') {
                 match k.trim() {
                     "tripped_at" => tripped_at = v.trim().parse().unwrap_or(0),
                     "cooldown" => cooldown = v.trim().parse().unwrap_or(0),
+                    "until_mono" => until_mono = v.trim().parse().unwrap_or(0),
                     _ => {}
                 }
             }
         }
         let now_s = (crate::sys::now_ms() / 1000) as i64;
-        if tripped_at > 0
-            && cooldown > 0
-            && now_s >= tripped_at
-            && now_s < tripped_at.saturating_add(cooldown)
-        {
+        let until = if until_mono > 0 {
+            until_mono
+        } else {
+            tripped_at.saturating_add(cooldown)
+        };
+        if until > now_s && (until_mono > 0 || (tripped_at > 0 && cooldown > 0)) {
             watchdog_active = 1;
+            watchdog_remain_sec = (until - now_s) as u64;
         }
     }
 
@@ -981,6 +1019,7 @@ pub fn cmd_status(env: &SysEnv) -> String {
         cfg.charge_enable,
         &ctl_phase,
         watchdog_active,
+        watchdog_remain_sec,
         hook_ld,
         ko_fb,
     );
@@ -996,18 +1035,24 @@ pub fn cmd_status(env: &SysEnv) -> String {
     out.push_str(&format!("EFF_SETPOINT={}\n", eff_sp));
     out.push_str(&format!("EFF_PPS_SETPOINT={}\n", eff_pps_sp));
     out.push_str(&format!("EFF_FV_TARGET={}\n", eff_fv));
-    // V3.3.0 4F（B01）：优先回读内核实际解容节点生效值，读不到再回退配置。
+    // V3.3.0 4G（B01）：优先回读内核实际解容节点生效值，读不到再回退配置，并标注来源。
     let read_eff_uv_mv = |node: &str| -> Option<i64> {
         read_full(&env.vot_dir.join(node).join("status"))
             .and_then(|s| crate::batt_health::parse_votable_effective_mv(&s))
             .map(|v| v as i64)
     };
-    let eff_shutdown_mv = read_eff_uv_mv("GAUGE_SHUTDOWN_VOLTAGE")
-        .unwrap_or(cfg.gauge_shutdown_voltage);
-    let eff_term_mv =
-        read_eff_uv_mv("GAUGE_TERM_VOLTAGE").unwrap_or(cfg.gauge_term_voltage);
+    let (eff_shutdown_mv, eff_shutdown_src) = match read_eff_uv_mv("GAUGE_SHUTDOWN_VOLTAGE") {
+        Some(v) => (v, "votable"),
+        None => (cfg.gauge_shutdown_voltage, "config_fallback"),
+    };
+    let (eff_term_mv, eff_term_src) = match read_eff_uv_mv("GAUGE_TERM_VOLTAGE") {
+        Some(v) => (v, "votable"),
+        None => (cfg.gauge_term_voltage, "config_fallback"),
+    };
     out.push_str(&format!("EFF_SHUTDOWN_VOLTAGE={}\n", eff_shutdown_mv));
     out.push_str(&format!("EFF_GAUGE_TERM_VOLTAGE={}\n", eff_term_mv));
+    out.push_str(&format!("EFF_SHUTDOWN_VOLTAGE_SRC={}\n", eff_shutdown_src));
+    out.push_str(&format!("EFF_GAUGE_TERM_VOLTAGE_SRC={}\n", eff_term_src));
     out.push_str(&format!("EFF_SHUTDOWN_ENABLE={}\n", cfg.shutdown_enable));
     out.push_str(&format!("PPS_5A_ENABLE={}\n", cfg.pps_5a_enable));
     out.push_str(&format!("PPS_CAP_EFF={}\n", x_pps_cap_eff));
@@ -1039,7 +1084,12 @@ pub fn cmd_status(env: &SysEnv) -> String {
             .map(|v| v.to_string())
             .unwrap_or_default()
     ));
+    out.push_str(&format!("KO_TARGET_ABI={}\n", crate::sys::EXPECTED_KO_ABI));
     out.push_str(&format!("WATCHDOG_ACTIVE={}\n", watchdog_active));
+    out.push_str(&format!(
+        "WATCHDOG_COOLDOWN_REMAIN_SEC={}\n",
+        watchdog_remain_sec
+    ));
     out.push_str(&format!("PROT_FAILSAFE_COUNT={}\n", prot_failsafe));
     out.push_str(&format!("PROT_DROP_COUNT={}\n", prot_drop));
     out.push_str(&format!("PROT_LAST_EVENT={}\n", prot_last));
@@ -1078,6 +1128,10 @@ pub fn cmd_status(env: &SysEnv) -> String {
     out.push_str(&format!("TOUCH_LOOP_PID={}\n", touch_pid));
     out.push_str(&format!("TOUCH_NOTE={}\n", touch_note));
     out.push_str(&format!(
+        "TOUCH_RESTORE_FAILED={}\n",
+        u8::from(touch_note == "restore_failed")
+    ));
+    out.push_str(&format!(
         "TOUCH_OVERLAY_STATE={}\n",
         crate::touch::read_overlay_state(env)
     ));
@@ -1090,6 +1144,10 @@ pub fn cmd_status(env: &SysEnv) -> String {
     out.push_str(&format!("ZRAM_ALGO_ACTIVE={}\n", zram_algo_active));
     out.push_str(&format!("ZRAM_AVAILABLE_ALGOS={}\n", zram_algos.join(" ")));
     out.push_str(&format!("ZRAM_MANAGED={}\n", zram_managed));
+    out.push_str(&format!(
+        "ZRAM_SIZE_OUT_OF_RANGE_MB={}\n",
+        cfg.zram_size_out_of_range_mb
+    ));
     let lz4kds = crate::zram::detect_lz4kds(env);
     out.push_str(&format!(
         "ZRAM_LZ4KDS_DETECTED={}\n",
@@ -1103,6 +1161,10 @@ pub fn cmd_status(env: &SysEnv) -> String {
     out.push_str(&format!(
         "ZRAM_LZ4KDS_CONFLICT_KIND={}\n",
         crate::zram::lz4kds_conflict_kind(&lz4kds, cfg.zram_enable)
+    ));
+    out.push_str(&format!(
+        "ZRAM_LZ4KDS_DEFER_SOURCE={}\n",
+        crate::zram::lz4kds_defer_source(&lz4kds)
     ));
     out.push_str(&format!(
         "ZRAM_LZ4KDS_BUILTIN_OWNED={}\n",
@@ -1256,6 +1318,18 @@ pub fn cmd_status(env: &SysEnv) -> String {
     out.push_str(&format!("LOW_BATT_PID={}\n", low_batt_pid));
     out.push_str(&format!("CSV_SESSIONS={}\n", csv_sessions));
     out.push_str(&format!("TFG_TEMP={}\n", tfg_temp));
+    // V3.3.0 4G（B12）：控制器活跃时按 `.state` 严格输出 0|1；未运行控制器时新鲜度输出空（单次只读无法测年龄）。
+    out.push_str(&format!(
+        "TFG_FRESH={}\n",
+        match st_tfg_fresh {
+            Some(b) => u8::from(b).to_string(),
+            None => String::new(),
+        }
+    ));
+    out.push_str(&format!(
+        "TFG_DERATING={}\n",
+        u8::from(st_tfg_derating.unwrap_or(false))
+    ));
     out.push_str(&format!("BYPASS_FORCE_BUCK={}\n", plc_buck_act));
     out.push_str(&format!("KMI_STATUS={}\n", kmi_status));
     out.push_str(&format!("HOOK_FAIL_REASON={}\n", hook_fail_reason));

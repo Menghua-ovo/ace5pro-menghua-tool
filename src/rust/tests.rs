@@ -354,7 +354,16 @@ fn make_temp_env(name: &str) -> (PathBuf, SysEnv) {
 
     for &v in VOT_NODES
         .iter()
-        .chain(["PLC_FORCE_BUCK", "WIRED_CHARGING_DISABLE"].iter())
+        .chain(
+            [
+                "PLC_FORCE_BUCK",
+                "WIRED_CHARGING_DISABLE",
+                // V3.3.0 4G（B01）：真实设备存在解容双电压节点组，夹具同步补齐。
+                "GAUGE_SHUTDOWN_VOLTAGE",
+                "GAUGE_TERM_VOLTAGE",
+            ]
+            .iter(),
+        )
     {
         let vd = vot_dir.join(v);
         fs::create_dir_all(&vd).unwrap();
@@ -3671,21 +3680,37 @@ epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n\
     assert!(out2.contains("PEAK_W=40.0\n"), "{}", out2);
     assert!(out2.contains("CHARGE_WH=0.67\n"), "{}", out2);
 
-    // cmd_csv_prune_empty reuses .csv_rows.cache for .csv.gz without forking gzip -dc:
-    // Create two non-gzip dummy .csv.gz files; if gzip -dc were invoked, count_csv_rows would return 0
-    // and delete BOTH. With cache hit (`rows=50` vs `rows=1`), only the cached 1-row file is deleted!
+    // V3.3.0 4G（A08/纠偏 2）：`#v2` 缓存命中 rows=50 → 免解压保留；真实 gzip 空会话（header+init）
+    // → 实时重读确认 0 条真实数据行后删除；损坏假 gzip 即使缓存写 0 → 实时重读失败安全保留。
     let gz_keep = env.log_dir.join("cvchg-run-1700002000.csv.gz");
     let gz_drop = env.log_dir.join("cvchg-run-1700003000.csv.gz");
+    let gz_bad = env.log_dir.join("cvchg-run-1700004000.csv.gz");
     fs::write(&gz_keep, b"not_valid_gzip_keep").unwrap();
-    fs::write(&gz_drop, b"not_valid_gzip_drop").unwrap();
+    let empty_plain = base.join("empty_session.csv");
+    fs::write(
+        &empty_plain,
+        "epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n1700000000.0,init,,,,,,,start series=2S\n",
+    )
+    .unwrap();
+    let gz_out = Command::new("gzip")
+        .args(["-9", "-c"])
+        .arg(&empty_plain)
+        .output()
+        .expect("gzip available in test env");
+    assert!(gz_out.status.success());
+    fs::write(&gz_drop, &gz_out.stdout).unwrap();
+    fs::write(&gz_bad, b"not_valid_gzip_drop").unwrap();
     let m_keep = fs::metadata(&gz_keep).unwrap();
     let m_drop = fs::metadata(&gz_drop).unwrap();
+    let m_bad = fs::metadata(&gz_bad).unwrap();
     let cache_body = format!(
-        "cvchg-run-1700002000.csv.gz|{}|{}|50\ncvchg-run-1700003000.csv.gz|{}|{}|1\n",
+        "#v2\ncvchg-run-1700002000.csv.gz|{}|{}|50\ncvchg-run-1700003000.csv.gz|{}|{}|0\ncvchg-run-1700004000.csv.gz|{}|{}|0\n",
         m_keep.len(),
         m_keep.mtime(),
         m_drop.len(),
-        m_drop.mtime()
+        m_drop.mtime(),
+        m_bad.len(),
+        m_bad.mtime()
     );
     fs::write(env.csv_cache_file(), cache_body).unwrap();
 
@@ -3693,10 +3718,13 @@ epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n\
     assert_eq!(rc_pr, 0, "{}", out_pr);
     assert!(out_pr.contains("DELETED=1\n"), "{}", out_pr);
     assert!(gz_keep.is_file(), "cached 50-row gz must be kept without gzip -dc");
-    assert!(!gz_drop.exists(), "cached 1-row gz must be pruned");
+    assert!(!gz_drop.exists(), "real empty-session gz must be pruned after realtime re-read");
+    assert!(gz_bad.is_file(), "corrupt gz must be preserved even if cache claims 0");
     let updated_cache = fs::read_to_string(env.csv_cache_file()).unwrap();
+    assert!(updated_cache.starts_with("#v2\n"), "{}", updated_cache);
     assert!(updated_cache.contains("cvchg-run-1700002000.csv.gz|"));
     assert!(!updated_cache.contains("cvchg-run-1700003000.csv.gz|"));
+    assert!(!updated_cache.contains("cvchg-run-1700004000.csv.gz|"));
 
     let _ = fs::remove_dir_all(&base);
 }
@@ -11956,7 +11984,7 @@ fn test_2e1_set_conf_preinit_sync() {
     // 单测环境默认无 /data/adb/ksu，此处验证非白名单算法拒绝覆写与底层 sync_preinit_conf 护栏；
     // 完整 4 象限算法驱动由 test_v320_3b_algo_driven_preinit_quadrants 覆盖。
     let before = fs::read_to_string(&conf_path).unwrap();
-    assert!(crate::zram_lz4kds::sync_preinit_conf(&env, 8192, "lz4kds"));
+    assert!(crate::zram_lz4kds::sync_preinit_conf(&env, 8192, "lz4kds").is_ok());
     let txt = fs::read_to_string(&conf_path).unwrap();
     assert!(
         txt.contains("zram_size_mb=8192 zram_algo=lz4kds"),
@@ -11966,8 +11994,8 @@ fn test_2e1_set_conf_preinit_sync() {
 
     // 非白名单算法：Fail-Closed 拒绝覆写
     let cur = fs::read_to_string(&conf_path).unwrap();
-    assert!(!crate::zram_lz4kds::sync_preinit_conf(&env, 8192, "evil"));
-    assert!(!crate::zram_lz4kds::sync_preinit_conf(&env, 100, "lz4kds"));
+    assert!(crate::zram_lz4kds::sync_preinit_conf(&env, 8192, "evil").is_err());
+    assert!(crate::zram_lz4kds::sync_preinit_conf(&env, 100, "lz4kds").is_err());
     assert_eq!(fs::read_to_string(&conf_path).unwrap(), cur);
     assert_ne!(before, cur);
     let _ = fs::remove_dir_all(&base);
@@ -15440,30 +15468,30 @@ fn test_v320_3g_run_mode_precedence() {
     use crate::webui::decide_run_mode;
     // disabled 最高优先
     assert_eq!(
-        decide_run_mode(0, "failsafe_latched", 1, 0, 1).0,
+        decide_run_mode(0, "failsafe_latched", 1, 0, 0, 1).0,
         "disabled"
     );
     // failsafe 优先于 watchdog / 钩子状态
     assert_eq!(
-        decide_run_mode(1, "failsafe_latched", 1, 1, 0).0,
+        decide_run_mode(1, "failsafe_latched", 1, 0, 1, 0).0,
         "failsafe"
     );
-    assert_eq!(decide_run_mode(1, "failsafe", 0, 1, 0).0, "failsafe");
+    assert_eq!(decide_run_mode(1, "failsafe", 0, 0, 1, 0).0, "failsafe");
     // watchdog 优先于 hook_ld / ko_fb
-    assert_eq!(decide_run_mode(1, "engaged", 1, 1, 0).0, "watchdog");
-    assert_eq!(decide_run_mode(1, "stopped", 1, 0, 1).0, "watchdog");
+    assert_eq!(decide_run_mode(1, "engaged", 1, 0, 1, 0).0, "watchdog");
+    assert_eq!(decide_run_mode(1, "stopped", 1, 0, 0, 1).0, "watchdog");
     // KO 未加载
     assert_eq!(
-        decide_run_mode(1, "stopped", 0, 0, 1).0,
+        decide_run_mode(1, "stopped", 0, 0, 0, 1).0,
         "user_fallback"
     );
     // 阶梯钩子未就绪
     assert_eq!(
-        decide_run_mode(1, "engaged", 0, 1, 1).0,
+        decide_run_mode(1, "engaged", 0, 0, 1, 1).0,
         "user_fallback"
     );
     // 就绪
-    assert_eq!(decide_run_mode(1, "engaged", 0, 1, 0).0, "ko_ready");
+    assert_eq!(decide_run_mode(1, "engaged", 0, 0, 1, 0).0, "ko_ready");
 }
 
 #[test]
@@ -16648,8 +16676,8 @@ fn test_430_4a_status_kv_full_offline() {
     )
     .unwrap();
     let out = batt_status(&env);
-    // V3.3.0 4F：新增 BATT_TERM_BELOW_MIN / BATT_RAW_FCC_MIN / MAX / BATT_FCC_ACTUAL_DELTA。
-    assert_eq!(out.lines().count(), 20);
+    // V3.3.0 4G：再增 BATT_FCC_DELTA_MIN / MAX / BATT_TERM_VBAT_SRC / BATT_TERM_TABLE_MATCH。
+    assert_eq!(out.lines().count(), 24);
     for want in [
         "BATT_DESIGN_CAP=6100",
         "BATT_TERM_COEFF_OK=1",
@@ -16663,6 +16691,10 @@ fn test_430_4a_status_kv_full_offline() {
         "BATT_RAW_FCC_MIN=5690",
         "BATT_RAW_FCC_MAX=5695",
         "BATT_FCC_ACTUAL_DELTA=210",
+        "BATT_FCC_DELTA_MIN=205",
+        "BATT_FCC_DELTA_MAX=210",
+        "BATT_TERM_VBAT_SRC=default_3100",
+        "BATT_TERM_TABLE_MATCH=exact_model",
         "BATT_QMAX_MAH=5920",
         "CELL1_MV=4125",
         "CELL2_MV=4118",
@@ -16681,8 +16713,10 @@ fn test_430_4a_status_kv_full_offline() {
 fn test_430_4a_status_kv_degraded() {
     let (base, env) = make_temp_env("4a_degraded");
     let out = batt_status(&env);
-    assert_eq!(out.lines().count(), 20);
+    assert_eq!(out.lines().count(), 24);
     assert!(out.contains("BATT_TERM_COEFF_OK=0\n"));
+    assert!(out.contains("BATT_TERM_VBAT_SRC=default_3100\n"));
+    assert!(out.contains("BATT_TERM_TABLE_MATCH=none\n"));
     assert!(out.contains("BATT_RAW_SOH_CAPPED=0\n"));
     assert!(out.contains("CSV_EST_SAMPLES=0\n"));
     assert!(out.contains("BATT_RAW_SOH=\n"));
@@ -16913,7 +16947,15 @@ fn pd_boost_test_env(name: &str) -> (PathBuf, SysEnv) {
         fs::create_dir_all(&d).unwrap();
         fs::write(d.join("force_active"), "0\n").unwrap();
         fs::write(d.join("force_val"), "0\n").unwrap();
-        fs::write(d.join("status"), format!("{}: effective=0\n", node)).unwrap();
+        // V3.3.0 4G（N14）：夹具必须提供合法原厂选票行，否则 verified=false 触发 Fail-Closed。
+        fs::write(
+            d.join("status"),
+            format!(
+                "{n}: DEFAULT_VOTER:\t\t\ten=1 v=2000\n{n}: effective=DEFAULT_VOTER type=MIN v=2000\n",
+                n = node
+            ),
+        )
+        .unwrap();
     }
     (base, env)
 }
@@ -16957,6 +16999,7 @@ fn pd_obs(now_ms: u64, charge_type: i64, vbus_mv: i64, temp: i64, soc: i64) -> T
             batt_temp: temp,
             ..Default::default()
         }),
+        wired_boost_oem_gate: crate::control::thresholds::verified_bench_gate(),
         ..TickObs::default()
     }
 }
@@ -17630,6 +17673,7 @@ fn test_4b_pd_boost_status_kv_all_states() {
         charge_enable: 1,
         pd_enable: 1,
         nodes_ok: true,
+        oem_unverified: false,
         online: true,
         charge_type: 6,
         vbus_mv: 9000,
@@ -18295,7 +18339,7 @@ fn test_4f_pd_boost_yields_on_oem_safety_voter() {
     // A 类硬阻断：USBTEMP_VOTER en=1 → 无视 val 立即让渡
     let gate = parse_wired_boost_oem_gate(
         Some("WIRED_ICL: USBTEMP_VOTER:\t\t\ten=1 v=0\nWIRED_ICL: effective=USBTEMP_VOTER type=MIN v=0\n"),
-        Some("WIRED_FCC: effective=0\n"),
+        Some("WIRED_FCC: DEFAULT_VOTER:\t\t\ten=1 v=2000\nWIRED_FCC: effective=DEFAULT_VOTER type=MIN v=2000\n"),
     );
     assert_eq!(gate.blocker.as_deref(), Some("USBTEMP_VOTER"));
     let out = ctl.engine.step_tick(&pd_obs_with_gate(1000, 6, 9000, 350, 50, gate));
@@ -18309,7 +18353,7 @@ fn test_4f_pd_boost_yields_on_oem_safety_voter() {
     // 纠偏 1：LED_ON_VOTER(1200) + CABLE_MAX_VOTER(3000) + DEBUG_FORCE_CLIENT 不得误退/误钳
     let gate = parse_wired_boost_oem_gate(
         Some("WIRED_ICL: LED_ON_VOTER:\t\t\ten=1 v=1200\nWIRED_ICL: CABLE_MAX_VOTER:\t\t\ten=1 v=3000\nWIRED_ICL: DEBUG_FORCE_CLIENT:\t\t\ten=1 v=1000\nWIRED_ICL: effective=0\n"),
-        Some("WIRED_FCC: LED_ON_VOTER:\t\t\ten=1 v=1200\nWIRED_FCC: effective=0\n"),
+        Some("WIRED_FCC: LED_ON_VOTER:\t\t\ten=1 v=1200\nWIRED_FCC: DEFAULT_VOTER:\t\t\ten=1 v=2000\nWIRED_FCC: effective=0\n"),
     );
     assert!(gate.blocker.is_none());
     let out = ctl.engine.step_tick(&pd_obs_with_gate(2000, 6, 9000, 350, 50, gate));
@@ -18340,7 +18384,7 @@ fn test_4f_pd_boost_yields_on_full_soc_and_oem_cap() {
     // CABLE_MAX 1500 在 WIRED_ICL → 仅钳制 ICL（量纲独立）
     let gate = parse_wired_boost_oem_gate(
         Some("WIRED_ICL: CABLE_MAX_VOTER:\t\t\ten=1 v=1500\nWIRED_ICL: effective=0\n"),
-        Some("WIRED_FCC: effective=0\n"),
+        Some("WIRED_FCC: DEFAULT_VOTER:\t\t\ten=1 v=2000\nWIRED_FCC: effective=DEFAULT_VOTER type=MIN v=2000\n"),
     );
     let out = ctl.engine.step_tick(&pd_obs_with_gate(2000, 6, 9000, 350, 50, gate));
     assert!(ctl.engine.is_pd_boost());
@@ -18354,7 +18398,7 @@ fn test_4f_pd_boost_yields_on_full_soc_and_oem_cap() {
     // CABLE_MAX 500 → 低于可执行下限，oem_cap_low 同拍退相
     let gate = parse_wired_boost_oem_gate(
         Some("WIRED_ICL: CABLE_MAX_VOTER:\t\t\ten=1 v=500\nWIRED_ICL: effective=0\n"),
-        Some("WIRED_FCC: effective=0\n"),
+        Some("WIRED_FCC: DEFAULT_VOTER:\t\t\ten=1 v=2000\nWIRED_FCC: effective=DEFAULT_VOTER type=MIN v=2000\n"),
     );
     let out = ctl.engine.step_tick(&pd_obs_with_gate(3000, 6, 9000, 350, 50, gate));
     assert!(!ctl.engine.is_pd_boost());
@@ -18507,8 +18551,12 @@ fn test_4f_charge_enable_zero_lifecycle_and_conf_gate() {
         "CHARGE_ENABLE=0\nUFCS_ENABLE=0\nPD_WIRED_BOOST_ENABLE=0\n",
     )
     .unwrap();
-    let (ok, _cfg) = crate::service::service_sync_lifecycle(&env, &env.log_file(), true);
-    assert!(!ok, "charge_enable=0 must not report lifecycle ok");
+    let (sync, _cfg) = crate::service::service_sync_lifecycle(&env, &env.log_file(), true);
+    assert_eq!(
+        sync,
+        crate::service::LifecycleSync::Disabled,
+        "charge_enable=0 must report lifecycle Disabled"
+    );
     assert_eq!(
         pd_force(&env, "UFCS_DISABLE"),
         ("0".to_string(), "0".to_string()),
@@ -18979,5 +19027,1455 @@ fn test_4f_csv_sessions_init_series_and_spark_endpoints() {
     assert_eq!(vals[23], 79, "last point must be preserved");
     // 会话 #init series=1S 优先于当前策略（默认 2S）：1 * 4.0V * 2.0A = 8.0W
     assert!(out.contains("PEAK_W=8.0"), "{}", out);
+    let _ = fs::remove_dir_all(&base);
+}
+
+// ============================================================================
+// V3.3.0 阶段 4G-RUST：21 项复审问题闭环单测
+// ============================================================================
+
+fn write_exec_script(path: &std::path::Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(path, body).unwrap();
+    let mut p = fs::metadata(path).unwrap().permissions();
+    p.set_mode(0o755);
+    fs::set_permissions(path, p).unwrap();
+}
+
+#[test]
+fn test_4g_a01_timer_reset_grace_pd_switch_releases_old_proto() {
+    use crate::control::thresholds::KernelSafetyParseResult;
+    use crate::control::TickEvent;
+    let mk = |now_ms: u64, ct: i64, vbus: i64| TickObs {
+        now_ms,
+        usb_online: Some(true),
+        adapter_power: 100_000,
+        cpa_power: 100_000,
+        cvchg_loaded: true,
+        screen_on: false,
+        kernel_safety: KernelSafetyParseResult::default(),
+        batt: Some(BatteryLog {
+            charge_type: ct,
+            wired_online: 1,
+            wired_vbus_mv: vbus,
+            ui_soc: 45,
+            vbat_mv: 4200,
+            ibat_ma: 2400,
+            batt_temp: 350,
+            ..Default::default()
+        }),
+        ..TickObs::default()
+    };
+    let grace_batt = || BatteryLog {
+        charge_type: 15,
+        wired_online: 1,
+        wired_vbus_mv: 4800,
+        ui_soc: 45,
+        vbat_mv: 4000,
+        ibat_ma: 900,
+        batt_temp: 350,
+        ..Default::default()
+    };
+    // (a) 221s 切到固定 PD(6) → 当拍退相并释放旧 UFCS 输出
+    {
+        let (base, env) = make_temp_env("4g_a01_pd");
+        let mut ctl = Controller::new(env.clone());
+        ctl.disarm_cleanup_for_test();
+        let out = ctl.engine.step_tick(&mk(1000, 15, 9200));
+        assert!(ctl.engine.is_engaged(), "must engage UFCS first");
+        ctl.apply_tick_output(out);
+        let _ = ctl
+            .engine
+            .finish_timer_reset(Some(grace_batt()), 220_000, false, 2000, 12, true);
+        assert_eq!(ctl.engine.active().unwrap().renegotiate_until_ms, 228_000);
+        let out = ctl.engine.step_tick(&mk(221_000, 6, 9000));
+        assert!(
+            !ctl.engine.is_engaged(),
+            "PD(6) switch during grace must release old UFCS phase"
+        );
+        assert!(!matches!(out.hw.control, ControlOut::Active { .. }));
+        assert!(out
+            .events
+            .iter()
+            .any(|e| matches!(e, TickEvent::Log(m) if m.contains("TIMER_RESET_GRACE_EXIT"))));
+        ctl.apply_tick_output(out);
+        assert_eq!(
+            pd_force(&env, "UFCS_CURR"),
+            ("0".to_string(), "0".to_string())
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+    // (b) 221s 保持未握手 chgtype=0 → 仍保持 8s 宽限等待
+    {
+        let (base, env) = make_temp_env("4g_a01_zero");
+        let mut ctl = Controller::new(env.clone());
+        ctl.disarm_cleanup_for_test();
+        let out = ctl.engine.step_tick(&mk(1000, 15, 9200));
+        ctl.apply_tick_output(out);
+        let _ = ctl
+            .engine
+            .finish_timer_reset(Some(grace_batt()), 220_000, false, 2000, 12, true);
+        let _out = ctl.engine.step_tick(&mk(221_000, 0, 4800));
+        assert!(
+            ctl.engine.is_engaged(),
+            "unnegotiated chgtype=0 must keep grace wait"
+        );
+        assert_ne!(ctl.engine.active().unwrap().renegotiate_until_ms, 0);
+        let _ = fs::remove_dir_all(&base);
+    }
+}
+
+#[test]
+fn test_4g_a02_pd_boost_fail_clears_both_and_exits_phase() {
+    let (base, env) = pd_boost_test_env("4g_a02");
+    pd_boost_conf(&env, "PD_WIRED_BOOST_ENABLE=1\n");
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    let out = ctl.engine.step_tick(&pd_obs(1000, 6, 9000, 350, 50));
+    assert!(ctl.engine.is_pd_boost());
+    ctl.apply_tick_output(out);
+    assert_eq!(
+        pd_force(&env, "WIRED_ICL"),
+        ("1".to_string(), "2200".to_string())
+    );
+    assert_eq!(
+        pd_force(&env, "WIRED_FCC"),
+        ("1".to_string(), "2200".to_string())
+    );
+    // 已激活后调参 2500/2500，令 WIRED_ICL 写失败
+    pd_boost_conf(&env, "PD_WIRED_ICL_MA=2500\nPD_WIRED_FCC_MA=2500\n");
+    ctl.reload_conf_if_changed();
+    let icl_fv = env.vot_dir.join("WIRED_ICL/force_val");
+    crate::sys::chmod_mode(&icl_fv, 0o644);
+    let _ = fs::remove_file(&icl_fv);
+    fs::create_dir(&icl_fv).unwrap();
+    let out = ctl.engine.step_tick(&pd_obs(2000, 6, 9000, 350, 50));
+    ctl.apply_tick_output(out);
+    assert!(
+        !ctl.engine.is_pd_boost(),
+        "write fail must exit PdBoost phase immediately"
+    );
+    assert!(ctl.engine.write_fail);
+    assert_eq!(
+        pd_force(&env, "WIRED_FCC"),
+        ("0".to_string(), "0".to_string()),
+        "old WIRED_FCC must be cleared on same tick"
+    );
+    assert_eq!(pd_force(&env, "WIRED_ICL").0, "0");
+    // 修复节点后连续 2 拍 battery_log 缺样：绝不重发 PdBoost 目标
+    let _ = fs::remove_dir(&icl_fv);
+    crate::sys::chmod_mode(&env.vot_dir.join("WIRED_ICL/force_active"), 0o644);
+    fs::write(&icl_fv, "0\n").unwrap();
+    for i in 0..2u64 {
+        let obs = TickObs {
+            now_ms: 3000 + i * 1000,
+            usb_online: Some(true),
+            batt: None,
+            ..TickObs::default()
+        };
+        let out = ctl.engine.step_tick(&obs);
+        assert!(
+            matches!(out.hw.control, ControlOut::Released { .. }),
+            "FETCH_FAIL tick must stay Released"
+        );
+        assert!(!matches!(out.hw.control, ControlOut::PdBoost { .. }));
+        ctl.apply_tick_output(out);
+        assert_eq!(
+            pd_force(&env, "WIRED_ICL"),
+            ("0".to_string(), "0".to_string())
+        );
+        assert_eq!(
+            pd_force(&env, "WIRED_FCC"),
+            ("0".to_string(), "0".to_string())
+        );
+    }
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4g_a03_conf_charge_disabled_never_writes_nodes() {
+    let (base, env) = make_temp_env("4g_a03_conf");
+    fs::write(
+        &env.conf_path,
+        "CHARGE_ENABLE=1\nUFCS_ENABLE=1\nPPS_ENABLE=1\nVOOC_ENABLE=1\n",
+    )
+    .unwrap();
+    let (rc, out) = dispatch_webui(
+        &env,
+        &[
+            "set_conf".into(),
+            "CHARGE_ENABLE=0".into(),
+            "BYPASS_FORCE_BUCK=1".into(),
+            "UFCS_ENABLE=0".into(),
+        ],
+    );
+    assert_eq!(rc, 0, "{}", out);
+    assert!(out.contains("CHARGE_CLEANUP_OK=1\n"), "{}", out);
+    for node in ["UFCS_DISABLE", "PPS_DISABLE", "VOOC_DISABLE", "PLC_FORCE_BUCK"] {
+        assert_eq!(
+            pd_force(&env, node),
+            ("0".to_string(), "0".to_string()),
+            "node {} must stay released while CHARGE_ENABLE=0",
+            node
+        );
+    }
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4g_a03_service_lifecycle_enum_and_start_gate() {
+    let (base, env) = make_temp_env("4g_a03_life");
+    fs::write(&env.conf_path, "CHARGE_ENABLE=0\n").unwrap();
+    let (sync, _cfg) = crate::service::service_sync_lifecycle(&env, &env.log_file(), true);
+    assert_eq!(sync, crate::service::LifecycleSync::Disabled);
+    assert!(!crate::service::controller_start_allowed(false, 1));
+    assert!(!crate::service::controller_start_allowed(true, 0));
+    assert!(crate::service::controller_start_allowed(true, 1));
+    // 控制器入口发现总开关关闭：零触碰任何节点立即退出
+    for node in ["UFCS_DISABLE", "PPS_DISABLE"] {
+        let fa = env.vot_dir.join(node).join("force_active");
+        crate::sys::chmod_mode(&fa, 0o644);
+        fs::write(&fa, "1\n").unwrap();
+    }
+    let mut ctl = Controller::new(env.clone());
+    assert_eq!(ctl.run_loop_for_test(), 0);
+    assert_eq!(pd_force(&env, "UFCS_DISABLE").0, "1");
+    assert_eq!(pd_force(&env, "PPS_DISABLE").0, "1");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4g_n11_first_tick_failsafe_blocks_pd_and_adsp() {
+    // PdBoost 首拍过压线
+    {
+        let (base, env) = pd_boost_test_env("4g_n11_pd");
+        pd_boost_conf(&env, "PD_WIRED_BOOST_ENABLE=1\n");
+        let mut ctl = Controller::new(env.clone());
+        ctl.disarm_cleanup_for_test();
+        let fs_mv = ctl.engine.cfg.failsafe;
+        let mut obs = pd_obs(1000, 6, 9000, 350, 50);
+        obs.batt.as_mut().unwrap().vbat_mv = fs_mv;
+        let out = ctl.engine.step_tick(&obs);
+        assert!(!ctl.engine.is_pd_boost());
+        assert!(matches!(out.hw.control, ControlOut::Released { .. }));
+        let _ = fs::remove_dir_all(&base);
+    }
+    // AdspVoocAssist 首拍过压线
+    {
+        let (base, env) = make_temp_env("4g_n11_adsp");
+        let mut ctl = Controller::new(env.clone());
+        ctl.disarm_cleanup_for_test();
+        ctl.engine.caps.ap_voocphy_known_adsp = true;
+        ctl.engine.caps.has_vooc_curr = true;
+        ctl.engine.caps.has_cool_down = true;
+        ctl.engine.caps.has_ap_voocphy = false;
+        let fs_mv = ctl.engine.cfg.failsafe;
+        let obs = TickObs {
+            now_ms: 1000,
+            usb_online: Some(true),
+            adapter_power: 100_000,
+            cpa_power: 100_000,
+            cvchg_loaded: true,
+            screen_on: false,
+            batt: Some(BatteryLog {
+                charge_type: 14,
+                wired_online: 1,
+                wired_vbus_mv: 9000,
+                ui_soc: 50,
+                vbat_mv: fs_mv,
+                ibat_ma: 1000,
+                batt_temp: 350,
+                ..Default::default()
+            }),
+            ..TickObs::default()
+        };
+        let out = ctl.engine.step_tick(&obs);
+        assert!(!ctl.engine.is_adsp_assist());
+        assert!(matches!(out.hw.control, ControlOut::Released { .. }));
+        let _ = fs::remove_dir_all(&base);
+    }
+}
+
+#[test]
+fn test_4g_n12_breaker_rest_handover_locks_session_until_unplug() {
+    use crate::control::engine::HoldState;
+    let (base, env) = make_temp_env("4g_n12");
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    let mk = |now_ms: u64, vbat: i64, ibat: i64, ct: i64, vbus: i64| TickObs {
+        now_ms,
+        usb_online: Some(true),
+        adapter_power: 100_000,
+        cpa_power: 100_000,
+        cvchg_loaded: true,
+        screen_on: false,
+        batt: Some(BatteryLog {
+            charge_type: ct,
+            wired_online: 1,
+            wired_vbus_mv: vbus,
+            ui_soc: 50,
+            vbat_mv: vbat,
+            ibat_ma: ibat,
+            batt_temp: 350,
+            ..Default::default()
+        }),
+        ..TickObs::default()
+    };
+    let fs_mv = ctl.engine.cfg.failsafe;
+    let out = ctl.engine.step_tick(&mk(1000, 4000, 1500, 15, 9200));
+    assert!(ctl.engine.is_engaged(), "must engage first");
+    ctl.apply_tick_output(out);
+    let out = ctl.engine.step_tick(&mk(2000, fs_mv + 50, 1500, 15, 9200));
+    assert!(ctl.engine.is_failsafe_latched());
+    assert_eq!(ctl.engine.session.failsafe_trip_count, 1);
+    ctl.apply_tick_output(out);
+    // 30s 静置 → rest_handover 熔断（trip_count==1）
+    let rest_vbat = (ctl.engine.cfg.stop_zone - 30)
+        .max((ctl.engine.cfg.warn_zone - 60).max(ctl.engine.cfg.failsafe_recover_mv));
+    let out = ctl.engine.step_tick(&mk(10_000, rest_vbat, 0, 15, 5000));
+    ctl.apply_tick_output(out);
+    let out = ctl.engine.step_tick(&mk(40_000, rest_vbat, 0, 15, 5000));
+    assert!(matches!(
+        ctl.engine.phase,
+        ChargePhase::Hold(HoldState::FailsafeBreaker)
+    ));
+    assert_eq!(ctl.engine.session.failsafe_trip_count, 1);
+    assert!(ctl.engine.session.failsafe_session_locked);
+    assert_eq!(ctl.engine.phase_name(), "failsafe_latched");
+    ctl.apply_tick_output(out);
+    // 电压回落正常后续跑多拍并切协议：全程不接管
+    for (i, ct) in [6i64, 8, 15].iter().enumerate() {
+        let out = ctl.engine.step_tick(&mk(50_000 + i as u64 * 1000, 4000, 1000, *ct, 9000));
+        assert!(!ctl.engine.is_engaged() && !ctl.engine.is_pd_boost() && !ctl.engine.is_adsp_assist());
+        assert!(matches!(out.hw.control, ControlOut::Released { .. }));
+        assert_eq!(ctl.engine.phase_name(), "failsafe_latched");
+        ctl.apply_tick_output(out);
+    }
+    // 物理拔线重置会话锁存，重插后可恢复接管
+    let mut off = mk(60_000, 4000, 0, 8, 5000);
+    off.usb_online = Some(false);
+    off.batt.as_mut().unwrap().wired_online = 0;
+    let out = ctl.engine.step_tick(&off);
+    assert_eq!(out.exit_code, Some(0));
+    assert!(!ctl.engine.session.failsafe_session_locked);
+    let _out = ctl.engine.step_tick(&mk(61_000, 4000, 1000, 8, 9000));
+    assert!(ctl.engine.is_engaged(), "after unplug reset, PPS must re-engage");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4g_n13_user_cap_vs_oem_cap_and_no_churn() {
+    use crate::control::parse_wired_boost_oem_gate;
+    use crate::control::TickEvent;
+    // 用户亮屏上限 800mA：连续多拍不进相、零重复进退事件、不报 oem_cap_low
+    {
+        let (base, env) = pd_boost_test_env("4g_n13_800");
+        pd_boost_conf(
+            &env,
+            "PD_WIRED_BOOST_ENABLE=1\nBRIGHT_SCREEN_CAP_ENABLE=1\nBRIGHT_SCREEN_CAP_MAX=800\n",
+        );
+        let mut ctl = Controller::new(env.clone());
+        ctl.disarm_cleanup_for_test();
+        let mut enter_or_exit = 0usize;
+        let mut yield_logs = 0usize;
+        for i in 0..5u64 {
+            let mut obs = pd_obs(1000 + i * 1000, 6, 9000, 350, 50);
+            obs.screen_on = true;
+            let out = ctl.engine.step_tick(&obs);
+            assert!(!ctl.engine.is_pd_boost(), "user cap 800mA must not enter PdBoost");
+            let snap = ctl.engine.state_snapshot();
+            assert_eq!(snap.limit_code, "pd_boost_user_target_low");
+            for e in &out.events {
+                if let TickEvent::Log(m) = e {
+                    if m.contains("PD_BOOST_EXIT") || m.contains("PD_BOOST on ") {
+                        enter_or_exit += 1;
+                    }
+                    if m.contains("PD_BOOST_YIELD") {
+                        yield_logs += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(enter_or_exit, 0, "no repeated enter/exit events");
+        assert!(yield_logs <= 1, "yield log must be edge-triggered, got {}", yield_logs);
+        let _ = fs::remove_dir_all(&base);
+    }
+    // 1000mA 与 1500mA：允许进入 PdBoost
+    for cap in [1000i64, 1500] {
+        let (base, env) = pd_boost_test_env(&format!("4g_n13_{}", cap));
+        pd_boost_conf(
+            &env,
+            &format!(
+                "PD_WIRED_BOOST_ENABLE=1\nBRIGHT_SCREEN_CAP_ENABLE=1\nBRIGHT_SCREEN_CAP_MAX={}\n",
+                cap
+            ),
+        );
+        let mut ctl = Controller::new(env.clone());
+        ctl.disarm_cleanup_for_test();
+        let mut obs = pd_obs(1000, 6, 9000, 350, 50);
+        obs.screen_on = true;
+        let _ = ctl.engine.step_tick(&obs);
+        assert!(ctl.engine.is_pd_boost(), "user cap {}mA must allow PdBoost", cap);
+        assert_eq!(ctl.engine.state_snapshot().pd_eff_fcc_ma, cap);
+        let _ = fs::remove_dir_all(&base);
+    }
+    // 真实原厂 CABLE_MAX=500 → oem_cap_low
+    {
+        let (base, env) = pd_boost_test_env("4g_n13_oem");
+        pd_boost_conf(&env, "PD_WIRED_BOOST_ENABLE=1\n");
+        let mut ctl = Controller::new(env.clone());
+        ctl.disarm_cleanup_for_test();
+        let gate = parse_wired_boost_oem_gate(
+            Some("WIRED_ICL: CABLE_MAX_VOTER:\t\t\ten=1 v=500\nWIRED_ICL: effective=0\n"),
+            Some("WIRED_FCC: DEFAULT_VOTER:\t\t\ten=1 v=2000\nWIRED_FCC: effective=0\n"),
+        );
+        let _ = ctl
+            .engine
+            .step_tick(&pd_obs_with_gate(1000, 6, 9000, 350, 50, gate));
+        assert!(!ctl.engine.is_pd_boost());
+        assert_eq!(ctl.engine.state_snapshot().limit_code, "pd_boost_oem_cap_low");
+        let _ = fs::remove_dir_all(&base);
+    }
+}
+
+#[test]
+fn test_4g_n14_oem_gate_fail_closed() {
+    use crate::control::parse_wired_boost_oem_gate;
+    let (base, env) = pd_boost_test_env("4g_n14");
+    pd_boost_conf(&env, "PD_WIRED_BOOST_ENABLE=1\n");
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    let normal = "WIRED_ICL: DEFAULT_VOTER:\t\t\ten=1 v=2000\nWIRED_ICL: effective=DEFAULT_VOTER type=MIN v=2000\n";
+    let normal_fcc = "WIRED_FCC: DEFAULT_VOTER:\t\t\ten=1 v=2000\nWIRED_FCC: effective=DEFAULT_VOTER type=MIN v=2000\n";
+    let cases: Vec<(Option<&str>, Option<&str>)> = vec![
+        // 一路 status 不可读
+        (Some(normal), None),
+        // 格式截断不完整（缺 v=）
+        (
+            Some("WIRED_ICL: CABLE_MAX_VOTER:\t\t\ten=1\n"),
+            Some(normal_fcc),
+        ),
+        // 两路为空无选票
+        (
+            Some("WIRED_ICL: effective=0\n"),
+            Some("WIRED_FCC: effective=0\n"),
+        ),
+    ];
+    for (icl, fcc) in cases {
+        let gate = parse_wired_boost_oem_gate(icl, fcc);
+        assert!(!gate.verified);
+        let out = ctl.engine.step_tick(&pd_obs_with_gate(1000, 6, 9000, 350, 50, gate));
+        assert!(!ctl.engine.is_pd_boost());
+        let snap = ctl.engine.state_snapshot();
+        assert_eq!(snap.pd_boost_state, "oem_unverified");
+        assert_eq!(snap.limit_code, "pd_boost_oem_unverified");
+        ctl.apply_tick_output(out);
+    }
+    // 正常有效限额 → 允许提速
+    let gate = parse_wired_boost_oem_gate(Some(normal), Some(normal_fcc));
+    assert!(gate.verified);
+    let _ = ctl.engine.step_tick(&pd_obs_with_gate(2000, 6, 9000, 350, 50, gate));
+    assert!(ctl.engine.is_pd_boost());
+    assert_eq!(ctl.engine.state_snapshot().pd_boost_state, "active");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4g_b11_failsafe_reasons_split() {
+    use crate::control::engine::HoldState;
+    use crate::webui::decide_run_mode;
+    let (m, r) = decide_run_mode(1, "failsafe", 0, 0, 1, 0);
+    assert_eq!(m, "failsafe");
+    assert_eq!(
+        r,
+        "FAILSAFE 过压锁存：已请求停充（CHG_DISABLE=1），待电压回落或重新插拔"
+    );
+    let (m, r) = decide_run_mode(1, "failsafe_latched", 0, 0, 1, 0);
+    assert_eq!(m, "failsafe");
+    assert_eq!(
+        r,
+        "FAILSAFE 过压熔断：已释放停充并交还原厂接管，本次插电不再重接管"
+    );
+    let (base, env) = make_temp_env("4g_b11");
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    ctl.engine.batt.wired_online = 1;
+    ctl.engine.phase = ChargePhase::Hold(HoldState::FailsafeBreaker);
+    let snap = ctl.engine.state_snapshot();
+    assert_eq!(snap.limit_code, "failsafe_breaker");
+    assert_eq!(snap.limit_text, "过压保护熔断，已交还原厂控制（拔线重置）");
+    ctl.engine.phase = ChargePhase::Hold(HoldState::FailsafeLatch {
+        calm_since_ms: 0,
+        rest_since_ms: 0,
+    });
+    let snap = ctl.engine.state_snapshot();
+    assert_eq!(snap.limit_code, "failsafe");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4g_a06_zram_rollback_all_failures() {
+    use crate::zram::{apply_with, ZramOps, APPLY_RC_ROLLBACK_FAILED, APPLY_RC_SWAPOFF_FAILED};
+    use std::cell::Cell;
+    use std::path::Path;
+    struct Fake {
+        swap: Cell<bool>,
+        fail_write: Option<&'static str>,
+        fail_cmd_once: Cell<Option<&'static str>>,
+        fail_rollback_swapon: Cell<bool>,
+    }
+    impl ZramOps for Fake {
+        fn swap_active(&self) -> bool {
+            self.swap.get()
+        }
+        fn run(&self, cmd: &str, _arg: &str) -> bool {
+            if self.fail_cmd_once.get() == Some(cmd) {
+                // 只失败一次：后续回滚调用成功
+                self.fail_cmd_once.set(None);
+                return false;
+            }
+            match cmd {
+                "swapoff" => {
+                    self.swap.set(false);
+                    true
+                }
+                "swapon" => {
+                    if self.fail_rollback_swapon.get() {
+                        self.fail_rollback_swapon.set(false);
+                        return false;
+                    }
+                    self.swap.set(true);
+                    true
+                }
+                _ => true,
+            }
+        }
+        fn write(&self, path: &Path, content: &str) -> bool {
+            if let Some(f) = self.fail_write {
+                if path.file_name().and_then(|s| s.to_str()) == Some(f) {
+                    return false;
+                }
+            }
+            fs::write(path, content).is_ok()
+        }
+    }
+    let (base, env) = make_temp_env("4g_a06");
+    let root = base.join("zram0");
+    let cfg = Config {
+        zram_enable: 1,
+        zram_algo: "zstd".to_string(),
+        zram_size_mb: 4096,
+        ..Config::default()
+    };
+    let dev = Path::new("/dev/block/zram0");
+    let setup = |root: &Path| {
+        let _ = fs::remove_dir_all(root);
+        fs::create_dir_all(root).unwrap();
+        fs::write(root.join("comp_algorithm"), "[lz4] zstd\n").unwrap();
+        fs::write(root.join("disksize"), (2048i64 * 1_048_576).to_string()).unwrap();
+        fs::write(root.join("reset"), "0\n").unwrap();
+        fs::write(root.join("mem_limit"), "0\n").unwrap();
+    };
+    // rc=3：comp_algorithm 写失败 → 回滚恢复旧 swap/算法/容量
+    setup(&root);
+    let ops = Fake {
+        swap: Cell::new(true),
+        fail_write: Some("comp_algorithm"),
+        fail_cmd_once: Cell::new(None),
+        fail_rollback_swapon: Cell::new(false),
+    };
+    assert_eq!(apply_with(&env, &cfg, &root, dev, &ops), 3);
+    assert_eq!(crate::zram::active_algo(&root), "lz4");
+    assert_eq!(crate::zram::current_mb(&root), 2048);
+    assert!(ops.swap.get(), "old swap must be re-activated by rollback");
+    // rc=4：disksize 写失败 → 回滚
+    setup(&root);
+    let ops = Fake {
+        swap: Cell::new(true),
+        fail_write: Some("disksize"),
+        fail_cmd_once: Cell::new(None),
+        fail_rollback_swapon: Cell::new(false),
+    };
+    assert_eq!(apply_with(&env, &cfg, &root, dev, &ops), 4);
+    assert_eq!(
+        fs::read_to_string(root.join("comp_algorithm")).unwrap().trim(),
+        "lz4"
+    );
+    assert_eq!(crate::zram::current_mb(&root), 2048);
+    assert!(ops.swap.get());
+    // rc=5：mkswap 失败 → 回滚
+    setup(&root);
+    let ops = Fake {
+        swap: Cell::new(true),
+        fail_write: None,
+        fail_cmd_once: Cell::new(Some("mkswap")),
+        fail_rollback_swapon: Cell::new(false),
+    };
+    assert_eq!(apply_with(&env, &cfg, &root, dev, &ops), 5);
+    assert!(ops.swap.get());
+    // rc=6：swapon 失败 → 回滚
+    setup(&root);
+    let ops = Fake {
+        swap: Cell::new(true),
+        fail_write: None,
+        fail_cmd_once: Cell::new(Some("swapon")),
+        fail_rollback_swapon: Cell::new(false),
+    };
+    assert_eq!(apply_with(&env, &cfg, &root, dev, &ops), 6);
+    assert!(ops.swap.get());
+    // 回滚自身 swapon 失败 → rc=8 且清除过期标记
+    setup(&root);
+    let _ = fs::write(crate::zram::managed_marker(&env), "stale\n");
+    let ops = Fake {
+        swap: Cell::new(true),
+        fail_write: None,
+        fail_cmd_once: Cell::new(Some("swapon")),
+        fail_rollback_swapon: Cell::new(true),
+    };
+    assert_eq!(
+        apply_with(&env, &cfg, &root, dev, &ops),
+        APPLY_RC_ROLLBACK_FAILED
+    );
+    assert!(!crate::zram::managed_marker(&env).exists());
+    // swapoff 失败立即中止，不写 reset
+    setup(&root);
+    let ops = Fake {
+        swap: Cell::new(true),
+        fail_write: None,
+        fail_cmd_once: Cell::new(Some("swapoff")),
+        fail_rollback_swapon: Cell::new(false),
+    };
+    assert_eq!(apply_with(&env, &cfg, &root, dev, &ops), APPLY_RC_SWAPOFF_FAILED);
+    assert_eq!(fs::read_to_string(root.join("reset")).unwrap(), "0\n");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4g_a05_ownership_credentials() {
+    use crate::zram::{apply_with, managed_owned, ZramOps};
+    use std::cell::Cell;
+    use std::path::Path;
+    struct Fake {
+        swap: Cell<bool>,
+    }
+    impl ZramOps for Fake {
+        fn swap_active(&self) -> bool {
+            self.swap.get()
+        }
+        fn run(&self, cmd: &str, _arg: &str) -> bool {
+            match cmd {
+                "swapoff" => {
+                    self.swap.set(false);
+                    true
+                }
+                "swapon" => {
+                    self.swap.set(true);
+                    true
+                }
+                _ => true,
+            }
+        }
+        fn write(&self, path: &Path, content: &str) -> bool {
+            fs::write(path, content).is_ok()
+        }
+    }
+    let (base, env) = make_temp_env("4g_a05_zram");
+    fs::write(&env.boot_id_file, "bootA\n").unwrap();
+    let root = base.join("zram0");
+    let dev = Path::new("/dev/block/zram0");
+    let setup = || {
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("comp_algorithm"), "[lz4] zstd\n").unwrap();
+        fs::write(root.join("disksize"), (2048i64 * 1_048_576).to_string()).unwrap();
+        fs::write(root.join("reset"), "0\n").unwrap();
+    };
+    let cfg = Config {
+        zram_enable: 1,
+        zram_algo: "zstd".to_string(),
+        zram_size_mb: 4096,
+        ..Config::default()
+    };
+    // ① 从未开启：无标记 reset 零触碰
+    setup();
+    assert_eq!(crate::zram::reset(&env, &root, dev), 0);
+    assert_eq!(fs::read_to_string(root.join("reset")).unwrap(), "0\n");
+    // ② 跨重启旧 boot_id 标记：只清标记不碰节点
+    fs::write(
+        crate::zram::managed_marker(&env),
+        "boot_id=oldboot\nalgo=zstd\nsize_mb=4096\nold_mb=2048\nold_algo=lz4\ncur_mb=4096\ncur_algo=zstd\n",
+    )
+    .unwrap();
+    assert!(!managed_owned(&env, &root));
+    assert_eq!(crate::zram::reset(&env, &root, dev), 0);
+    assert!(!crate::zram::managed_marker(&env).exists());
+    assert_eq!(fs::read_to_string(root.join("reset")).unwrap(), "0\n");
+    // ③ 外部已改写容量 → 不归属，不重置
+    let ops = Fake { swap: Cell::new(false) };
+    assert_eq!(apply_with(&env, &cfg, &root, dev, &ops), 0);
+    assert!(managed_owned(&env, &root));
+    fs::write(root.join("disksize"), (8192i64 * 1_048_576).to_string()).unwrap();
+    assert!(!managed_owned(&env, &root));
+    let reset_before = fs::read_to_string(root.join("reset")).unwrap();
+    assert_eq!(crate::zram::reset(&env, &root, dev), 0);
+    assert!(!crate::zram::managed_marker(&env).exists());
+    assert_eq!(
+        fs::read_to_string(root.join("reset")).unwrap(),
+        reset_before,
+        "external takeover must not be reset by us"
+    );
+    // ④ 本模块真实接管 → reset 执行并清标记
+    setup();
+    let ops = Fake { swap: Cell::new(false) };
+    assert_eq!(apply_with(&env, &cfg, &root, dev, &ops), 0);
+    assert!(managed_owned(&env, &root));
+    assert_eq!(crate::zram::reset(&env, &root, dev), 0);
+    assert!(!crate::zram::managed_marker(&env).exists());
+    // 触控归属
+    fs::write(&env.conf_path, "TOUCH_ENABLE=0\n").unwrap();
+    let _ = fs::remove_file(env.log_dir.join(".touch_state"));
+    assert_eq!(crate::touch::apply_once(&env), 0);
+    assert!(
+        !env.log_dir.join(".touch_state").exists(),
+        "closed first round without owned state must not create .touch_state"
+    );
+    crate::touch::write_state(&env, 1, 1, 360, 1, "applied");
+    assert!(crate::touch::owned_state(&env));
+    fs::write(&env.boot_id_file, "bootB\n").unwrap();
+    assert!(!crate::touch::owned_state(&env), "cross-boot state must not be owned");
+    // 恢复失败诚实上报
+    fs::write(&env.boot_id_file, "bootA\n").unwrap();
+    crate::touch::write_state(&env, 1, 0, 360, 0, "restore_failed");
+    let (_rc, st) = dispatch_webui(&env, &["status".into()]);
+    assert!(st.contains("TOUCH_NOTE=restore_failed\n"), "{}", st);
+    assert!(st.contains("TOUCH_RESTORE_FAILED=1\n"), "{}", st);
+    // cvchg 同名模块归属核验
+    fs::write(env.cvchg_param_dir.join("ko_abi"), "10\n").unwrap();
+    let _ = fs::remove_file(env.cvchg_param_dir.join("pps_unlock_stat"));
+    let _ = fs::remove_file(env.cvchg_param_dir.join("svooc_canary"));
+    assert!(!crate::sys::cvchg_module_owned(&env));
+    fs::write(env.cvchg_param_dir.join("pps_unlock_stat"), "x\n").unwrap();
+    assert!(crate::sys::cvchg_module_owned(&env));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4g_n21_out_of_range_pauses_and_plain_zero_rejected() {
+    for (mb, want) in [(384i64, "ZRAM_SIZE_OUT_OF_RANGE_MB=384\n"), (49152, "ZRAM_SIZE_OUT_OF_RANGE_MB=49152\n")] {
+        let (base, env) = make_temp_env(&format!("4g_n21_{}", mb));
+        fs::write(
+            &env.conf_path,
+            format!("ZRAM_ENABLE=1\nZRAM_ALGO=zstd\nZRAM_SIZE_MB={}\n", mb),
+        )
+        .unwrap();
+        let (cfg, _) = load_config_and_policy(&env);
+        assert_eq!(cfg.zram_enable, 0, "out-of-range legacy size must pause auto rebuild");
+        assert_eq!(cfg.zram_size_out_of_range_mb, mb);
+        let (_rc, st) = dispatch_webui(&env, &["status".into()]);
+        assert!(st.contains(want), "{}", st);
+        // 开机应用路径因 zram_enable=0 不触发重建
+        assert_eq!(
+            crate::zram::apply_guarded(
+                &env,
+                &cfg,
+                std::path::Path::new(crate::zram::ZRAM_ROOT),
+                std::path::Path::new(crate::zram::ZRAM_DEV)
+            ),
+            0
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+    let (base, env) = make_temp_env("4g_n21_save");
+    let (rc, out) = dispatch_webui(
+        &env,
+        &[
+            "set_conf".into(),
+            "ZRAM_ENABLE=1".into(),
+            "ZRAM_ALGO=zstd".into(),
+            "ZRAM_SIZE_MB=0".into(),
+        ],
+    );
+    assert_eq!(rc, 1, "{}", out);
+    assert!(out.contains("CODE=invalid_zram_size"), "{}", out);
+    assert!(out.contains("DETAIL=0_only_for_builtin_lz4kds"), "{}", out);
+    for bad in ["511", "32769"] {
+        let (rc, out) = dispatch_webui(
+            &env,
+            &[
+                "set_conf".into(),
+                "ZRAM_ENABLE=1".into(),
+                "ZRAM_ALGO=zstd".into(),
+                format!("ZRAM_SIZE_MB={}", bad),
+            ],
+        );
+        assert_eq!(rc, 1, "{}", out);
+        assert!(out.contains("CODE=invalid_value"), "{}", out);
+    }
+    for ok in ["512", "32768"] {
+        let (rc, out) = dispatch_webui(
+            &env,
+            &[
+                "set_conf".into(),
+                "ZRAM_ENABLE=1".into(),
+                "ZRAM_ALGO=zstd".into(),
+                format!("ZRAM_SIZE_MB={}", ok),
+            ],
+        );
+        assert_eq!(rc, 0, "{}", out);
+    }
+    // 内置 lz4kds 允许 0
+    let (rc, out) = dispatch_webui(
+        &env,
+        &[
+            "set_conf".into(),
+            "ZRAM_ENABLE=1".into(),
+            "ZRAM_ALGO=lz4kds".into(),
+            "ZRAM_SIZE_MB=0".into(),
+        ],
+    );
+    assert_eq!(rc, 0, "{}", out);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4g_b05_b07_defer_source_and_refresh_pending() {
+    use crate::zram::{
+        apply_guarded_at, detect_lz4kds_at, lz4kds_conflict, lz4kds_conflict_kind,
+        lz4kds_defer_source, APPLY_RC_DEFERRED_LZ4KDS,
+    };
+    use crate::zram_lz4kds::{
+        refresh_pending_path, sync_algo_driven_preinit_paths, KoVariant, KO_ASSET_C17_REL,
+        PREINIT_CONF, PREINIT_DIR, PREINIT_KO, REFRESH_PENDING_FILE,
+    };
+    let base = mht_1c_tmp("4g_b05");
+    let zroot = base.join("zram0");
+    fs::create_dir_all(&zroot).unwrap();
+    fs::write(zroot.join("comp_algorithm"), "[lz4] zstd\n").unwrap();
+    fs::write(zroot.join("disksize"), "0\n").unwrap();
+    let (eb, mut env) = make_temp_env("4g_b05_env");
+    env.dry_run = true;
+    let cfg = Config {
+        zram_enable: 1,
+        zram_algo: "zstd".to_string(),
+        zram_size_mb: 4096,
+        ..Config::default()
+    };
+    let dev = std::path::Path::new("/dev/block/zram0");
+    let mk_dirs = |tag: &str, external: bool, builtin: bool, sddc: bool| {
+        let modules = base.join(format!("modules_{}", tag));
+        let self_mod = base.join(format!("self_{}", tag));
+        let zr = base.join(format!("zroot_{}", tag));
+        let _ = fs::remove_dir_all(&modules);
+        let _ = fs::remove_dir_all(&self_mod);
+        let _ = fs::remove_dir_all(&zr);
+        fs::create_dir_all(&modules).unwrap();
+        fs::create_dir_all(&self_mod).unwrap();
+        fs::create_dir_all(&zr).unwrap();
+        fs::write(zr.join("comp_algorithm"), "[lz4] zstd\n").unwrap();
+        fs::write(zr.join("disksize"), "0\n").unwrap();
+        if external {
+            fs::create_dir_all(modules.join("lz4kds")).unwrap();
+        }
+        if builtin {
+            fs::create_dir_all(self_mod.join(PREINIT_DIR)).unwrap();
+            fs::write(self_mod.join(PREINIT_DIR).join(PREINIT_CONF), "x\n").unwrap();
+            fs::write(self_mod.join(PREINIT_DIR).join(PREINIT_KO), "KO").unwrap();
+        }
+        if sddc {
+            fs::write(zr.join("sddc_stat"), "enabled: 1\n").unwrap();
+        }
+        (modules, self_mod, zr)
+    };
+    // 仅 SDDC
+    let (m, s, z) = mk_dirs("sddc", false, false, true);
+    let st = detect_lz4kds_at(&m, &z, &s);
+    assert_eq!(lz4kds_defer_source(&st), "sddc");
+    assert_eq!(lz4kds_conflict_kind(&st, 1), "sddc");
+    assert!(lz4kds_conflict(&st, 1));
+    assert_eq!(apply_guarded_at(&env, &cfg, &z, dev, &m, &s), APPLY_RC_DEFERRED_LZ4KDS);
+    // 仅内置
+    let (m, s, z) = mk_dirs("builtin", false, true, false);
+    let st = detect_lz4kds_at(&m, &z, &s);
+    assert_eq!(lz4kds_defer_source(&st), "builtin");
+    assert_eq!(lz4kds_conflict_kind(&st, 1), "none");
+    assert!(!lz4kds_conflict(&st, 1));
+    assert_eq!(apply_guarded_at(&env, &cfg, &z, dev, &m, &s), APPLY_RC_DEFERRED_LZ4KDS);
+    // 仅外部（真机上 sddc_stat 必然同时存在，仍归 external 而非 both）
+    let (m, s, z) = mk_dirs("external", true, false, true);
+    let st = detect_lz4kds_at(&m, &z, &s);
+    assert_eq!(lz4kds_defer_source(&st), "external");
+    assert_eq!(lz4kds_conflict_kind(&st, 1), "external");
+    assert!(lz4kds_conflict(&st, 1));
+    assert_eq!(apply_guarded_at(&env, &cfg, &z, dev, &m, &s), APPLY_RC_DEFERRED_LZ4KDS);
+    // 二者共存
+    let (m, s, z) = mk_dirs("both", true, true, true);
+    let st = detect_lz4kds_at(&m, &z, &s);
+    assert_eq!(lz4kds_defer_source(&st), "both");
+    assert_eq!(lz4kds_conflict_kind(&st, 1), "both");
+    assert_eq!(apply_guarded_at(&env, &cfg, &z, dev, &m, &s), APPLY_RC_DEFERRED_LZ4KDS);
+
+    // B07：第 1 次 ksud 刷新失败留 pending 标记；第 2 次同参数重试必须再次刷新并清标记
+    let (tb, tenv) = make_temp_env("4g_b07");
+    let ko = tenv.mod_dir.join(KO_ASSET_C17_REL);
+    fs::create_dir_all(ko.parent().unwrap()).unwrap();
+    fs::write(&ko, b"KO").unwrap();
+    let pre = tenv.mod_dir.join(PREINIT_DIR);
+    fs::create_dir_all(&pre).unwrap();
+    fs::write(pre.join(PREINIT_KO), b"KO").unwrap();
+    fs::write(
+        pre.join(PREINIT_CONF),
+        crate::zram_lz4kds::render_preinit_conf(16384, "lz4kds").unwrap(),
+    )
+    .unwrap();
+    let counter = tb.join("ksud_count");
+    let mock = tb.join("ksud_mock.sh");
+    write_exec_script(
+        &mock,
+        &format!(
+            "#!/bin/sh\nn=$(cat \"{c}\" 2>/dev/null || echo 0); n=$((n+1)); echo $n > \"{c}\"; if [ \"$n\" -lt 2 ]; then exit 1; fi\nexit 0\n",
+            c = counter.display()
+        ),
+    );
+    let mut gate = zram_lz4kds_gate_ok();
+    gate.ko_variant = Some(KoVariant::C17);
+    // 同参数 + 无 pending：直接 none
+    let r0 = sync_algo_driven_preinit_paths(&tenv, &gate, 1, 16384, "lz4kds", &mock, true);
+    assert_eq!(r0.action, "none");
+    // 模拟上次刷新失败留下的 pending 标记
+    fs::write(refresh_pending_path(&tenv), "refresh\n").unwrap();
+    assert!(tenv.log_dir.join(REFRESH_PENDING_FILE).is_file());
+    let r1 = sync_algo_driven_preinit_paths(&tenv, &gate, 1, 16384, "lz4kds", &mock, true);
+    assert_eq!(r1.action, "blocked");
+    assert_eq!(r1.block_reason.as_deref(), Some("ksud_refresh_failed"));
+    assert!(refresh_pending_path(&tenv).is_file(), "pending marker must stay on failure");
+    let r2 = sync_algo_driven_preinit_paths(&tenv, &gate, 1, 16384, "lz4kds", &mock, true);
+    assert_eq!(r2.action, "updated");
+    assert!(!refresh_pending_path(&tenv).is_file(), "pending marker must be cleared on success");
+    assert_eq!(fs::read_to_string(&counter).unwrap().trim(), "2");
+    let _ = fs::remove_dir_all(&base);
+    let _ = fs::remove_dir_all(&eb);
+    let _ = fs::remove_dir_all(&tb);
+}
+
+#[test]
+fn test_4g_a08_csv_cache_v2_and_realtime_prune() {
+    use std::os::unix::fs::MetadataExt;
+    let (base, env) = make_temp_env("4g_a08");
+    fs::create_dir_all(&env.log_dir).unwrap();
+    let header = "epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n";
+    let init = "1700000000.0,init,,,,,,,start series=2S\n";
+    // 纯表头 + init 的普通 csv → 0 条真实数据行，可删
+    let empty_csv = env.log_dir.join("cvchg-run-1700000001.csv");
+    fs::write(&empty_csv, format!("{}{}", header, init)).unwrap();
+    // 含 1 条真实采样 + 匹配 size/mtime 的旧无版本 0 行毒缓存 → 必须保留
+    let real_csv = env.log_dir.join("cvchg-run-1700000002.csv");
+    fs::write(
+        &real_csv,
+        format!("{}{}1700000005.0,50,4000,2000,350,9000,8,2000,\n", header, init),
+    )
+    .unwrap();
+    // 真实 gzip 空会话
+    let plain = base.join("empty.csv");
+    fs::write(&plain, format!("{}{}", header, init)).unwrap();
+    let gz_out = Command::new("gzip")
+        .args(["-9", "-c"])
+        .arg(&plain)
+        .output()
+        .expect("gzip available");
+    assert!(gz_out.status.success());
+    let gz_empty = env.log_dir.join("cvchg-run-1700000003.csv.gz");
+    fs::write(&gz_empty, &gz_out.stdout).unwrap();
+    // 损坏不可读 gz
+    let gz_bad = env.log_dir.join("cvchg-run-1700000004.csv.gz");
+    fs::write(&gz_bad, b"not a gzip stream").unwrap();
+    // 旧无版本毒缓存（声称 real_csv 0 行）
+    let m = fs::metadata(&real_csv).unwrap();
+    fs::write(
+        env.csv_cache_file(),
+        format!(
+            "cvchg-run-1700000002.csv|{}|{}|0\ncvchg-run-1700000004.csv.gz|1|1|0\n",
+            m.len(),
+            m.mtime()
+        ),
+    )
+    .unwrap();
+    let (rc, out) = dispatch_webui(&env, &["csv_prune_empty".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    assert!(!empty_csv.exists(), "header+init only csv must be pruned");
+    assert!(real_csv.is_file(), "csv with real sample must be preserved despite poison cache");
+    assert!(!gz_empty.exists(), "empty gz must be pruned after realtime re-read");
+    assert!(gz_bad.is_file(), "corrupt gz must be preserved");
+    // 缓存升级为 #v2
+    let cache = fs::read_to_string(env.csv_cache_file()).unwrap_or_default();
+    assert!(cache.starts_with("#v2\n") || cache.is_empty(), "{}", cache);
+    assert!(!cache.contains("cvchg-run-1700000002.csv|"), "poison entry must be dropped: {}", cache);
+    // 数据行计数口径
+    assert_eq!(crate::webui::csv_data_rows(&format!("{}{}", header, init)), 0);
+    assert_eq!(
+        crate::webui::csv_data_rows(&format!(
+            "{}{}1700000005.0,50,4000,2000,350,9000,8,2000,\n",
+            header, init
+        )),
+        1
+    );
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4g_a09_n22_low_batt_key_restore_and_reset() {
+    use crate::low_batt::{extract_policy_fragment, merge_policy_key, HoldRuntime, HoldStep};
+    // 纯函数：只恢复目标键，保留系统后增无关键
+    let backup = "<root><item name=\"oplus_diable_super_power_saving_mode\">false</item></root>";
+    let current = "<root><item name=\"oplus_diable_super_power_saving_mode\">true</item><item name=\"keep_me\">1</item></root>";
+    let frag = extract_policy_fragment(backup).unwrap();
+    let merged = merge_policy_key(current, Some(&frag)).unwrap();
+    assert!(merged.contains(">false</item>"), "{}", merged);
+    assert!(merged.contains("keep_me"), "{}", merged);
+    // absent：系统后增文件仅删目标键
+    let merged_absent = merge_policy_key(current, None).unwrap();
+    assert!(!merged_absent.contains("oplus_diable_super_power_saving_mode"), "{}", merged_absent);
+    assert!(merged_absent.contains("keep_me"), "{}", merged_absent);
+    // existed 但备份丢失 → 保留标记并失败
+    {
+        let (base, env) = make_temp_env("4g_a09_missing");
+        fs::write(crate::low_batt::orig_state_file(&env), "existed\n").unwrap();
+        fs::write(crate::low_batt::applied_file(&env), "").unwrap();
+        let xml = base.join("policy.xml");
+        assert!(!crate::low_batt::native_restore(&env, &xml));
+        assert!(crate::low_batt::orig_state_file(&env).is_file());
+        assert!(crate::low_batt::applied_file(&env).is_file());
+        let _ = fs::remove_dir_all(&base);
+    }
+    // 目标被目录顶替 → 立即失败（不吞 EISDIR）
+    {
+        let (base, env) = make_temp_env("4g_a09_dir");
+        fs::write(crate::low_batt::backup_file(&env), backup).unwrap();
+        fs::write(crate::low_batt::orig_state_file(&env), "existed\n").unwrap();
+        let xml_dir = base.join("xml_is_dir");
+        fs::create_dir_all(&xml_dir).unwrap();
+        assert!(!crate::low_batt::native_restore(&env, &xml_dir));
+        assert!(crate::low_batt::backup_file(&env).is_file());
+        assert!(crate::low_batt::orig_state_file(&env).is_file());
+        let _ = fs::remove_dir_all(&base);
+    }
+    // absent + 系统新建含无关键 XML → 仅删目标键保留文件
+    {
+        let (base, env) = make_temp_env("4g_a09_absent");
+        fs::write(crate::low_batt::orig_state_file(&env), "absent\n").unwrap();
+        let xml = base.join("policy.xml");
+        fs::write(&xml, current).unwrap();
+        assert!(crate::low_batt::native_restore(&env, &xml));
+        let after = fs::read_to_string(&xml).unwrap();
+        assert!(!after.contains("oplus_diable_super_power_saving_mode"), "{}", after);
+        assert!(after.contains("keep_me"), "{}", after);
+        let _ = fs::remove_dir_all(&base);
+    }
+    // N22：直接改 conf 关闭（不走 WebUI）→ 退出前必先 dumpsys battery reset
+    {
+        let (base, env) = make_temp_env("4g_n22");
+        fs::write(&env.conf_path, "LOW_BATT_HOLD_ENABLE=0\n").unwrap();
+        let args_log = base.join("dumpsys_args.txt");
+        let ok_mock = base.join("dumpsys_ok.sh");
+        write_exec_script(
+            &ok_mock,
+            &format!("#!/bin/sh\necho \"$@\" >> \"{}\"\nexit 0\n", args_log.display()),
+        );
+        fs::write(crate::low_batt::faked_marker(&env), "1\n").unwrap();
+        let xml = base.join("policy.xml");
+        let mut rt = HoldRuntime { faked: true };
+        let step = crate::low_batt::step_hold_once(&env, &xml, &mut rt, &ok_mock);
+        assert_eq!(step, HoldStep::Exit);
+        assert!(!crate::low_batt::faked_marker(&env).exists());
+        let logged = fs::read_to_string(&args_log).unwrap_or_default();
+        assert!(logged.contains("battery reset"), "{}", logged);
+        // 复位失败时不得退出且保留标记
+        let bad_mock = base.join("dumpsys_bad.sh");
+        write_exec_script(&bad_mock, "#!/bin/sh\nexit 1\n");
+        fs::write(crate::low_batt::faked_marker(&env), "1\n").unwrap();
+        let mut rt2 = HoldRuntime { faked: true };
+        let step2 = crate::low_batt::step_hold_once(&env, &xml, &mut rt2, &bad_mock);
+        assert!(matches!(step2, HoldStep::Continue(_)));
+        assert!(crate::low_batt::faked_marker(&env).is_file());
+        let _ = fs::remove_dir_all(&base);
+    }
+}
+
+#[test]
+fn test_4g_n31_rules_read_failure_preserves_and_clear_verify() {
+    let (base, env) = make_temp_env("4g_n31");
+    // 规则路径被目录顶替 → 读取异常（root/nobody 一致）
+    let touch_rules = env.mod_dir.join("touch_rules.conf");
+    let _ = fs::remove_file(&touch_rules);
+    fs::create_dir_all(touch_rules.join("inner")).unwrap();
+    fs::write(touch_rules.join("inner/keep"), b"ORIGINAL").unwrap();
+    for args in [
+        vec!["touch_rules", "add", "com.example.a", "360"],
+        vec!["touch_rules", "del", "com.example.a"],
+    ] {
+        let (rc, out) = dispatch_webui(
+            &env,
+            &args.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        );
+        assert_eq!(rc, 1, "{}", out);
+        assert!(out.contains("CODE=read_failed"), "{}", out);
+    }
+    assert_eq!(
+        fs::read(touch_rules.join("inner/keep")).unwrap(),
+        b"ORIGINAL",
+        "existing rule bytes must not be overwritten"
+    );
+    let app_rules = env.mod_dir.join("app_charge_rules.conf");
+    let _ = fs::remove_file(&app_rules);
+    fs::create_dir_all(app_rules.join("inner")).unwrap();
+    fs::write(app_rules.join("inner/keep"), b"ORIGINAL").unwrap();
+    for args in [
+        vec!["app_charge_rules", "add", "com.example.a", "cap"],
+        vec!["app_charge_rules", "del", "com.example.a"],
+    ] {
+        let (rc, out) = dispatch_webui(
+            &env,
+            &args.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        );
+        assert_eq!(rc, 1, "{}", out);
+        assert!(out.contains("CODE=read_failed"), "{}", out);
+    }
+    let (rc, out) = dispatch_webui(&env, &["app_charge_rules".into(), "clear".into()]);
+    assert_eq!(rc, 1, "{}", out);
+    assert!(out.contains("CODE=write_failed"), "{}", out);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4g_b01_uv_missing_node_and_rollback_codes() {
+    use crate::units::CellSeries;
+    // 缺截止节点：启用强制截止 → false；不强制截止 → true
+    {
+        let (base, env) = make_temp_env("4g_b01_term");
+        let _ = fs::remove_dir_all(env.vot_dir.join("GAUGE_TERM_VOLTAGE"));
+        assert!(!crate::service::sync_shutdown_voltage_with_opts(
+            &env,
+            1,
+            2800,
+            2800,
+            1,
+            CellSeries::S2,
+            true
+        ));
+        assert!(crate::service::sync_shutdown_voltage_with_opts(
+            &env,
+            1,
+            2800,
+            2800,
+            0,
+            CellSeries::S2,
+            true
+        ));
+        let _ = fs::remove_dir_all(&base);
+    }
+    // 请求开启但连关机电压节点都没有 → 失败
+    {
+        let (base, env) = make_temp_env("4g_b01_no_shutdown");
+        let _ = fs::remove_dir_all(env.vot_dir.join("GAUGE_SHUTDOWN_VOLTAGE"));
+        assert!(!crate::service::sync_shutdown_voltage_with_opts(
+            &env,
+            1,
+            2800,
+2800,
+            0,
+            CellSeries::S2,
+            true
+        ));
+        let _ = fs::remove_dir_all(&base);
+    }
+    // 回读不符 → 回滚成功 → sync_failed（old enable=0 无节点可写，回滚视为成功）
+    {
+        let (base, env) = make_temp_env("4g_b01_rollback_ok");
+        fs::write(&env.conf_path, "SHUTDOWN_ENABLE=0\nSHUTDOWN_TERM_ENABLE=0\n").unwrap();
+        let _ = fs::remove_dir_all(env.vot_dir.join("GAUGE_SHUTDOWN_VOLTAGE"));
+        let (rc, out) = dispatch_webui(
+            &env,
+            &[
+                "set_conf".into(),
+                "SHUTDOWN_ENABLE=1".into(),
+                "GAUGE_SHUTDOWN_VOLTAGE=2800".into(),
+            ],
+        );
+        assert_eq!(rc, 1, "{}", out);
+        assert!(out.contains("CODE=sync_failed"), "{}", out);
+        let _ = fs::remove_dir_all(&base);
+    }
+    // 回滚自身也失败 → sync_rollback_failed
+    {
+        let (base, env) = make_temp_env("4g_b01_rollback_fail");
+        fs::write(&env.conf_path, "SHUTDOWN_ENABLE=1\nSHUTDOWN_TERM_ENABLE=0\n").unwrap();
+        let _ = fs::remove_dir_all(env.vot_dir.join("GAUGE_SHUTDOWN_VOLTAGE"));
+        let (rc, out) = dispatch_webui(
+            &env,
+            &[
+                "set_conf".into(),
+                "SHUTDOWN_ENABLE=0".into(),
+                "UV_FORCE=1".into(),
+            ],
+        );
+        assert_eq!(rc, 1, "{}", out);
+        assert!(out.contains("CODE=sync_rollback_failed"), "{}", out);
+        assert!(out.contains("DETAIL=shutdown_voltage_rollback_unconfirmed"), "{}", out);
+        let _ = fs::remove_dir_all(&base);
+    }
+    // 生效电压来源
+    {
+        let (base, env) = make_temp_env("4g_b01_src");
+        let sd = env.vot_dir.join("GAUGE_SHUTDOWN_VOLTAGE");
+        fs::write(
+            sd.join("status"),
+            "GAUGE_SHUTDOWN_VOLTAGE: effective=DEBUG_FORCE_CLIENT type=MIN v=2900\n",
+        )
+        .unwrap();
+        let (_rc, st) = dispatch_webui(&env, &["status".into()]);
+        assert!(st.contains("EFF_SHUTDOWN_VOLTAGE_SRC=votable\n"), "{}", st);
+        assert!(st.contains("EFF_GAUGE_TERM_VOLTAGE_SRC=config_fallback\n"), "{}", st);
+        let _ = fs::remove_dir_all(&base);
+    }
+}
+
+#[test]
+fn test_4g_b03_watchdog_rc42_clears_window_and_remain() {
+    use crate::service::watchdog_window;
+    use crate::webui::decide_run_mode;
+    let mut v = Vec::new();
+    assert_eq!(watchdog_window(&mut v, 100, 1), (1, false));
+    assert_eq!(watchdog_window(&mut v, 200, 1), (2, false));
+    assert_eq!(watchdog_window(&mut v, 300, 42), (0, false));
+    assert!(v.is_empty(), "rc==42 must clear the crash window");
+    assert_eq!(watchdog_window(&mut v, 400, 1), (1, false));
+    let mut v2 = Vec::new();
+    watchdog_window(&mut v2, 100, 1);
+    watchdog_window(&mut v2, 200, 1);
+    assert_eq!(watchdog_window(&mut v2, 300, 1), (3, true));
+    let (m, r) = decide_run_mode(1, "engaged", 1, 123, 1, 0);
+    assert_eq!(m, "watchdog");
+    assert!(r.contains("冷却期内已交还原厂充电"), "{}", r);
+    assert!(r.contains("（剩余 123s）"), "{}", r);
+    let (base, env) = make_temp_env("4g_b03");
+    let now_s = (crate::sys::now_ms() / 1000) as i64;
+    fs::write(
+        env.log_dir.join(".watchdog"),
+        format!(
+            "tripped_at={}\nrc=1\nstreak=3\ncooldown=300\nuntil_mono={}\n",
+            now_s - 10,
+            now_s + 300
+        ),
+    )
+    .unwrap();
+    let (_rc, st) = dispatch_webui(&env, &["status".into()]);
+    let remain: u64 = st
+        .lines()
+        .find_map(|l| l.strip_prefix("WATCHDOG_COOLDOWN_REMAIN_SEC="))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    assert!((280..=300).contains(&remain), "remain={} st={}", remain, st);
+    assert!(st.contains("RUN_MODE=watchdog\n"), "{}", st);
+    assert!(st.contains("已交还原厂充电"), "{}", st);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4g_b04_fg_ttl_timeout_and_recovery() {
+    let (base, env) = make_temp_env("4g_b04");
+    fs::create_dir_all(&env.log_dir).unwrap();
+    // ① 查询卡死超时：kill+wait 回收，不更新 LAST_OK_MONO_MS
+    let hang = base.join("dumpsys_hang.sh");
+    write_exec_script(&hang, "#!/bin/sh\nsleep 10\necho never\n");
+    let t0 = std::time::Instant::now();
+    assert!(crate::touch::fg_pkg_query_with_bin(&env, &hang, 200).is_none());
+    assert!(t0.elapsed().as_secs() < 3, "timeout must abort hung query");
+    assert!(!env.log_dir.join(".touch_fg.ok").exists());
+    // ② 正常识别
+    let ok = base.join("dumpsys_ok.sh");
+    write_exec_script(
+        &ok,
+        "#!/bin/sh\necho 'ResumedActivity: ActivityRecord{123 u0 com.example.game/.MainActivity t1}'\n",
+    );
+    assert_eq!(
+        crate::touch::fg_pkg_query_with_bin(&env, &ok, 2000).as_deref(),
+        Some("com.example.game")
+    );
+    assert!(env.log_dir.join(".touch_fg.ok").is_file());
+    assert_eq!(
+        crate::touch::fg_pkg_fresh(&env, crate::touch::FG_TTL_MS).as_deref(),
+        Some("com.example.game")
+    );
+    // ③ TTL 过期 → 按无命中回退并清缓存
+    let stale = crate::sys::now_ms() as i64 - 16_000;
+    fs::write(env.log_dir.join(".touch_fg.ok"), format!("{}\n", stale)).unwrap();
+    assert!(crate::touch::fg_pkg_fresh(&env, crate::touch::FG_TTL_MS).is_none());
+    assert!(crate::touch::fg_pkg(&env).is_none());
+    // ④ 连续失败达到阈值清缓存
+    assert_eq!(
+        crate::touch::fg_pkg_query_with_bin(&env, &ok, 2000).as_deref(),
+        Some("com.example.game")
+    );
+    let bad = base.join("dumpsys_bad.sh");
+    write_exec_script(&bad, "#!/bin/sh\nexit 1\n");
+    for _ in 0..3 {
+        assert!(crate::touch::fg_pkg_query_with_bin(&env, &bad, 2000).is_none());
+    }
+    assert!(crate::touch::fg_pkg(&env).is_none());
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_4g_b08_b09_term_coeff_ranges_sources_and_retry() {
+    let (base, env) = make_temp_env("4g_b08");
+    fs::write(env.batt_dir.join("battery_soh"), "100\n").unwrap();
+    fs::write(env.batt_dir.join("battery_fcc"), "6000\n").unwrap();
+    fs::write(env.batt_dir.join("battery_type"), "battery\n").unwrap();
+    let tp = env
+        .dt_root
+        .join("soc/oplus,mms_gauge/battery/deep_spec,term_coeff");
+    fs::create_dir_all(tp.parent().unwrap()).unwrap();
+    // 负 FCC 系数 + 正 SOH 系数（封顶态）：区间两端必须按数值升序
+    fs::write(&tp, te_bytes(&[(3_100_000, -200, 5)])).unwrap();
+    fs::write(&env.boot_id_file, "bootN\n").unwrap();
+    let out = batt_status(&env);
+    let num = |key: &str| -> Option<i64> {
+        out.lines()
+            .find_map(|l| l.strip_prefix(&format!("{}=", key)))
+            .and_then(|v| v.parse().ok())
+    };
+    let (rmin, rmax) = (num("BATT_RAW_FCC_MIN").unwrap(), num("BATT_RAW_FCC_MAX").unwrap());
+    assert!(rmin <= rmax, "negative coeff must not invert range: {} {}", rmin, rmax);
+    let (dmin, dmax) = (
+        num("BATT_FCC_DELTA_MIN").unwrap(),
+        num("BATT_FCC_DELTA_MAX").unwrap(),
+    );
+    assert!(dmin <= dmax, "delta range must be ordered: {} {}", dmin, dmax);
+    assert_eq!((rmin, rmax), (6192, 6200));
+    // 零系数
+    fs::write(&tp, te_bytes(&[(3_100_000, 0, 0)])).unwrap();
+    fs::write(&env.boot_id_file, "bootZ\n").unwrap();
+    let out0 = batt_status(&env);
+    assert!(out0.contains("BATT_RAW_FCC=6000\n"), "{}", out0);
+    assert!(out0.contains("BATT_FCC_DELTA_MIN=0\n"), "{}", out0);
+    assert!(out0.contains("BATT_FCC_DELTA_MAX=0\n"), "{}", out0);
+    // 截止电压来源四值
+    assert!(out0.contains("BATT_TERM_VBAT_SRC=default_3100\n"), "{}", out0);
+    let gtv = env.vot_dir.join("GAUGE_TERM_VOLTAGE");
+    fs::write(
+        gtv.join("status"),
+        "GAUGE_TERM_VOLTAGE: effective=DEBUG_FORCE_CLIENT type=Max v=2800\n",
+    )
+    .unwrap();
+    let o1 = batt_status(&env);
+    assert!(o1.contains("BATT_TERM_VBAT_SRC=votable\n"), "{}", o1);
+    fs::write(gtv.join("status"), "GAUGE_TERM_VOLTAGE: effective=0\n").unwrap();
+    fs::write(gtv.join("force_active"), "1\n").unwrap();
+    fs::write(gtv.join("force_val"), "2900\n").unwrap();
+    let o2 = batt_status(&env);
+    assert!(o2.contains("BATT_TERM_VBAT_SRC=votable\n"), "{}", o2);
+    fs::write(gtv.join("force_active"), "0\n").unwrap();
+    let mut conf = fs::read_to_string(&env.conf_path).unwrap_or_default();
+    conf.push_str("\nSHUTDOWN_ENABLE=1\nSHUTDOWN_TERM_ENABLE=1\nGAUGE_TERM_VOLTAGE=2850\n");
+    fs::write(&env.conf_path, &conf).unwrap();
+    let o3 = batt_status(&env);
+    assert!(o3.contains("BATT_TERM_VBAT_SRC=config\n"), "{}", o3);
+    // 关闭解容配置后回落 sysfs vbat_uv
+    let mut conf_off = conf.clone();
+    conf_off.push_str("\nSHUTDOWN_ENABLE=0\n");
+    fs::write(&env.conf_path, &conf_off).unwrap();
+    fs::write(env.batt_dir.join("vbat_uv"), "3000\n").unwrap();
+    let o4 = batt_status(&env);
+    assert!(o4.contains("BATT_TERM_VBAT_SRC=sysfs\n"), "{}", o4);
+    // 恢复配置（后续表匹配用例不受影响）
+    fs::write(&env.conf_path, &conf).unwrap();
+    // 表匹配方式四值
+    let g = env.dt_root.join("soc/oplus,mms_gauge");
+    let _ = fs::remove_file(g.join("battery/deep_spec,term_coeff"));
+    fs::create_dir_all(g.join("b1")).unwrap();
+    fs::write(g.join("b1/deep_spec,term_coeff"), te_bytes(&[(3_100_000, 200, 3)])).unwrap();
+    let o5 = batt_status(&env);
+    assert!(o5.contains("BATT_TERM_TABLE_MATCH=single_fallback\n"), "{}", o5);
+    fs::create_dir_all(g.join("b2")).unwrap();
+    fs::write(g.join("b2/deep_spec,term_coeff"), te_bytes(&[(3_100_000, 200, 3)])).unwrap();
+    let o6 = batt_status(&env);
+    assert!(o6.contains("BATT_TERM_TABLE_MATCH=consensus_fallback\n"), "{}", o6);
+    fs::write(g.join("b2/deep_spec,term_coeff"), te_bytes(&[(3_100_000, 250, 3)])).unwrap();
+    let o7 = batt_status(&env);
+    assert!(o7.contains("BATT_TERM_TABLE_MATCH=none\n"), "{}", o7);
+    let _ = fs::remove_dir_all(&base);
+    // B09：首次无 DT 表不落盘空缓存，稍后补齐可重探
+    {
+        let (base2, env2) = make_temp_env("4g_b09_retry");
+        fs::write(env2.batt_dir.join("battery_soh"), "100\n").unwrap();
+        fs::write(env2.batt_dir.join("battery_fcc"), "6000\n").unwrap();
+        let out1 = batt_status(&env2);
+        assert!(out1.contains("BATT_TERM_COEFF_OK=0\n"), "{}", out1);
+        let cache = env2.log_dir.join(crate::batt_health::TERM_COEFF_CACHE_FILE);
+        assert!(!cache.exists(), "empty table must not write permanent negative cache");
+        let tp2 = env2
+            .dt_root
+            .join("soc/oplus,mms_gauge/battery/deep_spec,term_coeff");
+        fs::create_dir_all(tp2.parent().unwrap()).unwrap();
+        fs::write(&tp2, te_bytes(&[(3_100_000, 200, 3)])).unwrap();
+        let out2 = batt_status(&env2);
+        assert!(out2.contains("BATT_TERM_COEFF_OK=1\n"), "{}", out2);
+        assert!(cache.exists(), "valid table must be cached");
+        let _ = fs::remove_dir_all(&base2);
+    }
+}
+
+#[test]
+fn test_4g_b12_ko_abi_and_tfg_fresh_derating() {
+    use crate::control::thresholds::TfgStat;
+    let (base, env) = make_temp_env("4g_b12");
+    // KO_ABI：缺失/空/0/负/非数字 → 空 + KO_TARGET_ABI=10
+    for bad in ["", "0", "-1", "abc"] {
+        fs::write(env.cvchg_param_dir.join("ko_abi"), format!("{}\n", bad)).unwrap();
+        assert!(crate::sys::loaded_ko_abi(&env).is_none(), "ko_abi={}", bad);
+        let (_rc, st) = dispatch_webui(&env, &["status".into()]);
+        assert!(st.contains("KO_ABI=\n"), "{}", st);
+        assert!(st.contains("KO_TARGET_ABI=10\n"), "{}", st);
+    }
+    let _ = fs::remove_file(env.cvchg_param_dir.join("ko_abi"));
+    assert!(crate::sys::loaded_ko_abi(&env).is_none());
+    fs::write(env.cvchg_param_dir.join("ko_abi"), "10\n").unwrap();
+    assert_eq!(crate::sys::loaded_ko_abi(&env), Some(10));
+    // TFG 新鲜度：序号冻结 16s → FRESH=0/DERATING=0；新样本恢复 → FRESH=1
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    let mut obs = pd_obs(1000, 15, 5000, 350, 50);
+    obs.tfg_stat = Some(TfgStat {
+        ok: true,
+        temp_01c: Temp01C(760),
+        seq: 1,
+    });
+    let out = ctl.engine.step_tick(&obs);
+    ctl.apply_tick_output(out);
+    let snap = ctl.engine.state_snapshot();
+    assert!(snap.tfg_fresh, "fresh seq must be detected");
+    let st = fs::read_to_string(env.state_file()).unwrap();
+    assert!(st.contains("TFG_FRESH=1\n"), "{}", st);
+    let mut frozen = pd_obs(17_000, 15, 5000, 350, 50);
+    frozen.tfg_stat = Some(TfgStat {
+        ok: true,
+        temp_01c: Temp01C(760),
+        seq: 1,
+    });
+    let out = ctl.engine.step_tick(&frozen);
+    ctl.apply_tick_output(out);
+    let snap = ctl.engine.state_snapshot();
+    assert!(!snap.tfg_fresh, "frozen seq >15s must be stale");
+    assert!(!snap.tfg_derating);
+    let st = fs::read_to_string(env.state_file()).unwrap();
+    assert!(st.contains("TFG_FRESH=0\n"), "{}", st);
+    assert!(st.contains("TFG_DERATING=0\n"), "{}", st);
+    let mut recovered = pd_obs(18_000, 15, 5000, 350, 50);
+    recovered.tfg_stat = Some(TfgStat {
+        ok: true,
+        temp_01c: Temp01C(760),
+        seq: 2,
+    });
+    let _ = ctl.engine.step_tick(&recovered);
+    assert!(ctl.engine.state_snapshot().tfg_fresh, "new seq must recover freshness");
     let _ = fs::remove_dir_all(&base);
 }

@@ -2,7 +2,7 @@
 import { APP_ALIAS } from "./constants.js";
 import { $, execAsync, num, parseKV, sh } from "./bridge.js";
 import { state } from "./state.js";
-import { layerBackPush, layerBackRequestClose, setSwitch, syncScrollLock, toast } from "./ui-core.js";
+import { layerBackPush, layerBackRequestClose, popModalFocus, pushModalFocus, setSwitch, syncScrollLock, toast } from "./ui-core.js";
 
 /* V3.0 阶段 E2：空态提示统一用 DOM API，禁止 HTML 字符串注入。 */
 function setEmptyTip(box, text) {
@@ -311,6 +311,7 @@ export function openAppPicker(targetId) {
   layer.hidden = false;
   if (wasHidden) layerBackPush("appPicker");
   if (typeof syncScrollLock === "function") syncScrollLock();
+  pushModalFocus(layer);
   var started = false;
   function anim() {
     if (started) return;
@@ -336,6 +337,7 @@ export function closeAppPicker() {
   setTimeout(function () {
     layer.hidden = true;
     if (sheet) sheet.classList.remove("is-out");
+    popModalFocus(layer);
     if (typeof syncScrollLock === "function") syncScrollLock();
   }, 240);
 }
@@ -381,6 +383,7 @@ function openRuleEdit(pkg, rate) {
   layer.hidden = false;
   if (wasHidden) layerBackPush("ruleEdit");
   if (typeof syncScrollLock === "function") syncScrollLock();
+  pushModalFocus(layer);
   var started = false;
   function anim2() {
     if (started) return;
@@ -405,6 +408,7 @@ export function closeRuleEdit() {
   setTimeout(function () {
     layer.hidden = true;
     if (sheet) sheet.classList.remove("is-out");
+    popModalFocus(layer);
     if (typeof syncScrollLock === "function") syncScrollLock();
   }, 240);
 }

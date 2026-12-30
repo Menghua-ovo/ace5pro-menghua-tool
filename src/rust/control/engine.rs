@@ -18,7 +18,7 @@ use crate::control::pid::{
     HW_TRIP_DERATE_PCT, LOW_TEMP_HOLD_01C, LOW_TEMP_RESUME_01C,
 };
 use crate::control::proto::{compute_pps_envelope, FastProto, PpsEnvContext, PpsEnvInput, TimerResetStrategy};
-use crate::control::thermal::{TfgGuardState, ThermalInput, ThermalState};
+use crate::control::thermal::{TfgGuardState, ThermalInput, ThermalState, TFG_STALE_MS};
 use crate::control::thresholds::{
     compute_eff_thresholds_full, effective_temp_bounds_with_svooc,
     need_ladder_hook, pps_55w_unlock_active as eval_pps_55w_unlock_active,
@@ -368,6 +368,9 @@ pub struct StateSnapshot {
     pub pd_boost_state: &'static str,
     pub pd_eff_icl_ma: i64,
     pub pd_eff_fcc_ma: i64,
+    /// V3.3.0 4G（B12）：`T_FG` 样本是否新鲜（`ok && seq>0` 且 15s 内序号推进）与实际降流标志。
+    pub tfg_fresh: bool,
+    pub tfg_derating: bool,
 }
 
 /// 梦华 UI-1：实时限流归因结果（口径对齐现网 Shell `diagnose_charge_limit`）。
@@ -531,6 +534,8 @@ pub struct PdBoostClassifyInput {
     pub pd_enable: u8,
     /// `caps.has_wired_icl && caps.has_wired_fcc`
     pub nodes_ok: bool,
+    /// V3.3.0 4G（N14）：`WIRED_ICL/status` 与 `WIRED_FCC/status` 原厂选票不可核实（Fail-Closed）。
+    pub oem_unverified: bool,
     /// `batt.wired_online == 1`
     pub online: bool,
     pub charge_type: i64,
@@ -556,6 +561,9 @@ pub fn classify_pd_boost_state(i: &PdBoostClassifyInput) -> &'static str {
     }
     if !i.nodes_ok || i.write_fail {
         return "node_unavail";
+    }
+    if i.oem_unverified {
+        return "oem_unverified";
     }
     if i.high_temp {
         return "high_temp";
@@ -730,6 +738,8 @@ pub struct SessionMemory {
     pub svooc_tr_verify: Option<SvoocTrVerify>,
     pub proto_lost_hits: i64,
     pub failsafe_trip_count: u8,
+    /// V3.3.0 4G（N12）：本次插电会话进入过 `FailsafeBreaker` 的锁存位（仅拔线重置）。
+    pub failsafe_session_locked: bool,
     pub ovp_cap_ma: Option<BusMa>,
     pub ovp_backoff_mv: i64,
     pub conservative_cell: bool,
@@ -785,6 +795,15 @@ pub struct ControlEngine {
     pub(crate) last_cvchg_loaded: bool,
     /// 亮屏/息屏软上限当前是否生效（用于 `bright_fcc_release` 与 UI-1 归因）。
     pub(crate) bright_fcc_active: bool,
+    /// V3.3.0 4G（B12）：`T_FG` 序号与推进时间戳（单调 ms），用于 `TFG_FRESH` 判定。
+    tfg_seq: u32,
+    tfg_seq_ms: u64,
+    tfg_fresh: bool,
+    tfg_derating: bool,
+    /// V3.3.0 4G（N14）：本拍原厂 `WIRED_ICL/WIRED_FCC` 选票是否可核实。
+    last_oem_gate_verified: bool,
+    /// V3.3.0 4G（N13/N14）：最近一次 PdBoost 让渡原因（`""` 表示无），供限流归因透出。
+    pub(crate) last_pd_yield_reason: &'static str,
 }
 
 impl ControlEngine {
@@ -842,6 +861,12 @@ impl ControlEngine {
             last_ks_val: 0,
             last_cvchg_loaded: cvchg_loaded,
             bright_fcc_active: false,
+            tfg_seq: 0,
+            tfg_seq_ms: 0,
+            tfg_fresh: false,
+            tfg_derating: false,
+            last_oem_gate_verified: false,
+            last_pd_yield_reason: "",
         };
         (engine, logs)
     }
@@ -878,6 +903,27 @@ impl ControlEngine {
         matches!(self.phase, ChargePhase::Hold(HoldState::FailsafeLatch { .. }))
     }
 
+    /// V3.3.0 4G（N11/N12/N14）：统一过压熔断/会话锁存/熔断相位判定，所有受控相位准入前必查。
+    pub fn is_failsafe_blocked(&self) -> bool {
+        self.is_failsafe_latched()
+            || matches!(self.phase, ChargePhase::Hold(HoldState::FailsafeBreaker))
+            || self.session.failsafe_trip_count >= FAILSAFE_MAX_TRIPS
+            || self.session.failsafe_session_locked
+    }
+
+    /// V3.3.0 4G（N12）：物理拔线后的会话级过压状态复位（仅拔线/新会话调用）。
+    pub fn reset_session_on_unplug(&mut self) {
+        self.session.failsafe_session_locked = false;
+        self.session.failsafe_trip_count = 0;
+        self.session.ovp_cap_ma = None;
+        self.session.ovp_backoff_mv = 0;
+        self.session.conservative_cell = false;
+        // 拔线即结束本次插电会话：熔断 Hold 相位一并退出（下次插电重新准入）。
+        if matches!(self.phase, ChargePhase::Hold(HoldState::FailsafeBreaker)) {
+            self.phase = ChargePhase::Idle;
+        }
+    }
+
     pub fn is_high_temp_hold(&self) -> bool {
         matches!(self.phase, ChargePhase::Hold(HoldState::HighTemp))
     }
@@ -909,6 +955,7 @@ impl ControlEngine {
             ChargePhase::Idle if self.session.failsafe_trip_count >= FAILSAFE_MAX_TRIPS => {
                 "failsafe_latched"
             }
+            ChargePhase::Idle if self.session.failsafe_session_locked => "failsafe_latched",
             ChargePhase::Idle
                 if self.session.drop_count > 0
                     && self.session.drop_count >= self.cfg.max_reengage =>
@@ -984,6 +1031,8 @@ impl ControlEngine {
             pd_boost_state: pd_state,
             pd_eff_icl_ma: pd_eff_icl,
             pd_eff_fcc_ma: pd_eff_fcc,
+            tfg_fresh: self.tfg_fresh,
+            tfg_derating: self.tfg_derating,
         }
     }
 
@@ -998,12 +1047,15 @@ impl ControlEngine {
             charge_enable: self.cfg.charge_enable,
             pd_enable: self.cfg.pd_wired_boost_enable,
             nodes_ok: self.caps.has_wired_icl && self.caps.has_wired_fcc,
+            oem_unverified: self.batt.charge_type == PD_BOOST_CHGTYPE
+                && !self.last_oem_gate_verified,
             online: self.batt.wired_online == 1,
             charge_type: self.batt.charge_type,
             vbus_mv: self.batt.wired_vbus_mv,
             failsafe: self.is_failsafe_latched()
                 || matches!(self.phase, ChargePhase::Hold(HoldState::FailsafeBreaker))
-                || self.session.failsafe_trip_count >= FAILSAFE_MAX_TRIPS,
+                || self.session.failsafe_trip_count >= FAILSAFE_MAX_TRIPS
+                || self.session.failsafe_session_locked,
             high_temp: self.is_high_temp_hold()
                 || (self.batt.batt_temp > 0 && self.batt.batt_temp >= engage_max),
             bypass: matches!(
@@ -1050,12 +1102,21 @@ impl ControlEngine {
             return mk("unplugged", "info", "未接入电源", "", 0);
         }
         match &self.phase {
-            ChargePhase::Hold(HoldState::FailsafeLatch { .. })
-            | ChargePhase::Hold(HoldState::FailsafeBreaker) => {
+            ChargePhase::Hold(HoldState::FailsafeLatch { .. }) => {
                 return mk(
                     "failsafe",
                     "danger",
                     "过压锁存保护（FAILSAFE），需拔线或电压回落解锁",
+                    "",
+                    0,
+                );
+            }
+            // V3.3.0 4G（B11）：熔断已交还原厂，不再与锁存混用“强制停充”。
+            ChargePhase::Hold(HoldState::FailsafeBreaker) => {
+                return mk(
+                    "failsafe_breaker",
+                    "danger",
+                    "过压保护熔断，已交还原厂控制（拔线重置）",
                     "",
                     0,
                 );
@@ -1164,6 +1225,46 @@ impl ControlEngine {
                 "",
                 0,
             );
+        }
+        // V3.3.0 4G（N13/N14）：固定档 PD 让渡原因（用户策略低于下限 / 原厂上限过低 / 选票不可核实）。
+        if self.cfg.charge_enable == 1
+            && self.cfg.pd_wired_boost_enable == 1
+            && self.caps.has_wired_icl
+            && self.caps.has_wired_fcc
+            && self.batt.wired_online == 1
+            && self.batt.charge_type == PD_BOOST_CHGTYPE
+            && !self.is_pd_boost()
+        {
+            match self.last_pd_yield_reason {
+                "user_target_below_pd_min" => {
+                    return mk(
+                        "pd_boost_user_target_low",
+                        "info",
+                        "用户策略目标低于固定档 PD 提速下限（1000mA），已让渡原厂控制",
+                        "",
+                        0,
+                    );
+                }
+                "oem_cap_low" => {
+                    return mk(
+                        "pd_boost_oem_cap_low",
+                        "warn",
+                        "原厂线材/认证选票上限低于 PD 提速下限，已让渡原厂控制",
+                        "",
+                        0,
+                    );
+                }
+                "oem_unverified" => {
+                    return mk(
+                        "pd_boost_oem_unverified",
+                        "warn",
+                        "固定档 PD 原厂安全选票不可核实，已保持原厂控制（Fail-Closed）",
+                        "",
+                        0,
+                    );
+                }
+                _ => {}
+            }
         }
         if proto == 14 {
             if self.is_adsp_assist() {
@@ -1332,6 +1433,12 @@ impl ControlEngine {
 
     pub fn mark_write_fail(&mut self) {
         self.write_fail = true;
+        // V3.3.0 4G（A02）：处于 PdBoost 时立即退相，保证下一拍 FETCH_FAIL 早退时
+        // `finish_tick` 仍按 Idle/Released 输出，绝不再次生成双节点强控意图。
+        if self.is_pd_boost() {
+            self.enter_phase(ChargePhase::Idle, false);
+            self.write_fail = true; // enter_phase 会清 write_fail，必须重设
+        }
     }
 
     pub fn latch_svooc_tr_unavailable(&mut self) {
@@ -1894,6 +2001,8 @@ impl ControlEngine {
             BusMa(floor_ma),
             obs.now_ms,
         );
+        // V3.3.0 4G（B12）：当前拍是否实际因 T_FG 触发温控降流。
+        self.tfg_derating = tfg_protect.is_some();
         if !was_tfg && self.session.tfg_guard.active {
             Self::log(
                 ev,
@@ -2413,6 +2522,23 @@ impl ControlEngine {
         self.screen_on = obs.screen_on;
         self.last_adapter_power = obs.adapter_power;
         self.last_cvchg_loaded = obs.cvchg_loaded;
+        // V3.3.0 4G（B12）：T_FG 样本新鲜度（ok && seq>0 且 15s 内序号推进）与实际降流标志。
+        self.tfg_fresh = match obs.tfg_stat.filter(|s| s.ok && s.seq > 0) {
+            Some(st) => {
+                if st.seq != self.tfg_seq {
+                    self.tfg_seq = st.seq;
+                    self.tfg_seq_ms = obs.now_ms;
+                }
+                self.tfg_seq_ms != 0
+                    && obs.now_ms.saturating_sub(self.tfg_seq_ms) <= TFG_STALE_MS
+            }
+            None => false,
+        };
+        self.tfg_derating = false;
+        // V3.3.0 4G（N14）：本拍原厂 WIRED 选票是否可核实（仅 PD(6) 采集，其余协议视为不可核实）。
+        let obs_ct = obs.batt.as_ref().map_or(0, |b| b.charge_type);
+        self.last_oem_gate_verified =
+            obs_ct == PD_BOOST_CHGTYPE && obs.wired_boost_oem_gate.verified;
         if let Some(v) = obs.kernel_safety.vote.as_ref() {
             self.last_ks_voter = v.voter.clone();
             self.last_ks_val = v.limit.0;
@@ -2657,6 +2783,8 @@ impl ControlEngine {
     fn step_offline(&mut self, obs: &TickObs, usb_str: &str, mut ev: Vec<TickEvent>) -> TickOutput {
         if obs.usb_online != Some(true) {
             self.clean_unplug_exit = true;
+            // V3.3.0 4G（N12）：物理拔线才解除本次插电会话的过压熔断锁存。
+            self.reset_session_on_unplug();
             self.session.shell_gate_active = false;
             if matches!(
                 self.phase,
@@ -2788,6 +2916,8 @@ impl ControlEngine {
                         ),
                     );
                     self.csv(ev, "FAILSAFE_BREAKER");
+                    // V3.3.0 4G（N12）：会话级熔断锁存，仅拔线重置。
+                    self.session.failsafe_session_locked = true;
                     self.enter_phase(ChargePhase::Hold(HoldState::FailsafeBreaker), false);
                 } else {
                     self.enter_phase(ChargePhase::Idle, false);
@@ -3155,6 +3285,40 @@ impl ControlEngine {
     ) -> Option<TickOutput> {
         let now = obs.now_ms;
 
+        // V3.3.0 4G（N12）：会话级过压熔断锁存必须前置拦截所有受控相位与准入
+        //（含 PdBoost / AdspVoocAssist / Active 直切），拔线才解除。
+        if self.session.failsafe_session_locked
+            || self.session.failsafe_trip_count >= FAILSAFE_MAX_TRIPS
+        {
+            let in_phase = self.is_engaged() || self.is_adsp_assist() || self.is_pd_boost();
+            if in_phase {
+                Self::log(
+                    ev,
+                    format!(
+                        "FAILSAFE_BREAKER trips={} locked={} -> release phase & stock handover until unplug",
+                        self.session.failsafe_trip_count,
+                        u8::from(self.session.failsafe_session_locked)
+                    ),
+                );
+                self.csv(ev, "FAILSAFE_BREAKER");
+                self.session.failsafe_session_locked = true;
+                self.enter_phase(ChargePhase::Hold(HoldState::FailsafeBreaker), false);
+            } else if !matches!(self.phase, ChargePhase::Hold(HoldState::FailsafeBreaker)) {
+                Self::log(
+                    ev,
+                    format!(
+                        "FAILSAFE_BREAKER trips={} locked={} -> stock handover until unplug",
+                        self.session.failsafe_trip_count,
+                        u8::from(self.session.failsafe_session_locked)
+                    ),
+                );
+                self.csv(ev, "FAILSAFE_BREAKER");
+                self.session.failsafe_session_locked = true;
+                self.phase = ChargePhase::Hold(HoldState::FailsafeBreaker);
+            }
+            return Some(self.finish_tick(obs, std::mem::take(ev), 5000, false));
+        }
+
         // DoneFull auto-resume
         if matches!(self.phase, ChargePhase::Hold(HoldState::DoneFull)) {
             let res_soc = self.cfg.term_soc - 5;
@@ -3170,6 +3334,7 @@ impl ControlEngine {
         let renego_ready = FastProto::from_chgtype(self.batt.charge_type).is_some_and(|p| {
             self.proto_eligible(p, obs.cvchg_loaded, obs.svooc_stat.as_ref()) && self.cap_valid
         });
+        let mut pd_switch_release = false;
         let grace_expired_release = {
             let mut expired_release = false;
             if let ChargePhase::Active(a) = &mut self.phase {
@@ -3187,7 +3352,14 @@ impl ControlEngine {
                             expired_release = true;
                         }
                     } else if !renego_ready {
-                        return Some(self.finish_tick(obs, std::mem::take(ev), 1000, false));
+                        // V3.3.0 4G（A01）：宽限窗口内已确认握手固定 PD(6) 时立即退出旧协议相位，
+                        // 绝不维持旧 UFCS/PPS 输出；未握手/协议仍为 0 时保留 8s 宽限等待。
+                        if self.batt.charge_type == PD_BOOST_CHGTYPE {
+                            a.renegotiate_until_ms = 0;
+                            pd_switch_release = true;
+                        } else {
+                            return Some(self.finish_tick(obs, std::mem::take(ev), 1000, false));
+                        }
                     }
                 }
             }
@@ -3205,6 +3377,18 @@ impl ControlEngine {
             self.enter_phase(ChargePhase::Idle, false);
             return Some(self.finish_tick(obs, std::mem::take(ev), 2000, false));
         }
+        if pd_switch_release {
+            Self::log(
+                ev,
+                format!(
+                    "TIMER_RESET_GRACE_EXIT type=6 vbus={} ibat={} -> release old proto for PD boost",
+                    self.batt.wired_vbus_mv, self.batt.ibat_ma
+                ),
+            );
+            self.csv(ev, "TR_GRACE_EXIT");
+            self.enter_phase(ChargePhase::Idle, false);
+            // 不提前返回：继续本拍后续流程，交由 PD(6) 分支同拍衔接 PdBoost 或 Released。
+        }
 
         // Direct protocol switch (drops old ActiveSession automatically)
         if self.last_chgtype == 0 {
@@ -3221,6 +3405,8 @@ impl ControlEngine {
                 if let Some(np) = FastProto::from_chgtype(next).filter(|&p| {
                     self.proto_eligible(p, obs.cvchg_loaded, obs.svooc_stat.as_ref())
                         && self.cap_valid
+                        && self.batt.vbat_mv < self.cfg.failsafe
+                        && !self.is_failsafe_blocked()
                 }) {
                     let ks_limit = Self::effective_kernel_safety(np, obs);
                     let mut fresh = ActiveSession::new(np, now);
@@ -3268,28 +3454,6 @@ impl ControlEngine {
         } else {
             self.session.drop_soc_ref = self.batt.ui_soc;
             self.session.drop_temp_ref = self.batt.batt_temp;
-        }
-
-        // V3.3.0 4F：会话级过压熔断必须前置拦截所有受控相位（含 PdBoost / AdspVoocAssist），
-        // 消除“熔断后仍可回落 PD(6) 穿透强控”与 `pd_boost_status()` 状态分裂。
-        if self.session.failsafe_trip_count >= FAILSAFE_MAX_TRIPS {
-            let in_phase = self.is_engaged() || self.is_adsp_assist() || self.is_pd_boost();
-            if in_phase {
-                Self::log(
-                    ev,
-                    format!(
-                        "FAILSAFE_BREAKER trips={} >= {} -> release phase & stock handover until unplug",
-                        self.session.failsafe_trip_count, FAILSAFE_MAX_TRIPS
-                    ),
-                );
-                self.csv(ev, "FAILSAFE_BREAKER");
-                self.enter_phase(ChargePhase::Hold(HoldState::FailsafeBreaker), false);
-            } else if !matches!(self.phase, ChargePhase::Hold(HoldState::FailsafeBreaker)) {
-                Self::log(ev, format!("FAILSAFE_BREAKER trips={} >= {} -> stock handover until unplug", self.session.failsafe_trip_count, FAILSAFE_MAX_TRIPS));
-                self.csv(ev, "FAILSAFE_BREAKER");
-                self.phase = ChargePhase::Hold(HoldState::FailsafeBreaker);
-            }
-            return Some(self.finish_tick(obs, std::mem::take(ev), 5000, false));
         }
 
         // Supported protocol & cap validity filters
@@ -3355,6 +3519,11 @@ impl ControlEngine {
                 self.phase = ChargePhase::Hold(HoldState::DropLatched);
             }
             return Some(self.finish_tick(obs, std::mem::take(ev), 5000, false));
+        }
+
+        // V3.3.0 4G（N11）：首拍/回落已达 FAILSAFE 过压线或会话熔断锁存时禁止进入受控相位。
+        if self.batt.vbat_mv >= self.cfg.failsafe || self.is_failsafe_blocked() {
+            return Some(self.finish_tick(obs, std::mem::take(ev), 1000, false));
         }
 
         // ENGAGE transition
@@ -4145,6 +4314,21 @@ impl ControlEngine {
         let now = obs.now_ms;
         let temp = self.batt.batt_temp;
 
+        // V3.3.0 4G（N11）：首拍已达 FAILSAFE 过压线或会话熔断锁存时禁止进入辅助相位。
+        if self.batt.vbat_mv >= self.cfg.failsafe || self.is_failsafe_blocked() {
+            if self.is_adsp_assist() {
+                Self::log(
+                    &mut ev,
+                    format!(
+                        "ADSP_VOOC_ASSIST release (failsafe vbat={} failsafe={})",
+                        self.batt.vbat_mv, self.cfg.failsafe
+                    ),
+                );
+                self.enter_phase(ChargePhase::Idle, false);
+            }
+            return self.finish_tick(obs, ev, 1000, false);
+        }
+
         if !self.v_high_ok() || !self.cap_valid || self.cap_current < 500 {
             if self.is_adsp_assist() {
                 Self::log(
@@ -4251,17 +4435,27 @@ impl ControlEngine {
         }
     }
 
-    /// 统一仲裁：返回 `(fcc, icl, thermal_ceil_cell)`，均为电池端 / 逻辑目标 mA。
+    /// V3.3.0 4G（N13/N14）：固定档 PD 让渡（边沿日志，避免空闲拍刷屏）。
+    /// 在相内时立即退相；不在相内时仅当让渡原因变化才打一条 `PD_BOOST_YIELD`。
+    fn pd_boost_yield(&mut self, ev: &mut Vec<TickEvent>, reason: &'static str, detail: &str) {
+        let changed = self.last_pd_yield_reason != reason;
+        if self.is_pd_boost() {
+            Self::log(ev, format!("PD_BOOST_YIELD reason={} {}", reason, detail));
+            self.pd_boost_exit(ev, reason);
+        } else if changed {
+            Self::log(ev, format!("PD_BOOST_YIELD reason={} {}", reason, detail));
+        }
+        self.last_pd_yield_reason = reason;
+    }
+
+    /// 用户策略目标（温控/亮屏/夜间/前台）+ 配置值，不含原厂 B 类安全票钳制。
+    /// 返回 `(fcc, icl, thermal_ceil_cell)`，均为电池端 / 逻辑目标 mA。
     /// `fcc = min(cfg, 温控PI, 亮屏/息屏, 夜间, 前台)`；温控项已由 `ThermalState` 钳在
     /// `[min(DERATE_FLOOR_MA, cfg), cfg]`，其余策略上限是硬上限（允许低于 floor）。
-    /// V3.3.0 4F：`icl_oem_cap_ma` / `fcc_oem_cap_ma` 为原厂 B 类安全票在各自节点上的硬件上限，
-    /// 量纲独立（ICL = 9V 总线 mA，FCC = 电池端 mA），不可混用。
-    fn compute_pd_boost_targets(
+    fn compute_pd_boost_user_targets(
         &mut self,
         screen_on: bool,
         now_ms: u64,
-        icl_oem_cap_ma: Option<i64>,
-        fcc_oem_cap_ma: Option<i64>,
     ) -> (i64, i64, i64) {
         let series = self.policy.cell_series;
         let v_high = self.v_high_ok();
@@ -4316,10 +4510,7 @@ impl ControlEngine {
         if let Some(c) = app_cell {
             fcc = fcc.min(c);
         }
-        let mut fcc = fcc.min(cfg_fcc);
-        if let Some(c) = fcc_oem_cap_ma {
-            fcc = fcc.min(c);
-        }
+        let fcc = fcc.min(cfg_fcc);
 
         // 5) ICL：默认取配置值；仅当 FCC 被压到配置值以下（严重降流）时按功率等效协同下调。
         let mut icl = cfg_icl;
@@ -4332,10 +4523,7 @@ impl ControlEngine {
             };
             icl = icl.min(icl_equiv.max(PD_BOOST_ICL_MIN_MA));
         }
-        let mut icl = icl.clamp(PD_BOOST_ICL_MIN_MA.min(cfg_icl), cfg_icl);
-        if let Some(c) = icl_oem_cap_ma {
-            icl = icl.min(c);
-        }
+        let icl = icl.clamp(PD_BOOST_ICL_MIN_MA.min(cfg_icl), cfg_icl);
         (fcc, icl, thermal_ceil_cell)
     }
 
@@ -4358,6 +4546,11 @@ impl ControlEngine {
         if self.batt.charge_type != PD_BOOST_CHGTYPE {
             self.pd_boost_exit(&mut ev, "proto_switch");
             return self.finish_tick(obs, ev, 2000, false);
+        }
+        // 2b) V3.3.0 4G（N11/N12）：过压线/熔断锁存一律禁止进入 PdBoost。
+        if self.batt.vbat_mv >= self.cfg.failsafe || self.is_failsafe_blocked() {
+            self.pd_boost_exit(&mut ev, "failsafe_guard");
+            return self.finish_tick(obs, ev, 1000, false);
         }
         // 3) VBUS 施密特：进入 >= 8000mV，保持 >= 7500mV
         let vbus = self.batt.wired_vbus_mv;
@@ -4390,38 +4583,62 @@ impl ControlEngine {
             self.pd_boost_exit(&mut ev, "oem_safety");
             return self.finish_tick(obs, ev, 2000, false);
         }
-
-        // 5) 先进入相位（enter_phase 会清空 ThermalState），再计算目标并回填，避免清掉刚算出的温控结果。
-        if !in_phase {
-            self.enter_phase(
-                ChargePhase::PdBoost(Box::new(PdBoostSession {
-                    icl_ma: 0,
-                    fcc_ma: 0,
-                    thermal_ceil_ma: 0,
-                })),
-                false,
-            );
-            self.session.csv_tail.arm();
-        }
-        let gate = &obs.wired_boost_oem_gate;
-        let (fcc, icl, thermal_ceil) = self.compute_pd_boost_targets(
-            obs.screen_on,
-            now,
-            gate.icl_oem_cap_ma,
-            gate.fcc_oem_cap_ma,
-        );
-        // 6) 原厂 B 类安全票把目标压到可执行下限以下：同拍退相（本拍不发生任何 sysfs 写入）。
-        if fcc < PD_BOOST_FCC_MIN_MA || icl < PD_BOOST_ICL_MIN_MA {
-            Self::log(
-                &mut ev,
-                format!(
-                    "PD_BOOST_YIELD reason=oem_cap_low icl_cap={:?} fcc_cap={:?} icl={} fcc={}",
-                    gate.icl_oem_cap_ma, gate.fcc_oem_cap_ma, icl, fcc
-                ),
-            );
-            self.pd_boost_exit(&mut ev, "oem_cap_low");
+        // 4d) V3.3.0 4G（N14）：原厂 WIRED 选票不可核实 → Fail-Closed 保持原厂控制。
+        if !obs.wired_boost_oem_gate.verified {
+            self.pd_boost_yield(&mut ev, "oem_unverified", "oem_gate_unverified");
             return self.finish_tick(obs, ev, 2000, false);
         }
+        // 5) V3.3.0 4G（N13）：原厂 B 类安全票硬件上限低于 PD 最低可控下限 → 先于 enter_phase 拒绝。
+        let gate = &obs.wired_boost_oem_gate;
+        if gate.icl_oem_cap_ma.is_some_and(|c| c < PD_BOOST_ICL_MIN_MA)
+            || gate.fcc_oem_cap_ma.is_some_and(|c| c < PD_BOOST_FCC_MIN_MA)
+        {
+            self.pd_boost_yield(
+                &mut ev,
+                "oem_cap_low",
+                &format!(
+                    "icl_cap={:?} fcc_cap={:?}",
+                    gate.icl_oem_cap_ma, gate.fcc_oem_cap_ma
+                ),
+            );
+            return self.finish_tick(obs, ev, 2000, false);
+        }
+        // 5b) 用户策略目标（温控/亮屏/夜间/前台）低于 1000mA → 平滑让渡，不进相、不刷重复事件。
+        let (fcc_u, icl_u, thermal_ceil) =
+            self.compute_pd_boost_user_targets(obs.screen_on, now);
+        if fcc_u < PD_BOOST_FCC_MIN_MA || icl_u < PD_BOOST_ICL_MIN_MA {
+            self.pd_boost_yield(
+                &mut ev,
+                "user_target_below_pd_min",
+                &format!("fcc_user={} icl_user={}", fcc_u, icl_u),
+            );
+            return self.finish_tick(obs, ev, 2000, false);
+        }
+        // 5c) 合并原厂上限后仍须满足下限（防御性）。
+        let fcc = gate.fcc_oem_cap_ma.map_or(fcc_u, |c| fcc_u.min(c));
+        let icl = gate.icl_oem_cap_ma.map_or(icl_u, |c| icl_u.min(c));
+        if fcc < PD_BOOST_FCC_MIN_MA || icl < PD_BOOST_ICL_MIN_MA {
+            self.pd_boost_yield(
+                &mut ev,
+                "oem_cap_low",
+                &format!("icl={} fcc={}", icl, fcc),
+            );
+            return self.finish_tick(obs, ev, 2000, false);
+        }
+        // 6) 进入相位并回填目标（目标已在进相前算完；进相不得清空刚算出的 ThermalState）。
+        if !in_phase {
+            self.phase = ChargePhase::PdBoost(Box::new(PdBoostSession {
+                icl_ma: 0,
+                fcc_ma: 0,
+                thermal_ceil_ma: 0,
+            }));
+            self.write_fail = false;
+            self.last_chgtype = 0;
+            self.session.svooc_tr_verify = None;
+            self.session.dropped_to_5v = false;
+            self.session.csv_tail.arm();
+        }
+        self.last_pd_yield_reason = "";
         if let ChargePhase::PdBoost(pd) = &mut self.phase {
             pd.icl_ma = icl;
             pd.fcc_ma = fcc;
