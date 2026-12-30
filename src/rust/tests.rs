@@ -18522,6 +18522,8 @@ fn test_4f_charge_enable_zero_lifecycle_and_conf_gate() {
 
     // conf.rs：charge_enable=0 且未改总开关时，改独立配置不得越界清理 WIRED_ICL/FCC
     let d = env.vot_dir.join("WIRED_ICL");
+    crate::sys::chmod_mode(&d.join("force_active"), 0o644);
+    crate::sys::chmod_mode(&d.join("force_val"), 0o644);
     fs::write(d.join("force_active"), "1\n").unwrap();
     fs::write(d.join("force_val"), "2000\n").unwrap();
     let (rc, out) = dispatch_webui(&env, &["set_conf".into(), "MEDIA_VOLUME_STEPS=30".into()]);
