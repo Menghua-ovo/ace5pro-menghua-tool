@@ -1179,7 +1179,9 @@ fn test_device_topology_fv_calibration_and_platform_gate() {
 
     let conf_1s = render_default_conf_for_policy(&d_1s);
     assert!(conf_1s.contains("SETPOINT=4480\n"));
-    assert!(conf_1s.contains("FAILSAFE=4495\n"));
+    // V3.4.0 Wave 2：非 PKR110 走运行时 DT 标定链（上游 54 机型验证），
+    // sp <= 4540 时 FAILSAFE 余量 = +20mV（保守上调）。
+    assert!(conf_1s.contains("FAILSAFE=4500\n"));
 
     // Explicit conf override forces 2S
     let d_ov = DevicePolicy::resolve(&env, 2);
@@ -2506,7 +2508,8 @@ fn test_phase1b_seven_virtual_device_simulation_matrix() {
         assert_eq!(pol.pps_no_ladder_clamp, CellMv(4460));
         assert_eq!(cfg.setpoint, 4480);
         assert_eq!(cfg.fv_target, 4480);
-        assert_eq!(cfg.failsafe, 4495);
+        // V3.4.0 Wave 2：运行时 DT 标定链 sp <= 4540 时 FAILSAFE 余量 = +20mV
+        assert_eq!(cfg.failsafe, 4500);
         assert!(pol.is_valid_voltage_hierarchy());
         assert_eq!(check_conf_file(&env).0, 0);
 
@@ -8665,7 +8668,7 @@ fn test_c2_status_contract_160_keys_and_no_duplicates() {
         "DISPLAY_OC_PID", "DISPLAY_OC_LAST_RESULT", "DISPLAY_OC_LAST_TS", "DISPLAY_OC_KICK_COUNT",
         "ZRAM_LZ4KDS_DETECTED", "ZRAM_LZ4KDS_CONFLICT",
         // V3.4.0（任务书 7.1）：状态契约元数据 + 三态摘要（16 键）
-        "STATUS_SCHEMA_VER", "MODULE_ID", "SAMPLE_EPOCH_MS", "SAMPLE_FRESH",
+        "STATUS_SCHEMA_VER", "MODULE_ID", "DEVICE_TIER", "SAMPLE_EPOCH_MS", "SAMPLE_FRESH",
         "REQ_CHARGE_ENABLE", "REQ_MEDIA_VOL_STEPS", "REQ_SHUTDOWN_MV",
         "REQ_ZRAM_ENABLE", "REQ_ZRAM_SIZE_MB", "REQ_ZRAM_ALGO",
         "APP_CHARGE_ENABLE", "OBS_CHARGE_CONTROLLING", "OBS_MEDIA_VOL_STEPS",
@@ -9169,6 +9172,8 @@ fn test_d1_post_fs_data_and_uninstall_orchestration() {
 fn test_f1_touch_overlay_fail_closed_on_chcon_and_verify() {
     use std::cell::RefCell;
     let (base, env) = make_temp_env("f1_touch_overlay");
+    // XML overlay 为 PKR110 专属（24811 面板）；本测试验证 PKR110 上的三门禁
+    fs::write(env.device_model_cache_file(), "PKR110\n").unwrap();
     let src = env.mod_dir.join("touch/odm/firmware/tp/24811");
     let dst = base.join("odm_tp_24811");
     fs::create_dir_all(&src).unwrap();
@@ -9244,6 +9249,26 @@ fn test_f1_touch_overlay_fail_closed_on_chcon_and_verify() {
     assert_eq!(crate::touch::read_overlay_state(&env), "ok");
     assert!(crate::touch::context_verified("u:object_r:vendor_configs_file:s0"));
     assert!(!crate::touch::context_verified("u:object_r:system_file:s0"));
+
+    // 4) 非 PKR110 机型：即便各项门禁全绿也绝不挂载（skipped: non_pkr110）
+    fs::write(env.device_model_cache_file(), "PJZ110\n").unwrap();
+    let calls4: RefCell<Vec<String>> = RefCell::new(Vec::new());
+    let run4 = |bin: &str, args: &[&str]| -> (bool, String) {
+        calls4.borrow_mut().push(format!("{} {}", bin, args.join(" ")));
+        (true, String::new())
+    };
+    assert_eq!(
+        crate::touch::apply_post_fs_data_mount_with(&env, &src, &dst, &run4),
+        0
+    );
+    assert!(calls4.borrow().is_empty(), "{:?}", calls4.borrow());
+    assert_eq!(crate::touch::read_overlay_state(&env), "skipped");
+    let raw_state = fs::read_to_string(env.log_dir.join(".touch_overlay")).unwrap_or_default();
+    assert!(
+        raw_state.contains("non_pkr110"),
+        "expected non_pkr110 detail, got: {}",
+        raw_state
+    );
     let _ = fs::remove_dir_all(&base);
 }
 
@@ -11398,6 +11423,7 @@ fn test_1c_status_contract_new_keys_no_duplicates() {
 
 fn zram_lz4kds_gate_ok() -> crate::zram_lz4kds::PreinitGateContext {
     crate::zram_lz4kds::PreinitGateContext {
+        device_model: "PKR110".to_string(),
         ksu_dir_exists: true,
         ksud_executable: true,
         late_load: false,
@@ -14417,6 +14443,7 @@ fn test_v320_3b_algo_driven_preinit_quadrants() {
     fs::write(&ko_asset, b"FAKE_LZ4KDS_KO").unwrap();
 
     let ok_gate = PreinitGateContext {
+        device_model: "PKR110".into(),
         ksu_dir_exists: true,
         ksud_executable: true,
         late_load: false,
@@ -14973,6 +15000,8 @@ fn test_v320_blocked_algo_not_persisted() {
     assert!(!conf.contains("ZRAM_ALGO=lz4kds"), "{}", conf);
 
     // 端到端：单测环境无 KSU → set_conf 被门禁拒绝后 conf 不保留 lz4kds
+    // （设备门禁在 KSU 门禁之前，这里指定 PKR110 以保留 not_ksu 语义）
+    fs::write(env.device_model_cache_file(), "PKR110\n").unwrap();
     let (rc, out) = dispatch_webui(
         &env,
         &[
@@ -20808,6 +20837,555 @@ fn test_v340_5c5_kmi_gate_fallback_and_ko_not_available() {
         },
     );
     assert_eq!(r_none, "ko_not_available");
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+use std::path::Path;
+
+// ============================================================================
+// V3.4.0 Wave 2：跨三端预设 SSOT / 多 KMI / 多机型 DT 标定 / LZ4KDS 硬锁单测
+// ============================================================================
+
+fn w2_repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn w2_quoted_list(body: &str) -> Vec<String> {
+    body.split('"')
+        .skip(1)
+        .step_by(2)
+        .map(|s| s.to_string())
+        .collect()
+}
+
+fn w2_between<'a>(s: &'a str, start: &str, end: &str) -> &'a str {
+    let i = s.find(start).unwrap_or_else(|| panic!("missing marker {}", start));
+    let rest = &s[i + start.len()..];
+    let j = rest.find(end).unwrap_or_else(|| panic!("missing end {}", end));
+    &rest[..j]
+}
+
+/// 解析 APK `ShellState.java` 的 (PRESET_IDS, PRESET_FIELDS, PRESET_VALUES)。
+fn w2_parse_java_presets(src: &str) -> (Vec<String>, Vec<String>, Vec<Vec<i64>>) {
+    let ids = w2_quoted_list(w2_between(src, "PRESET_IDS = {", "};"));
+    let fields = w2_quoted_list(w2_between(src, "PRESET_FIELDS = {", "};"));
+    let vals_body = w2_between(src, "PRESET_VALUES = {", "};");
+    let mut rows = Vec::new();
+    for line in vals_body.lines() {
+        let t = line.trim();
+        if !t.starts_with('{') {
+            continue;
+        }
+        let inner = t
+            .trim_start_matches('{')
+            .trim_end_matches(['}', ',']);
+        let row: Vec<i64> = inner
+            .split(',')
+            .filter_map(|x| x.trim().parse::<i64>().ok())
+            .collect();
+        if !row.is_empty() {
+            rows.push(row);
+        }
+    }
+    (ids, fields, rows)
+}
+
+type W2Preset = (String, Vec<(String, i64)>);
+
+/// 解析 WebUI `presets.js` 的 (PRESET_FIELDS, [(id, [(field, value)])])。
+fn w2_parse_js_presets(src: &str) -> (Vec<String>, Vec<W2Preset>) {
+    let fields = w2_quoted_list(w2_between(src, "PRESET_FIELDS = [", "];"));
+    let body = w2_between(src, "PRESETS = [", "\n];");
+    let mut out = Vec::new();
+    let mut rest = body;
+    while let Some(i) = rest.find("id: \"") {
+        let after = &rest[i + 5..];
+        let id_end = after.find('"').expect("preset id end");
+        let id = after[..id_end].to_string();
+        let vstart = after.find("values: {").expect("values block");
+        let vrest = &after[vstart + "values: {".len()..];
+        let vend = vrest.find('}').expect("values end");
+        let mut pairs = Vec::new();
+        for part in vrest[..vend].split(',') {
+            if let Some((k, v)) = part.split_once(':') {
+                let key = k.trim().trim_matches('"').to_string();
+                let val: i64 = v.trim().parse().expect("preset value int");
+                pairs.push((key, val));
+            }
+        }
+        out.push((id, pairs));
+        rest = &vrest[vend..];
+    }
+    (fields, out)
+}
+
+#[test]
+fn test_v340_w2_cross_stack_preset_ssot() {
+    let root = w2_repo_root();
+    let java_src =
+        fs::read_to_string(root.join("apk/src/com/menghua/tempo/ShellState.java")).unwrap();
+    let js_src = fs::read_to_string(root.join("webroot-src/js/presets.js")).unwrap();
+
+    let (j_ids, j_fields, j_vals) = w2_parse_java_presets(&java_src);
+    let (js_fields, js_presets) = w2_parse_js_presets(&js_src);
+
+    assert_eq!(j_ids, vec!["daily", "turbo", "gentle", "gaming"]);
+    assert_eq!(j_fields.len(), 10, "Java PRESET_FIELDS 必须为 10 字段");
+    assert_eq!(js_fields, j_fields, "Java / JS 预设字段名与顺序必须一致");
+    assert_eq!(js_presets.len(), 4, "JS 必须为 4 档预设");
+    assert_eq!(j_vals.len(), 4, "Java PRESET_VALUES 必须为 4 行");
+
+    for (idx, (id, pairs)) in js_presets.iter().enumerate() {
+        assert_eq!(*id, j_ids[idx], "预设 id 顺序必须一致");
+        assert_eq!(pairs.len(), 10, "{} 预设必须为 10 字段", id);
+        for (fi, (fname, fval)) in pairs.iter().enumerate() {
+            assert_eq!(fname, &j_fields[fi], "{} 字段名顺序不一致", id);
+            assert_eq!(*fval, j_vals[idx][fi], "{} / {} 取值两端不一致", id, fname);
+        }
+    }
+
+    // 每组预设喂入 Rust Config：解析后逐字段零裁剪 + validate_for(op13_baseline) 合法
+    let base_policy = DevicePolicy::op13_baseline();
+    for (idx, (id, pairs)) in js_presets.iter().enumerate() {
+        let mut txt = String::new();
+        for (k, v) in pairs {
+            txt.push_str(&format!("{}={}\n", k, v));
+        }
+        let cfg = Config::parse_str_for(&txt, &base_policy);
+        let got = [
+            cfg.thermal_target,
+            cfg.derate_floor_ma,
+            cfg.ufcs_cap_max,
+            cfg.pps_cap_max,
+            cfg.svooc_cap_max,
+            cfg.ramp_coarse_ma,
+            cfg.ramp_coarse_below_pct,
+            i64::from(cfg.bright_screen_cap_enable),
+            cfg.bright_screen_cap_max,
+            cfg.screen_off_cap_max,
+        ];
+        assert_eq!(
+            got.as_slice(),
+            j_vals[idx].as_slice(),
+            "{} 预设经 Rust Config 解析后被裁剪/改写",
+            id
+        );
+        assert!(
+            cfg.validate_for(&base_policy).is_ok(),
+            "{} 预设必须零裁剪合法通过 validate_for",
+            id
+        );
+    }
+}
+
+#[test]
+fn test_v340_w2_lz4kds_locked_to_pkr110_only() {
+    use crate::device::is_pkr110_model;
+    use crate::zram_lz4kds::{check_preinit_gate, collect_gate_context};
+
+    // 1) 机型判定正反例
+    for m in ["PKR110", "PKR110-11", "PKR110_11", "OP60EBL1", "OnePlus Ace 5 Pro", "pkr110"] {
+        assert!(is_pkr110_model(m), "model={} 应识别为 PKR110", m);
+    }
+    for m in ["PKR1100", "PKR110A", "PJZ110", "PLR110", "CPH2653", "", "UNKNOWN"] {
+        assert!(!is_pkr110_model(m), "model={} 不得识别为 PKR110", m);
+    }
+
+    // 2) 门禁：即便内核 6.6.118-android15-8-4k 且 CRC 全匹配，外机也必须被第 1 道门拒绝
+    let ok = zram_lz4kds_gate_ok();
+    for m in ["PKR110", "PKR110_11", "PKR110-CN", "OP60EBL1", "OnePlus Ace 5 Pro"] {
+        let mut c = ok.clone();
+        c.device_model = m.to_string();
+        assert_eq!(check_preinit_gate(&c), Ok(()), "model={} 应放行", m);
+    }
+    for m in ["PJZ110", "PLR110", "CPH2653", "PLK110", "UNKNOWN", "", "PKR1100", "PKR110A"] {
+        let mut c = ok.clone();
+        c.device_model = m.to_string();
+        assert_eq!(
+            check_preinit_gate(&c),
+            Err("unsupported_device_model".to_string()),
+            "model={} 必须被硬锁拒绝",
+            m
+        );
+    }
+
+    // 3) 真机采集路径：collect_gate_context 通过 get_device_model 取机型；status 输出供前端隐藏
+    let (base, env) = make_temp_env("w2_gate_ctx");
+    fs::write(env.device_model_cache_file(), "PJZ110\n").unwrap();
+    let status = crate::zram::detect_lz4kds(&env);
+    let ctx = collect_gate_context(&env, &status);
+    assert_eq!(ctx.device_model, "PJZ110");
+    assert_eq!(
+        check_preinit_gate(&ctx),
+        Err("unsupported_device_model".to_string())
+    );
+    let (rc, st) = dispatch_webui(&env, &["status".into()]);
+    assert_eq!(rc, 0);
+    assert!(
+        st.contains("ZRAM_LZ4KDS_BUILTIN_SUPPORTED=0\n"),
+        "status 必须输出 SUPPORTED=0: {}",
+        st
+    );
+    assert!(
+        st.contains("ZRAM_LZ4KDS_BUILTIN_BLOCK_REASON=unsupported_device_model\n"),
+        "status 必须输出 BLOCK_REASON=unsupported_device_model: {}",
+        st
+    );
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v340_w2_dt_runtime_policy_non_pkr110_vs_pkr110_deep() {
+    use crate::device::{is_pkr110_model, probe_dt_chg_cal, DevicePolicy};
+
+    let (base, env) = make_temp_env("w2_dt_runtime");
+    // 夹具外真实欧加机型码（不命中 test_fixtures 的静态档案）
+    fs::write(env.device_model_cache_file(), "PLR110\n").unwrap();
+    // 1S 拓扑（走 qcom,vbatt_num 回退路径）
+    f3_write_be32(
+        &env.dt_root
+            .join("soc/pmic-glink/qcom,battery_charger/qcom,vbatt_num"),
+        1,
+    );
+    f3_write_be32(
+        &env.dt_root
+            .join("soc/oplus,ufcs_charge/oplus,ufcs_full_normal_sw_vbat"),
+        4500,
+    );
+    f3_write_be32(
+        &env.dt_root
+            .join("soc/oplus,pps_charge/oplus,curr_max_ma"),
+        5000,
+    );
+    f3_write_be32(
+        &env.dt_root
+            .join("soc/oplus,ufcs_charge/oplus,curr_max_ma"),
+        8000,
+    );
+    f3_write_be32(
+        &env.dt_root
+            .join("soc/oplus,wired/oplus_spec,vbus_ov_thr_mv"),
+        10500,
+    );
+    // pps_charge_third_strategy 5 元组：[x, vbat, y, z, w] → 倒数第 4 位（索引 1）= last_vbat 4460
+    let strat = env.dt_root.join(
+        "soc/oplus,pps_charge/pps_charge_third_strategy/strategy_soc_range_min/strategy_temp_normal_high",
+    );
+    fs::create_dir_all(strat.parent().unwrap()).unwrap();
+    let mut buf = Vec::new();
+    for v in [0u32, 4460, 0, 0, 0] {
+        buf.extend_from_slice(&v.to_be_bytes());
+    }
+    fs::write(&strat, buf).unwrap();
+
+    let pol = DevicePolicy::resolve(&env, 0);
+    assert!(!is_pkr110_model(&pol.model));
+    assert_eq!(pol.cell_series.as_u8(), 1);
+    assert_eq!(pol.cell_series_source, "dt");
+    assert_eq!(pol.fv_default, CellMv(4500));
+    assert_eq!(pol.ufcs_cap_max, BusMa(8000));
+    assert_eq!(pol.pps_cap_max, BusMa(5000));
+    assert_eq!(pol.vbus_ov_thr_mv, 10500);
+    assert_eq!(pol.pps_no_ladder_clamp, CellMv(4460));
+    assert!(
+        pol.profile_label.starts_with("auto (dt"),
+        "profile_label={}",
+        pol.profile_label
+    );
+    assert!(pol.is_valid_voltage_hierarchy());
+
+    let cal = probe_dt_chg_cal(&env);
+    assert_eq!(cal.ufcs_sw_vbat, Some(4500));
+    assert_eq!(cal.pps_third_nh_vbat, Some(4460));
+    assert_eq!(cal.ufcs_curr_max_ma, Some(8000));
+    assert_eq!(cal.pps_curr_max_ma, Some(5000));
+    assert_eq!(cal.vbus_ov_thr_mv, Some(10500));
+
+    let (rc, st) = dispatch_webui(&env, &["status".into()]);
+    assert_eq!(rc, 0);
+    assert!(st.contains("DEVICE_TIER=oplus_universal\n"), "{}", st);
+
+    // 2) 同一 DT 下 PKR110 仍走旗舰深度分支：DTBO_PPS_5A 动态上限 + 13700 UFCS + 白名单兜底
+    fs::write(env.device_model_cache_file(), "PKR110\n").unwrap();
+    fs::write(env.log_dir.join(".dtbo_caps"), "DTBO_PPS_5A=1\nDTBO_PPS_MA=5000\n").unwrap();
+    let pkr = DevicePolicy::resolve(&env, 0);
+    assert!(is_pkr110_model(&pkr.model));
+    assert_eq!(pkr.profile_label, "PKR110 (calibrated)");
+    assert_eq!(pkr.ufcs_cap_max, BusMa(13700));
+    assert_eq!(pkr.pps_cap_max, BusMa(5000));
+    assert!(!pkr.pps_55w_unlockable, "5A DTBO 不得触发 55W 解锁");
+    let (rc2, st2) = dispatch_webui(&env, &["status".into()]);
+    assert_eq!(rc2, 0);
+    assert!(st2.contains("DEVICE_TIER=flagship_pkr110\n"), "{}", st2);
+
+    // 3) 39 列 battery_log 缺 BATT_FCC：battery_fcc -> charge_full -> real_fcc 回退
+    let (base2, env2) = make_temp_env("w2_fcc_fallback");
+    fs::write(
+        env2.head_file.clone(),
+        ",batt_temp,shell_temp,vbat_mv,vbat_min_mv,ibat_ma,batt_soc,ui_soc,wired_online,charge_type,notify_code,wired_ibus_ma,wired_vbus_mv,smooth_soc,led_on,fv_mv,fcc_ma,wired_icl_ma,mmi_chg,batt_soh,batt_rm\n",
+    )
+    .unwrap();
+    fs::write(
+        env2.content_file.clone(),
+        ",385,372,4420,4418,-6800,62,64,1,15,0,3400,10800,64,1,4560,6000,3000,1,98,3800\n",
+    )
+    .unwrap();
+    fs::write(env2.batt_dir.join("battery_fcc"), "5000\n").unwrap();
+    let (_, s1) = dispatch_webui(&env2, &["status".into()]);
+    assert!(s1.contains("BATT_FCC=5000\n"), "{}", s1);
+    fs::remove_file(env2.batt_dir.join("battery_fcc")).unwrap();
+    fs::write(env2.ps_batt_dir.join("charge_full"), "4800000\n").unwrap();
+    let (_, s2) = dispatch_webui(&env2, &["status".into()]);
+    assert!(s2.contains("BATT_FCC=4800\n"), "{}", s2);
+
+    let _ = fs::remove_dir_all(&base);
+    let _ = fs::remove_dir_all(&base2);
+}
+
+fn w2_python(
+    args: &[&str],
+    cwd: Option<&Path>,
+    envs: &[(&str, &str)],
+) -> Option<std::process::Output> {
+    let mut cmd = Command::new("python3");
+    cmd.args(args);
+    if let Some(d) = cwd {
+        cmd.current_dir(d);
+    }
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    cmd.output().ok()
+}
+
+/// 从 release.yml 抽取 `Build module ZIP` 步的内联 python heredoc（按 YAML 缩进去缩进）。
+fn w2_extract_zip_script(yml: &str) -> String {
+    let step = yml
+        .find("name: Build module ZIP")
+        .expect("release.yml 缺少 Build module ZIP 步骤");
+    let rest = &yml[step..];
+    let h = rest
+        .find("python3 - <<'PY'\n")
+        .expect("Build module ZIP 缺少 python heredoc");
+    let after = &rest[h + "python3 - <<'PY'\n".len()..];
+    let end = after.find("\n          PY\n").expect("python heredoc 未闭合");
+    after[..end]
+        .lines()
+        .map(|l| l.strip_prefix("          ").unwrap_or(l))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn test_v340_w2_verify_ko_elf_multikmi_args_and_release_zip_dry_run() {
+    let root = w2_repo_root();
+    let yml = fs::read_to_string(root.join(".github/workflows/release.yml")).unwrap();
+    let yaml_mod = fs::read_to_string(root.join("module.yaml")).unwrap();
+
+    // ---- 静态契约 ----
+    assert!(yml.contains("out_name = 'menghua-tempo-%s.zip' % version"));
+    assert!(!yml.contains("menghua-tempo-ace5pro"), "ZIP 名仍带 ace5pro");
+    assert!(!yml.contains("｜一加 Ace 5 Pro"), "Release 标题仍带机型后缀");
+    assert!(yml.contains("name: cvchg-ko-${{ matrix.kmi }}"), "artifact 必须 cvchg-ko- 前缀");
+    assert!(yml.contains("pattern: cvchg-ko-*"), "build 必须按 cvchg-ko-* 下载");
+    assert!(yml.contains("ko-zram-lz4kds-pkr110"), "ZRAM artifact 名必须保留");
+    assert!(yml.contains("PROD_KMIS = ('6.6-android15-8-4k', '6.12-android16-6-4k', '6.12-android16-5-4k')"));
+    assert!(yml.contains("'6.1-android14-11-4k', '6.18-android17-5-4k',"));
+    assert!(yaml_mod.contains("assetPattern: \"menghua-tempo-*.zip\""), "module.yaml assetPattern 未更新");
+    assert!(yml.contains("llvm-strip\" --strip-debug"), "缺少 llvm-strip --strip-debug");
+    assert!(yml.contains("--skip-pac-note"), "缺少 --skip-pac-note 传递");
+
+    // ---- Python 离线自检：py_compile + --help + --self-check ----
+    let py = root.join("tools/verify_ko_elf.py");
+    let tmp = std::env::temp_dir().join(format!("mht_w2_pyc_{}", std::process::id()));
+    fs::create_dir_all(&tmp).unwrap();
+    let pyc = tmp.join("verify_ko_elf.pyc");
+    let compile = w2_python(
+        &[
+            "-c",
+            "import py_compile,sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)",
+            py.to_str().unwrap(),
+            pyc.to_str().unwrap(),
+        ],
+        None,
+        &[],
+    );
+    match compile {
+        None => eprintln!("[skip] python3 不可用：跳过 verify_ko_elf.py 离线自检"),
+        Some(out) => {
+            assert!(
+                out.status.success(),
+                "py_compile 失败: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let help = w2_python(&[py.to_str().unwrap(), "--help"], None, &[]).unwrap();
+            let help_s = String::from_utf8_lossy(&help.stdout);
+            assert!(help_s.contains("--skip-pac-note"), "{}", help_s);
+            assert!(help_s.contains("--self-check"), "{}", help_s);
+            let sc = w2_python(&[py.to_str().unwrap(), "--self-check"], None, &[]).unwrap();
+            let sc_s = String::from_utf8_lossy(&sc.stdout);
+            assert!(sc.status.success(), "self-check 失败: {}", String::from_utf8_lossy(&sc.stderr));
+            assert!(sc_s.contains("SELFCHECK=ok"), "{}", sc_s);
+        }
+    }
+    let _ = fs::remove_dir_all(&tmp);
+
+    // ---- release.yml ZIP 白名单离线干跑 ----
+    let script = w2_extract_zip_script(&yml);
+    let script_path = std::env::temp_dir().join(format!("mht_w2_zip_{}.py", std::process::id()));
+    fs::write(&script_path, &script).unwrap();
+
+    let fx = std::env::temp_dir().join(format!("mht_w2_zipfx_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&fx);
+    let mk = |rel: &str, body: &str| {
+        let p = fx.join(rel);
+        if let Some(par) = p.parent() {
+            fs::create_dir_all(par).unwrap();
+        }
+        fs::write(&p, body).unwrap();
+    };
+    for rel in [
+        "customize.sh", "action.sh", "service.sh", "post-fs-data.sh", "uninstall.sh",
+        "menghua_tempo.conf", "README.md", "banner_custom.jpg", "LICENSE",
+        "META-INF/com/google/android/update-binary", "META-INF/com/google/android/updater-script",
+        "bin/menghua_tempo_webui.sh", "bin/menghua_ace5pro_webui.sh",
+        "webroot/app.js", "webroot/style.css", "webroot/material.css",
+        "apk/menghua-tempo-V3.4.0.apk",
+        "_artifacts/core/menghua_core",
+        "_artifacts/zram/oplus_bsp_hybridswap_zram_c17.ko",
+        "_artifacts/zram/oplus_bsp_hybridswap_zram_c16.ko",
+    ] {
+        mk(rel, "x");
+    }
+    mk(
+        "webroot/index.html",
+        "<link href=\"style.css\"><link href=\"material.css\"><script src=\"app.js\"></script>",
+    );
+    mk("module.prop", "id=menghua_tempo\nversion=V3.4.0\nversionCode=30400\n");
+    mk("apk/shell.prop", "versionName=2.5.3\nversionCode=20503\n");
+    mk("touch/.keep", "");
+    for kmi in [
+        "6.6-android15-8-4k", "6.12-android16-6-4k", "6.12-android16-5-4k",
+        "6.1-android14-11-4k", "6.18-android17-5-4k",
+    ] {
+        mk(&format!("_artifacts/ko/{}.ko", kmi), "KO");
+    }
+    let gh_out = fx.join("gh_output.txt");
+    fs::write(&gh_out, "").unwrap();
+
+    let gh_out_s = gh_out.to_str().unwrap().to_string();
+    match w2_python(
+        &[script_path.to_str().unwrap()],
+        Some(&fx),
+        &[("GITHUB_OUTPUT", gh_out_s.as_str())],
+    ) {
+        None => eprintln!("[skip] python3 不可用：跳过 release.yml ZIP 白名单干跑"),
+        Some(out) => {
+            assert!(
+                out.status.success(),
+                "ZIP 干跑失败:\n{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let zip_name = "menghua-tempo-V3.4.0.zip";
+            assert!(fx.join(zip_name).is_file(), "未生成 {}", zip_name);
+            let gh = fs::read_to_string(&gh_out).unwrap();
+            assert!(gh.contains(&format!("zip={}", zip_name)), "{}", gh);
+            let listing = w2_python(
+                &[
+                    "-c",
+                    "import zipfile,sys;z=zipfile.ZipFile(sys.argv[1]);print('\\n'.join('%s|%o'%(i.filename,(i.external_attr>>16)&0o7777) for i in z.infolist()))",
+                    fx.join(zip_name).to_str().unwrap(),
+                ],
+                None,
+                &[],
+            )
+            .unwrap();
+            let ls = String::from_utf8_lossy(&listing.stdout);
+            for kmi in [
+                "6.6-android15-8-4k", "6.12-android16-6-4k", "6.12-android16-5-4k",
+                "6.1-android14-11-4k", "6.18-android17-5-4k",
+            ] {
+                assert!(
+                    ls.contains(&format!("bin/ko/{}.ko|644", kmi)),
+                    "ZIP 缺少 bin/ko/{}.ko (0644):\n{}",
+                    kmi,
+                    ls
+                );
+            }
+            assert!(ls.contains("bin/menghua_core|755"), "{}", ls);
+            assert!(!ls.contains("preinit/"), "ZIP 不得包含 preinit/: {}", ls);
+        }
+    }
+    let _ = fs::remove_file(&script_path);
+    let _ = fs::remove_dir_all(&fx);
+}
+
+#[test]
+fn test_v340_w2_display_oc_external_yield_and_lhbm_parse() {
+    use crate::display_oc::{
+        detect_external_oc_daemon_at, is_display_hbm_active_at, is_external_display_oc_name,
+        parse_hbm_active,
+    };
+
+    // 1) 外部高刷模块/守护命名匹配（排除自身，不误杀系统常规进程）
+    assert!(is_external_display_oc_name("vendor_display_oc"));
+    assert!(is_external_display_oc_name("/data/adb/bin/panel_ltps"));
+    assert!(is_external_display_oc_name("ltps_daemon"));
+    assert!(!is_external_display_oc_name("menghua_core"));
+    assert!(!is_external_display_oc_name("/data/adb/modules/menghua_tempo/bin/menghua_core"));
+    assert!(!is_external_display_oc_name("surfaceflinger"));
+    assert!(!is_external_display_oc_name(""));
+
+    // 2) 离线目录探测：/sys/module 与 /proc 双通道 + 排除自身 PID / menghua_core
+    let base = std::env::temp_dir().join(format!("mht_doc_ext_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let sys_mod = base.join("sys_module");
+    let proc_dir = base.join("proc");
+    fs::create_dir_all(&sys_mod).unwrap();
+    fs::create_dir_all(proc_dir.join("100")).unwrap();
+    fs::write(proc_dir.join("100/comm"), "menghua_core\n").unwrap();
+    fs::write(
+        proc_dir.join("100/cmdline"),
+        b"/data/adb/modules/menghua_tempo/bin/menghua_core\0display-oc\0",
+    )
+    .unwrap();
+    assert_eq!(detect_external_oc_daemon_at(&sys_mod, &proc_dir, 100), None);
+
+    // 外部 LTPS 守护进程命中
+    fs::create_dir_all(proc_dir.join("202")).unwrap();
+    fs::write(proc_dir.join("202/comm"), "custom_ltps\n").unwrap();
+    fs::write(proc_dir.join("202/cmdline"), b"/data/adb/custom_ltps\0").unwrap();
+    assert_eq!(
+        detect_external_oc_daemon_at(&sys_mod, &proc_dir, 100).as_deref(),
+        Some("proc:custom_ltps")
+    );
+    // 若该 PID 是自身进程则忽略
+    assert_eq!(detect_external_oc_daemon_at(&sys_mod, &proc_dir, 202), None);
+
+    // 外部内核模块命中优先
+    fs::create_dir_all(sys_mod.join("panel_display_oc")).unwrap();
+    assert_eq!(
+        detect_external_oc_daemon_at(&sys_mod, &proc_dir, 202).as_deref(),
+        Some("ko:panel_display_oc")
+    );
+
+    // 3) 屏下指纹 LHBM 节点解析
+    assert!(!parse_hbm_active(""));
+    assert!(!parse_hbm_active("0\n"));
+    assert!(parse_hbm_active("1\n"));
+    assert!(parse_hbm_active("2"));
+    let disp_dir = base.join("oplus_display");
+    fs::create_dir_all(&disp_dir).unwrap();
+    assert!(!is_display_hbm_active_at(&disp_dir));
+    fs::write(disp_dir.join("hbm"), "0\n").unwrap();
+    assert!(!is_display_hbm_active_at(&disp_dir));
+    fs::write(disp_dir.join("hbm"), "1\n").unwrap();
+    assert!(is_display_hbm_active_at(&disp_dir));
+    fs::write(disp_dir.join("hbm"), "0\n").unwrap();
+    fs::write(disp_dir.join("oplus_notify_hbm"), "1\n").unwrap();
+    assert!(is_display_hbm_active_at(&disp_dir));
 
     let _ = fs::remove_dir_all(&base);
 }

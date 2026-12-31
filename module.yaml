@@ -6,7 +6,7 @@ schemaVersion: 1
 
 id: menghua_tempo
 name: Menghua Tempo (梦华萤律)
-summary: 一加 Ace 5 Pro ColorOS 15–17 充电管理与系统调校模块：恒压快充、免改 DTBO 55W PPS、冰川电池真健康透视、9V PD 提速、选票抽屉、内置 LZ4KDS、高刷恢复与触控解容
+summary: 欧加系（一加 / OPPO / 真我）充电管理与系统调校模块（一加 Ace 5 Pro 深度定制）：多 KMI 内核钩子恒压快充、免改 DTBO 55W PPS、真健康透视、9V PD 提速、选票抽屉、高刷恢复、触控解容与 Ace 5 Pro 专属内置 LZ4KDS
 description: README.md
 license: GPL-2.0
 homepage: https://github.com/Menghua-ovo/menghua-tempo
@@ -40,4 +40,4 @@ compatibility:
     - arm64-v8a
 
 release:
-  assetPattern: "menghua-tempo-ace5pro-*.zip"
+  assetPattern: "menghua-tempo-*.zip"

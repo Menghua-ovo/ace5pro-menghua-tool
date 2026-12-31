@@ -43,7 +43,7 @@ impl Default for TouchConfig {
 pub fn read_touch_conf(env: &SysEnv) -> TouchConfig {
     let mut cfg = TouchConfig::default();
     let mut rate_global: Option<i64> = None;
-    if let Some(txt) = read_full(&env.conf_path) {
+    if let Some(txt) = read_full(&env.conf_read_path()) {
         for raw in txt.lines() {
             let line = raw.split('#').next().unwrap_or("").trim();
             let Some((k, v)) = line.split_once('=') else {
@@ -864,6 +864,12 @@ pub(crate) fn apply_post_fs_data_mount_with(
     }
     if !src.is_dir() {
         write_overlay_state(env, "skipped", "src_dir_missing");
+        return 0;
+    }
+    // Ace 5 Pro（PKR110）专属 24811 面板 XML 死锁本机硬件；外机一律不挂载。
+    if !crate::device::is_pkr110_model(&crate::sys::get_device_model(env)) {
+        log_mount(env, "non-PKR110 device, skip XML overlay");
+        write_overlay_state(env, "skipped", "non_pkr110");
         return 0;
     }
     if env.dry_run {

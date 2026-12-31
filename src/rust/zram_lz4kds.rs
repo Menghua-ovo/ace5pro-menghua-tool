@@ -332,6 +332,8 @@ pub fn describe_ko_variant_probe(vendor_modules_dir: &Path) -> String {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PreinitGateContext {
+    /// 本机机型（`get_device_model`）；非 PKR110 一律第 1 道门拒绝，杜绝跨机侧载内存 KO。
+    pub device_model: String,
     pub ksu_dir_exists: bool,
     pub ksud_executable: bool,
     pub late_load: bool,
@@ -348,6 +350,10 @@ pub struct PreinitGateContext {
 
 /// 软门禁纯判定（Fail-Closed）。返回错误码供 WebUI 展示。
 pub fn check_preinit_gate(ctx: &PreinitGateContext) -> Result<(), String> {
+    // 第 1 道门：Ace 5 Pro（PKR110）专属内置 LZ4KDS 侧载，其余机型物理硬锁。
+    if !crate::device::is_pkr110_model(&ctx.device_model) {
+        return Err("unsupported_device_model".to_string());
+    }
     if !ctx.ksu_dir_exists || !ctx.ksud_executable {
         return Err("not_ksu".to_string());
     }
@@ -480,6 +486,7 @@ pub fn collect_gate_context(env: &SysEnv, status: &Lz4kdsStatus) -> PreinitGateC
         None
     };
     PreinitGateContext {
+        device_model: crate::sys::get_device_model(env),
         ksu_dir_exists,
         ksud_executable,
         late_load,

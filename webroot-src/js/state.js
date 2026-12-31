@@ -1,11 +1,13 @@
-/* 梦华 Ace 5 Pro 工具箱 WebUI —— state 模块（由 webroot-src 构建为 webroot/app.js） */
+/* 梦华萤律（Menghua Tempo）WebUI —— state 模块（由 webroot-src 构建为 webroot/app.js） */
 import { $ } from "./bridge.js";
 
 export var state = {
   appNames: {},
   tab: "overview",
   subpage: null,
-  subpageScroll: { charging: 0, features: 0, diag: 0, settings: 0 },
+  subpageScroll: { overview: 0, charging: 0, features: 0, diag: 0, settings: 0 },
+  subpageReturnEl: null,
+  overviewReturnScroll: 0,
   status: null,
   formBaseline: null,
   dirty: false,
@@ -16,6 +18,7 @@ export var state = {
   csvLoading: false,
   csvPoints: [],
   csvDetail: null,
+  csvSessionsCache: [],
   csvSeries: { power: true, current: true, temp: true, soc: false, vbat: false },
   csvScrubIdx: null,
   touchCustomOpen: false,
@@ -28,12 +31,24 @@ export var state = {
   healthOpen: false,
   busy: false,
   statusLoadedOnce: false,
+  statusFailed: false,
+  lastStatusAt: 0,
+  lastProtection: null,
   fontScaleMode: "system",
   hostFontScale: 1.0,
   uiDensity: "expert",
   themePreset: "default",
   touchSelectedName: "",
-  touchDelErrors: {}
+  touchDelErrors: {},
+  favorites: [],
+  homeConfig: null,
+  themeCombos: [],
+  recentChanges: [],
+  pendingItems: [],
+  batteryTrendRange: "30d",
+  batteryTrendMetric: "cap",
+  lastConflictScanAt: "",
+  lastNodesRefreshAt: ""
 };
 
 /* 运行期共享状态：供多个模块读写的可变字段（ESM 导入绑定只读，故集中到对象属性） */

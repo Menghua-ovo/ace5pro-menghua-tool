@@ -1,11 +1,12 @@
-/* 梦华 Ace 5 Pro 工具箱 WebUI —— diag 模块（由 webroot-src 构建为 webroot/app.js） */
-import { UPDATE_ERR, UPDATE_HOSTS, UPDATE_URLS } from "./constants.js";
+/* 梦华萤律（Menghua Tempo）WebUI —— diag 模块（由 webroot-src 构建为 webroot/app.js） */
+import { UI_CONFLICT_LAST_SCAN_KEY, UPDATE_ERR, UPDATE_HOSTS, UPDATE_URLS } from "./constants.js";
 import { $, execAsync, formatCmdError, hasKsu, isCmdOk, moduleDir, onEl, openExternal, parseKV, sh, shQuote } from "./bridge.js";
-import { hooks, setBusy, state } from "./state.js";
+import { detectDeviceTier } from "./registry.js";
+import { hooks, readUiPref, setBusy, state, writeUiPref } from "./state.js";
 import { openModal, layerBackPush, layerBackRequestClose, popModalFocus, pushModalFocus, syncScrollLock, toast } from "./ui-core.js";
 import { loadCsvData, renderCsvSelectFromLines } from "./sessions.js";
 import { PRESET_FIELDS, presetById } from "./presets.js";
-import { VOTABLE_QUICK_NODES, formatVotersSnapshot, isVotableNodeName, parseNodeVotersKv, summarizeWriteOutcome } from "./strategy.js";
+import { VOTABLE_QUICK_NODES, formatClockHm, formatVoterConclusion, formatVotersSnapshot, isVotableNodeName, parseNodeVotersKv, summarizeWriteOutcome } from "./strategy.js";
 
 var voterState = {
   node: "",
@@ -40,8 +41,10 @@ function renderVoterEmpty(msg, isWarn) {
   var list = $("voterList");
   var sum = $("voterSummaryCard");
   var fb = $("voterForceBanner");
+  var concl = $("voterConclusionBanner");
   if (sum) sum.hidden = true;
   if (fb) fb.hidden = true;
+  if (concl) concl.hidden = true;
   if (!list) return;
   list.textContent = "";
   var tip = document.createElement("div");
@@ -55,8 +58,15 @@ function renderVoterResult(parsed) {
   var totalN = typeof parsed.totalCount === "number" ? parsed.totalCount : parsed.voters.length;
   var activeN = typeof parsed.activeCount === "number" ? parsed.activeCount : parsed.voters.length;
   if ($("voterSheetTitle")) $("voterSheetTitle").textContent = (parsed.node || "节点") + " 实时选票";
+  var conclData = formatVoterConclusion(parsed);
   if ($("voterSheetSub")) {
-    $("voterSheetSub").textContent = parsed.voteTypeText + " · 共 " + totalN + " 条 · " + activeN + " 条激活";
+    $("voterSheetSub").textContent = conclData.subline || (parsed.voteTypeText + " · " + activeN + " 条有效 / 共 " + totalN + " 条");
+  }
+  var concl = $("voterConclusionBanner");
+  if (concl) {
+    concl.hidden = false;
+    concl.className = "voter-conclusion-banner tone-" + (conclData.tone || "ok");
+    concl.textContent = conclData.headline;
   }
   var sum = $("voterSummaryCard");
   if (sum) {
@@ -379,6 +389,12 @@ function renderConflictReport(kv) {
   var total = Number(kv && kv.CONFLICT_COUNT) || 0;
   var high = Number(kv && kv.HIGH_COUNT) || 0;
   var scanned = Number(kv && kv.SCANNED_MODULES) || 0;
+  var scanTime = formatClockHm(Date.now());
+  state.lastConflictScanAt = scanTime;
+  writeUiPref(UI_CONFLICT_LAST_SCAN_KEY, scanTime);
+  if ($("conflictLastScanTip")) {
+    $("conflictLastScanTip").textContent = "上次检查时间：" + scanTime + " · 已扫描 " + scanned + " 个模块（只读检测，绝不静默篡改配置）";
+  }
   if (badge) {
     badge.className = "badge";
     if (total === 0) {
@@ -1236,12 +1252,12 @@ function wizDefaults(p) {
 }
 
 function wizConclusion(p) {
-  var dev = (p.PROBE_MODEL || "") + " " + (p.PROBE_DEVICE || "");
-  if (!/PKR110|Ace5Pro|ace5pro|Ace 5 Pro/i.test(dev)) return "不兼容（非 PKR110，仅适配 Ace 5 Pro）";
-  if (p.PROBE_KO_KMI_OK !== "1") return "用户态降级（KMI 不匹配，KO 不加载）";
-  if (p.PROBE_KO_LOADED === "1" && p.PROBE_HOOK_OK !== "1") return "用户态降级（KO 探针异常）";
-  if (p.PROBE_KO_LOADED === "1") return "全功能就绪（cvchg.ko 已加载，钩子正常）";
-  return "全功能就绪（cvchg.ko 可加载，重启后生效）";
+  var tier = detectDeviceTier(p || {});
+  var tierLabel = tier === "flagship_pkr110" ? "一加 Ace 5 Pro 深度定制" : "欧加通用适配（内置 LZ4KDS 仅限 PKR110）";
+  if (p.PROBE_KO_KMI_OK !== "1") return tierLabel + " · 用户态安全降级（未匹配内置 KMI，KO 不加载）";
+  if (p.PROBE_KO_LOADED === "1" && p.PROBE_HOOK_OK !== "1") return tierLabel + " · 用户态降级（KO 探针异常）";
+  if (p.PROBE_KO_LOADED === "1") return tierLabel + " · 全功能就绪（cvchg.ko 已加载，钩子正常）";
+  return tierLabel + " · 全功能就绪（cvchg.ko 可加载，重启后生效）";
 }
 
 function wizClose() {
@@ -1345,7 +1361,7 @@ function wizRender() {
   } else if (page === 1) {
     var warns = [
       ["修改版 DTBO 严禁回锁 BL", "如配合刷入过修改版 DTBO，切勿回锁 Bootloader，否则 AVB 哈希校验失败会直接变砖。"],
-      ["切勿随意抬高专家模式高压与温度红线", "默认性能档包络已在一加 Ace 5 Pro 实测标定；无可用 cvchg.ko 时运行期会自动降级到纯用户态安全包络，保留 50°C 高温退回与 FAILSAFE 锁存。"],
+      ["切勿随意抬高专家模式高压与温度红线", "默认安全包络支持一加 Ace 5 Pro 深度定制及其他欧加机型运行时标定；无可用 cvchg.ko 时运行期会自动降级到纯用户态安全包络，保留 50°C 高温退回与 FAILSAFE 锁存。"],
       ["绝不修改系统分区，卸载即还原", "本工具全部功能均通过运行期节点、overlay 与模块目录生效，关闭开关或卸载模块后即可恢复原厂行为。"],
       ["内置 LZ4KDS 零侵入且自动熔断", "仅在启用 ZRAM 并选择 lz4kds/lz4kd 时按需写入 KSU preinit，异常启动连续 3 次自动熔断回退原厂，切换原厂算法或关闭即自动清理。"]
     ];
@@ -1519,7 +1535,21 @@ async function wizFinish() {
     await hooks.loadStatus(true);
     if (ok) {
       var outcome = summarizeWriteOutcome(kv, state.status, { successMsg: "首次设置已应用" });
-      toast(outcome.hasPartialFail ? outcome.partialFails.join("；") : outcome.message);
+      var groups = [];
+      if (outcome.stage === "saved_and_applied") groups.push("已立即生效");
+      if (outcome.needReplug) groups.push("待重新拔插生效");
+      if (outcome.needReboot) groups.push("待重启生效");
+      if (outcome.hasPartialFail) groups.push("存在部分失败项");
+      if (typeof hooks.recordRecentChange === "function") {
+        hooks.recordRecentChange({
+          label: "设置向导",
+          stage: outcome.stage,
+          summary: outcome.message,
+          pageId: "charging:thermal",
+          domain: "charging"
+        });
+      }
+      toast((groups.length ? ("[" + groups.join(" / ") + "] ") : "") + outcome.message);
     }
   } catch (e) {
     toast("保存失败：" + ((e && e.message) || e));
@@ -1566,9 +1596,23 @@ export function maybeStartWizard() {
   }).catch(function () {});
 }
 
+function requestRerunWizard() {
+  openModal(
+    "重新运行设置向导",
+    "重新运行并完成向导将覆盖当前场景预设对应的 10 项温控与电流上限参数（不会删除壁纸与自定义应用规则）。确定继续？",
+    function () { wizProbeAndStart(); },
+    { confirmText: "开始向导", cancelText: "取消" }
+  );
+}
+
 export function bindWizard() {
   onEl("wizardPrev", "click", wizPrev);
   onEl("wizardNext", "click", wizNext);
   onEl("wizardSkip", "click", wizSkip);
-  onEl("runWizardBtn", "click", wizProbeAndStart);
+  onEl("runWizardBtn", "click", requestRerunWizard);
+  onEl("settingsRunWizardBtn", "click", requestRerunWizard);
+  var lastScan = readUiPref(UI_CONFLICT_LAST_SCAN_KEY, "");
+  if (lastScan && $("conflictLastScanTip")) {
+    $("conflictLastScanTip").textContent = "上次检查时间：" + lastScan + "（点下方按钮可重新扫描）";
+  }
 }

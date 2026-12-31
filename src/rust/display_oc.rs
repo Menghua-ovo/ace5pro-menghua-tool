@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// 梦华 Ace 5 Pro 独占：亮屏/解锁自动跳板恢复超频刷新率（纯 std、零外部 crate）。
+// 梦华萤律（Menghua Tempo）：亮屏/解锁自动跳板恢复超频刷新率（纯 std、零外部 crate）。
 // 设计契约见 _handoff/REPORT_01_T0-3 与 _handoff/_PLAN_V301_1C.md。
 
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -16,6 +16,8 @@ use crate::sys::{
 
 pub const DEBOUNCE_MS: u64 = 2500;
 pub const VERIFY_SETTLE_MS: u64 = 150;
+pub const LHBM_POLL_MS: u64 = 150;
+pub const LHBM_MAX_WAITS: usize = 5;
 const POLL_SCREEN_OFF_MS: u64 = 600;
 const POLL_SCREEN_ON_MS: u64 = 150;
 const CFG_RELOAD_MS: u64 = 1000;
@@ -796,6 +798,124 @@ fn valid_index(table: &DisplayModeTable, idx: u32) -> bool {
     idx < MAX_SF_INDEX && table.modes.iter().any(|m| m.sf_index == idx)
 }
 
+/// 判定模块名或进程名是否属于外部独立显示超频模块 / LTPS 刷新率守护（排除本模块自身）。
+pub fn is_external_display_oc_name(raw: &str) -> bool {
+    let base = raw
+        .trim()
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .trim_matches('\0')
+        .to_ascii_lowercase();
+    if base.is_empty()
+        || base.contains("menghua_core")
+        || base.contains("menghua_tempo")
+        || base.contains("menghua_ace5pro")
+    {
+        return false;
+    }
+    base.contains("display_oc")
+        || base == "ltps_daemon"
+        || base.ends_with("_ltps")
+        || base.contains("_ltps_")
+}
+
+/// 在给定 `/sys/module` 与 `/proc` 目录下探测是否存在活跃的外部显示超频模块或守护（离线可单测）。
+pub fn detect_external_oc_daemon_at(
+    sys_module_dir: &Path,
+    proc_dir: &Path,
+    self_pid: u32,
+) -> Option<String> {
+    if let Ok(rd) = fs::read_dir(sys_module_dir) {
+        for ent in rd.flatten() {
+            let name = ent.file_name().to_string_lossy().to_string();
+            if is_external_display_oc_name(&name) {
+                return Some(format!("ko:{}", name));
+            }
+        }
+    }
+    if let Ok(rd) = fs::read_dir(proc_dir) {
+        for ent in rd.flatten() {
+            let fname = ent.file_name().to_string_lossy().to_string();
+            let Ok(pid) = fname.parse::<u32>() else {
+                continue;
+            };
+            if pid == 0 || pid == self_pid {
+                continue;
+            }
+            let pdir = ent.path();
+            if let Ok(cmdline) = fs::read(pdir.join("cmdline")) {
+                let all = String::from_utf8_lossy(&cmdline).to_ascii_lowercase();
+                if all.contains("menghua_core")
+                    || all.contains("menghua_tempo")
+                    || all.contains("menghua_ace5pro")
+                {
+                    continue;
+                }
+                if let Some(arg0) = cmdline.split(|&b| b == 0).next() {
+                    let s0 = String::from_utf8_lossy(arg0);
+                    if is_external_display_oc_name(&s0) {
+                        return Some(format!("proc:{}", s0.rsplit('/').next().unwrap_or(&s0)));
+                    }
+                }
+            }
+            if let Ok(comm) = fs::read_to_string(pdir.join("comm")) {
+                let c = comm.trim();
+                if is_external_display_oc_name(c) {
+                    return Some(format!("proc:{}", c));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn detect_external_oc_daemon() -> Option<String> {
+    detect_external_oc_daemon_at(
+        Path::new("/sys/module"),
+        Path::new("/proc"),
+        std::process::id(),
+    )
+}
+
+/// 解析 `/sys/kernel/oplus_display/hbm`（或 `oplus_notify_hbm`）是否处于非零激发态。
+pub fn parse_hbm_active(raw: &str) -> bool {
+    let t = raw.trim();
+    if t.is_empty() || t == "0" {
+        return false;
+    }
+    if let Ok(n) = t.parse::<i64>() {
+        return n != 0;
+    }
+    t.split_whitespace()
+        .next()
+        .and_then(|tok| tok.parse::<i64>().ok())
+        .is_some_and(|n| n != 0)
+}
+
+/// 只读检查显示 HBM / 屏下光学指纹局部高亮（LHBM）是否处于激发窗口。
+pub fn is_display_hbm_active_at(oplus_display_dir: &Path) -> bool {
+    for rel in ["hbm", "oplus_notify_hbm"] {
+        if let Ok(raw) = fs::read_to_string(oplus_display_dir.join(rel)) {
+            if parse_hbm_active(&raw) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 有界等待屏下指纹 LHBM 激发窗口结束（最多 5×150ms = 750ms，防止户外常驻阳光屏 HBM 死等）。
+fn wait_for_lhbm_clear() -> usize {
+    let dir = Path::new("/sys/kernel/oplus_display");
+    let mut waited = 0usize;
+    while waited < LHBM_MAX_WAITS && is_display_hbm_active_at(dir) {
+        thread::sleep(Duration::from_millis(LHBM_POLL_MS));
+        waited += 1;
+    }
+    waited
+}
+
 fn finish_skip(
     env: &SysEnv,
     st: &mut DisplayOcState,
@@ -825,12 +945,26 @@ pub fn kick_once(env: &SysEnv, cfg: &Config) -> KickOutcome {
         let active = st.active_hz;
         return finish_skip(env, &mut st, "skip:dry_run".to_string(), active, "dry_run");
     }
+    if let Some(ext) = detect_external_oc_daemon() {
+        let active = st.active_hz;
+        return finish_skip(
+            env,
+            &mut st,
+            "skip:external_oc_daemon".to_string(),
+            active,
+            &ext,
+        );
+    }
     let Some(table) = probe_table() else {
         return finish_skip(env, &mut st, "skip:parse_failed".to_string(), 0, "probe failed");
     };
     let plan = resolve_kick_plan(&table, cfg.display_oc_target_hz, cfg.display_oc_step_hz);
     merge_table_into_state(&mut st, &table);
     st.target_hz = plan.target_hz();
+    let final_target_idx = match plan {
+        KickPlan::Single { target_idx, .. } | KickPlan::Jump { target_idx, .. } => Some(target_idx),
+        KickPlan::Skip(_) => None,
+    };
     match plan {
         KickPlan::Skip(reason) => {
             return finish_skip(
@@ -851,6 +985,7 @@ pub fn kick_once(env: &SysEnv, cfg: &Config) -> KickOutcome {
                     "",
                 );
             }
+            let _ = wait_for_lhbm_clear();
             st.kick_count += 1;
             if let Err(err) = sf_set_mode(target_idx) {
                 let code = format!("err:{}", err);
@@ -880,6 +1015,7 @@ pub fn kick_once(env: &SysEnv, cfg: &Config) -> KickOutcome {
                     "",
                 );
             }
+            let _ = wait_for_lhbm_clear();
             st.kick_count += 1;
             let gap = cfg.display_oc_step_gap_ms.clamp(0, 5000) as u64;
             let mut exec_err: Option<&'static str> = None;
@@ -911,8 +1047,21 @@ pub fn kick_once(env: &SysEnv, cfg: &Config) -> KickOutcome {
         }
     }
     thread::sleep(Duration::from_millis(VERIFY_SETTLE_MS));
-    let readback = read_active_hz();
-    let code = classify_kick_verify(plan.target_hz(), readback).to_string();
+    let mut readback = read_active_hz();
+    let mut code = classify_kick_verify(plan.target_hz(), readback).to_string();
+    // 若首次下发恰逢屏下指纹 LHBM 边缘被 SurfaceFlinger 吞指令，复查 LHBM 后对最终目标档补踢一次。
+    if code != "ok" {
+        if let Some(t_idx) = final_target_idx {
+            if wait_for_lhbm_clear() == 0 {
+                thread::sleep(Duration::from_millis(LHBM_POLL_MS));
+            }
+            if sf_set_mode(t_idx).is_ok() {
+                thread::sleep(Duration::from_millis(VERIFY_SETTLE_MS));
+                readback = read_active_hz();
+                code = classify_kick_verify(plan.target_hz(), readback).to_string();
+            }
+        }
+    }
     let detail = if code == "ok" {
         String::new()
     } else {

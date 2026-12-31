@@ -1,9 +1,9 @@
-/* 梦华 Ace 5 Pro 工具箱 WebUI —— subpages 模块（V3.2.0 3A：五页分级目录、推入式二级详情页与设置指引）
- * 约束：仅使用安全 DOM API、导入图严格无环（仅依赖 bridge / state / ui-core / presets / strategy）。
+/* 梦华萤律（Menghua Tempo）WebUI —— subpages 模块（V3.4.0：五页分级目录、20 个推入式二级详情页与设置指引）
+ * 约束：仅使用安全 DOM API、导入图严格无环（仅依赖 bridge / state / ui-core / presets / strategy / registry）。
  */
 import { $, num } from "./bridge.js";
 import { SUBPAGE_KEYS, SUBPAGE_META } from "./constants.js";
-import { getPageMeta } from "./registry.js";
+import { getPageMeta, isPkr110Device } from "./registry.js";
 import { hooks, state } from "./state.js";
 import { layerBackDropQuiet, layerBackPush, layerBackRequestClose, openModal, switchTab } from "./ui-core.js";
 import { matchPreset } from "./presets.js";
@@ -12,6 +12,7 @@ import { pdWiredBoostViewState, pps55wViewState, protoPresetLabel, zramLz4kdsSta
 export { SUBPAGE_KEYS, SUBPAGE_META };
 
 var TAB_INDEX_ID = {
+  overview: "overviewIndex",
   charging: "chargingIndex",
   features: "featuresIndex",
   diag: "diagIndex",
@@ -19,13 +20,14 @@ var TAB_INDEX_ID = {
 };
 
 var TAB_STAGE_ID = {
+  overview: "overviewStage",
   charging: "chargingStage",
   features: "featuresStage",
   diag: "diagStage",
   settings: "settingsStage"
 };
 
-var MANAGED_TABS = ["charging", "features", "diag", "settings"];
+var MANAGED_TABS = ["overview", "charging", "features", "diag", "settings"];
 
 function fmtSizeShort(mb) {
   var v = num(mb, 0) / 1024;
@@ -115,7 +117,16 @@ function syncTopbar() {
   if (app) app.classList.toggle("is-subpage", !!meta);
   if (mainBar) mainBar.hidden = !!meta;
   if (subBar) subBar.hidden = !meta;
-  if (titleEl && meta) titleEl.textContent = meta.title;
+  if (titleEl && meta) {
+    var titleText = meta.title;
+    if (key === "features:zram" && !isPkr110Device(state.status || {})) {
+      titleText = "ZRAM 内存压缩";
+    }
+    titleEl.textContent = titleText;
+  }
+  if (typeof hooks.syncSubpageFav === "function") {
+    try { hooks.syncSubpageFav(key); } catch (e) {}
+  }
 }
 
 function hideAllStages(restoreTab) {
@@ -201,6 +212,11 @@ export function closeSubpageDom() {
   hideAllStages(prevMeta ? prevMeta.tab : null);
   syncTopbar();
   if (typeof state.syncBackTop === "function") state.syncBackTop();
+  var retEl = state.subpageReturnEl;
+  state.subpageReturnEl = null;
+  if (retEl && typeof retEl.focus === "function" && document.contains(retEl)) {
+    try { retEl.focus({ preventScroll: true }); } catch (e) { try { retEl.focus(); } catch (e2) {} }
+  }
 }
 
 /* 检查当前二级页是否包含未提交草稿：若是则弹窗确认，允许留在当前页继续编辑 */
@@ -260,7 +276,7 @@ export function toggleSubpageGuide() {
   }
 }
 
-function setDirVal(id, text, tone) {
+function setDirVal(id, text, tone, subText) {
   var el = $(id);
   if (!el) return;
   el.textContent = text || "—";
@@ -268,6 +284,11 @@ function setDirVal(id, text, tone) {
   if (tone === "ok") el.classList.add("is-ok");
   else if (tone === "warn") el.classList.add("is-warn");
   else if (tone === "muted") el.classList.add("is-muted");
+  var subEl = $(id + "Sub");
+  if (subEl) {
+    subEl.textContent = subText || "";
+    subEl.hidden = !subText;
+  }
 }
 
 /* 根据最新状态刷新「充电」「功能」两页共 12 条目录项 + 快捷行实时摘要 */
@@ -350,21 +371,33 @@ export function renderSubpageSummaries(d) {
     (state.hvUnlocked ? "高压已解锁 · " : "") + hookTxt + " · " + (uCap / 1000).toFixed(1) + "A",
     state.hvUnlocked ? "warn" : "");
 
-  // 7. ZRAM 与 LZ4KDS 内存压缩
+  // 7. ZRAM 与 LZ4KDS 内存压缩（非 PKR110 外机自动收敛标题为「ZRAM 内存压缩」）
+  var isPkr110 = isPkr110Device(d);
+  var zramDirTitle = $("dirFeaturesZramTitle");
+  if (zramDirTitle) zramDirTitle.textContent = isPkr110 ? "ZRAM 与 LZ4KDS 内存压缩" : "ZRAM 内存压缩";
+  var zramDirSummary = $("dirFeaturesZramSummary");
+  if (zramDirSummary) {
+    zramDirSummary.textContent = isPkr110
+      ? "内存压缩容量、算法与内置 LZ4KDS 侧载"
+      : "内存压缩容量与本机内核支持算法";
+  }
   var bState = zramLz4kdsState(d);
   var isSddcDefer = d.ZRAM_LZ4KDS_CONFLICT_KIND === "sddc" || d.ZRAM_LZ4KDS_DEFER_SOURCE === "sddc";
   if (d.ZRAM_LZ4KDS_CONFLICT === "1") {
-    setDirVal("dirFeaturesZramVal", isSddcDefer ? "SDDC 已激活 · 已让渡" : "外挂接管 · 已让渡", "warn");
+    setDirVal("dirFeaturesZramVal", isSddcDefer ? "SDDC 已激活 · 已让渡" : "外挂接管 · 已让渡", "warn", "");
   } else if (bState.key === "active") {
-    setDirVal("dirFeaturesZramVal", fmtSizeShort(d.ZRAM_SIZE_ACTIVE_MB || d.CFG_ZRAM_SIZE_MB) + " · 内置 LZ4KDS", "ok");
+    setDirVal("dirFeaturesZramVal", fmtSizeShort(d.ZRAM_SIZE_ACTIVE_MB || d.CFG_ZRAM_SIZE_MB) + " · 内置 LZ4KDS", "ok", "");
   } else if (bState.key === "pending") {
-    setDirVal("dirFeaturesZramVal", "LZ4KDS 待重启生效", "warn");
+    setDirVal("dirFeaturesZramVal", "待重启生效", "warn", "已写入内置 LZ4KDS，重启后加载");
   } else if (d.CFG_ZRAM_ENABLE === "1") {
     var zMb = d.ZRAM_ACTIVE === "1" ? d.ZRAM_SIZE_ACTIVE_MB : d.CFG_ZRAM_SIZE_MB;
     var zAl = String(d.ZRAM_ALGO_ACTIVE || d.CFG_ZRAM_ALGO || "zstd");
-    setDirVal("dirFeaturesZramVal", fmtSizeShort(zMb) + " · " + zAl, "ok");
+    var zSub = (d.ZRAM_ACTIVE === "1" && d.ZRAM_MANAGED !== "1")
+      ? ("目标 " + fmtSizeShort(d.CFG_ZRAM_SIZE_MB) + " / " + (d.CFG_ZRAM_ALGO || "—") + "，重新应用后重建")
+      : "";
+    setDirVal("dirFeaturesZramVal", fmtSizeShort(zMb) + " · " + zAl, zSub ? "warn" : "ok", zSub);
   } else {
-    setDirVal("dirFeaturesZramVal", "已关闭", "muted");
+    setDirVal("dirFeaturesZramVal", "已关闭", "muted", "");
   }
 
   // 8. 亮屏 / 解锁恢复超频高刷
@@ -389,15 +422,20 @@ export function renderSubpageSummaries(d) {
     setDirVal("dirFeaturesTouchVal", "已关闭", "muted");
   }
 
-  // 10. 媒体音量总阶数
+  // 10. 媒体音量总阶数（目标与实测不一致时用次行副文本说明，绝不把待重启值写成已生效）
   var volCfg = Math.round(num(d.CFG_MEDIA_VOLUME_STEPS, 30));
   var volAct = Math.round(num(d.MEDIA_VOLUME_ACTIVE, 0));
   if (volCfg === 0) {
-    setDirVal("dirFeaturesVolumeVal", "原厂", "muted");
+    setDirVal("dirFeaturesVolumeVal", "原厂", "muted", "");
   } else if (volAct === volCfg && d.MEDIA_VOLUME_PROP_MANAGED === "1") {
-    setDirVal("dirFeaturesVolumeVal", volCfg + " 阶 · 已生效", "ok");
+    setDirVal("dirFeaturesVolumeVal", volCfg + " 阶 · 已生效", "ok", "");
   } else {
-    setDirVal("dirFeaturesVolumeVal", volCfg + " 阶 · 待重启", "warn");
+    setDirVal(
+      "dirFeaturesVolumeVal",
+      volAct > 0 ? ("当前 " + volAct + " 阶") : (volCfg + " 阶 · 待重启"),
+      "warn",
+      volAct > 0 ? ("当前 " + volAct + " 阶，重启后目标 " + volCfg + " 阶") : ("已保存 " + volCfg + " 阶，重启后生效")
+    );
   }
 
   // 11. 电池解容（底压校准）

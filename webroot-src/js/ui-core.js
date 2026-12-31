@@ -1,5 +1,5 @@
 /* 梦华萤律（Menghua Tempo）WebUI —— ui-core 模块（由 webroot-src 构建为 webroot/app.js） */
-import { ACCENT_DEFAULT, ACCENT_KEY, TEMPO_MINT_DARK, TEMPO_MINT_LIGHT, UI_DENSITY_KEY, UI_FONT_SCALE_KEY, UI_PREFS_MIGRATED_KEY, UI_STYLE_KEY, UI_STYLE_LABELS, UI_STYLE_ORDER, UI_THEME_KEY, UI_THEME_PRESET_KEY } from "./constants.js";
+import { ACCENT_DEFAULT, ACCENT_KEY, TEMPO_MINT_DARK, TEMPO_MINT_LIGHT, UI_DENSITY_KEY, UI_FAVORITES_KEY, UI_FONT_SCALE_KEY, UI_HOME_CONFIG_KEY, UI_PREFS_MIGRATED_KEY, UI_STYLE_KEY, UI_STYLE_LABELS, UI_STYLE_ORDER, UI_THEME_COMBOS_KEY, UI_THEME_KEY, UI_THEME_PRESET_KEY } from "./constants.js";
 import { $, getShellFeatures, hasKsu, onEl, readModuleUiPrefs, setBridgeToast, writeModuleUiPrefs } from "./bridge.js";
 import { readUiPref, runtime, state, writeUiPref } from "./state.js";
 import { computeEffectiveFontScale, rectsIntersect } from "./strategy.js";
@@ -117,6 +117,9 @@ export function bindLayerBack(closers) {
       ["modalBackdrop", "modal"],
       ["cropModal", "cropModal"],
       ["optionSheet", "optionSheet"],
+      ["searchSheet", "searchSheet"],
+      ["pendingSheet", "pendingSheet"],
+      ["homeEditSheet", "homeEditSheet"],
       ["ruleEditSheet", "ruleEdit"],
       ["appPickerSheet", "appPicker"],
       ["presetSheet", "presetSheet"],
@@ -633,8 +636,14 @@ export function openModal(title, body, onConfirm, opts) {
   $("modalBody").textContent = body;
   var confirmBtn = $("modalConfirm");
   var cancelBtn = $("modalCancel");
-  if (confirmBtn) confirmBtn.textContent = opts.confirmText || "确认";
+  if (confirmBtn) {
+    confirmBtn.textContent = opts.confirmText || "确认";
+    confirmBtn.disabled = false;
+    confirmBtn.classList.toggle("danger", !!opts.confirmDanger);
+    confirmBtn.classList.toggle("primary", !opts.confirmDanger);
+  }
   if (cancelBtn) cancelBtn.textContent = opts.cancelText || "取消";
+  runtime.modalBusy = false;
   runtime.modalCallback = onConfirm || null;
   var mb = $("modalBackdrop");
   var wasHidden = mb.hidden;
@@ -829,8 +838,8 @@ function isResolvedDarkTheme() {
 
 var uiPrefsSyncTimer = 0;
 export function collectUiPrefsSnapshot() {
-  return {
-    v: 1,
+  var out = {
+    v: 2,
     uiStyle: readUiPref(UI_STYLE_KEY, "miuix"),
     themeMode: readUiPref(UI_THEME_KEY, "auto"),
     amoledDark: readUiPref("mht_amoled_dark", "0"),
@@ -839,6 +848,19 @@ export function collectUiPrefsSnapshot() {
     fontScaleMode: readUiPref(UI_FONT_SCALE_KEY, "system"),
     uiDensity: readUiPref(UI_DENSITY_KEY, "expert")
   };
+  try {
+    var fRaw = readUiPref(UI_FAVORITES_KEY, "");
+    if (fRaw) out.favorites = JSON.parse(fRaw);
+  } catch (e) {}
+  try {
+    var hRaw = readUiPref(UI_HOME_CONFIG_KEY, "");
+    if (hRaw) out.homeConfig = JSON.parse(hRaw);
+  } catch (e) {}
+  try {
+    var cRaw = readUiPref(UI_THEME_COMBOS_KEY, "");
+    if (cRaw) out.themeCombos = JSON.parse(cRaw);
+  } catch (e) {}
+  return out;
 }
 
 export function scheduleUiPrefsSync() {
@@ -850,7 +872,7 @@ export function scheduleUiPrefsSync() {
   }, 350);
 }
 
-function applyThemeMode(mode, notify, skipSync) {
+export function applyThemeMode(mode, notify, skipSync) {
   var next = (mode === "light" || mode === "dark") ? mode : "auto";
   if (next === "auto") document.documentElement.removeAttribute("data-theme");
   else document.documentElement.setAttribute("data-theme", next);
@@ -915,7 +937,7 @@ function getUiStyle() {
   return UI_STYLE_ORDER.indexOf(s) >= 0 ? s : "miuix";
 }
 
-function applyUiStyle(style, notify, skipSync) {
+export function applyUiStyle(style, notify, skipSync) {
   var next = UI_STYLE_ORDER.indexOf(style) >= 0 ? style : "miuix";
   document.documentElement.setAttribute("data-ui-style", next);
   writeUiPref(UI_STYLE_KEY, next);
@@ -1035,7 +1057,7 @@ export function applyThemePreset(presetId, notify, skipSync) {
   applyAccent(ACCENT_DEFAULT, notify, skipSync);
 }
 
-function applyAccent(hex, notify, skipSync) {
+export function applyAccent(hex, notify, skipSync) {
   var next = isHexColor(hex) ? hex.toLowerCase() : ACCENT_DEFAULT;
   var isMintHex = next === TEMPO_MINT_LIGHT || next === TEMPO_MINT_DARK;
   if (isMintHex && !skipSync) {
@@ -1265,6 +1287,18 @@ export async function syncUiPrefsFromModule() {
   }
   if (p.uiDensity === "simple" || p.uiDensity === "expert") {
     applyUiDensity(p.uiDensity, false, true);
+  }
+  if (Array.isArray(p.favorites)) {
+    writeUiPref(UI_FAVORITES_KEY, JSON.stringify(p.favorites));
+    state.favorites = p.favorites;
+  }
+  if (p.homeConfig && typeof p.homeConfig === "object") {
+    writeUiPref(UI_HOME_CONFIG_KEY, JSON.stringify(p.homeConfig));
+    state.homeConfig = p.homeConfig;
+  }
+  if (Array.isArray(p.themeCombos)) {
+    writeUiPref(UI_THEME_COMBOS_KEY, JSON.stringify(p.themeCombos));
+    state.themeCombos = p.themeCombos;
   }
   return true;
 }

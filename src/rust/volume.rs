@@ -29,7 +29,7 @@ pub fn sync_media_volume_prop(env: &SysEnv, steps: i64) -> bool {
         return true;
     }
     let body = format!(
-        "# Managed by Menghua Ace 5 Pro Tool (MHT)\n# Total media volume steps = ro.config.media_vol_steps + 1\nro.config.media_vol_steps={}\n",
+        "# Managed by Menghua Tempo (MHT)\n# Total media volume steps = ro.config.media_vol_steps + 1\nro.config.media_vol_steps={}\n",
         steps - 1
     );
     write_atomic(&dst, &body, 0o644, true).is_ok()

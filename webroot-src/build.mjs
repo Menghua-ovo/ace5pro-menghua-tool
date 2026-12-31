@@ -30,6 +30,17 @@ if (text.indexOf("\uFFFD") >= 0) {
   process.exit(1);
 }
 
+const checkOnly = process.argv.indexOf("--check") >= 0;
+if (checkOnly) {
+  const existing = readFileSync(outfile, "utf8");
+  if (existing !== text) {
+    console.error("webroot/app.js 与 webroot-src 构建结果不一致，请运行 bun webroot-src/build.mjs 重建");
+    process.exit(1);
+  }
+  console.log("webroot/app.js check OK: " + Buffer.byteLength(text, "utf8") + " bytes, zero drift");
+  process.exit(0);
+}
+
 writeFileSync(outfile, text, "utf8");
 const check = readFileSync(outfile);
 if (check.indexOf(0x0d) >= 0) {

@@ -12,6 +12,10 @@
   var UI_DENSITY_KEY = "mht_density";
   var UI_THEME_PRESET_KEY = "mht_theme_preset";
   var UI_PREFS_MIGRATED_KEY = "mht_prefs_migrated_v340";
+  var UI_FAVORITES_KEY = "mht_favorites";
+  var UI_HOME_CONFIG_KEY = "mht_home_config";
+  var UI_THEME_COMBOS_KEY = "mht_theme_combos";
+  var UI_CONFLICT_LAST_SCAN_KEY = "mht_conflict_last_scan";
   var UI_STYLE_LABELS = { miuix: "MIUIX", material: "Material 3" };
   var UI_STYLE_ORDER = ["miuix", "material"];
   var ACCENT_KEY = "mht_accent";
@@ -65,7 +69,7 @@
     idle: { text: "待机", cls: "offline" }
   };
   var ERR_MAP = {
-    menghua_ace5pro_not_loaded: "PKR110 内核模块未加载",
+    menghua_ace5pro_not_loaded: "充电内核模块（cvchg.ko）未加载",
     invalid_temp_bounds: "高温退回阈值无效：需满足 30°C ≤ 恢复 < 退回 ≤ 49.5°C",
     invalid_value: "参数超出安全校验范围，请检查输入",
     fv_lt_setpoint: "截止电压上限不能小于 UFCS 恒压目标",
@@ -223,11 +227,11 @@
   var HOOK_FAIL_TEXT = {
     none: "",
     susfs_uname_spoof: "检测到非标准 KMI / 疑似 SuSFS 伪装 uname：/proc/version 可解析出标准 GKI KMI，但 uname -r 被改写或两者不一致。请关闭 SuSFS 的 uname 伪装（或恢复原厂 GKI 内核）后重启；模块已 fail-closed 降级用户态控流，不会盲插 KO。",
-    nonstandard_kmi: "检测到非标准 KMI：/proc/version 与 uname -r 均无法解析出标准 GKI KMI（内核被改动或非官方内核）。请刷回官方 6.6-android15-8-4k GKI 内核，或接受用户态降级控流；模块不会盲插 KO。",
-    ko_not_available: "当前内核 KMI 不在内置 KO 支持范围（仅支持 6.6-android15-8-4k，常见于非一加 Ace 5 Pro 机型或跨版本内核），已 fail-closed 降级用户态控流，不会盲插 KO。",
+    nonstandard_kmi: "检测到非标准 KMI：/proc/version 与 uname -r 均无法解析出标准 GKI KMI（内核被改动或非官方内核）。内置多 KMI 内核模块（GKI 6.6 / 6.12，实验性 6.1 / 6.18），请确认运行官方 GKI 内核或接受用户态降级控流；模块不会盲插 KO。",
+    ko_not_available: "当前内核 KMI 不在内置多 KMI 内核模块支持范围（GKI 6.6 / 6.12，实验性 6.1 / 6.18），已 fail-closed 降级用户态控流，不会盲插 KO。",
     insmod_pending_guard: "上次 insmod 未返回，已触发防砖崩溃循环守卫：本次开机暂停加载 KO。请确认内核与模块版本匹配后重启；若已更换内核，删除 logs/.ko_insmod_pending 后再试。",
     selinux_denied: "KO 加载被 SELinux/权限拒绝（avc denied / permission denied）。请检查 KernelSU 的模块加载权限与 SELinux 策略，不要用强制 insmod 绕过。",
-    vermagic_crc_mismatch: "KO vermagic/CRC 不匹配（invalid module format / version magic / no symbol version）。请确认内核为 6.6-android15-8-4k 且 KO 为同版本构建产物，禁止跨 KMI 搬运。",
+    vermagic_crc_mismatch: "KO vermagic/CRC 不匹配（invalid module format / version magic / no symbol version）。模块内置多 KMI 内核模块（GKI 6.6 / 6.12，实验性 6.1 / 6.18），请确认内核与同版本构建产物匹配，禁止跨 KMI 搬运。",
     kprobe_register_failed: "KO 已插入但 kprobe 注册失败（探针未就绪）。请查看 dmesg 与 logs/menghua_tempo.log；模块已降级用户态控流，不会继续写内核钩子。",
     unknown: "未知钩子失败原因，已 fail-closed 降级用户态控流。请导出诊断包查看 logs/menghua_tempo.log 与 dmesg。"
   };
@@ -414,6 +418,7 @@
   };
   var DISPLAY_OC_SKIP_TEXT = {
     "skip:dry_run": "当前为测试/预览模式，未实际下发",
+    "skip:external_oc_daemon": "检测到外部高刷守护活跃，已自动让渡",
     "skip:no_oc_mode": "当前未检测到 >120Hz 超频档位",
     "skip:target_not_found": "目标刷新率在当前分辨率档位表中不存在",
     "skip:parse_failed": "档位表解析失败",
@@ -465,6 +470,7 @@
     return out;
   }
   var SUBPAGE_KEYS = [
+    "overview:battery_detail",
     "charging:thermal",
     "charging:proto",
     "charging:limit",
@@ -486,6 +492,16 @@
     "settings:update"
   ];
   var SUBPAGE_META = {
+    "overview:battery_detail": {
+      tab: "overview",
+      title: "电池全部数据",
+      badge: "只读体检",
+      guide: {
+        what: "并列对比系统表显健康度与模型反推健康度、设计/满充容量、Qmax 与历史 CSV 积分、双电芯电压与浮充下调量。",
+        recommend: "日常仅需关注模型反推健康度与趋势变化；不同口径（电量计 / 设备树模型 / 会话库仑积分）天然存在小幅偏差，建议结合多份有效满充会话综合参考。",
+        effect: "纯只读展示与本地纯文本摘要复制，不写入任何电池或充电控制节点。"
+      }
+    },
     "charging:thermal": {
       tab: "charging",
       title: "智能温控与亮屏快充",
@@ -542,7 +558,7 @@
       badge: "谨慎修改",
       guide: {
         what: "提供高温滞回退回、内核钩子（ladder / full / warm）、旁路强制 Buck、门控壳温注入、三协议电流封顶、恒压 PID 与高压保护阈值。",
-        recommend: "默认性能档已在 Ace 5 Pro 实测标定，日常无需改动；修改高压保护阈值前必须先了解电芯过压风险，无可用 cvchg.ko 时运行期会自动降级到安全包络。",
+        recommend: "默认性能档已按实机安全包络标定（PKR110 深度定制，其余欧加机型走运行时设备树自动标定），日常无需改动；修改高压保护阈值前必须先了解电芯过压风险，无可用 cvchg.ko 时运行期会自动降级到安全包络。",
         effect: "开关即时生效；数值参数修改后点「应用参数」热生效，异常阈值会被前后端双重校验拦截。"
       }
     },
@@ -1001,12 +1017,424 @@
     return { supported: false, text: "" };
   }
 
+  // webroot-src/js/registry.js
+  var PAGE_REGISTRY = [
+    {
+      id: "overview:battery_detail",
+      tab: "overview",
+      groupSlot: "diag_health",
+      title: "电池全部数据",
+      techName: "batt_health / deep_spec",
+      shortHint: "查看去虚标健康度、容量对比、双电芯压差与历史趋势。",
+      keywords: ["电池", "健康度", "SOH", "FCC", "Qmax", "FV_DEC", "双电芯", "冰川", "压差", "循环", "趋势"],
+      applyTiming: "instant",
+      density: "both",
+      deviceScope: "probe_gated",
+      ready: true
+    },
+    {
+      id: "charging:thermal",
+      tab: "charging",
+      groupSlot: "charging_core",
+      title: "智能温控与亮屏快充",
+      techName: "THERMAL_TARGET / BRIGHT_SCREEN_CAP",
+      shortHint: "调节充电平衡温度与亮屏/息屏电流上限，应用后 1–2 秒热生效。",
+      keywords: ["温控", "温度", "亮屏", "快充", "息屏", "电流", "thermal", "bright", "fcc"],
+      applyTiming: "instant",
+      density: "both",
+      deviceScope: "universal",
+      ready: true
+    },
+    {
+      id: "charging:proto",
+      tab: "charging",
+      groupSlot: "charging_proto",
+      title: "协议开关与 55W PPS",
+      techName: "UFCS / SVOOC / PPS / PD_WIRED_BOOST",
+      shortHint: "管理快充协议、55W PPS 激活策略与固定 9V PD 有线提速。",
+      keywords: ["协议", "UFCS", "PPS", "SVOOC", "VOOC", "55W", "PD", "9V", "WIRED_ICL", "WIRED_FCC"],
+      applyTiming: "replug",
+      density: "both",
+      deviceScope: "universal",
+      ready: true
+    },
+    {
+      id: "charging:limit",
+      tab: "charging",
+      groupSlot: "charging_sched",
+      title: "自定义停充与临时充满",
+      techName: "CHARGE_LIMIT / PLC_BYPASS",
+      shortHint: "到达设定电量自动停充或转旁路供电，并支持本次临时充满 100%。",
+      keywords: ["停充", "阈值", "旁路", "PLC", "临时充满", "护电池", "limit", "soc"],
+      applyTiming: "instant",
+      density: "both",
+      deviceScope: "universal",
+      ready: true
+    },
+    {
+      id: "charging:night",
+      tab: "charging",
+      groupSlot: "charging_sched",
+      title: "分时段 / 夜间慢充",
+      techName: "NIGHT_MODE / NIGHT_THERMAL_TARGET",
+      shortHint: "在设定时段内自动收紧温控与电流，支持跨午夜，时段外自动恢复。",
+      keywords: ["夜间", "慢充", "分时段", "定时", "跨午夜", "night", "sleep"],
+      applyTiming: "instant",
+      density: "both",
+      deviceScope: "universal",
+      ready: true
+    },
+    {
+      id: "charging:app",
+      tab: "charging",
+      groupSlot: "charging_sched",
+      title: "前台应用联动充电",
+      techName: "APP_CHARGE_RULES",
+      shortHint: "按前台运行应用自动切换温和控温、限流或旁路策略，切出即还原。",
+      keywords: ["应用", "前台", "联动", "游戏", "边玩边充", "旁路", "app"],
+      applyTiming: "instant",
+      density: "both",
+      deviceScope: "universal",
+      ready: true
+    },
+    {
+      id: "charging:expert",
+      tab: "charging",
+      groupSlot: "charging_expert",
+      title: "高级调参（专家模式）",
+      techName: "PID / HOOK / FAILSAFE / FV_TARGET",
+      shortHint: "调整高温退回、内核钩子、三协议封顶、恒压 PID 与过压保护阈值。",
+      keywords: ["专家", "高级", "PID", "钩子", "hook", "failsafe", "过压", "壳温", "fv"],
+      applyTiming: "instant",
+      density: "expert",
+      deviceScope: "universal",
+      ready: true
+    },
+    {
+      id: "features:zram",
+      tab: "features",
+      groupSlot: "features_perf",
+      title: "ZRAM 内存压缩",
+      techName: "ZRAM / LZ4KDS / SDDC",
+      shortHint: "管理内存压缩容量与算法，PKR110 支持免冲突内置 LZ4KDS 侧载。",
+      keywords: ["ZRAM", "内存", "压缩", "LZ4KDS", "LZ4KD", "SDDC", "zstd", "后台"],
+      applyTiming: "reboot",
+      density: "both",
+      deviceScope: "universal",
+      ready: true
+    },
+    {
+      id: "features:display_oc",
+      tab: "features",
+      groupSlot: "features_perf",
+      title: "亮屏 / 解锁恢复超频高刷",
+      techName: "DISPLAY_OC_RESTORE",
+      shortHint: "息屏或解锁后自动跳板恢复 141Hz/144Hz 等超频刷新率。",
+      keywords: ["高刷", "刷新率", "超频", "144", "141", "130", "跳板", "display", "oc", "hz"],
+      applyTiming: "instant",
+      density: "both",
+      deviceScope: "probe_gated",
+      ready: true
+    },
+    {
+      id: "features:touch",
+      tab: "features",
+      groupSlot: "features_perf",
+      title: "触控采样率优化",
+      techName: "TOUCH_RATE / touch_rules",
+      shortHint: "设置全局触控采样率并按前台应用自动切换，XML 开关重启生效。",
+      keywords: ["触控", "采样率", "360", "240", "120", "touch", "游戏"],
+      applyTiming: "instant",
+      density: "both",
+      deviceScope: "probe_gated",
+      ready: true
+    },
+    {
+      id: "features:volume",
+      tab: "features",
+      groupSlot: "features_daily",
+      title: "媒体音量总阶数",
+      techName: "ro.config.media_vol_steps",
+      shortHint: "细化媒体音量调节步进（默认 30 阶），修改后重启生效。",
+      keywords: ["音量", "阶数", "步进", "30", "50", "volume", "media_vol_steps"],
+      applyTiming: "reboot",
+      density: "both",
+      deviceScope: "universal",
+      ready: true
+    },
+    {
+      id: "features:jierong",
+      tab: "features",
+      groupSlot: "features_sysbatt",
+      title: "电池解容（底压校准）",
+      techName: "GAUGE_SHUTDOWN_VOLTAGE",
+      shortHint: "压低软件关机电压释放低电量余量，关闭或卸载自动还原原厂。",
+      keywords: ["解容", "关机电压", "截止电压", "2800", "3100", "续航", "shutdown"],
+      applyTiming: "instant",
+      density: "both",
+      deviceScope: "probe_gated",
+      ready: true
+    },
+    {
+      id: "features:super_ps",
+      tab: "features",
+      groupSlot: "features_sysbatt",
+      title: "防超级省电",
+      techName: "LOW_BATT_HOLD",
+      shortHint: "阻止低电量时强制切入超级省电模式，支持原生策略与电量伪装。",
+      keywords: ["防超级省电", "省电", "2%", "低电量", "super_ps", "low_batt"],
+      applyTiming: "instant",
+      density: "both",
+      deviceScope: "universal",
+      ready: true
+    },
+    {
+      id: "diag:adv",
+      tab: "diag",
+      groupSlot: "diag_tools",
+      title: "多协议握手与链路阻抗",
+      techName: "adv_info",
+      shortHint: "按需只读查看握手协议、适配器档位与输入/回路阻抗估算。",
+      keywords: ["握手", "阻抗", "内阻", "线材", "适配器", "adv"],
+      applyTiming: "instant",
+      density: "expert",
+      deviceScope: "universal",
+      ready: true
+    },
+    {
+      id: "diag:hooks",
+      tab: "diag",
+      groupSlot: "diag_tools",
+      title: "进程、内核钩子与控制节点",
+      techName: "cvchg.ko / Votable",
+      shortHint: "自检守护进程、内核钩子健康态、KMI 核验与实时控制选票节点。",
+      keywords: ["进程", "钩子", "节点", "KMI", "cvchg", "votable", "选票", "hook"],
+      applyTiming: "instant",
+      density: "expert",
+      deviceScope: "universal",
+      ready: true
+    },
+    {
+      id: "diag:conflicts",
+      tab: "diag",
+      groupSlot: "diag_tools",
+      title: "冲突模块一键体检",
+      techName: "conflicts_scan",
+      shortHint: "只读排查同类充电、ZRAM、解容、触控或音量模块并引导处理。",
+      keywords: ["冲突", "体检", "扫描", "避让", "conflict"],
+      applyTiming: "instant",
+      density: "both",
+      deviceScope: "universal",
+      ready: true
+    },
+    {
+      id: "diag:logs",
+      tab: "diag",
+      groupSlot: "diag_tools",
+      title: "日志、诊断包与维护重置",
+      techName: "logs / diag_bundle / service",
+      shortHint: "查看实时日志、导出脱敏诊断包，或重启/停用服务与恢复默认。",
+      keywords: ["日志", "诊断包", "导出", "重置", "服务", "向导", "重启", "log", "bundle"],
+      applyTiming: "instant",
+      density: "both",
+      deviceScope: "universal",
+      ready: true
+    },
+    {
+      id: "settings:appearance",
+      tab: "settings",
+      groupSlot: "settings_core",
+      title: "外观与主题",
+      techName: "theme / fontScale / density / wallpaper",
+      shortHint: "定制界面风格、明暗主题、萤律青配色、字号缩放、信息密度与壁纸。",
+      keywords: ["外观", "主题", "壁纸", "字号", "大字", "缩放", "简洁", "专家", "萤律青", "深色", "AMOLED"],
+      applyTiming: "instant",
+      density: "both",
+      deviceScope: "universal",
+      ready: true
+    },
+    {
+      id: "settings:shell",
+      tab: "settings",
+      groupSlot: "settings_core",
+      title: "「萤律」App 壳集成",
+      techName: "com.menghua.tempo / Tile / Notify",
+      shortHint: "配置下拉「萤律充电」磁贴动作与插电实时通知（简洁/详细双态）。",
+      keywords: ["APK", "外壳", "萤律", "磁贴", "通知", "tile", "notify", "shell"],
+      applyTiming: "instant",
+      density: "both",
+      deviceScope: "universal",
+      ready: true
+    },
+    {
+      id: "settings:update",
+      tab: "settings",
+      groupSlot: "settings_core",
+      title: "检查更新",
+      techName: "update.json / SHA-256",
+      shortHint: "分别核对梦华萤律模块与「萤律」App 最新版本并安全校验安装。",
+      keywords: ["更新", "版本", "升级", "下载", "update", "sha256"],
+      applyTiming: "reboot",
+      density: "both",
+      deviceScope: "universal",
+      ready: true
+    }
+  ];
+  var SETTING_REGISTRY = [
+    { id: "charge_enable", confKey: "CHARGE_ENABLE", pageId: "charging:thermal", targetElId: "chargeEnableSwitch", groupSlot: "charging_core", title: "充电接管总开关", techName: "CHARGE_ENABLE", unit: "", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["总开关", "接管", "控充"] },
+    { id: "thermal_target", confKey: "THERMAL_TARGET", pageId: "charging:thermal", targetElId: "inThermalTarget", groupSlot: "charging_core", title: "温控目标", techName: "THERMAL_TARGET", unit: "°C", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["温度", "温控", "thermal"] },
+    { id: "bright_cap_max", confKey: "BRIGHT_SCREEN_CAP_MAX", pageId: "charging:thermal", targetElId: "inBrightCapMax", groupSlot: "charging_core", title: "亮屏电流上限", techName: "BRIGHT_SCREEN_CAP_MAX", unit: "mA", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["亮屏", "快充", "电流"] },
+    { id: "screen_off_cap_max", confKey: "SCREEN_OFF_CAP_MAX", pageId: "charging:thermal", targetElId: "inScreenOffCap", groupSlot: "charging_core", title: "息屏电流上限", techName: "SCREEN_OFF_CAP_MAX", unit: "mA", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["息屏", "快充", "电流"] },
+    { id: "pps_55w_ko", confKey: "PPS_55W_KO_ENABLE", pageId: "charging:proto", targetElId: "pps55wKoSwitch", groupSlot: "charging_proto", title: "55W PPS 激活", techName: "PPS_55W_KO_ENABLE", unit: "", applyTiming: "replug", density: "both", deviceScope: "universal", keywords: ["55W", "PPS", "5A"] },
+    { id: "pd_wired_boost", confKey: "PD_WIRED_BOOST_ENABLE", pageId: "charging:proto", targetElId: "pdBoostSwitch", groupSlot: "charging_proto", title: "固定档 PD 9V 提速", techName: "PD_WIRED_BOOST_ENABLE", unit: "", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["PD", "9V", "充电宝", "提速"] },
+    { id: "pd_wired_icl", confKey: "PD_WIRED_ICL_MA", pageId: "charging:proto", targetElId: "inPdWiredIcl", groupSlot: "charging_proto", title: "有线输入电流上限", techName: "WIRED_ICL", unit: "mA", applyTiming: "instant", density: "expert", deviceScope: "universal", keywords: ["ICL", "WIRED_ICL", "PD", "输入电流"] },
+    { id: "pd_wired_fcc", confKey: "PD_WIRED_FCC_MA", pageId: "charging:proto", targetElId: "inPdWiredFcc", groupSlot: "charging_proto", title: "电池充电电流上限", techName: "WIRED_FCC", unit: "mA", applyTiming: "instant", density: "expert", deviceScope: "universal", keywords: ["FCC", "WIRED_FCC", "PD", "电池电流"] },
+    { id: "charge_limit_soc", confKey: "CHARGE_LIMIT_SOC", pageId: "charging:limit", targetElId: "inChargeLimitSoc", groupSlot: "charging_sched", title: "停充目标电量", techName: "CHARGE_LIMIT_SOC", unit: "%", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["停充", "电量", "80%", "85%"] },
+    { id: "charge_limit_hyst", confKey: "CHARGE_LIMIT_HYST", pageId: "charging:limit", targetElId: "inChargeLimitHyst", groupSlot: "charging_sched", title: "停充恢复回差", techName: "CHARGE_LIMIT_HYST", unit: "%", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["回差", "恢复", "停充"] },
+    { id: "night_mode_enable", confKey: "NIGHT_MODE_ENABLE", pageId: "charging:night", targetElId: "nightModeSwitch", groupSlot: "charging_sched", title: "启用夜间慢充", techName: "NIGHT_MODE_ENABLE", unit: "", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["夜间", "慢充", "分时段"] },
+    { id: "night_start_hm", confKey: "NIGHT_START_HM", pageId: "charging:night", targetElId: "inNightStart", groupSlot: "charging_sched", title: "夜间开始时间", techName: "NIGHT_START_HM", unit: "", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["开始时间", "夜间", "23:00"] },
+    { id: "night_end_hm", confKey: "NIGHT_END_HM", pageId: "charging:night", targetElId: "inNightEnd", groupSlot: "charging_sched", title: "夜间结束时间", techName: "NIGHT_END_HM", unit: "", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["结束时间", "夜间", "07:00"] },
+    { id: "night_thermal_target", confKey: "NIGHT_THERMAL_TARGET", pageId: "charging:night", targetElId: "inNightThermal", groupSlot: "charging_sched", title: "夜间温控目标", techName: "NIGHT_THERMAL_TARGET", unit: "°C", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["夜间", "温控", "38"] },
+    { id: "night_cap_max", confKey: "NIGHT_CAP_MAX", pageId: "charging:night", targetElId: "inNightCap", groupSlot: "charging_sched", title: "夜间电流封顶", techName: "NIGHT_CAP_MAX", unit: "mA", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["夜间", "电流", "限流"] },
+    { id: "app_charge_thermal", confKey: "APP_CHARGE_GENTLE_THERMAL", pageId: "charging:app", targetElId: "inAppChargeThermal", groupSlot: "charging_sched", title: "前台温和控温目标", techName: "APP_CHARGE_GENTLE_THERMAL", unit: "°C", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["前台", "游戏", "温控"] },
+    { id: "app_charge_cap", confKey: "APP_CHARGE_CAP_MA", pageId: "charging:app", targetElId: "inAppChargeCap", groupSlot: "charging_sched", title: "前台限流上限", techName: "APP_CHARGE_CAP_MA", unit: "mA", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["前台", "限流", "游戏"] },
+    { id: "app_charge_bypass", confKey: "APP_CHARGE_BYPASS_MIN_SOC", pageId: "charging:app", targetElId: "inAppChargeBypassSoc", groupSlot: "charging_sched", title: "旁路最低电量", techName: "APP_CHARGE_BYPASS_MIN_SOC", unit: "%", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["旁路", "最低电量", "游戏"] },
+    { id: "zram_size", confKey: "ZRAM_SIZE_MB", pageId: "features:zram", targetElId: "zramSizeGroup", groupSlot: "features_perf", title: "内存压缩容量", techName: "ZRAM_SIZE_MB", unit: "MB", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["ZRAM", "内存", "压缩", "16G"] },
+    { id: "zram_algo", confKey: "ZRAM_ALGO", pageId: "features:zram", targetElId: "zramAlgoTrigger", groupSlot: "features_perf", title: "压缩算法", techName: "ZRAM_ALGO", unit: "", applyTiming: "reboot", density: "both", deviceScope: "universal", keywords: ["算法", "LZ4KDS", "zstd", "lz4"] },
+    { id: "zram_lz4kds_builtin", confKey: "ZRAM_LZ4KDS_BUILTIN", pageId: "features:zram", targetElId: "zramAlgoTrigger", groupSlot: "features_perf", title: "内置 LZ4KDS 驱动侧载", techName: "LZ4KDS / preinit", unit: "", applyTiming: "reboot", density: "both", deviceScope: "pkr110_only", keywords: ["LZ4KDS", "LZ4KD", "SDDC", "侧载", "PKR110"] },
+    { id: "display_oc_delay", confKey: "DISPLAY_OC_DELAY_MS", pageId: "features:display_oc", targetElId: "inDisplayOcDelay", groupSlot: "features_perf", title: "超频恢复延迟", techName: "DISPLAY_OC_DELAY_MS", unit: "ms", applyTiming: "instant", density: "expert", deviceScope: "probe_gated", keywords: ["高刷", "延迟", "指纹", "144"] },
+    { id: "display_oc_gap", confKey: "DISPLAY_OC_STEP_GAP_MS", pageId: "features:display_oc", targetElId: "inDisplayOcGap", groupSlot: "features_perf", title: "跳板档位间隔", techName: "DISPLAY_OC_STEP_GAP_MS", unit: "ms", applyTiming: "instant", density: "expert", deviceScope: "probe_gated", keywords: ["跳板", "间隔", "130", "144"] },
+    { id: "touch_rate", confKey: "TOUCH_RATE", pageId: "features:touch", targetElId: "touchRateGroup", groupSlot: "features_perf", title: "触控采样率", techName: "TOUCH_RATE", unit: "Hz", applyTiming: "instant", density: "both", deviceScope: "probe_gated", keywords: ["触控", "采样率", "360Hz"] },
+    { id: "media_volume", confKey: "MEDIA_VOLUME_STEPS", pageId: "features:volume", targetElId: "volumeStepsGroup", groupSlot: "features_daily", title: "媒体音量总阶数", techName: "ro.config.media_vol_steps", unit: "阶", applyTiming: "reboot", density: "both", deviceScope: "universal", keywords: ["音量", "阶数", "30"] },
+    { id: "shutdown_volt", confKey: "GAUGE_SHUTDOWN_VOLTAGE", pageId: "features:jierong", targetElId: "inShutdownVolt", groupSlot: "features_sysbatt", title: "软件关机电压", techName: "GAUGE_SHUTDOWN_VOLTAGE", unit: "mV", applyTiming: "instant", density: "both", deviceScope: "probe_gated", keywords: ["解容", "关机电压", "2800"] },
+    { id: "term_volt", confKey: "GAUGE_TERM_VOLTAGE", pageId: "features:jierong", targetElId: "inTermVolt", groupSlot: "features_sysbatt", title: "电量计截止电压", techName: "GAUGE_TERM_VOLTAGE", unit: "mV", applyTiming: "instant", density: "expert", deviceScope: "probe_gated", keywords: ["解容", "截止电压", "电量计"] },
+    { id: "engage_max_temp", confKey: "ENGAGE_MAX_TEMP", pageId: "charging:expert", targetElId: "inEngageMaxTemp", groupSlot: "charging_expert", title: "高温退回阈值", techName: "ENGAGE_MAX_TEMP", unit: "°C", applyTiming: "instant", density: "expert", deviceScope: "universal", keywords: ["高温", "退回", "49.5"] },
+    { id: "failsafe", confKey: "FAILSAFE", pageId: "charging:expert", targetElId: "inFailsafe", groupSlot: "charging_expert", title: "过压保护线", techName: "FAILSAFE", unit: "mV", applyTiming: "instant", density: "expert", deviceScope: "universal", keywords: ["过压", "锁存", "FAILSAFE"] }
+  ];
+  var APPLY_TIMING_LABELS = {
+    instant: "应用后热生效",
+    replug: "重新拔插后生效",
+    reboot: "需重启生效"
+  };
+  function getPageMeta(id) {
+    var k = String(id || "").trim();
+    for (var i = 0;i < PAGE_REGISTRY.length; i++) {
+      if (PAGE_REGISTRY[i].id === k)
+        return PAGE_REGISTRY[i];
+    }
+    return null;
+  }
+  function getSettingMeta(confKey) {
+    var k = String(confKey || "").trim();
+    for (var i = 0;i < SETTING_REGISTRY.length; i++) {
+      if (SETTING_REGISTRY[i].confKey === k)
+        return SETTING_REGISTRY[i];
+    }
+    return null;
+  }
+  function applyTimingLabel(timing) {
+    return APPLY_TIMING_LABELS[timing] || APPLY_TIMING_LABELS.instant;
+  }
+  var SEARCH_SUGGESTIONS = ["电流", "旁路", "夜间", "144", "压缩", "健康度", "音量", "解容", "壁纸"];
+  function detectDeviceTier(d) {
+    d = d || {};
+    if (d.ZRAM_LZ4KDS_BUILTIN_BLOCK_REASON === "unsupported_device_model") {
+      return "oplus_universal";
+    }
+    var explicit = String(d.DEVICE_TIER || "").trim();
+    if (explicit === "flagship_pkr110" || explicit === "oplus_universal") {
+      return explicit;
+    }
+    var model = String(d.DEVICE_MODEL || d.PROBE_MODEL || "").trim();
+    var dev = String(d.DEVICE_NAME || d.PROBE_DEVICE || "").trim();
+    var combined = (model + " " + dev).trim();
+    if (!combined)
+      return "flagship_pkr110";
+    return /PKR110|OP60EBL1|Ace\s*5\s*Pro|Ace5Pro/i.test(combined) ? "flagship_pkr110" : "oplus_universal";
+  }
+  function isPkr110Device(d) {
+    return detectDeviceTier(d) === "flagship_pkr110";
+  }
+  function isBuiltinLz4kdsAllowed(d) {
+    d = d || {};
+    if (!isPkr110Device(d))
+      return false;
+    if (d.ZRAM_LZ4KDS_BUILTIN_BLOCK_REASON === "unsupported_device_model")
+      return false;
+    return d.ZRAM_LZ4KDS_BUILTIN_SUPPORTED === "1" && d.ZRAM_LZ4KDS_CONFLICT !== "1";
+  }
+  function searchRegistry(query, opts) {
+    opts = opts || {};
+    var q = String(query == null ? "" : query).trim().toLowerCase();
+    var includePending = !!opts.includePending;
+    var pkr110 = opts.deviceStatus ? isPkr110Device(opts.deviceStatus) : true;
+    var out = [];
+    for (var i = 0;i < PAGE_REGISTRY.length; i++) {
+      var p = PAGE_REGISTRY[i];
+      if (!includePending && !p.ready)
+        continue;
+      var title = p.id === "features:zram" && pkr110 ? "ZRAM 与 LZ4KDS 内存压缩" : p.title;
+      var blob = [title, p.title, p.techName, p.shortHint].concat(p.keywords || []).join(" ").toLowerCase();
+      if (!q || blob.indexOf(q) >= 0) {
+        out.push({
+          kind: "page",
+          id: p.id,
+          pageId: p.id,
+          tab: p.tab,
+          title,
+          techName: p.techName,
+          hint: p.shortHint,
+          density: p.density,
+          deviceScope: p.deviceScope || "universal"
+        });
+      }
+    }
+    for (var j = 0;j < SETTING_REGISTRY.length; j++) {
+      var s = SETTING_REGISTRY[j];
+      if (s.deviceScope === "pkr110_only" && !pkr110)
+        continue;
+      var sblob = [s.title, s.techName, s.confKey].concat(s.keywords || []).join(" ").toLowerCase();
+      if (!q || sblob.indexOf(q) >= 0) {
+        out.push({
+          kind: "setting",
+          id: s.id,
+          pageId: s.pageId,
+          targetElId: s.targetElId || "",
+          confKey: s.confKey,
+          title: s.title,
+          techName: s.techName,
+          unit: s.unit,
+          applyTiming: s.applyTiming,
+          density: s.density,
+          deviceScope: s.deviceScope || "universal"
+        });
+      }
+    }
+    return out;
+  }
+  function suggestSearchTerms(query) {
+    var q = String(query == null ? "" : query).trim().toLowerCase();
+    if (!q)
+      return SEARCH_SUGGESTIONS.slice(0, 6);
+    var out = [];
+    for (var i = 0;i < SEARCH_SUGGESTIONS.length; i++) {
+      var term = SEARCH_SUGGESTIONS[i];
+      if (term.toLowerCase() !== q)
+        out.push(term);
+      if (out.length >= 6)
+        break;
+    }
+    return out;
+  }
+
   // webroot-src/js/state.js
   var state = {
     appNames: {},
     tab: "overview",
     subpage: null,
-    subpageScroll: { charging: 0, features: 0, diag: 0, settings: 0 },
+    subpageScroll: { overview: 0, charging: 0, features: 0, diag: 0, settings: 0 },
+    subpageReturnEl: null,
+    overviewReturnScroll: 0,
     status: null,
     formBaseline: null,
     dirty: false,
@@ -1017,6 +1445,7 @@
     csvLoading: false,
     csvPoints: [],
     csvDetail: null,
+    csvSessionsCache: [],
     csvSeries: { power: true, current: true, temp: true, soc: false, vbat: false },
     csvScrubIdx: null,
     touchCustomOpen: false,
@@ -1029,12 +1458,24 @@
     healthOpen: false,
     busy: false,
     statusLoadedOnce: false,
+    statusFailed: false,
+    lastStatusAt: 0,
+    lastProtection: null,
     fontScaleMode: "system",
     hostFontScale: 1,
     uiDensity: "expert",
     themePreset: "default",
     touchSelectedName: "",
-    touchDelErrors: {}
+    touchDelErrors: {},
+    favorites: [],
+    homeConfig: null,
+    themeCombos: [],
+    recentChanges: [],
+    pendingItems: [],
+    batteryTrendRange: "30d",
+    batteryTrendMetric: "cap",
+    lastConflictScanAt: "",
+    lastNodesRefreshAt: ""
   };
   var runtime = {
     csvDetailPlot: null,
@@ -1088,6 +1529,7 @@
   };
   var LZ4KDS_BLOCK_REASON_TEXT = {
     not_ksu: "未检测到 KernelSU 环境",
+    unsupported_device_model: "仅一加 Ace 5 Pro（PKR110）支持内置 LZ4KDS 驱动侧载，当前机型请使用原厂内核算法",
     ksu_late_load: "KernelSU 为 late-load 模式，不支持 preinit",
     bad_arch: "架构不是 arm64",
     bad_pagesize: "内核页大小不是 4K",
@@ -2077,32 +2519,6 @@
     }
     return raw;
   }
-  function resolveLimitNodeName(d) {
-    d = d || {};
-    var code = String(d.LIMIT_CODE || "").trim().toLowerCase();
-    var ctype = String(d.CHARGE_TYPE || "").trim();
-    if (code.indexOf("suspend") >= 0 || code.indexOf("limit") >= 0 || code.indexOf("bypass") >= 0 || code.indexOf("plc") >= 0) {
-      return "CHG_DISABLE";
-    }
-    if (code.indexOf("bright") >= 0 || code.indexOf("screen") >= 0) {
-      if (ctype === "15")
-        return "UFCS_CURR";
-      if (ctype === "8")
-        return "PPS_CURR";
-      if (ctype === "14" || ctype === "13")
-        return "VOOC_CURR";
-      return "WIRED_FCC";
-    }
-    if (ctype === "15")
-      return "UFCS_CURR";
-    if (ctype === "8")
-      return "PPS_CURR";
-    if (ctype === "14" || ctype === "13")
-      return "VOOC_CURR";
-    if (ctype === "6" || ctype === "4" || ctype === "2" || ctype === "1")
-      return "WIRED_FCC";
-    return "UFCS_CURR";
-  }
   function parseNodeVotersKv(kv) {
     kv = kv || {};
     var node = String(kv.NODE || "").trim();
@@ -2238,6 +2654,498 @@
     return lines.join(`
 `);
   }
+  function pad2Num(n) {
+    return (n < 10 ? "0" : "") + String(n);
+  }
+  function formatClockHm(tsMs) {
+    var d = tsMs ? new Date(tsMs) : new Date;
+    if (isNaN(d.getTime()))
+      return "--:--";
+    return pad2Num(d.getHours()) + ":" + pad2Num(d.getMinutes());
+  }
+  function resolveOverviewScenario(d, ctx) {
+    ctx = ctx || {};
+    var readFailed = !!ctx.readFailed || !d || typeof d !== "object";
+    if (readFailed) {
+      var lp = ctx.lastProtection;
+      if (lp && lp.label && lp.timeText) {
+        return {
+          scenario: "read_failed_after_protection",
+          pillText: "状态未知",
+          pillCls: "danger",
+          kicker: "上次检测到" + lp.label + "（" + lp.timeText + "）· 当前状态未知",
+          powerText: "—",
+          isProtection: true,
+          blockBoostActions: true,
+          detail: "读取状态失败，保留上次保护记录；请点击「重新读取」确认当前设备状态。"
+        };
+      }
+      return {
+        scenario: "read_failed",
+        pillText: "读取失败",
+        pillCls: "offline",
+        kicker: "读取设备状态失败 · 暂不沿用陈旧数值",
+        powerText: "—",
+        isProtection: false,
+        blockBoostActions: false,
+        detail: "未能获取最新充电遥测，请点击「重新读取」或进入诊断排查。"
+      };
+    }
+    var online = d.WIRED_ONLINE === "1";
+    var chargeOn = d.CFG_CHARGE_ENABLE !== "0";
+    var rawIbat = Number(d.IBAT_MA);
+    var packMw = Number(d.PACK_MW);
+    if (!isFinite(rawIbat))
+      rawIbat = 0;
+    if (!isFinite(packMw) || packMw < 0)
+      packMw = 0;
+    var netDischarging = online && rawIbat > 0 && packMw >= 50;
+    var phase = String(d.CTL_PHASE || "").trim();
+    var isFailsafe = phase === "failsafe" || phase === "failsafe_latched" || d.FAILSAFE_LATCHED === "1";
+    var isHt = phase === "high_temp" || d.HT_HOLD === "1";
+    var isBypass = phase === "bypass" || d.PLC_BYPASS === "1";
+    var limAct = String(d.CHARGE_LIMIT_ACT_MODE || "off");
+    var limSoc = Math.round(Number(d.CFG_CHARGE_LIMIT_SOC));
+    var limHyst = Math.round(Number(d.CFG_CHARGE_LIMIT_HYST));
+    if (!isFinite(limSoc) || limSoc <= 0)
+      limSoc = 85;
+    if (!isFinite(limHyst) || limHyst <= 0)
+      limHyst = 3;
+    var resumeSoc = Math.max(1, limSoc - limHyst);
+    var absW = (packMw / 1000).toFixed(1);
+    if (isFailsafe) {
+      return {
+        scenario: "failsafe",
+        pillText: phase === "failsafe_latched" ? "过压熔断退回" : "过压保护停充",
+        pillCls: "danger",
+        kicker: "已触发过压保护 · 等待满足恢复条件",
+        powerText: absW,
+        isProtection: true,
+        protectionLabel: "过压保护",
+        blockBoostActions: true,
+        detail: "已触发过压保护，提速操作已自动禁用。"
+      };
+    }
+    if (isHt) {
+      return {
+        scenario: "high_temp",
+        pillText: "高温交还原厂",
+        pillCls: "warn",
+        kicker: "已交还原厂 · 等待满足恢复条件",
+        powerText: absW,
+        isProtection: true,
+        protectionLabel: "高温保护",
+        blockBoostActions: true,
+        detail: "电池温度达到退回阈值，强控与内核钩子已释放交还原厂。"
+      };
+    }
+    if (!online) {
+      return {
+        scenario: "unplugged",
+        pillText: "等待插电",
+        pillCls: "",
+        kicker: rawIbat > 0 && packMw >= 50 ? "上次充电已结束 · 电池待机放电" : "上次充电已结束 · 未接入电源",
+        powerText: absW,
+        isProtection: false,
+        blockBoostActions: false,
+        detail: "上一段充电曲线已冻结，可查看上次充电会话。"
+      };
+    }
+    if (!chargeOn) {
+      return {
+        scenario: "system_managed",
+        pillText: "未启用模块控充",
+        pillCls: "offline",
+        kicker: netDischarging ? "已接电，仍在放电 · 系统原厂管理" : "系统原厂管理 · 模块控充已关闭",
+        powerText: absW,
+        isProtection: false,
+        blockBoostActions: true,
+        detail: "充电接管总开关已关闭，仅运行独立功能。"
+      };
+    }
+    if (limAct === "suspend_mmi" || limAct === "plc_passthrough" || phase === "charge_limit") {
+      var isPlc = limAct === "plc_passthrough";
+      return {
+        scenario: "charge_limit",
+        pillText: isPlc ? "旁路供电中" : "到量暂停充电",
+        pillCls: "warn",
+        kicker: isPlc ? "已达 " + limSoc + "% · PLC 旁路供电（降至 " + resumeSoc + "% 后恢复）" : "已达 " + limSoc + "% 暂停 · 降至 " + resumeSoc + "% 后恢复",
+        powerText: packMw < 50 ? "0.0" : absW,
+        isProtection: false,
+        blockBoostActions: false,
+        detail: isPlc ? "系统 PLC 旁路直接供电给主板，减少电芯循环。" : "已按阈值 " + limSoc + "% 暂停，降至 " + resumeSoc + "% 后自动恢复。"
+      };
+    }
+    if (isBypass) {
+      return {
+        scenario: "system_bypass",
+        pillText: "系统旁路供电",
+        pillCls: "warn",
+        kicker: "系统旁路供电（PLC）· 已释放接管",
+        powerText: absW,
+        isProtection: false,
+        blockBoostActions: false,
+        detail: "检测到系统旁路供电开启，关闭后自动恢复接管。"
+      };
+    }
+    if (d.APP_CHARGE_ACTIVE === "1") {
+      var fgName = String(ctx.fgAppName || d.APP_CHARGE_FG_PKG || "").trim();
+      var profLabel = appChargeProfileLabel(d.APP_CHARGE_PROFILE);
+      return {
+        scenario: "app_rule",
+        pillText: netDischarging ? "已接电，仍在放电" : "前台联动生效",
+        pillCls: netDischarging ? "warn" : "ok",
+        kicker: (fgName ? "前台「" + fgName + "」· " : "前台应用规则 · ") + profLabel + "（切出应用后结束）",
+        powerText: absW,
+        isProtection: false,
+        blockBoostActions: false,
+        detail: "当前命中前台应用规则，切出应用后自动恢复默认策略。"
+      };
+    }
+    if (d.NIGHT_MODE_ACTIVE === "1") {
+      var nEnd = String(d.CFG_NIGHT_END_HM || "07:00");
+      return {
+        scenario: "night_active",
+        pillText: netDischarging ? "已接电，仍在放电" : "夜间慢充中",
+        pillCls: netDischarging ? "warn" : "ok",
+        kicker: netDischarging ? "已接电，仍在放电 · 夜间慢充时段" : "夜间慢充执行中 · " + nEnd + " 结束",
+        powerText: absW,
+        isProtection: false,
+        blockBoostActions: false,
+        detail: "夜间慢充正在执行，时段结束后自动恢复常规策略。"
+      };
+    }
+    if (netDischarging) {
+      return {
+        scenario: "daily_discharging",
+        pillText: "已接电，仍在放电",
+        pillCls: "warn",
+        kicker: "已接电，仍在放电（负载大于当前充入功率）",
+        powerText: absW,
+        isProtection: false,
+        blockBoostActions: false,
+        detail: "当前整机耗电大于输入功率，电池净流出中。"
+      };
+    }
+    return {
+      scenario: "daily_charging",
+      pillText: "",
+      pillCls: "",
+      kicker: "2S 实时包功率",
+      powerText: absW,
+      isProtection: false,
+      blockBoostActions: false,
+      detail: ""
+    };
+  }
+  function resolveLimitNodeCandidate(d) {
+    d = d || {};
+    var code = String(d.LIMIT_CODE || "").trim().toLowerCase();
+    var ctype = String(d.CHARGE_TYPE || "").trim();
+    if (d.LIMIT_VOTABLE && isVotableNodeName(d.LIMIT_VOTABLE)) {
+      return { node: String(d.LIMIT_VOTABLE).trim(), ambiguous: false, candidates: [] };
+    }
+    if (code.indexOf("suspend") >= 0 || code.indexOf("limit") >= 0 || code.indexOf("bypass") >= 0 || code.indexOf("plc") >= 0) {
+      return { node: "CHG_DISABLE", ambiguous: false, candidates: [] };
+    }
+    if (ctype === "15")
+      return { node: "UFCS_CURR", ambiguous: false, candidates: [] };
+    if (ctype === "8")
+      return { node: "PPS_CURR", ambiguous: false, candidates: [] };
+    if (ctype === "14" || ctype === "13")
+      return { node: "VOOC_CURR", ambiguous: false, candidates: [] };
+    if (ctype === "6" || ctype === "4" || ctype === "2" || ctype === "1") {
+      return { node: "WIRED_FCC", ambiguous: false, candidates: [] };
+    }
+    return {
+      node: "",
+      ambiguous: true,
+      candidates: ["UFCS_CURR", "PPS_CURR", "VOOC_CURR", "WIRED_FCC", "WIRED_ICL", "CHG_DISABLE"]
+    };
+  }
+  function formatVoterConclusion(parsed) {
+    if (!parsed || !parsed.node) {
+      return {
+        tone: "warn",
+        headline: "节点未知，尚未读取有效选票",
+        subline: "请在上方选择具体控制节点重新采集。"
+      };
+    }
+    var totalN = typeof parsed.totalCount === "number" ? parsed.totalCount : parsed.voters ? parsed.voters.length : 0;
+    var activeN = typeof parsed.activeCount === "number" ? parsed.activeCount : 0;
+    var countTail = activeN + " 条有效 / 共 " + totalN + " 条";
+    if (parsed.forceActive) {
+      return {
+        tone: "warn",
+        headline: "强制覆盖生效为 " + (parsed.forceValText || "—") + " · " + countTail,
+        subline: "DEBUG_FORCE_CLIENT 已强制接管当前节点，下方常规投票暂被旁路。"
+      };
+    }
+    if (activeN === 0) {
+      return {
+        tone: "muted",
+        headline: "当前无有效限制票 · " + countTail,
+        subline: "节点处于默认放行或空闲状态，当前值 " + (parsed.effectiveValText || "—") + "。"
+      };
+    }
+    if (parsed.isTied && parsed.winners && parsed.winners.length > 1) {
+      var names = parsed.winners.slice(0, 2).map(function(w) {
+        return w.label;
+      }).join(" / ");
+      return {
+        tone: "info",
+        headline: parsed.winners.length + " 条同为最低值（" + (parsed.effectiveValText || "—") + "）· " + countTail,
+        subline: names + (parsed.winners.length > 2 ? " 等" : "") + "并列生效，未指定唯一来源。"
+      };
+    }
+    var winLabel = parsed.effectiveClientLabel || (parsed.winners && parsed.winners[0] ? parsed.winners[0].label : "内核策略");
+    return {
+      tone: "ok",
+      headline: winLabel + "限制为 " + (parsed.effectiveValText || "—") + " · " + countTail,
+      subline: "仲裁方式：" + (parsed.voteTypeText || "未知") + "（未启用票已置灰排在列表末尾）。"
+    };
+  }
+  function buildPendingItems(d, recentChanges, ctx) {
+    d = d || {};
+    recentChanges = Array.isArray(recentChanges) ? recentChanges : [];
+    ctx = ctx || {};
+    var chargeOn = d.CFG_CHARGE_ENABLE !== "0";
+    var items = [];
+    var rebootFeatures = [];
+    var volCfg = Math.round(Number(d.CFG_MEDIA_VOLUME_STEPS));
+    var volAct = Math.round(Number(d.MEDIA_VOLUME_ACTIVE));
+    if (isFinite(volCfg) && volCfg > 0 && isFinite(volAct) && volAct > 0 && volCfg !== volAct) {
+      rebootFeatures.push({ label: "媒体音量阶数", pageId: "features:volume", detail: "已保存 " + volCfg + " 阶（当前 " + volAct + " 阶）" });
+    }
+    if (d.ZRAM_LZ4KDS_BUILTIN_ENABLED === "1" && d.ZRAM_LZ4KDS_BUILTIN_REBOOT_PENDING === "1") {
+      rebootFeatures.push({ label: "内置 LZ4KDS 侧载", pageId: "features:zram", detail: "preinit 已写入，重启后加载" });
+    }
+    for (var ri = 0;ri < recentChanges.length; ri++) {
+      var rc = recentChanges[ri];
+      if (rc && rc.stage === "saved_pending_reboot" && rc.label) {
+        var existsRb = rebootFeatures.some(function(x) {
+          return x.label === rc.label;
+        });
+        if (!existsRb) {
+          rebootFeatures.push({ label: rc.label, pageId: rc.pageId || "diag:logs", detail: rc.summary || "已保存，需重启生效" });
+        }
+      }
+    }
+    if (rebootFeatures.length === 1) {
+      items.push({
+        id: "pending_reboot",
+        kind: "reboot",
+        level: "warn",
+        title: rebootFeatures[0].label + "需重启生效",
+        detail: rebootFeatures[0].detail,
+        pageId: rebootFeatures[0].pageId,
+        actionLabel: "去查看"
+      });
+    } else if (rebootFeatures.length > 1) {
+      items.push({
+        id: "pending_reboot",
+        kind: "reboot",
+        level: "warn",
+        title: rebootFeatures[0].label + "等 " + rebootFeatures.length + " 项需重启",
+        detail: rebootFeatures.map(function(x) {
+          return x.label;
+        }).join("、") + " 已保存，重启设备后统一生效。",
+        pageId: "diag:logs",
+        actionLabel: "前往重启"
+      });
+    }
+    if (chargeOn) {
+      var replugLabels = [];
+      for (var pi = 0;pi < recentChanges.length; pi++) {
+        var rp = recentChanges[pi];
+        if (rp && rp.stage === "saved_pending_replug") {
+          replugLabels.push(rp.label || "快充协议变更");
+        }
+      }
+      if (replugLabels.length > 0) {
+        items.push({
+          id: "pending_replug",
+          kind: "replug",
+          level: "warn",
+          title: replugLabels.length === 1 ? replugLabels[0] + "需重新拔插" : replugLabels[0] + "等 " + replugLabels.length + " 项需重插",
+          detail: "重新拔插充电线后触发新协议握手，生效后自动消除此提示。",
+          pageId: "charging:proto",
+          actionLabel: "查看协议"
+        });
+      }
+    }
+    for (var fi = 0;fi < recentChanges.length; fi++) {
+      var fc = recentChanges[fi];
+      if (!fc || fc.stage !== "write_failed" && fc.stage !== "saved_apply_failed")
+        continue;
+      if (!chargeOn && fc.domain === "charging")
+        continue;
+      items.push({
+        id: "pending_fail_" + fi,
+        kind: "fail",
+        level: "danger",
+        title: (fc.label || "配置操作") + (fc.stage === "write_failed" ? "保存失败" : "应用失败"),
+        detail: fc.summary || "请返回对应设置页重新应用或检查设备状态。",
+        pageId: fc.pageId || "diag:logs",
+        actionLabel: "去处理"
+      });
+      break;
+    }
+    var zramOor = Math.round(Number(d.ZRAM_SIZE_OUT_OF_RANGE_MB));
+    if (isFinite(zramOor) && zramOor > 0) {
+      items.push({
+        id: "pending_zram_oor",
+        kind: "zram",
+        level: "warn",
+        title: "ZRAM 旧容量配置超出安全范围",
+        detail: "检测到 " + zramOor + " MB 低于 512 MB 下限，需重新确认容量。",
+        pageId: "features:zram",
+        actionLabel: "去调整"
+      });
+    }
+    if (d.TOUCH_RESTORE_FAILED === "1") {
+      items.push({
+        id: "pending_touch_restore",
+        kind: "touch",
+        level: "danger",
+        title: "触控采样率恢复 120Hz 失败",
+        detail: "关闭触控优化后未能确认恢复原厂采样率，建议前往重试。",
+        pageId: "features:touch",
+        actionLabel: "去检查"
+      });
+    }
+    var conflictCnt = Math.round(Number(d.CONFLICT_PENDING_COUNT));
+    if (isFinite(conflictCnt) && conflictCnt > 0) {
+      items.push({
+        id: "pending_conflicts",
+        kind: "conflict",
+        level: "warn",
+        title: "发现 " + conflictCnt + " 项模块冲突待裁决",
+        detail: "已自动避让冲突功能，请前往冲突体检确认保留本模块或对方模块。",
+        pageId: "diag:conflicts",
+        actionLabel: "去裁决"
+      });
+    }
+    if (d.OTA_NEED_ACK === "1") {
+      items.push({
+        id: "pending_ota",
+        kind: "ota",
+        level: "warn",
+        title: "系统更新后自检待确认",
+        detail: "检测到系统或内核版本变化，请核对首页自检结果并确认。",
+        pageId: "overview",
+        actionLabel: "去查看"
+      });
+    }
+    return items;
+  }
+  function parseCsvTimestampMs(filename) {
+    var m = /-([0-9]{9,13})\.csv/.exec(String(filename || ""));
+    if (!m)
+      return 0;
+    var n = Number(m[1]);
+    if (!isFinite(n) || n <= 0)
+      return 0;
+    return n < 1000000000000 ? n * 1000 : n;
+  }
+  function groupCsvSessionsByDate(sessions, nowMs) {
+    var list = Array.isArray(sessions) ? sessions : [];
+    var now = nowMs ? new Date(nowMs) : new Date;
+    var todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    var yesterdayStart = todayStart - 86400000;
+    var groups = [];
+    var map = {};
+    for (var i = 0;i < list.length; i++) {
+      var item = list[i];
+      var ts = item.tsMs || parseCsvTimestampMs(item.name);
+      var label = "更早记录";
+      if (ts > 0) {
+        var d = new Date(ts);
+        var dayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+        if (dayStart >= todayStart)
+          label = "今天";
+        else if (dayStart >= yesterdayStart)
+          label = "昨天";
+        else
+          label = d.getFullYear() + "-" + pad2Num(d.getMonth() + 1) + "-" + pad2Num(d.getDate());
+      }
+      if (!map[label]) {
+        map[label] = { label, items: [] };
+        groups.push(map[label]);
+      }
+      map[label].items.push(item);
+    }
+    return groups;
+  }
+  function buildBatteryHistorySeries(sessions, range, metric, nowMs) {
+    var list = Array.isArray(sessions) ? sessions : [];
+    var now = nowMs || Date.now();
+    var cutoff = 0;
+    if (range === "30d")
+      cutoff = now - 30 * 86400000;
+    else if (range === "90d")
+      cutoff = now - 90 * 86400000;
+    var pts = [];
+    for (var i = 0;i < list.length; i++) {
+      var s = list[i];
+      if (!s)
+        continue;
+      var ts = s.tsMs || parseCsvTimestampMs(s.name);
+      if (cutoff > 0 && ts > 0 && ts < cutoff)
+        continue;
+      var val = NaN;
+      if (metric === "temp")
+        val = Number(s.peakTempC);
+      else if (metric === "vbat")
+        val = Number(s.peakVbatV);
+      else
+        val = Number(s.estCapMah);
+      if (!isFinite(val) || val <= 0)
+        continue;
+      var dt = ts > 0 ? new Date(ts) : null;
+      var label = dt ? pad2Num(dt.getMonth() + 1) + "/" + pad2Num(dt.getDate()) : "#" + (i + 1);
+      pts.push({ tsMs: ts, label, value: val, name: s.name || "" });
+    }
+    pts.sort(function(a, b) {
+      return (a.tsMs || 0) - (b.tsMs || 0);
+    });
+    return pts;
+  }
+  function formatHealthTextReport(d, sessions) {
+    d = d || {};
+    var th = formatTrueHealthSummary(d);
+    var dispSoh = d.HEALTH_SOH && d.HEALTH_SOH !== "0" ? d.HEALTH_SOH + "%" : d.BATT_SOH && d.BATT_SOH !== "0" ? d.BATT_SOH + "%" : "";
+    var cycle = String(d.BATT_CYCLE || d.HEALTH_CYCLE || "").trim();
+    var fcc = d.HEALTH_FCC || d.BATT_FCC || "";
+    var coeffOk = d.BATT_TERM_COEFF_OK === "1";
+    var hasCore = !!(dispSoh || fcc || coeffOk && d.BATT_RAW_SOH);
+    if (!hasCore) {
+      return {
+        ready: false,
+        text: "当前缺少必要的电池健康度或容量读数，暂不生成估算摘要；请刷新状态或接入设备后重试。"
+      };
+    }
+    var lines = [
+      "【梦华萤律 · 电池健康只读摘要】",
+      "采样时间：" + formatClockHm(Date.now()) + (d.DEVICE_MODEL ? " · 机型：" + d.DEVICE_MODEL : ""),
+      "系统表显健康度：" + (dispSoh || "—") + (cycle ? " · 循环 " + cycle + " 次" : ""),
+      "模型反推健康度：" + (coeffOk && th.rawSohText !== "—" ? th.rawSohText : "暂不能估算（未匹配设备树补偿表）"),
+      "容量对比：设计 " + th.designCapText + " / 表显满充 " + (fcc ? fcc + " mAh" : "—") + " / 模型反推 " + (coeffOk ? th.rawFccText : "—")
+    ];
+    if (th.qmaxText !== "—")
+      lines.push("化学容量 Qmax：" + th.qmaxText);
+    if (th.csvTrendText !== "—")
+      lines.push("CSV 会话库仑积分参考：" + th.csvTrendText);
+    if (th.cellsText !== "—")
+      lines.push("双电芯电压：" + th.cellsText);
+    if (th.fvDecText !== "—")
+      lines.push("浮充下调量 FV_DEC：" + th.fvDecText);
+    var validSessions = Array.isArray(sessions) ? sessions.length : 0;
+    if (validSessions > 0)
+      lines.push("已统计本地会话数：" + validSessions + " 份（各口径独立展示，不强取均值）");
+    return { ready: true, text: lines.join(`
+`) };
+  }
 
   // webroot-src/js/ui-core.js
   var toastTimer = null;
@@ -2357,6 +3265,9 @@
         ["modalBackdrop", "modal"],
         ["cropModal", "cropModal"],
         ["optionSheet", "optionSheet"],
+        ["searchSheet", "searchSheet"],
+        ["pendingSheet", "pendingSheet"],
+        ["homeEditSheet", "homeEditSheet"],
         ["ruleEditSheet", "ruleEdit"],
         ["appPickerSheet", "appPicker"],
         ["presetSheet", "presetSheet"],
@@ -2916,10 +3827,15 @@
     $("modalBody").textContent = body;
     var confirmBtn = $("modalConfirm");
     var cancelBtn = $("modalCancel");
-    if (confirmBtn)
+    if (confirmBtn) {
       confirmBtn.textContent = opts.confirmText || "确认";
+      confirmBtn.disabled = false;
+      confirmBtn.classList.toggle("danger", !!opts.confirmDanger);
+      confirmBtn.classList.toggle("primary", !opts.confirmDanger);
+    }
     if (cancelBtn)
       cancelBtn.textContent = opts.cancelText || "取消";
+    runtime.modalBusy = false;
     runtime.modalCallback = onConfirm || null;
     var mb = $("modalBackdrop");
     var wasHidden = mb.hidden;
@@ -3165,8 +4081,8 @@
   }
   var uiPrefsSyncTimer = 0;
   function collectUiPrefsSnapshot() {
-    return {
-      v: 1,
+    var out = {
+      v: 2,
       uiStyle: readUiPref(UI_STYLE_KEY, "miuix"),
       themeMode: readUiPref(UI_THEME_KEY, "auto"),
       amoledDark: readUiPref("mht_amoled_dark", "0"),
@@ -3175,6 +4091,22 @@
       fontScaleMode: readUiPref(UI_FONT_SCALE_KEY, "system"),
       uiDensity: readUiPref(UI_DENSITY_KEY, "expert")
     };
+    try {
+      var fRaw = readUiPref(UI_FAVORITES_KEY, "");
+      if (fRaw)
+        out.favorites = JSON.parse(fRaw);
+    } catch (e) {}
+    try {
+      var hRaw = readUiPref(UI_HOME_CONFIG_KEY, "");
+      if (hRaw)
+        out.homeConfig = JSON.parse(hRaw);
+    } catch (e) {}
+    try {
+      var cRaw = readUiPref(UI_THEME_COMBOS_KEY, "");
+      if (cRaw)
+        out.themeCombos = JSON.parse(cRaw);
+    } catch (e) {}
+    return out;
   }
   function scheduleUiPrefsSync() {
     if (!hasKsu())
@@ -3601,6 +4533,18 @@
     }
     if (p.uiDensity === "simple" || p.uiDensity === "expert") {
       applyUiDensity(p.uiDensity, false, true);
+    }
+    if (Array.isArray(p.favorites)) {
+      writeUiPref(UI_FAVORITES_KEY, JSON.stringify(p.favorites));
+      state.favorites = p.favorites;
+    }
+    if (p.homeConfig && typeof p.homeConfig === "object") {
+      writeUiPref(UI_HOME_CONFIG_KEY, JSON.stringify(p.homeConfig));
+      state.homeConfig = p.homeConfig;
+    }
+    if (Array.isArray(p.themeCombos)) {
+      writeUiPref(UI_THEME_COMBOS_KEY, JSON.stringify(p.themeCombos));
+      state.themeCombos = p.themeCombos;
     }
     return true;
   }
@@ -4509,304 +5453,6 @@
     return { ok: true, error: "" };
   }
 
-  // webroot-src/js/registry.js
-  var PAGE_REGISTRY = [
-    {
-      id: "overview:battery_detail",
-      tab: "overview",
-      groupSlot: "diag_health",
-      title: "电池全部数据",
-      techName: "batt_health / deep_spec",
-      shortHint: "查看去虚标健康度、容量对比、双电芯压差与历史趋势。",
-      keywords: ["电池", "健康度", "SOH", "FCC", "Qmax", "FV_DEC", "双电芯", "冰川", "压差"],
-      applyTiming: "instant",
-      density: "both",
-      ready: false
-    },
-    {
-      id: "charging:thermal",
-      tab: "charging",
-      groupSlot: "charging_core",
-      title: "智能温控与亮屏快充",
-      techName: "THERMAL_TARGET / BRIGHT_SCREEN_CAP",
-      shortHint: "调节充电平衡温度与亮屏/息屏电流上限，应用后 1–2 秒热生效。",
-      keywords: ["温控", "温度", "亮屏", "快充", "息屏", "电流", "thermal", "bright", "fcc"],
-      applyTiming: "instant",
-      density: "both",
-      ready: true
-    },
-    {
-      id: "charging:proto",
-      tab: "charging",
-      groupSlot: "charging_proto",
-      title: "协议开关与 55W PPS",
-      techName: "UFCS / SVOOC / PPS / PD_WIRED_BOOST",
-      shortHint: "管理快充协议、55W PPS 激活策略与固定 9V PD 有线提速。",
-      keywords: ["协议", "UFCS", "PPS", "SVOOC", "VOOC", "55W", "PD", "9V", "WIRED_ICL", "WIRED_FCC"],
-      applyTiming: "replug",
-      density: "both",
-      ready: true
-    },
-    {
-      id: "charging:limit",
-      tab: "charging",
-      groupSlot: "charging_sched",
-      title: "自定义停充与临时充满",
-      techName: "CHARGE_LIMIT / PLC_BYPASS",
-      shortHint: "到达设定电量自动停充或转旁路供电，并支持本次临时充满 100%。",
-      keywords: ["停充", "阈值", "旁路", "PLC", "临时充满", "护电池", "limit", "soc"],
-      applyTiming: "instant",
-      density: "both",
-      ready: true
-    },
-    {
-      id: "charging:night",
-      tab: "charging",
-      groupSlot: "charging_sched",
-      title: "分时段 / 夜间慢充",
-      techName: "NIGHT_MODE / NIGHT_THERMAL_TARGET",
-      shortHint: "在设定时段内自动收紧温控与电流，支持跨午夜，时段外自动恢复。",
-      keywords: ["夜间", "慢充", "分时段", "定时", "跨午夜", "night", "sleep"],
-      applyTiming: "instant",
-      density: "both",
-      ready: true
-    },
-    {
-      id: "charging:app",
-      tab: "charging",
-      groupSlot: "charging_sched",
-      title: "前台应用联动充电",
-      techName: "APP_CHARGE_RULES",
-      shortHint: "按前台运行应用自动切换温和控温、限流或旁路策略，切出即还原。",
-      keywords: ["应用", "前台", "联动", "游戏", "边玩边充", "旁路", "app"],
-      applyTiming: "instant",
-      density: "both",
-      ready: true
-    },
-    {
-      id: "charging:expert",
-      tab: "charging",
-      groupSlot: "charging_expert",
-      title: "高级调参（专家模式）",
-      techName: "PID / HOOK / FAILSAFE / FV_TARGET",
-      shortHint: "调整高温退回、内核钩子、三协议封顶、恒压 PID 与过压保护阈值。",
-      keywords: ["专家", "高级", "PID", "钩子", "hook", "failsafe", "过压", "壳温", "fv"],
-      applyTiming: "instant",
-      density: "expert",
-      ready: true
-    },
-    {
-      id: "features:zram",
-      tab: "features",
-      groupSlot: "features_perf",
-      title: "ZRAM 与 LZ4KDS 内存压缩",
-      techName: "ZRAM / LZ4KDS / SDDC",
-      shortHint: "管理内存压缩容量与算法，支持免冲突内置 LZ4KDS 侧载。",
-      keywords: ["ZRAM", "内存", "压缩", "LZ4KDS", "LZ4KD", "SDDC", "zstd", "后台"],
-      applyTiming: "reboot",
-      density: "both",
-      ready: true
-    },
-    {
-      id: "features:display_oc",
-      tab: "features",
-      groupSlot: "features_perf",
-      title: "亮屏 / 解锁恢复超频高刷",
-      techName: "DISPLAY_OC_RESTORE",
-      shortHint: "息屏或解锁后自动跳板恢复 141Hz/144Hz 等超频刷新率。",
-      keywords: ["高刷", "刷新率", "超频", "144", "141", "130", "跳板", "display", "oc", "hz"],
-      applyTiming: "instant",
-      density: "both",
-      ready: true
-    },
-    {
-      id: "features:touch",
-      tab: "features",
-      groupSlot: "features_perf",
-      title: "触控采样率优化",
-      techName: "TOUCH_RATE / touch_rules",
-      shortHint: "设置全局触控采样率并按前台应用自动切换，XML 开关重启生效。",
-      keywords: ["触控", "采样率", "360", "240", "120", "touch", "游戏"],
-      applyTiming: "instant",
-      density: "both",
-      ready: true
-    },
-    {
-      id: "features:volume",
-      tab: "features",
-      groupSlot: "features_daily",
-      title: "媒体音量总阶数",
-      techName: "ro.config.media_vol_steps",
-      shortHint: "细化媒体音量调节步进（默认 30 阶），修改后重启生效。",
-      keywords: ["音量", "阶数", "步进", "30", "50", "volume", "media_vol_steps"],
-      applyTiming: "reboot",
-      density: "both",
-      ready: true
-    },
-    {
-      id: "features:jierong",
-      tab: "features",
-      groupSlot: "features_sysbatt",
-      title: "电池解容（底压校准）",
-      techName: "GAUGE_SHUTDOWN_VOLTAGE",
-      shortHint: "压低软件关机电压释放低电量余量，关闭或卸载自动还原原厂。",
-      keywords: ["解容", "关机电压", "截止电压", "2800", "3100", "续航", "shutdown"],
-      applyTiming: "instant",
-      density: "both",
-      ready: true
-    },
-    {
-      id: "features:super_ps",
-      tab: "features",
-      groupSlot: "features_sysbatt",
-      title: "防超级省电",
-      techName: "LOW_BATT_HOLD",
-      shortHint: "阻止低电量时强制切入超级省电模式，支持原生策略与电量伪装。",
-      keywords: ["防超级省电", "省电", "2%", "低电量", "super_ps", "low_batt"],
-      applyTiming: "instant",
-      density: "both",
-      ready: true
-    },
-    {
-      id: "diag:adv",
-      tab: "diag",
-      groupSlot: "diag_tools",
-      title: "多协议握手与链路阻抗",
-      techName: "adv_info",
-      shortHint: "按需只读查看握手协议、适配器档位与输入/回路阻抗估算。",
-      keywords: ["握手", "阻抗", "内阻", "线材", "适配器", "adv"],
-      applyTiming: "instant",
-      density: "expert",
-      ready: true
-    },
-    {
-      id: "diag:hooks",
-      tab: "diag",
-      groupSlot: "diag_tools",
-      title: "进程、内核钩子与控制节点",
-      techName: "cvchg.ko / Votable",
-      shortHint: "自检守护进程、内核钩子健康态、KMI 核验与实时控制选票节点。",
-      keywords: ["进程", "钩子", "节点", "KMI", "cvchg", "votable", "选票", "hook"],
-      applyTiming: "instant",
-      density: "expert",
-      ready: true
-    },
-    {
-      id: "diag:conflicts",
-      tab: "diag",
-      groupSlot: "diag_tools",
-      title: "冲突模块一键体检",
-      techName: "conflicts_scan",
-      shortHint: "只读排查同类充电、ZRAM、解容、触控或音量模块并引导处理。",
-      keywords: ["冲突", "体检", "扫描", "避让", "conflict"],
-      applyTiming: "instant",
-      density: "both",
-      ready: true
-    },
-    {
-      id: "diag:logs",
-      tab: "diag",
-      groupSlot: "diag_tools",
-      title: "日志、诊断包与维护重置",
-      techName: "logs / diag_bundle / service",
-      shortHint: "查看实时日志、导出脱敏诊断包，或重启/停用服务与恢复默认。",
-      keywords: ["日志", "诊断包", "导出", "重置", "服务", "向导", "log", "bundle"],
-      applyTiming: "instant",
-      density: "both",
-      ready: true
-    },
-    {
-      id: "settings:appearance",
-      tab: "settings",
-      groupSlot: "settings_core",
-      title: "外观与主题",
-      techName: "theme / fontScale / density / wallpaper",
-      shortHint: "定制界面风格、明暗主题、萤律青配色、字号缩放、信息密度与壁纸。",
-      keywords: ["外观", "主题", "壁纸", "字号", "大字", "缩放", "简洁", "专家", "萤律青", "深色", "AMOLED"],
-      applyTiming: "instant",
-      density: "both",
-      ready: true
-    },
-    {
-      id: "settings:shell",
-      tab: "settings",
-      groupSlot: "settings_core",
-      title: "「萤律」App 壳集成",
-      techName: "com.menghua.tempo / Tile / Notify",
-      shortHint: "配置下拉「萤律充电」磁贴动作与插电实时通知（简洁/详细双态）。",
-      keywords: ["APK", "外壳", "萤律", "磁贴", "通知", "tile", "notify", "shell"],
-      applyTiming: "instant",
-      density: "both",
-      ready: true
-    },
-    {
-      id: "settings:update",
-      tab: "settings",
-      groupSlot: "settings_core",
-      title: "检查更新",
-      techName: "update.json / SHA-256",
-      shortHint: "分别核对梦华萤律模块与「萤律」App 最新版本并安全校验安装。",
-      keywords: ["更新", "版本", "升级", "下载", "update", "sha256"],
-      applyTiming: "reboot",
-      density: "both",
-      ready: true
-    }
-  ];
-  var SETTING_REGISTRY = [
-    { id: "charge_enable", confKey: "CHARGE_ENABLE", pageId: "charging:thermal", groupSlot: "charging_core", title: "充电接管总开关", techName: "CHARGE_ENABLE", unit: "", applyTiming: "instant", density: "both", keywords: ["总开关", "接管", "控充"] },
-    { id: "thermal_target", confKey: "THERMAL_TARGET", pageId: "charging:thermal", groupSlot: "charging_core", title: "温控目标", techName: "THERMAL_TARGET", unit: "°C", applyTiming: "instant", density: "both", keywords: ["温度", "温控", "thermal"] },
-    { id: "bright_cap_max", confKey: "BRIGHT_SCREEN_CAP_MAX", pageId: "charging:thermal", groupSlot: "charging_core", title: "亮屏电流上限", techName: "BRIGHT_SCREEN_CAP_MAX", unit: "mA", applyTiming: "instant", density: "both", keywords: ["亮屏", "快充", "电流"] },
-    { id: "screen_off_cap_max", confKey: "SCREEN_OFF_CAP_MAX", pageId: "charging:thermal", groupSlot: "charging_core", title: "息屏电流上限", techName: "SCREEN_OFF_CAP_MAX", unit: "mA", applyTiming: "instant", density: "both", keywords: ["息屏", "快充", "电流"] },
-    { id: "pps_55w_ko", confKey: "PPS_55W_KO_ENABLE", pageId: "charging:proto", groupSlot: "charging_proto", title: "55W PPS 激活", techName: "PPS_55W_KO_ENABLE", unit: "", applyTiming: "replug", density: "both", keywords: ["55W", "PPS", "5A"] },
-    { id: "pd_wired_boost", confKey: "PD_WIRED_BOOST_ENABLE", pageId: "charging:proto", groupSlot: "charging_proto", title: "固定档 PD 9V 提速", techName: "PD_WIRED_BOOST_ENABLE", unit: "", applyTiming: "instant", density: "both", keywords: ["PD", "9V", "充电宝", "提速"] },
-    { id: "pd_wired_icl", confKey: "PD_WIRED_ICL_MA", pageId: "charging:proto", groupSlot: "charging_proto", title: "有线输入电流上限", techName: "WIRED_ICL", unit: "mA", applyTiming: "instant", density: "expert", keywords: ["ICL", "WIRED_ICL", "PD", "输入电流"] },
-    { id: "pd_wired_fcc", confKey: "PD_WIRED_FCC_MA", pageId: "charging:proto", groupSlot: "charging_proto", title: "电池充电电流上限", techName: "WIRED_FCC", unit: "mA", applyTiming: "instant", density: "expert", keywords: ["FCC", "WIRED_FCC", "PD", "电池电流"] },
-    { id: "charge_limit_soc", confKey: "CHARGE_LIMIT_SOC", pageId: "charging:limit", groupSlot: "charging_sched", title: "停充目标电量", techName: "CHARGE_LIMIT_SOC", unit: "%", applyTiming: "instant", density: "both", keywords: ["停充", "电量", "80%", "85%"] },
-    { id: "charge_limit_hyst", confKey: "CHARGE_LIMIT_HYST", pageId: "charging:limit", groupSlot: "charging_sched", title: "停充恢复回差", techName: "CHARGE_LIMIT_HYST", unit: "%", applyTiming: "instant", density: "both", keywords: ["回差", "恢复", "停充"] },
-    { id: "night_mode_enable", confKey: "NIGHT_MODE_ENABLE", pageId: "charging:night", groupSlot: "charging_sched", title: "启用夜间慢充", techName: "NIGHT_MODE_ENABLE", unit: "", applyTiming: "instant", density: "both", keywords: ["夜间", "慢充", "分时段"] },
-    { id: "night_start_hm", confKey: "NIGHT_START_HM", pageId: "charging:night", groupSlot: "charging_sched", title: "夜间开始时间", techName: "NIGHT_START_HM", unit: "", applyTiming: "instant", density: "both", keywords: ["开始时间", "夜间", "23:00"] },
-    { id: "night_end_hm", confKey: "NIGHT_END_HM", pageId: "charging:night", groupSlot: "charging_sched", title: "夜间结束时间", techName: "NIGHT_END_HM", unit: "", applyTiming: "instant", density: "both", keywords: ["结束时间", "夜间", "07:00"] },
-    { id: "night_thermal_target", confKey: "NIGHT_THERMAL_TARGET", pageId: "charging:night", groupSlot: "charging_sched", title: "夜间温控目标", techName: "NIGHT_THERMAL_TARGET", unit: "°C", applyTiming: "instant", density: "both", keywords: ["夜间", "温控", "38"] },
-    { id: "night_cap_max", confKey: "NIGHT_CAP_MAX", pageId: "charging:night", groupSlot: "charging_sched", title: "夜间电流封顶", techName: "NIGHT_CAP_MAX", unit: "mA", applyTiming: "instant", density: "both", keywords: ["夜间", "电流", "限流"] },
-    { id: "app_charge_thermal", confKey: "APP_CHARGE_GENTLE_THERMAL", pageId: "charging:app", groupSlot: "charging_sched", title: "前台温和控温目标", techName: "APP_CHARGE_GENTLE_THERMAL", unit: "°C", applyTiming: "instant", density: "both", keywords: ["前台", "游戏", "温控"] },
-    { id: "app_charge_cap", confKey: "APP_CHARGE_CAP_MA", pageId: "charging:app", groupSlot: "charging_sched", title: "前台限流上限", techName: "APP_CHARGE_CAP_MA", unit: "mA", applyTiming: "instant", density: "both", keywords: ["前台", "限流", "游戏"] },
-    { id: "app_charge_bypass", confKey: "APP_CHARGE_BYPASS_MIN_SOC", pageId: "charging:app", groupSlot: "charging_sched", title: "旁路最低电量", techName: "APP_CHARGE_BYPASS_MIN_SOC", unit: "%", applyTiming: "instant", density: "both", keywords: ["旁路", "最低电量", "游戏"] },
-    { id: "zram_size", confKey: "ZRAM_SIZE_MB", pageId: "features:zram", groupSlot: "features_perf", title: "内存压缩容量", techName: "ZRAM_SIZE_MB", unit: "MB", applyTiming: "instant", density: "both", keywords: ["ZRAM", "内存", "压缩", "16G"] },
-    { id: "zram_algo", confKey: "ZRAM_ALGO", pageId: "features:zram", groupSlot: "features_perf", title: "压缩算法", techName: "ZRAM_ALGO", unit: "", applyTiming: "reboot", density: "both", keywords: ["算法", "LZ4KDS", "zstd", "lz4"] },
-    { id: "display_oc_delay", confKey: "DISPLAY_OC_DELAY_MS", pageId: "features:display_oc", groupSlot: "features_perf", title: "超频恢复延迟", techName: "DISPLAY_OC_DELAY_MS", unit: "ms", applyTiming: "instant", density: "expert", keywords: ["高刷", "延迟", "指纹"] },
-    { id: "display_oc_gap", confKey: "DISPLAY_OC_STEP_GAP_MS", pageId: "features:display_oc", groupSlot: "features_perf", title: "跳板档位间隔", techName: "DISPLAY_OC_STEP_GAP_MS", unit: "ms", applyTiming: "instant", density: "expert", keywords: ["跳板", "间隔", "130"] },
-    { id: "touch_rate", confKey: "TOUCH_RATE", pageId: "features:touch", groupSlot: "features_perf", title: "触控采样率", techName: "TOUCH_RATE", unit: "Hz", applyTiming: "instant", density: "both", keywords: ["触控", "采样率", "360Hz"] },
-    { id: "media_volume", confKey: "MEDIA_VOLUME_STEPS", pageId: "features:volume", groupSlot: "features_daily", title: "媒体音量总阶数", techName: "ro.config.media_vol_steps", unit: "阶", applyTiming: "reboot", density: "both", keywords: ["音量", "阶数", "30"] },
-    { id: "shutdown_volt", confKey: "GAUGE_SHUTDOWN_VOLTAGE", pageId: "features:jierong", groupSlot: "features_sysbatt", title: "软件关机电压", techName: "GAUGE_SHUTDOWN_VOLTAGE", unit: "mV", applyTiming: "instant", density: "both", keywords: ["解容", "关机电压", "2800"] },
-    { id: "term_volt", confKey: "GAUGE_TERM_VOLTAGE", pageId: "features:jierong", groupSlot: "features_sysbatt", title: "电量计截止电压", techName: "GAUGE_TERM_VOLTAGE", unit: "mV", applyTiming: "instant", density: "expert", keywords: ["解容", "截止电压", "电量计"] },
-    { id: "engage_max_temp", confKey: "ENGAGE_MAX_TEMP", pageId: "charging:expert", groupSlot: "charging_expert", title: "高温退回阈值", techName: "ENGAGE_MAX_TEMP", unit: "°C", applyTiming: "instant", density: "expert", keywords: ["高温", "退回", "49.5"] },
-    { id: "failsafe", confKey: "FAILSAFE", pageId: "charging:expert", groupSlot: "charging_expert", title: "过压保护线", techName: "FAILSAFE", unit: "mV", applyTiming: "instant", density: "expert", keywords: ["过压", "锁存", "FAILSAFE"] }
-  ];
-  var APPLY_TIMING_LABELS = {
-    instant: "应用后热生效",
-    replug: "重新拔插后生效",
-    reboot: "需重启生效"
-  };
-  function getPageMeta(id) {
-    var k = String(id || "").trim();
-    for (var i = 0;i < PAGE_REGISTRY.length; i++) {
-      if (PAGE_REGISTRY[i].id === k)
-        return PAGE_REGISTRY[i];
-    }
-    return null;
-  }
-  function getSettingMeta(confKey) {
-    var k = String(confKey || "").trim();
-    for (var i = 0;i < SETTING_REGISTRY.length; i++) {
-      if (SETTING_REGISTRY[i].confKey === k)
-        return SETTING_REGISTRY[i];
-    }
-    return null;
-  }
-  function applyTimingLabel(timing) {
-    return APPLY_TIMING_LABELS[timing] || APPLY_TIMING_LABELS.instant;
-  }
-
   // webroot-src/js/touch.js
   function setEmptyTip(box, text) {
     if (!box)
@@ -5321,49 +5967,42 @@
     var el = $(id);
     if (!el)
       return null;
+    var failField = function(msg) {
+      setFieldError(el, msg);
+      toast(msg);
+      try {
+        el.scrollIntoView({ block: "center", behavior: "smooth" });
+      } catch (e) {}
+      try {
+        el.focus();
+      } catch (e2) {}
+      return null;
+    };
     var raw = String(el.value || "").trim();
-    if (!raw) {
-      toast("请填写有效数值: " + label);
-      return null;
-    }
+    if (!raw)
+      return failField("请填写有效数值: " + label);
     var n = Number(raw);
-    if (!isFinite(n)) {
-      toast("数值格式无效: " + label);
-      return null;
-    }
+    if (!isFinite(n))
+      return failField("数值格式无效: " + label);
     var val = Math.round(n * (scale || 1));
-    if (!isFinite(val) || val < 0 || val > 1e9) {
-      toast("数值超出允许范围: " + label);
-      return null;
-    }
+    if (!isFinite(val) || val < 0 || val > 1e9)
+      return failField("数值超出允许范围: " + label);
     var lim = confKey && FORM_LIMITS[confKey];
     if (lim) {
       if (val < lim.min || val > lim.max) {
         var rangeTxt = scale === 10 ? (lim.min / 10).toFixed(1) + "–" + (lim.max / 10).toFixed(1) + "°C" : lim.min + "–" + lim.max;
-        toast(label + " 超出允许范围 (" + rangeTxt + ")");
-        try {
-          el.focus();
-        } catch (e) {}
-        return null;
+        return failField(label + " 超出允许范围 (" + rangeTxt + ")");
       }
+      setFieldError(el, "");
       return val;
     }
     var mn = el.min !== "" ? Number(el.min) : NaN;
     var mx = el.max !== "" ? Number(el.max) : NaN;
-    if (isFinite(mn) && n < mn) {
-      toast(label + " 不能小于 " + el.min);
-      try {
-        el.focus();
-      } catch (e) {}
-      return null;
-    }
-    if (isFinite(mx) && n > mx) {
-      toast(label + " 不能大于 " + el.max);
-      try {
-        el.focus();
-      } catch (e) {}
-      return null;
-    }
+    if (isFinite(mn) && n < mn)
+      return failField(label + " 不能小于 " + el.min);
+    if (isFinite(mx) && n > mx)
+      return failField(label + " 不能大于 " + el.max);
+    setFieldError(el, "");
     return val;
   }
   function syncFsRecoverMax(warnMv) {
@@ -6044,12 +6683,37 @@
           formatSize: fmtZramSize
         });
         toast(outcome.message);
+        if (typeof hooks.recordRecentChange === "function") {
+          var firstKey = pairs.length ? pairs[0].split("=")[0] : "";
+          var meta0 = getSettingMeta(firstKey);
+          var isFeatureKey = /^(ZRAM_|TOUCH_|MEDIA_VOLUME_|DISPLAY_OC_|GAUGE_|SHUTDOWN_|LOW_BATT_)/.test(firstKey);
+          hooks.recordRecentChange({
+            label: opts.changeLabel || (meta0 ? meta0.title : pairs.length > 1 ? "批量配置（" + pairs.length + " 项）" : firstKey),
+            stage: outcome.stage,
+            summary: outcome.message,
+            pageId: meta0 && meta0.pageId || state.subpage || "",
+            domain: isFeatureKey ? "feature" : "charging"
+          });
+        }
         if (!opts.keepDirty)
           setDirty(isFormDirty());
         await hooks.loadStatus(true);
         return true;
       } else {
-        toast(formatCmdError(res, kv, "保存失败"));
+        var errTxt = formatCmdError(res, kv, "保存失败");
+        toast(errTxt);
+        if (typeof hooks.recordRecentChange === "function") {
+          var fKey = pairs.length ? pairs[0].split("=")[0] : "";
+          var fMeta = getSettingMeta(fKey);
+          var fIsFeat = /^(ZRAM_|TOUCH_|MEDIA_VOLUME_|DISPLAY_OC_|GAUGE_|SHUTDOWN_|LOW_BATT_)/.test(fKey);
+          hooks.recordRecentChange({
+            label: opts.changeLabel || (fMeta ? fMeta.title : "配置保存"),
+            stage: "write_failed",
+            summary: errTxt,
+            pageId: fMeta && fMeta.pageId || state.subpage || "",
+            domain: fIsFeat ? "feature" : "charging"
+          });
+        }
         if (opts.onRollback)
           opts.onRollback();
         if (opts.revertOnFail)
@@ -6062,13 +6726,15 @@
     }
   }
   function renderPresets(d) {
-    var badge = $("presetCurrent");
+    var badges = [$("presetCurrent"), $("chargingPresetBadge")];
     var dirVal = $("dirPresetVal");
     var btns = document.querySelectorAll("[data-preset]");
     if (!d) {
-      if (badge) {
-        badge.className = "badge";
-        badge.textContent = "—";
+      for (var bi0 = 0;bi0 < badges.length; bi0++) {
+        if (badges[bi0]) {
+          badges[bi0].className = "badge";
+          badges[bi0].textContent = "—";
+        }
       }
       if (dirVal) {
         dirVal.textContent = "—";
@@ -6082,7 +6748,10 @@
     }
     var matched = matchPreset(d);
     var dirty = !!state.dirty;
-    if (badge) {
+    for (var bi = 0;bi < badges.length; bi++) {
+      var badge = badges[bi];
+      if (!badge)
+        continue;
       badge.className = "badge";
       if (dirty) {
         badge.classList.add("warn");
@@ -6112,6 +6781,9 @@
       var on = !dirty && !!matched && matched.id === id;
       btns[i].classList.toggle("active", on);
       btns[i].setAttribute("aria-pressed", on ? "true" : "false");
+      var tagEl = btns[i].querySelector(".preset-card__state");
+      if (tagEl)
+        tagEl.textContent = on ? "当前" : "";
     }
   }
   function openPresetSheet() {
@@ -6663,18 +7335,20 @@
 
   // webroot-src/js/subpages.js
   var TAB_INDEX_ID = {
+    overview: "overviewIndex",
     charging: "chargingIndex",
     features: "featuresIndex",
     diag: "diagIndex",
     settings: "settingsIndex"
   };
   var TAB_STAGE_ID = {
+    overview: "overviewStage",
     charging: "chargingStage",
     features: "featuresStage",
     diag: "diagStage",
     settings: "settingsStage"
   };
-  var MANAGED_TABS = ["charging", "features", "diag", "settings"];
+  var MANAGED_TABS = ["overview", "charging", "features", "diag", "settings"];
   function fmtSizeShort(mb) {
     var v = num(mb, 0) / 1024;
     if (!isFinite(v) || v <= 0)
@@ -6761,8 +7435,18 @@
       mainBar.hidden = !!meta;
     if (subBar)
       subBar.hidden = !meta;
-    if (titleEl && meta)
-      titleEl.textContent = meta.title;
+    if (titleEl && meta) {
+      var titleText = meta.title;
+      if (key === "features:zram" && !isPkr110Device(state.status || {})) {
+        titleText = "ZRAM 内存压缩";
+      }
+      titleEl.textContent = titleText;
+    }
+    if (typeof hooks.syncSubpageFav === "function") {
+      try {
+        hooks.syncSubpageFav(key);
+      } catch (e) {}
+    }
   }
   function hideAllStages(restoreTab) {
     for (var i = 0;i < MANAGED_TABS.length; i++) {
@@ -6846,6 +7530,17 @@
     syncTopbar();
     if (typeof state.syncBackTop === "function")
       state.syncBackTop();
+    var retEl = state.subpageReturnEl;
+    state.subpageReturnEl = null;
+    if (retEl && typeof retEl.focus === "function" && document.contains(retEl)) {
+      try {
+        retEl.focus({ preventScroll: true });
+      } catch (e) {
+        try {
+          retEl.focus();
+        } catch (e2) {}
+      }
+    }
   }
   function confirmLeaveIfDirty(onProceed) {
     if (!state.dirty) {
@@ -6903,7 +7598,7 @@
       }
     }
   }
-  function setDirVal(id, text, tone) {
+  function setDirVal(id, text, tone, subText) {
     var el = $(id);
     if (!el)
       return;
@@ -6915,6 +7610,11 @@
       el.classList.add("is-warn");
     else if (tone === "muted")
       el.classList.add("is-muted");
+    var subEl = $(id + "Sub");
+    if (subEl) {
+      subEl.textContent = subText || "";
+      subEl.hidden = !subText;
+    }
   }
   function renderSubpageSummaries(d) {
     if (!d)
@@ -6970,20 +7670,29 @@
     var uCap = Math.round(num(d.CFG_UFCS_CAP_MAX || d.CFG_CAP_MAX, 13700));
     var hookTxt = d.HOOK_LOADED === "1" ? "KO 钩子就绪" : "用户态降级";
     setDirVal("dirChargingExpertVal", (state.hvUnlocked ? "高压已解锁 · " : "") + hookTxt + " · " + (uCap / 1000).toFixed(1) + "A", state.hvUnlocked ? "warn" : "");
+    var isPkr110 = isPkr110Device(d);
+    var zramDirTitle = $("dirFeaturesZramTitle");
+    if (zramDirTitle)
+      zramDirTitle.textContent = isPkr110 ? "ZRAM 与 LZ4KDS 内存压缩" : "ZRAM 内存压缩";
+    var zramDirSummary = $("dirFeaturesZramSummary");
+    if (zramDirSummary) {
+      zramDirSummary.textContent = isPkr110 ? "内存压缩容量、算法与内置 LZ4KDS 侧载" : "内存压缩容量与本机内核支持算法";
+    }
     var bState = zramLz4kdsState(d);
     var isSddcDefer = d.ZRAM_LZ4KDS_CONFLICT_KIND === "sddc" || d.ZRAM_LZ4KDS_DEFER_SOURCE === "sddc";
     if (d.ZRAM_LZ4KDS_CONFLICT === "1") {
-      setDirVal("dirFeaturesZramVal", isSddcDefer ? "SDDC 已激活 · 已让渡" : "外挂接管 · 已让渡", "warn");
+      setDirVal("dirFeaturesZramVal", isSddcDefer ? "SDDC 已激活 · 已让渡" : "外挂接管 · 已让渡", "warn", "");
     } else if (bState.key === "active") {
-      setDirVal("dirFeaturesZramVal", fmtSizeShort(d.ZRAM_SIZE_ACTIVE_MB || d.CFG_ZRAM_SIZE_MB) + " · 内置 LZ4KDS", "ok");
+      setDirVal("dirFeaturesZramVal", fmtSizeShort(d.ZRAM_SIZE_ACTIVE_MB || d.CFG_ZRAM_SIZE_MB) + " · 内置 LZ4KDS", "ok", "");
     } else if (bState.key === "pending") {
-      setDirVal("dirFeaturesZramVal", "LZ4KDS 待重启生效", "warn");
+      setDirVal("dirFeaturesZramVal", "待重启生效", "warn", "已写入内置 LZ4KDS，重启后加载");
     } else if (d.CFG_ZRAM_ENABLE === "1") {
       var zMb = d.ZRAM_ACTIVE === "1" ? d.ZRAM_SIZE_ACTIVE_MB : d.CFG_ZRAM_SIZE_MB;
       var zAl = String(d.ZRAM_ALGO_ACTIVE || d.CFG_ZRAM_ALGO || "zstd");
-      setDirVal("dirFeaturesZramVal", fmtSizeShort(zMb) + " · " + zAl, "ok");
+      var zSub = d.ZRAM_ACTIVE === "1" && d.ZRAM_MANAGED !== "1" ? "目标 " + fmtSizeShort(d.CFG_ZRAM_SIZE_MB) + " / " + (d.CFG_ZRAM_ALGO || "—") + "，重新应用后重建" : "";
+      setDirVal("dirFeaturesZramVal", fmtSizeShort(zMb) + " · " + zAl, zSub ? "warn" : "ok", zSub);
     } else {
-      setDirVal("dirFeaturesZramVal", "已关闭", "muted");
+      setDirVal("dirFeaturesZramVal", "已关闭", "muted", "");
     }
     var maxHz = num(d.DISPLAY_MAX_HZ, 0);
     var ocOn = d.CFG_DISPLAY_OC_RESTORE_ENABLE === "1";
@@ -7006,11 +7715,11 @@
     var volCfg = Math.round(num(d.CFG_MEDIA_VOLUME_STEPS, 30));
     var volAct = Math.round(num(d.MEDIA_VOLUME_ACTIVE, 0));
     if (volCfg === 0) {
-      setDirVal("dirFeaturesVolumeVal", "原厂", "muted");
+      setDirVal("dirFeaturesVolumeVal", "原厂", "muted", "");
     } else if (volAct === volCfg && d.MEDIA_VOLUME_PROP_MANAGED === "1") {
-      setDirVal("dirFeaturesVolumeVal", volCfg + " 阶 · 已生效", "ok");
+      setDirVal("dirFeaturesVolumeVal", volCfg + " 阶 · 已生效", "ok", "");
     } else {
-      setDirVal("dirFeaturesVolumeVal", volCfg + " 阶 · 待重启", "warn");
+      setDirVal("dirFeaturesVolumeVal", volAct > 0 ? "当前 " + volAct + " 阶" : volCfg + " 阶 · 待重启", "warn", volAct > 0 ? "当前 " + volAct + " 阶，重启后目标 " + volCfg + " 阶" : "已保存 " + volCfg + " 阶，重启后生效");
     }
     if (d.CFG_SHUTDOWN_ENABLE !== "0") {
       var sdMv = Math.round(num(d.CFG_GAUGE_SHUTDOWN_VOLTAGE, 2800));
@@ -7222,69 +7931,90 @@
   }
   function syncCsvSheet(csvLines, current) {
     var list = [], i;
-    for (i = 0;i < csvLines.length; i++)
-      list.push(csvLines[i].slice(4).split("|"));
+    for (i = 0;i < csvLines.length; i++) {
+      var seg = csvLines[i].slice(4).split("|");
+      var nm0 = seg[0] || "";
+      var rows0 = Number(seg[1]) || 0;
+      list.push({
+        name: nm0,
+        rows: rows0,
+        tsMs: parseCsvTimestampMs(nm0),
+        estCapMah: Number(seg[2]) || 0,
+        peakTempC: Number(seg[3]) || 0,
+        peakVbatV: Number(seg[4]) || 0
+      });
+    }
+    state.csvSessionsCache = list;
     var box = $("csvOptions");
     if (box) {
       box.textContent = "";
-      for (i = 0;i < list.length; i++) {
-        var nm = list[i][0], rows = list[i][1] || 0;
-        var rowWrap = document.createElement("div");
-        rowWrap.className = "mx-opt-row";
-        var btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "mx-opt";
-        btn.setAttribute("role", "option");
-        btn.setAttribute("data-v", nm);
-        btn.setAttribute("aria-selected", nm === current ? "true" : "false");
-        btn.appendChild(svgCheckIcon());
-        var optText = document.createElement("span");
-        optText.className = "mx-opt__text";
-        var optTitle = document.createElement("span");
-        optTitle.className = "mx-opt__title";
-        optTitle.textContent = nm;
-        var optSummary = document.createElement("span");
-        optSummary.className = "mx-opt__summary";
-        optSummary.textContent = rows + " 行";
-        optText.appendChild(optTitle);
-        optText.appendChild(optSummary);
-        btn.appendChild(optText);
-        btn.addEventListener("click", function() {
-          var v = this.getAttribute("data-v");
-          var sel = $("csvSelect");
-          if (sel)
-            sel.value = v;
-          markCsvSelected();
-          closeCsvSheet();
-          loadCsvData(v);
-        });
-        var delBtn = document.createElement("button");
-        delBtn.type = "button";
-        delBtn.className = "mx-opt__del";
-        delBtn.setAttribute("data-del", nm);
-        delBtn.setAttribute("aria-label", "删除 " + nm);
-        delBtn.setAttribute("title", "删除此记录");
-        delBtn.appendChild(svgTrashIcon());
-        delBtn.addEventListener("click", function(ev) {
-          ev.stopPropagation();
-          var targetFile = this.getAttribute("data-del");
-          requestDeleteCsv(targetFile);
-        });
-        rowWrap.appendChild(btn);
-        rowWrap.appendChild(delBtn);
-        box.appendChild(rowWrap);
+      var groups = groupCsvSessionsByDate(list);
+      for (var gi = 0;gi < groups.length; gi++) {
+        var grp = groups[gi];
+        var gHead = document.createElement("div");
+        gHead.className = "csv-date-group-head";
+        gHead.textContent = grp.label + "（" + grp.items.length + " 份）";
+        box.appendChild(gHead);
+        for (i = 0;i < grp.items.length; i++) {
+          var it = grp.items[i];
+          var nm = it.name, rows = it.rows || 0;
+          var rowWrap = document.createElement("div");
+          rowWrap.className = "mx-opt-row";
+          var btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "mx-opt";
+          btn.setAttribute("role", "option");
+          btn.setAttribute("data-v", nm);
+          btn.setAttribute("aria-selected", nm === current ? "true" : "false");
+          btn.appendChild(svgCheckIcon());
+          var optText = document.createElement("span");
+          optText.className = "mx-opt__text";
+          var optTitle = document.createElement("span");
+          optTitle.className = "mx-opt__title";
+          optTitle.textContent = nm;
+          var optSummary = document.createElement("span");
+          optSummary.className = "mx-opt__summary";
+          optSummary.textContent = rows + " 条采样";
+          optText.appendChild(optTitle);
+          optText.appendChild(optSummary);
+          btn.appendChild(optText);
+          btn.addEventListener("click", function() {
+            var v = this.getAttribute("data-v");
+            var sel = $("csvSelect");
+            if (sel)
+              sel.value = v;
+            markCsvSelected();
+            closeCsvSheet();
+            loadCsvData(v);
+          });
+          var delBtn = document.createElement("button");
+          delBtn.type = "button";
+          delBtn.className = "mx-opt__del";
+          delBtn.setAttribute("data-del", nm);
+          delBtn.setAttribute("aria-label", "删除 " + nm);
+          delBtn.setAttribute("title", "删除此记录");
+          delBtn.appendChild(svgTrashIcon());
+          delBtn.addEventListener("click", function(ev) {
+            ev.stopPropagation();
+            var targetFile = this.getAttribute("data-del");
+            requestDeleteCsv(targetFile);
+          });
+          rowWrap.appendChild(btn);
+          rowWrap.appendChild(delBtn);
+          box.appendChild(rowWrap);
+        }
       }
     }
     var lbl = $("csvSelectValue");
     if (lbl)
-      lbl.textContent = current || "—";
+      lbl.textContent = current || "暂无会话";
     var sm = $("csvSelectSummary");
     if (sm) {
       var cur = null;
       for (i = 0;i < list.length; i++)
-        if (list[i][0] === current)
+        if (list[i].name === current)
           cur = list[i];
-      sm.textContent = cur ? (cur[1] || 0) + " 行 · 共 " + list.length + " 份会话" : "暂无充电会话记录";
+      sm.textContent = cur ? (cur.rows || 0) + " 条采样 · 共 " + list.length + " 份会话" : "暂无充电会话记录；插入充电器持续充电后自动生成首条记录";
     }
     return current || "";
   }
@@ -8323,7 +9053,7 @@
     if (k === "nonstandard_kmi")
       return HOOK_FAIL_TEXT.nonstandard_kmi;
     if (k === "unknown")
-      return "无法识别内核 KMI：uname -r 与 /proc/version 均无法解析出标准 GKI KMI。请确认内核是否为官方 6.6-android15-8-4k；模块已 fail-closed 降级用户态控流，不会盲插 KO。";
+      return "无法识别内核 KMI：uname -r 与 /proc/version 均无法解析出标准 GKI KMI。当前模块内置多 KMI 内核模块（GKI 6.6 / 6.12，实验性 6.1 / 6.18），请确认运行官方 GKI 内核；模块已 fail-closed 降级用户态控流，不会盲插 KO。";
     return "";
   }
   function parseTfgState(d) {
@@ -8411,22 +9141,29 @@
       svcPill.className = "badge is-tappable " + (svcUp ? "ok" : "warn");
       svcPill.textContent = svcUp ? zwUp ? "守护活跃 · 控充中 ›" : "守护运行中 ›" : "服务未运行 ›";
     }
+    var isPkr110 = isPkr110Device(d);
+    var lzTitleEl = $("ovLz4kdsTitle");
+    if (lzTitleEl)
+      lzTitleEl.textContent = isPkr110 ? "LZ4KDS 内存压缩" : "ZRAM 内存压缩";
     var bState = zramLz4kdsState(d);
     var ratioTxt = formatZramRatio(d.ZRAM_MM_ORIG_BYTES, d.ZRAM_MM_COMPR_BYTES);
     var savedTxt = formatMiB(d.ZRAM_SDDC_SAVED_BYTES);
     var isSddcDefer = d.ZRAM_LZ4KDS_CONFLICT_KIND === "sddc" || d.ZRAM_LZ4KDS_DEFER_SOURCE === "sddc";
     if (d.ZRAM_LZ4KDS_CONFLICT === "1") {
       setOvTile("ovLz4kds", "warn", isSddcDefer ? "SDDC 已激活 · 已让渡" : "外挂接管 · 已让渡", (isSddcDefer ? "当前 ZRAM 已激活 SDDC" : d.ZRAM_LZ4KDS_EXT_ID || "独立模块") + (ratioTxt !== "—" ? " · " + ratioTxt : ""));
-    } else if (bState.key === "active") {
+    } else if (isPkr110 && bState.key === "active") {
       var sub1 = (savedTxt !== "—" ? "省 " + savedTxt : fmtZramSize(d.ZRAM_SIZE_ACTIVE_MB || d.CFG_ZRAM_SIZE_MB)) + (ratioTxt !== "—" ? " (" + ratioTxt + ")" : "");
       setOvTile("ovLz4kds", "ok", "内置生效 · " + (d.ZRAM_ALGO_ACTIVE || "lz4kds"), sub1);
-    } else if (bState.key === "pending") {
+    } else if (isPkr110 && bState.key === "pending") {
       setOvTile("ovLz4kds", "warn", "已写入 · 待重启", "重启后生效内置 LZ4KDS");
     } else if (d.CFG_ZRAM_ENABLE === "1") {
       var algo = String(d.ZRAM_ALGO_ACTIVE || d.CFG_ZRAM_ALGO || "zstd");
-      setOvTile("ovLz4kds", "ok", "原厂 " + algo + (ratioTxt !== "—" ? " (" + ratioTxt + ")" : ""), fmtZramSize(d.ZRAM_SIZE_ACTIVE_MB || d.CFG_ZRAM_SIZE_MB));
+      setOvTile("ovLz4kds", "ok", (isPkr110 ? "原厂 " : "") + algo + (ratioTxt !== "—" ? " (" + ratioTxt + ")" : ""), fmtZramSize(d.ZRAM_SIZE_ACTIVE_MB || d.CFG_ZRAM_SIZE_MB));
     } else {
-      setOvTile("ovLz4kds", "offline", "未启用", ratioTxt !== "—" ? "系统默认 · " + ratioTxt : "点击配置 ZRAM / LZ4KDS");
+      var defaultAlgo = String(d.ZRAM_ALGO_ACTIVE || "").trim();
+      var defaultMb = fmtZramSize(d.ZRAM_SIZE_ACTIVE_MB);
+      var universalSub = !isPkr110 && defaultAlgo && defaultMb !== "—" ? "系统默认 " + defaultMb + " · " + defaultAlgo + (ratioTxt !== "—" ? " (" + ratioTxt + ")" : "") : ratioTxt !== "—" ? "系统默认 · " + ratioTxt : isPkr110 ? "点击配置 ZRAM / LZ4KDS" : "点击配置 ZRAM 容量与算法";
+      setOvTile("ovLz4kds", "offline", "未启用", universalSub);
     }
     var p55 = pps55wViewState(d);
     setOvTile("ovPps55w", p55.tone, p55.label, p55.sub);
@@ -8582,7 +9319,7 @@
       if (d.KO_FALLBACK === "1" || d.HOOK_LOADED !== "1") {
         var effTh = (num(d.EFF_THERMAL_TARGET, 430) / 10).toFixed(1);
         var effPps = num(d.EFF_PPS_SETPOINT, 4550);
-        addNotice("warn", "Ace 5 Pro 已进入用户态安全降级（内核钩子不可用）：温控目标 " + effTh + "°C，PPS 目标 " + effPps + "mV，UFCS 目标 ≤4500mV；满充票拦截/阶梯改写/WARM 扩展关闭。");
+        addNotice("warn", "已进入用户态安全降级（内核钩子不可用）：温控目标 " + effTh + "°C，PPS 目标 " + effPps + "mV，UFCS 目标 ≤4500mV；满充票拦截/阶梯改写/WARM 扩展关闭。");
       } else if (d.CFG_FULL_HOOK_ENABLE !== "1") {
         addNotice("warn", "满充票拦截未开启，PPS/UFCS 可能在原厂满充阈值附近误判满充而掉回 5V。");
       }
@@ -8732,15 +9469,20 @@
     var curOnline = !!(state.status && state.status.WIRED_ONLINE === "1");
     while (svg.firstChild)
       svg.removeChild(svg.firstChild);
+    var wrap = $("liveChartWrap");
     if (buf.length < 2) {
+      if (wrap)
+        wrap.classList.add("is-empty");
       if (nowEl)
         nowEl.textContent = "— W";
       if (rangeEl)
-        rangeEl.textContent = curOnline ? "等待数据" : "未插电";
+        rangeEl.textContent = curOnline ? "等待首个样本" : "未插电 · 等待采样";
       if (hintEl)
-        hintEl.textContent = curOnline ? "实时 · 最近 10 分钟" : "未插电 · 等待插电采样";
+        hintEl.textContent = curOnline ? "实时 · 最近 10 分钟" : "未插电 · 可点击查看历史会话";
       return;
     }
+    if (wrap)
+      wrap.classList.remove("is-empty");
     var W = 340, H = 76, padT = 8, padB = 8;
     var vals = [];
     for (var i = 0;i < buf.length; i++)
@@ -9038,6 +9780,8 @@
     var tfgT = tfgInfo.sampled ? tfgInfo.temp : -1;
     var svs = parseSvoocStat(d);
     state.status = d;
+    state.statusFailed = false;
+    state.lastStatusAt = Date.now();
     if (!state.statusLoadedOnce) {
       state.statusLoadedOnce = true;
       if (document.documentElement && document.documentElement.classList) {
@@ -9046,20 +9790,65 @@
     }
     if ($("aboutVersion"))
       $("aboutVersion").textContent = d.MOD_VERSION || "—";
+    var fgAppName = d.APP_CHARGE_ACTIVE === "1" && d.APP_CHARGE_FG_PKG ? appLabel(d.APP_CHARGE_FG_PKG) || d.APP_CHARGE_FG_PKG : "";
+    var sc = resolveOverviewScenario(d, { fgAppName, lastProtection: state.lastProtection });
+    if (sc.isProtection && sc.protectionLabel) {
+      state.lastProtection = { label: sc.protectionLabel, timeText: formatClockHm(state.lastStatusAt) };
+    }
     var ph = PHASE_MAP[d.CTL_PHASE] || { text: d.CTL_PHASE || "未知", cls: "offline" };
     var pill = $("phasePill");
-    pill.className = "status-pill " + (ph.cls || "");
-    $("phaseText").textContent = ph.text;
+    pill.className = "status-pill " + (sc.pillCls || ph.cls || "");
+    $("phaseText").textContent = sc.pillText || ph.text;
     renderNotices(d);
     renderChargeLimit(d);
     renderStrategyReason(d);
     renderOtaAlert(d);
-    var rawIbat = num(d.IBAT_MA, 0);
-    var packMw = num(d.PACK_MW, 0);
-    var isDischarging = rawIbat > 0 && packMw > 0;
-    var pwrW = (isDischarging && packMw >= 50 ? "-" : "") + (packMw / 1000).toFixed(1);
-    $("heroPower").textContent = pwrW;
-    $("heroKicker").textContent = d.WIRED_ONLINE === "1" ? isDischarging ? "2S 实时包功率 · 净放电" : "2S 实时包功率" : isDischarging ? "未接入电源 · 电池待机放电" : "未接入电源 · 电池待机";
+    $("heroPower").textContent = sc.powerText;
+    $("heroKicker").textContent = sc.kicker;
+    var ecoDtboSt = $("ecoDtboStatus");
+    if (ecoDtboSt) {
+      ecoDtboSt.textContent = d.DTBO_PPS_5A === "1" ? "本机已检测 5A DTBO" : "未刷入（日常无需安装）";
+    }
+    var ecoLzSt = $("ecoLz4kdsStatus");
+    if (ecoLzSt) {
+      ecoLzSt.textContent = d.ZRAM_LZ4KDS_CONFLICT === "1" ? "外挂模块接管中（" + (d.ZRAM_LZ4KDS_EXT_ID || "独立仓") + "）" : d.ZRAM_LZ4KDS_BUILTIN_ACTIVE === "1" ? "已使用内置方案（无需另装）" : isPkr110Device(d) ? "可选二选一" : "仅 PKR110 适用";
+    }
+    var diagSumTitle = $("diagSummaryTitle");
+    var diagSumDesc = $("diagSummaryDesc");
+    var diagSumBadge = $("diagSummaryBadge");
+    if (diagSumTitle && diagSumDesc && diagSumBadge) {
+      var svcUpD = num(d.SVC_PID, 0) > 0;
+      var confCntD = Math.round(num(d.CONFLICT_PENDING_COUNT, 0));
+      var chargeOnD = d.CFG_CHARGE_ENABLE !== "0";
+      if (!svcUpD) {
+        diagSumBadge.className = "badge warn";
+        diagSumBadge.textContent = "服务未运行";
+        diagSumTitle.textContent = "后台服务未在运行";
+        diagSumDesc.textContent = "点击下方「日志、诊断包与维护重置」检查日志或重启控制服务。";
+      } else if (confCntD > 0) {
+        diagSumBadge.className = "badge warn";
+        diagSumBadge.textContent = confCntD + " 项冲突";
+        diagSumTitle.textContent = "发现 " + confCntD + " 项模块冲突待裁决";
+        diagSumDesc.textContent = "本模块已自动避让冲突域，前往「冲突模块一键体检」确认保留方案。";
+      } else if (chargeOnD && (d.KO_FALLBACK === "1" || d.HOOK_LOADED !== "1")) {
+        diagSumBadge.className = "badge warn";
+        diagSumBadge.textContent = "用户态降级";
+        diagSumTitle.textContent = "充电内核钩子未加载，已安全降级用户态";
+        diagSumDesc.textContent = "可在「进程、内核钩子与控制节点」查看 KMI 核验与钩子归因。";
+      } else {
+        diagSumBadge.className = "badge ok";
+        diagSumBadge.textContent = "状态良好";
+        diagSumTitle.textContent = chargeOnD ? "守护进程与控充引擎运行正常" : "独立功能守护运行正常（模块控充已关闭）";
+        diagSumDesc.textContent = "随时可查看下方历史充电曲线，或按需导出脱敏诊断包排查细节。";
+      }
+    }
+    var chgIdx = $("chargingIndex");
+    if (chgIdx)
+      chgIdx.classList.toggle("is-master-off", d.CFG_CHARGE_ENABLE === "0");
+    var chgOwner = $("chargeControlOwner");
+    if (chgOwner) {
+      chgOwner.textContent = d.CFG_CHARGE_ENABLE === "0" ? "当前控制方：系统原厂充电管理" : "当前控制方：梦华萤律控充引擎";
+    }
     var protoName = d.CHARGE_TYPE === "6" ? pdWiredBoostViewState(d).protoLabel : PROTO_MAP[d.CHARGE_TYPE] || "协议 " + d.CHARGE_TYPE;
     $("protoChip").textContent = "协议 " + protoName;
     $("socChip").textContent = "真实电量 " + (d.BATT_SOC || "—") + "%";
@@ -9443,6 +10232,21 @@
     }
     renderPresets(d);
     renderSubpageSummaries(d);
+    if (typeof hooks.refreshPending === "function") {
+      try {
+        hooks.refreshPending(d);
+      } catch (e) {}
+    }
+    if (typeof hooks.applyHomeLayout === "function") {
+      try {
+        hooks.applyHomeLayout(d);
+      } catch (e) {}
+    }
+    if (state.subpage === "overview:battery_detail" && typeof hooks.renderBatteryDetail === "function") {
+      try {
+        hooks.renderBatteryDetail(d);
+      } catch (e) {}
+    }
     if (typeof window !== "undefined" && typeof window.__menghuaShellSync === "function") {
       try {
         window.__menghuaShellSync();
@@ -9465,77 +10269,30 @@
       if (isCmdOk(res, kv)) {
         renderStatus(kv);
       } else {
-        $("phasePill").className = "status-pill offline";
-        $("phaseText").textContent = hasKsu() ? "读取失败" : "预览模式";
+        state.statusFailed = true;
+        var failSc = resolveOverviewScenario(null, { readFailed: true, lastProtection: state.lastProtection });
+        $("phasePill").className = "status-pill " + (hasKsu() ? failSc.pillCls : "offline");
+        $("phaseText").textContent = hasKsu() ? failSc.pillText : "预览模式";
+        if (hasKsu()) {
+          if ($("heroPower"))
+            $("heroPower").textContent = "—";
+          if ($("heroKicker"))
+            $("heroKicker").textContent = failSc.kicker;
+          if ($("ibatVal"))
+            $("ibatVal").textContent = "—";
+          if ($("tempVal"))
+            $("tempVal").textContent = "—";
+          if ($("targetVal"))
+            $("targetVal").textContent = "—";
+          if ($("thermalCeil"))
+            $("thermalCeil").textContent = "—";
+        }
         renderNotices({});
       }
     } finally {
       if (myStatusGen === statusGen)
         polling = false;
     }
-  }
-  function fillHealthSheet(d) {
-    function setv(id, v) {
-      if ($(id))
-        $(id).textContent = v === "" || v === undefined || v === null ? "—" : v;
-    }
-    setv("hsSoh", d.HEALTH_SOH && d.HEALTH_SOH !== "0" ? d.HEALTH_SOH + " %" : d.BATT_SOH && d.BATT_SOH !== "0" ? d.BATT_SOH + " %" : "—");
-    var th = formatTrueHealthSummary(d);
-    setv("hsDesignCap", th.designCapText);
-    setv("hsRawSoh", th.rawSohText);
-    setv("hsRawFcc", th.rawFccText);
-    setv("hsQmax", th.qmaxText);
-    setv("hsCellsMv", th.cellsText);
-    setv("hsFvDec", th.fvDecText);
-    setv("hsCsvTrend", th.csvTrendText);
-    if ($("hsExplain"))
-      $("hsExplain").textContent = th.explainText;
-    var hsCycle = String(d.BATT_CYCLE || d.HEALTH_CYCLE || "").trim();
-    setv("hsCycle", hsCycle ? hsCycle + " 次" : "—");
-    setv("hsRm", d.HEALTH_RM ? d.HEALTH_RM + " mAh" : d.BATT_RM ? d.BATT_RM + " mAh" : "—");
-    setv("hsFcc", d.HEALTH_FCC ? d.HEALTH_FCC + " mAh" : d.BATT_FCC ? d.BATT_FCC + " mAh" : "—");
-    var cut = Math.round(num(d.EFF_SHUTDOWN_VOLTAGE, 0));
-    var cutSrc = String(d.EFF_SHUTDOWN_VOLTAGE_SRC || "").trim();
-    var effTerm = Math.round(num(d.EFF_GAUGE_TERM_VOLTAGE, 0));
-    var effTermSrc = String(d.EFF_GAUGE_TERM_VOLTAGE_SRC || "").trim();
-    var cutEn = d.EFF_SHUTDOWN_ENABLE === "1" || d.CFG_SHUTDOWN_ENABLE === "1";
-    var cutS = num(d.CFG_GAUGE_SHUTDOWN_VOLTAGE, cut || 2800);
-    var cutT = num(d.CFG_GAUGE_TERM_VOLTAGE, cutS);
-    var cutTermEn = d.CFG_SHUTDOWN_TERM_ENABLE === "1";
-    setv("hsCutoff", cutEn ? cutS + " mV" : cutSrc === "votable" && cut > 0 ? cut + " mV（未强制 · 实读）" : "未强制（默认 3100 mV）");
-    setv("hsTerm", cutEn && cutTermEn ? cutT + " mV" : effTermSrc === "votable" && effTerm > 0 ? effTerm + " mV（未强制 · 实读）" : "未强制（默认 3100 mV）");
-    setv("hsUvGuard", d.UV_LOW_VBAT_GUARD === "1" ? "生效中" + (d.UV_GUARD_REASON ? "：" + d.UV_GUARD_REASON : "") : "未触发");
-    setv("hsManu", d.HEALTH_MANU || "—");
-  }
-  function openHealthSheet() {
-    var layer = $("healthSheet");
-    if (!layer)
-      return;
-    if (state.status)
-      fillHealthSheet(state.status);
-    var sheet = layer.querySelector(".mx-sheet");
-    if (!sheet)
-      return;
-    var wasHidden = layer.hidden;
-    layer.classList.remove("is-open");
-    sheet.classList.remove("is-in", "is-out");
-    layer.hidden = false;
-    if (wasHidden)
-      layerBackPush("healthSheet");
-    syncScrollLock();
-    pushModalFocus(layer);
-    var started = false;
-    function startAnim() {
-      if (started)
-        return;
-      started = true;
-      layer.classList.add("is-open");
-      sheet.classList.add("is-in");
-    }
-    requestAnimationFrame(function() {
-      requestAnimationFrame(startAnim);
-    });
-    setTimeout(startAnim, 32);
   }
   function closeHealthSheet() {
     var layer = $("healthSheet");
@@ -9556,6 +10313,1189 @@
       popModalFocus(layer);
       syncScrollLock();
     }, 240);
+  }
+
+  // webroot-src/js/battery-detail.js
+  var SVG_NS2 = "http://www.w3.org/2000/svg";
+  function svgEl(tag, attrs, text) {
+    var el = document.createElementNS(SVG_NS2, tag);
+    if (attrs) {
+      for (var k in attrs) {
+        if (Object.prototype.hasOwnProperty.call(attrs, k))
+          el.setAttribute(k, String(attrs[k]));
+      }
+    }
+    if (text !== undefined && text !== null)
+      el.textContent = String(text);
+    return el;
+  }
+  function setText(id, val) {
+    var el = $(id);
+    if (!el)
+      return;
+    el.textContent = val === "" || val === undefined || val === null ? "—" : String(val);
+  }
+  function copyPlainText(text, okMsg) {
+    if (!text)
+      return;
+    var fallback = function() {
+      try {
+        var ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        var ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+        toast(ok ? okMsg || "已复制" : "复制失败，请手动长按复制");
+      } catch (e) {
+        toast("复制失败，请手动长按复制");
+      }
+    };
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function() {
+          toast(okMsg || "已复制");
+        }, fallback);
+        return;
+      }
+    } catch (e) {}
+    fallback();
+  }
+  function renderTrendChart() {
+    var svg = $("bdTrendSvg");
+    var emptyEl = $("bdTrendEmpty");
+    var metaEl = $("bdTrendMeta");
+    if (!svg)
+      return;
+    while (svg.firstChild)
+      svg.removeChild(svg.firstChild);
+    var range = state.batteryTrendRange || "30d";
+    var metric = state.batteryTrendMetric || "cap";
+    var sessions = Array.isArray(state.csvSessionsCache) ? state.csvSessionsCache : [];
+    var pts = buildBatteryHistorySeries(sessions, range, metric);
+    var rangeLabel = range === "30d" ? "近 30 天" : range === "90d" ? "近 90 天" : "全部记录";
+    var unit = metric === "temp" ? "°C" : metric === "vbat" ? "V" : "mAh";
+    var metricLabel = metric === "temp" ? "峰值温度" : metric === "vbat" ? "峰值电压" : "估算容量";
+    if (!pts.length) {
+      svg.hidden = true;
+      if (emptyEl) {
+        emptyEl.hidden = false;
+        emptyEl.textContent = "暂无可比较的记录（" + rangeLabel + " · " + metricLabel + "）";
+      }
+      if (metaEl)
+        metaEl.textContent = "完成有效完整充电会话后，将自动沉淀可对比的历史样本。";
+      return;
+    }
+    svg.hidden = false;
+    if (emptyEl)
+      emptyEl.hidden = true;
+    var W = 320, H = 112, padL = 38, padR = 12, padT = 14, padB = 22;
+    var plotW = W - padL - padR;
+    var plotH = H - padT - padB;
+    var vals = pts.map(function(p) {
+      return p.value;
+    });
+    var minV = Math.min.apply(null, vals);
+    var maxV = Math.max.apply(null, vals);
+    if (Math.abs(maxV - minV) < 0.000001) {
+      minV = Math.max(0, minV - (metric === "vbat" ? 0.1 : metric === "temp" ? 2 : 100));
+      maxV = maxV + (metric === "vbat" ? 0.1 : metric === "temp" ? 2 : 100);
+    }
+    var span = maxV - minV;
+    var fmtTick = function(v) {
+      return metric === "vbat" ? v.toFixed(2) : metric === "temp" ? v.toFixed(1) : String(Math.round(v));
+    };
+    svg.appendChild(svgEl("line", { x1: padL, y1: padT, x2: W - padR, y2: padT, stroke: "var(--mx-border)", "stroke-dasharray": "3 3" }));
+    svg.appendChild(svgEl("line", { x1: padL, y1: H - padB, x2: W - padR, y2: H - padB, stroke: "var(--mx-border)" }));
+    svg.appendChild(svgEl("text", { x: padL - 4, y: padT + 4, "text-anchor": "end", fill: "var(--mx-text-muted)", "font-size": 9 }, fmtTick(maxV)));
+    svg.appendChild(svgEl("text", { x: padL - 4, y: H - padB, "text-anchor": "end", fill: "var(--mx-text-muted)", "font-size": 9 }, fmtTick(minV)));
+    var color = metric === "temp" ? "var(--mx-amber)" : metric === "vbat" ? "var(--mx-green)" : "var(--mx-primary)";
+    var coords = [];
+    for (var i = 0;i < pts.length; i++) {
+      var x = pts.length === 1 ? padL + plotW / 2 : padL + plotW * i / (pts.length - 1);
+      var y = padT + plotH * (1 - (pts[i].value - minV) / span);
+      coords.push([x, y, pts[i]]);
+    }
+    if (coords.length > 1) {
+      var dStr = "M " + coords.map(function(c) {
+        return c[0].toFixed(1) + " " + c[1].toFixed(1);
+      }).join(" L ");
+      svg.appendChild(svgEl("path", { d: dStr, fill: "none", stroke: color, "stroke-width": 2.2, "stroke-linecap": "round", "stroke-linejoin": "round" }));
+    }
+    for (var j = 0;j < coords.length; j++) {
+      svg.appendChild(svgEl("circle", { cx: coords[j][0].toFixed(1), cy: coords[j][1].toFixed(1), r: 3.2, fill: color }));
+    }
+    svg.appendChild(svgEl("text", { x: padL, y: H - 5, "text-anchor": "start", fill: "var(--mx-text-muted)", "font-size": 9 }, pts[0].label));
+    if (pts.length > 1) {
+      svg.appendChild(svgEl("text", { x: W - padR, y: H - 5, "text-anchor": "end", fill: "var(--mx-text-muted)", "font-size": 9 }, pts[pts.length - 1].label));
+    }
+    var latest = pts[pts.length - 1];
+    if (metaEl) {
+      metaEl.textContent = rangeLabel + "共 " + pts.length + " 份样本 · 最新 " + fmtTick(latest.value) + " " + unit + "（范围 " + fmtTick(Math.min.apply(null, vals)) + "–" + fmtTick(Math.max.apply(null, vals)) + " " + unit + "）";
+    }
+  }
+  function renderBatteryDetail(d) {
+    d = d || state.status || {};
+    var th = formatTrueHealthSummary(d);
+    var dispSohRaw = d.HEALTH_SOH && d.HEALTH_SOH !== "0" ? d.HEALTH_SOH : d.BATT_SOH && d.BATT_SOH !== "0" ? d.BATT_SOH : "";
+    var dispSohNum = Number(dispSohRaw);
+    var coeffOk = d.BATT_TERM_COEFF_OK === "1";
+    var rawSohNum = Number(d.BATT_RAW_SOH);
+    var capped = d.BATT_RAW_SOH_CAPPED === "1";
+    setText("bdDispSoh", dispSohRaw ? dispSohRaw + "%" : "—");
+    var cycleTxt = String(d.BATT_CYCLE || d.HEALTH_CYCLE || "").trim();
+    setText("bdDispSohSub", cycleTxt ? "已完成 " + cycleTxt + " 次循环" : "系统电量计表显值");
+    if (coeffOk && isFinite(rawSohNum) && rawSohNum > 0) {
+      if (capped && isFinite(dispSohNum) && dispSohNum >= 100) {
+        setText("bdModelSoh", rawSohNum.toFixed(1) + "%–100%");
+        setText("bdModelSohSub", "系统表显已封顶 100%，呈下界估算区间");
+      } else {
+        setText("bdModelSoh", rawSohNum.toFixed(1) + "%");
+        var sohOff = Number(d.BATT_TERM_SOH_OFFSET);
+        setText("bdModelSohSub", isFinite(sohOff) && sohOff !== 0 ? "已扣除表显正向补偿 " + (sohOff > 0 ? "+" : "") + Math.round(sohOff) + "%" : "当前档位无补偿偏移，与表显一致");
+      }
+    } else {
+      setText("bdModelSoh", "暂不能估算");
+      setText("bdModelSohSub", "当前设备未匹配设备树补偿表或读数不完整");
+    }
+    setText("bdDesignCap", th.designCapText);
+    var dispFcc = d.HEALTH_FCC || d.BATT_FCC || "";
+    setText("bdDispFcc", dispFcc ? dispFcc + " mAh" : "—");
+    setText("bdRawFcc", coeffOk ? th.rawFccText : "暂不能估算");
+    var deltaTxt = "—";
+    var dispFccNum = Number(dispFcc);
+    var rawFccNum = Number(d.BATT_RAW_FCC);
+    if (coeffOk && d.BATT_FCC_ACTUAL_DELTA !== undefined && d.BATT_FCC_ACTUAL_DELTA !== "" && isFinite(Number(d.BATT_FCC_ACTUAL_DELTA))) {
+      var dn = Math.round(Number(d.BATT_FCC_ACTUAL_DELTA));
+      deltaTxt = (dn > 0 ? "+" : "") + dn + " mAh";
+    } else if (coeffOk && isFinite(dispFccNum) && dispFccNum > 0 && isFinite(rawFccNum) && rawFccNum > 0) {
+      var diffFcc = Math.round(dispFccNum - rawFccNum);
+      deltaTxt = (diffFcc > 0 ? "+" : "") + diffFcc + " mAh";
+    }
+    setText("bdActualDelta", deltaTxt);
+    setText("bdModelBasisText", th.explainText);
+    var coeffStr = [];
+    if (d.BATT_TERM_SOH_OFFSET !== undefined && d.BATT_TERM_SOH_OFFSET !== "")
+      coeffStr.push("SOH 静态系数 " + d.BATT_TERM_SOH_OFFSET + "%");
+    if (d.BATT_TERM_FCC_OFFSET !== undefined && d.BATT_TERM_FCC_OFFSET !== "")
+      coeffStr.push("FCC 静态系数 " + d.BATT_TERM_FCC_OFFSET + " mAh");
+    if (d.BATT_TERM_VBAT_UV && num(d.BATT_TERM_VBAT_UV, 0) > 0)
+      coeffStr.push("对应截止电压 " + Math.round(num(d.BATT_TERM_VBAT_UV, 0) / 1000) + " mV");
+    setText("bdStaticCoeffLine", coeffStr.length ? coeffStr.join(" · ") : "未读取到设备树静态系数档位");
+    var sampleTime = state.lastStatusAt ? formatClockHm(state.lastStatusAt) : "—";
+    setText("bdQmaxVal", th.qmaxText);
+    setText("bdQmaxMeta", th.qmaxText !== "—" ? "电量计化学容量 · 采样 " + sampleTime : "当前内核未暴露 Qmax 节点");
+    setText("bdCsvRefVal", th.csvTrendText);
+    var estSamples = Math.round(num(d.CSV_EST_SAMPLES, 0));
+    setText("bdCsvRefMeta", estSamples > 0 ? "基于近 " + estSamples + " 份有效满充会话库仑积分（与 Qmax 独立参考，不强取均值）" : "暂无满足 ΔSOC ≥ 20% 的有效历史充电会话");
+    var c1 = Number(d.CELL1_MV);
+    var c2 = Number(d.CELL2_MV);
+    var hasC1 = d.CELL1_MV !== undefined && d.CELL1_MV !== "" && isFinite(c1) && c1 > 0;
+    var hasC2 = d.CELL2_MV !== undefined && d.CELL2_MV !== "" && isFinite(c2) && c2 > 0;
+    setText("bdCell1", hasC1 ? Math.round(c1) + " mV" : "—");
+    setText("bdCell2", hasC2 ? Math.round(c2) + " mV" : "—");
+    if (hasC1 && hasC2) {
+      var diffMv = d.CELL_DIFF_MV !== undefined && d.CELL_DIFF_MV !== "" && isFinite(Number(d.CELL_DIFF_MV)) ? Math.round(Number(d.CELL_DIFF_MV)) : Math.abs(Math.round(c1 - c2));
+      setText("bdCellDiff", diffMv + " mV（实时读数）");
+    } else {
+      setText("bdCellDiff", "暂无压差");
+    }
+    setText("bdFvDec", th.fvDecText);
+    setText("bdRmVal", d.HEALTH_RM ? d.HEALTH_RM + " mAh" : d.BATT_RM ? d.BATT_RM + " mAh" : "—");
+    var cutEn = d.EFF_SHUTDOWN_ENABLE === "1" || d.CFG_SHUTDOWN_ENABLE === "1";
+    var cutS = num(d.CFG_GAUGE_SHUTDOWN_VOLTAGE, num(d.EFF_SHUTDOWN_VOLTAGE, 2800));
+    setText("bdCutoffVal", cutEn ? cutS + " mV（已接管）" : "未强制（默认 3100 mV）");
+    setText("bdManuVal", d.HEALTH_MANU || "—");
+    renderTrendChart();
+    var report = formatHealthTextReport(d, state.csvSessionsCache);
+    setText("bdSummaryPreview", report.text);
+    var copyBtn = $("bdCopySummaryBtn");
+    if (copyBtn)
+      copyBtn.disabled = !report.ready;
+  }
+  function openBatteryDetail(triggerEl) {
+    state.subpageReturnEl = triggerEl || document.activeElement || null;
+    renderBatteryDetail(state.status || {});
+    openSubpage("overview:battery_detail");
+  }
+  function bindBatteryDetail() {
+    var rangeBtns = document.querySelectorAll("[data-bd-range]");
+    for (var i = 0;i < rangeBtns.length; i++) {
+      rangeBtns[i].addEventListener("click", function() {
+        var r = this.getAttribute("data-bd-range") || "30d";
+        state.batteryTrendRange = r;
+        for (var k = 0;k < rangeBtns.length; k++) {
+          var on = rangeBtns[k].getAttribute("data-bd-range") === r;
+          rangeBtns[k].classList.toggle("active", on);
+          rangeBtns[k].setAttribute("aria-pressed", on ? "true" : "false");
+        }
+        renderTrendChart();
+      });
+    }
+    var metricBtns = document.querySelectorAll("[data-bd-metric]");
+    for (var j = 0;j < metricBtns.length; j++) {
+      metricBtns[j].addEventListener("click", function() {
+        var m = this.getAttribute("data-bd-metric") || "cap";
+        state.batteryTrendMetric = m;
+        for (var k2 = 0;k2 < metricBtns.length; k2++) {
+          var on2 = metricBtns[k2].getAttribute("data-bd-metric") === m;
+          metricBtns[k2].classList.toggle("active", on2);
+          metricBtns[k2].setAttribute("aria-pressed", on2 ? "true" : "false");
+        }
+        renderTrendChart();
+      });
+    }
+    onEl("bdCopySummaryBtn", "click", function() {
+      var report = formatHealthTextReport(state.status || {}, state.csvSessionsCache);
+      if (!report.ready) {
+        toast("缺少必要读数，暂不复制估算摘要");
+        return;
+      }
+      copyPlainText(report.text, "已复制本地电池健康摘要");
+    });
+  }
+
+  // webroot-src/js/search.js
+  var TAB_LABELS = {
+    overview: "状态",
+    charging: "充电",
+    features: "功能",
+    diag: "诊断",
+    settings: "设置"
+  };
+  var searchBusy = false;
+  var searchTimer = null;
+  function highlightTargetElement(elId) {
+    if (!elId)
+      return;
+    setTimeout(function() {
+      var el = $(elId);
+      if (!el)
+        return;
+      var row = el.closest && (el.closest(".miuix-row") || el.closest(".field") || el.closest(".setting-block") || el.closest(".miuix-card")) || el;
+      try {
+        row.scrollIntoView({ block: "center", behavior: "smooth" });
+      } catch (e) {}
+      row.classList.remove("search-hit-pulse");
+      row.offsetWidth;
+      row.classList.add("search-hit-pulse");
+      setTimeout(function() {
+        row.classList.remove("search-hit-pulse");
+      }, 1800);
+    }, 240);
+  }
+  function jumpToSearchResult(item) {
+    closeSearchSheet();
+    if (!item || !item.pageId)
+      return;
+    openSubpage(item.pageId);
+    if (item.targetElId) {
+      highlightTargetElement(item.targetElId);
+    }
+  }
+  function renderSearchSuggestions(container, terms) {
+    var wrap = document.createElement("div");
+    wrap.className = "search-suggest-chips";
+    for (var i = 0;i < terms.length; i++) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chip-btn";
+      btn.textContent = terms[i];
+      btn.addEventListener("click", function(word) {
+        return function() {
+          var inp = $("globalSearchInput");
+          if (inp) {
+            inp.value = word;
+            renderSearchResults(word);
+            try {
+              inp.focus();
+            } catch (e) {}
+          }
+        };
+      }(terms[i]));
+      wrap.appendChild(btn);
+    }
+    container.appendChild(wrap);
+  }
+  function renderSearchResults(query) {
+    var list = $("globalSearchResults");
+    if (!list)
+      return;
+    list.textContent = "";
+    var q = String(query == null ? "" : query).trim();
+    if (!q) {
+      var favs = Array.isArray(state.favorites) ? state.favorites : [];
+      if (favs.length > 0) {
+        var favHead = document.createElement("div");
+        favHead.className = "search-sec-label";
+        favHead.textContent = "已收藏常用功能";
+        list.appendChild(favHead);
+        for (var fi = 0;fi < favs.length; fi++) {
+          var pm = getPageMeta(favs[fi]);
+          if (!pm)
+            continue;
+          var fBtn = document.createElement("button");
+          fBtn.type = "button";
+          fBtn.className = "search-res-row";
+          var fMain = document.createElement("span");
+          fMain.className = "search-res-main";
+          var fTitle = document.createElement("b");
+          fTitle.textContent = "★ " + pm.title;
+          var fSub = document.createElement("small");
+          fSub.textContent = (TAB_LABELS[pm.tab] || pm.tab) + " › " + pm.shortHint;
+          fMain.appendChild(fTitle);
+          fMain.appendChild(fSub);
+          fBtn.appendChild(fMain);
+          fBtn.addEventListener("click", function(pid) {
+            return function() {
+              jumpToSearchResult({ pageId: pid });
+            };
+          }(pm.id));
+          list.appendChild(fBtn);
+        }
+      }
+      var sugHead = document.createElement("div");
+      sugHead.className = "search-sec-label";
+      sugHead.textContent = "快速直达关键词";
+      list.appendChild(sugHead);
+      renderSearchSuggestions(list, suggestSearchTerms(""));
+      var tip = document.createElement("p");
+      tip.className = "touch-tip";
+      tip.textContent = "支持搜中文白话（电流、旁路、夜间、压缩、健康度）与技术缩写（ICL / FCC / 144 / Qmax / KMI）。";
+      list.appendChild(tip);
+      return;
+    }
+    var hits = searchRegistry(q, { deviceStatus: state.status || null });
+    if (!hits.length) {
+      var empty = document.createElement("div");
+      empty.className = "search-empty";
+      var ep = document.createElement("p");
+      ep.textContent = "未找到与「" + q + "」匹配的页面或设置项，可试试相近词：";
+      empty.appendChild(ep);
+      renderSearchSuggestions(empty, suggestSearchTerms(q));
+      list.appendChild(empty);
+      return;
+    }
+    var shown = hits.slice(0, 24);
+    for (var i = 0;i < shown.length; i++) {
+      var item = shown[i];
+      var pageMeta = getPageMeta(item.pageId);
+      var tabName = pageMeta ? TAB_LABELS[pageMeta.tab] || pageMeta.tab : "";
+      var pathTxt = item.kind === "page" ? tabName + " › 二级页" : tabName + " › " + (pageMeta ? pageMeta.title : item.pageId);
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "search-res-row";
+      var main = document.createElement("span");
+      main.className = "search-res-main";
+      var title = document.createElement("b");
+      title.textContent = item.title;
+      var sub = document.createElement("small");
+      sub.textContent = pathTxt + (item.techName ? " · " + item.techName : "");
+      main.appendChild(title);
+      main.appendChild(sub);
+      var tag = document.createElement("span");
+      tag.className = "search-res-tag";
+      tag.textContent = item.kind === "page" ? "页面" : "设置项";
+      btn.appendChild(main);
+      btn.appendChild(tag);
+      btn.addEventListener("click", function(target) {
+        return function() {
+          jumpToSearchResult(target);
+        };
+      }(item));
+      list.appendChild(btn);
+    }
+  }
+  function openSearchSheet() {
+    var layer = $("searchSheet");
+    if (!layer || searchBusy)
+      return;
+    var sheet = layer.querySelector(".mx-sheet");
+    if (!sheet)
+      return;
+    if (searchTimer) {
+      clearTimeout(searchTimer);
+      searchTimer = null;
+    }
+    var wasHidden = layer.hidden;
+    layer.classList.remove("is-open");
+    sheet.classList.remove("is-in", "is-out");
+    layer.hidden = false;
+    if (wasHidden)
+      layerBackPush("searchSheet");
+    syncScrollLock();
+    pushModalFocus(layer);
+    var inp = $("globalSearchInput");
+    if (inp)
+      inp.value = "";
+    renderSearchResults("");
+    var started = false;
+    function startAnim() {
+      if (started)
+        return;
+      started = true;
+      layer.classList.add("is-open");
+      sheet.classList.add("is-in");
+      if (inp) {
+        try {
+          inp.focus();
+        } catch (e) {}
+      }
+    }
+    requestAnimationFrame(function() {
+      requestAnimationFrame(startAnim);
+    });
+    searchTimer = setTimeout(startAnim, 32);
+  }
+  function closeSearchSheet() {
+    var layer = $("searchSheet");
+    if (!layer || layer.hidden || searchBusy)
+      return;
+    if (layerBackRequestClose("searchSheet"))
+      return;
+    searchBusy = true;
+    if (searchTimer) {
+      clearTimeout(searchTimer);
+      searchTimer = null;
+    }
+    var sheet = layer.querySelector(".mx-sheet");
+    if (sheet) {
+      sheet.classList.remove("is-in");
+      sheet.classList.add("is-out");
+    }
+    layer.classList.remove("is-open");
+    setTimeout(function() {
+      layer.hidden = true;
+      if (sheet)
+        sheet.classList.remove("is-out");
+      searchBusy = false;
+      popModalFocus(layer);
+      syncScrollLock();
+    }, 240);
+  }
+  function bindGlobalSearch() {
+    onEl("btnGlobalSearch", "click", openSearchSheet);
+    onEl("globalSearchInput", "input", function() {
+      renderSearchResults(this.value);
+    });
+    var layer = $("searchSheet");
+    if (layer) {
+      layer.addEventListener("click", function(e) {
+        if (e.target && e.target.hasAttribute && e.target.hasAttribute("data-close")) {
+          closeSearchSheet();
+        }
+      });
+    }
+  }
+
+  // webroot-src/js/personalize.js
+  var HOME_CARD_CATALOG = [
+    { id: "featureOverviewCard", label: "功能落地总览（6 宫格）" },
+    { id: "healthCard", label: "电池核心" },
+    { id: "chargeCard", label: "充电通道" },
+    { id: "thermalCard", label: "智能温控" }
+  ];
+  var HOME_QUICK_ACTION_POOL = [
+    { id: "preset", label: "切换场景", isBoost: true, desc: "打开一键场景预设" },
+    { id: "temp_full", label: "临时充满", isBoost: true, desc: "前往本次临时充满 100% 设置" },
+    { id: "limit", label: "停充设置", isBoost: false, desc: "调整停充阈值与旁路" },
+    { id: "night", label: "夜间慢充", isBoost: false, desc: "配置分时段慢充窗口" },
+    { id: "battery", label: "电池详情", isBoost: false, desc: "查看真健康度与历史趋势" },
+    { id: "display_oc", label: "高刷恢复", isBoost: false, desc: "管理与测试超频高刷恢复" },
+    { id: "diag_logs", label: "日志与诊断", isBoost: false, desc: "导出脱敏诊断包与服务维护" }
+  ];
+  function defaultHomeConfig() {
+    return {
+      showQuickActions: false,
+      quickActions: ["preset", "temp_full", "limit"],
+      cards: HOME_CARD_CATALOG.map(function(c) {
+        return { id: c.id, visible: true };
+      })
+    };
+  }
+  function normalizeHomeConfig(raw) {
+    var def = defaultHomeConfig();
+    if (!raw || typeof raw !== "object")
+      return def;
+    var showQuick = !!raw.showQuickActions;
+    var qa = Array.isArray(raw.quickActions) ? raw.quickActions.filter(function(id) {
+      return HOME_QUICK_ACTION_POOL.some(function(a) {
+        return a.id === id;
+      });
+    }).slice(0, 3) : def.quickActions.slice();
+    if (!qa.length)
+      qa = def.quickActions.slice();
+    var seen = {};
+    var cards = [];
+    if (Array.isArray(raw.cards)) {
+      for (var i = 0;i < raw.cards.length; i++) {
+        var item = raw.cards[i];
+        if (!item || !item.id || seen[item.id])
+          continue;
+        if (!HOME_CARD_CATALOG.some(function(c) {
+          return c.id === item.id;
+        }))
+          continue;
+        seen[item.id] = 1;
+        cards.push({ id: item.id, visible: item.visible !== false });
+      }
+    }
+    for (var j = 0;j < HOME_CARD_CATALOG.length; j++) {
+      var cid = HOME_CARD_CATALOG[j].id;
+      if (!seen[cid])
+        cards.push({ id: cid, visible: true });
+    }
+    return { showQuickActions: showQuick, quickActions: qa, cards };
+  }
+  function loadJsonPref(key, fallback) {
+    try {
+      var raw = readUiPref(key, "");
+      if (!raw)
+        return fallback;
+      var parsed = JSON.parse(raw);
+      return parsed !== null && parsed !== undefined ? parsed : fallback;
+    } catch (e) {
+      return fallback;
+    }
+  }
+  function saveJsonPref(key, val) {
+    try {
+      writeUiPref(key, JSON.stringify(val));
+    } catch (e) {}
+    scheduleUiPrefsSync();
+  }
+  function recordRecentChange(entry) {
+    if (!entry)
+      return;
+    var list = Array.isArray(state.recentChanges) ? state.recentChanges : [];
+    list.unshift({
+      ts: formatClockHm(Date.now()),
+      label: String(entry.label || "参数变更"),
+      stage: String(entry.stage || "saved_and_applied"),
+      summary: String(entry.summary || ""),
+      pageId: String(entry.pageId || ""),
+      domain: String(entry.domain || "general")
+    });
+    if (list.length > 20)
+      list.length = 20;
+    state.recentChanges = list;
+    refreshPendingBadge(state.status || {});
+  }
+  function refreshPendingBadge(d) {
+    var items = buildPendingItems(d || state.status || {}, state.recentChanges || []);
+    state.pendingItems = items;
+    var btn = $("btnPendingCenter");
+    if (btn) {
+      btn.hidden = items.length === 0;
+      var txt = $("pendingCenterText");
+      if (txt)
+        txt.textContent = "待处理 " + items.length + " 项";
+      var hasDanger = items.some(function(x) {
+        return x.level === "danger";
+      });
+      btn.classList.toggle("is-danger", hasDanger);
+    }
+    return items;
+  }
+  function renderPendingSheetBody() {
+    var listEl = $("pendingList");
+    var recEl = $("recentChangesList");
+    var items = refreshPendingBadge(state.status || {});
+    if (listEl) {
+      listEl.textContent = "";
+      if (!items.length) {
+        var ok = document.createElement("div");
+        ok.className = "empty-tip";
+        ok.textContent = "当前没有待处理事项，系统运行状态良好。";
+        listEl.appendChild(ok);
+      } else {
+        for (var i = 0;i < items.length; i++) {
+          var it = items[i];
+          var row = document.createElement("div");
+          row.className = "pending-item pending-item--" + (it.level || "warn");
+          var info = document.createElement("div");
+          info.className = "pending-item__info";
+          var b = document.createElement("b");
+          b.textContent = it.title;
+          var p = document.createElement("small");
+          p.textContent = it.detail;
+          info.appendChild(b);
+          info.appendChild(p);
+          var act = document.createElement("button");
+          act.type = "button";
+          act.className = "miuix-btn neutral small";
+          act.textContent = it.actionLabel || "去处理";
+          act.addEventListener("click", function(targetPage) {
+            return function() {
+              closePendingSheet();
+              if (targetPage === "overview") {
+                switchTab("overview");
+              } else if (targetPage) {
+                openSubpage(targetPage);
+              }
+            };
+          }(it.pageId));
+          row.appendChild(info);
+          row.appendChild(act);
+          listEl.appendChild(row);
+        }
+      }
+    }
+    if (recEl) {
+      recEl.textContent = "";
+      var changes = Array.isArray(state.recentChanges) ? state.recentChanges : [];
+      if (!changes.length) {
+        var empty = document.createElement("div");
+        empty.className = "empty-tip";
+        empty.textContent = "本次打开期间尚未提交配置修改。";
+        recEl.appendChild(empty);
+      } else {
+        var stageLabel = {
+          saved_and_applied: "已立即应用",
+          saved_pending_replug: "待重插",
+          saved_pending_reboot: "待重启",
+          saved_apply_failed: "应用失败",
+          write_failed: "保存失败"
+        };
+        for (var j = 0;j < changes.length; j++) {
+          var c = changes[j];
+          var cRow = document.createElement("div");
+          cRow.className = "recent-change-row";
+          var left = document.createElement("div");
+          left.className = "recent-change-main";
+          var cTitle = document.createElement("b");
+          cTitle.textContent = c.label + " · " + c.ts;
+          var cDesc = document.createElement("small");
+          cDesc.textContent = c.summary || (stageLabel[c.stage] || c.stage);
+          left.appendChild(cTitle);
+          left.appendChild(cDesc);
+          var badge = document.createElement("span");
+          var isBad = c.stage === "write_failed" || c.stage === "saved_apply_failed";
+          var isPend = c.stage === "saved_pending_reboot" || c.stage === "saved_pending_replug";
+          badge.className = "node-pill " + (isBad ? "danger" : isPend ? "warn" : "ok");
+          badge.textContent = stageLabel[c.stage] || "已记录";
+          cRow.appendChild(left);
+          cRow.appendChild(badge);
+          recEl.appendChild(cRow);
+        }
+      }
+    }
+  }
+  var pendingBusy = false;
+  var pendingTimer = null;
+  function openPendingSheet() {
+    var layer = $("pendingSheet");
+    if (!layer || pendingBusy)
+      return;
+    var sheet = layer.querySelector(".mx-sheet");
+    if (!sheet)
+      return;
+    if (pendingTimer) {
+      clearTimeout(pendingTimer);
+      pendingTimer = null;
+    }
+    renderPendingSheetBody();
+    var wasHidden = layer.hidden;
+    layer.classList.remove("is-open");
+    sheet.classList.remove("is-in", "is-out");
+    layer.hidden = false;
+    if (wasHidden)
+      layerBackPush("pendingSheet");
+    syncScrollLock();
+    pushModalFocus(layer);
+    var started = false;
+    function startAnim() {
+      if (started)
+        return;
+      started = true;
+      layer.classList.add("is-open");
+      sheet.classList.add("is-in");
+    }
+    requestAnimationFrame(function() {
+      requestAnimationFrame(startAnim);
+    });
+    pendingTimer = setTimeout(startAnim, 32);
+  }
+  function closePendingSheet() {
+    var layer = $("pendingSheet");
+    if (!layer || layer.hidden || pendingBusy)
+      return;
+    if (layerBackRequestClose("pendingSheet"))
+      return;
+    pendingBusy = true;
+    if (pendingTimer) {
+      clearTimeout(pendingTimer);
+      pendingTimer = null;
+    }
+    var sheet = layer.querySelector(".mx-sheet");
+    if (sheet) {
+      sheet.classList.remove("is-in");
+      sheet.classList.add("is-out");
+    }
+    layer.classList.remove("is-open");
+    setTimeout(function() {
+      layer.hidden = true;
+      if (sheet)
+        sheet.classList.remove("is-out");
+      pendingBusy = false;
+      popModalFocus(layer);
+      syncScrollLock();
+    }, 240);
+  }
+  function isPageFavorited(pageId) {
+    return Array.isArray(state.favorites) && state.favorites.indexOf(pageId) >= 0;
+  }
+  function syncSubpageFavButton(pageId) {
+    var btn = $("subpageFavBtn");
+    if (!btn)
+      return;
+    var key = pageId || state.subpage;
+    var fav = !!(key && isPageFavorited(key));
+    btn.classList.toggle("is-fav", fav);
+    btn.setAttribute("aria-pressed", fav ? "true" : "false");
+    btn.setAttribute("aria-label", fav ? "取消收藏此页面" : "收藏此页面");
+    btn.title = fav ? "取消收藏（不影响业务开关）" : "收藏此页面以便搜索置顶";
+  }
+  function toggleCurrentPageFavorite() {
+    var key = state.subpage;
+    if (!key)
+      return;
+    var list = Array.isArray(state.favorites) ? state.favorites.slice() : [];
+    var idx = list.indexOf(key);
+    var meta = getPageMeta(key);
+    var name = meta ? meta.title : key;
+    if (idx >= 0) {
+      list.splice(idx, 1);
+      toast("已取消收藏「" + name + "」（业务开关未变更）");
+    } else {
+      list.unshift(key);
+      if (list.length > 12)
+        list.length = 12;
+      toast("已收藏「" + name + "」，可在全局搜索首屏快速直达");
+    }
+    state.favorites = list;
+    saveJsonPref(UI_FAVORITES_KEY, list);
+    syncSubpageFavButton(key);
+  }
+  function runQuickAction(actionId) {
+    if (actionId === "preset") {
+      if (typeof hooks.openPresetSheet === "function")
+        hooks.openPresetSheet();
+      else
+        switchTab("charging");
+    } else if (actionId === "temp_full" || actionId === "limit") {
+      openSubpage("charging:limit");
+    } else if (actionId === "night") {
+      openSubpage("charging:night");
+    } else if (actionId === "battery") {
+      if (typeof hooks.openBatteryDetail === "function")
+        hooks.openBatteryDetail($("heroQuickActions"));
+      else
+        openSubpage("overview:battery_detail");
+    } else if (actionId === "display_oc") {
+      openSubpage("features:display_oc");
+    } else if (actionId === "diag_logs") {
+      openSubpage("diag:logs");
+    }
+  }
+  function applyHomeLayout(d) {
+    var cfg = normalizeHomeConfig(state.homeConfig);
+    state.homeConfig = cfg;
+    d = d || state.status || {};
+    var bar = $("heroQuickActions");
+    if (bar) {
+      bar.hidden = !cfg.showQuickActions;
+      bar.textContent = "";
+      if (cfg.showQuickActions) {
+        var phase = String(d.CTL_PHASE || "");
+        var blockBoost = d.CFG_CHARGE_ENABLE === "0" || phase === "high_temp" || d.HT_HOLD === "1" || phase === "failsafe" || phase === "failsafe_latched" || d.FAILSAFE_LATCHED === "1";
+        for (var i = 0;i < cfg.quickActions.length; i++) {
+          var aid = cfg.quickActions[i];
+          var meta = null;
+          for (var j = 0;j < HOME_QUICK_ACTION_POOL.length; j++) {
+            if (HOME_QUICK_ACTION_POOL[j].id === aid) {
+              meta = HOME_QUICK_ACTION_POOL[j];
+              break;
+            }
+          }
+          if (!meta)
+            continue;
+          var btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "hero-quick-pill";
+          btn.textContent = meta.label;
+          var disabled = !!(blockBoost && meta.isBoost);
+          btn.disabled = disabled;
+          btn.title = disabled ? "保护期或未开启模块控充时不可执行提速动作" : meta.desc;
+          btn.addEventListener("click", function(id) {
+            return function() {
+              runQuickAction(id);
+            };
+          }(meta.id));
+          bar.appendChild(btn);
+        }
+      }
+    }
+    var host = $("homeCardsContainer");
+    if (host) {
+      for (var k = 0;k < cfg.cards.length; k++) {
+        var c = cfg.cards[k];
+        var el = $(c.id);
+        if (!el)
+          continue;
+        el.hidden = !c.visible;
+        host.appendChild(el);
+      }
+    }
+  }
+  function renderHomeEditSheetBody() {
+    var cfg = normalizeHomeConfig(state.homeConfig);
+    state.homeConfig = cfg;
+    var sw = $("homeQuickShowSwitch");
+    if (sw) {
+      sw.classList.toggle("on", !!cfg.showQuickActions);
+      sw.setAttribute("aria-checked", cfg.showQuickActions ? "true" : "false");
+    }
+    var qaBox = $("homeQuickActionPick");
+    if (qaBox) {
+      qaBox.textContent = "";
+      for (var i = 0;i < HOME_QUICK_ACTION_POOL.length; i++) {
+        var act = HOME_QUICK_ACTION_POOL[i];
+        var selected = cfg.quickActions.indexOf(act.id) >= 0;
+        var chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "chip-btn" + (selected ? " active" : "");
+        chip.textContent = act.label;
+        chip.setAttribute("aria-pressed", selected ? "true" : "false");
+        chip.addEventListener("click", function(aid) {
+          return function() {
+            var next = cfg.quickActions.slice();
+            var idx = next.indexOf(aid);
+            if (idx >= 0) {
+              if (next.length <= 1) {
+                toast("至少保留 1 个快捷动作");
+                return;
+              }
+              next.splice(idx, 1);
+            } else {
+              if (next.length >= 3)
+                next.shift();
+              next.push(aid);
+            }
+            cfg.quickActions = next;
+            state.homeConfig = cfg;
+            saveJsonPref(UI_HOME_CONFIG_KEY, cfg);
+            applyHomeLayout();
+            renderHomeEditSheetBody();
+          };
+        }(act.id));
+        qaBox.appendChild(chip);
+      }
+    }
+    var cardList = $("homeCardOrderList");
+    if (cardList) {
+      cardList.textContent = "";
+      for (var j = 0;j < cfg.cards.length; j++) {
+        var item = cfg.cards[j];
+        var label = item.id;
+        for (var m = 0;m < HOME_CARD_CATALOG.length; m++) {
+          if (HOME_CARD_CATALOG[m].id === item.id) {
+            label = HOME_CARD_CATALOG[m].label;
+            break;
+          }
+        }
+        var row = document.createElement("div");
+        row.className = "home-edit-row";
+        var nameEl = document.createElement("span");
+        nameEl.className = "home-edit-name";
+        nameEl.textContent = label;
+        var ctrls = document.createElement("div");
+        ctrls.className = "home-edit-btns";
+        var upBtn = document.createElement("button");
+        upBtn.type = "button";
+        upBtn.className = "about-pill-btn";
+        upBtn.textContent = "上移";
+        upBtn.disabled = j === 0;
+        upBtn.addEventListener("click", function(idx) {
+          return function() {
+            var arr = cfg.cards.slice();
+            var tmp = arr[idx - 1];
+            arr[idx - 1] = arr[idx];
+            arr[idx] = tmp;
+            cfg.cards = arr;
+            saveJsonPref(UI_HOME_CONFIG_KEY, cfg);
+            applyHomeLayout();
+            renderHomeEditSheetBody();
+          };
+        }(j));
+        var dnBtn = document.createElement("button");
+        dnBtn.type = "button";
+        dnBtn.className = "about-pill-btn";
+        dnBtn.textContent = "下移";
+        dnBtn.disabled = j === cfg.cards.length - 1;
+        dnBtn.addEventListener("click", function(idx) {
+          return function() {
+            var arr = cfg.cards.slice();
+            var tmp = arr[idx + 1];
+            arr[idx + 1] = arr[idx];
+            arr[idx] = tmp;
+            cfg.cards = arr;
+            saveJsonPref(UI_HOME_CONFIG_KEY, cfg);
+            applyHomeLayout();
+            renderHomeEditSheetBody();
+          };
+        }(j));
+        var visBtn = document.createElement("button");
+        visBtn.type = "button";
+        visBtn.className = "about-pill-btn" + (item.visible ? " about-pill-btn--accent" : "");
+        visBtn.textContent = item.visible ? "已显示" : "已隐藏";
+        visBtn.addEventListener("click", function(idx) {
+          return function() {
+            cfg.cards[idx].visible = !cfg.cards[idx].visible;
+            saveJsonPref(UI_HOME_CONFIG_KEY, cfg);
+            applyHomeLayout();
+            renderHomeEditSheetBody();
+          };
+        }(j));
+        ctrls.appendChild(upBtn);
+        ctrls.appendChild(dnBtn);
+        ctrls.appendChild(visBtn);
+        row.appendChild(nameEl);
+        row.appendChild(ctrls);
+        cardList.appendChild(row);
+      }
+    }
+  }
+  var homeEditBusy = false;
+  var homeEditTimer = null;
+  function openHomeEditSheet() {
+    var layer = $("homeEditSheet");
+    if (!layer || homeEditBusy)
+      return;
+    var sheet = layer.querySelector(".mx-sheet");
+    if (!sheet)
+      return;
+    if (homeEditTimer) {
+      clearTimeout(homeEditTimer);
+      homeEditTimer = null;
+    }
+    renderHomeEditSheetBody();
+    var wasHidden = layer.hidden;
+    layer.classList.remove("is-open");
+    sheet.classList.remove("is-in", "is-out");
+    layer.hidden = false;
+    if (wasHidden)
+      layerBackPush("homeEditSheet");
+    syncScrollLock();
+    pushModalFocus(layer);
+    var started = false;
+    function startAnim() {
+      if (started)
+        return;
+      started = true;
+      layer.classList.add("is-open");
+      sheet.classList.add("is-in");
+    }
+    requestAnimationFrame(function() {
+      requestAnimationFrame(startAnim);
+    });
+    homeEditTimer = setTimeout(startAnim, 32);
+  }
+  function closeHomeEditSheet() {
+    var layer = $("homeEditSheet");
+    if (!layer || layer.hidden || homeEditBusy)
+      return;
+    if (layerBackRequestClose("homeEditSheet"))
+      return;
+    homeEditBusy = true;
+    if (homeEditTimer) {
+      clearTimeout(homeEditTimer);
+      homeEditTimer = null;
+    }
+    var sheet = layer.querySelector(".mx-sheet");
+    if (sheet) {
+      sheet.classList.remove("is-in");
+      sheet.classList.add("is-out");
+    }
+    layer.classList.remove("is-open");
+    setTimeout(function() {
+      layer.hidden = true;
+      if (sheet)
+        sheet.classList.remove("is-out");
+      homeEditBusy = false;
+      popModalFocus(layer);
+      syncScrollLock();
+    }, 240);
+  }
+  function captureCurrentThemeCombo(name) {
+    return {
+      id: "combo_" + Date.now(),
+      name: String(name || "").trim() || "我的方案 " + ((state.themeCombos ? state.themeCombos.length : 0) + 1),
+      uiStyle: readUiPref("mht_ui_style", "miuix"),
+      themeMode: readUiPref("mht_theme", "auto"),
+      amoledDark: readUiPref("mht_amoled_dark", "0"),
+      themePreset: readUiPref("mht_theme_preset", "default"),
+      accent: readUiPref("mht_accent", "#3482ff"),
+      fontScaleMode: readUiPref("mht_font_scale", "system"),
+      uiDensity: readUiPref("mht_density", "expert")
+    };
+  }
+  function applyThemeCombo(combo) {
+    if (!combo)
+      return;
+    applyUiStyle(combo.uiStyle || "miuix", false, true);
+    applyThemeMode(combo.themeMode || "auto", false, true);
+    writeUiPref("mht_amoled_dark", combo.amoledDark === "1" ? "1" : "0");
+    if (document.documentElement) {
+      document.documentElement.classList.toggle("amoled-dark", combo.amoledDark === "1");
+    }
+    var amSw = $("amoledDarkSwitch");
+    if (amSw) {
+      amSw.classList.toggle("on", combo.amoledDark === "1");
+      amSw.setAttribute("aria-checked", combo.amoledDark === "1" ? "true" : "false");
+    }
+    if (combo.themePreset === "tempo_mint") {
+      applyThemePreset("tempo_mint", false, true);
+    } else {
+      applyThemePreset("default", false, true);
+      if (combo.accent)
+        applyAccent(combo.accent, false, true);
+    }
+    applyFontScaleMode(combo.fontScaleMode || "system", false, true);
+    applyUiDensity(combo.uiDensity || "expert", false, true);
+    scheduleUiPrefsSync();
+    toast("已切换主题方案「" + combo.name + "」（业务配置不受影响）");
+  }
+  function renderThemeCombos() {
+    var list = $("themeComboList");
+    if (!list)
+      return;
+    list.textContent = "";
+    var combos = Array.isArray(state.themeCombos) ? state.themeCombos : [];
+    if (!combos.length) {
+      var empty = document.createElement("p");
+      empty.className = "touch-tip";
+      empty.textContent = "尚未保存自定义主题组合；可点击上方「保存当前组合」一键备份当前风格、配色与字号比例。";
+      list.appendChild(empty);
+      return;
+    }
+    for (var i = 0;i < combos.length; i++) {
+      var c = combos[i];
+      var row = document.createElement("div");
+      row.className = "home-edit-row";
+      var info = document.createElement("div");
+      info.className = "home-edit-name";
+      var b = document.createElement("b");
+      b.textContent = c.name;
+      var sm = document.createElement("small");
+      sm.style.display = "block";
+      sm.style.color = "var(--mx-text-sub)";
+      sm.textContent = (c.uiStyle === "material" ? "Material 3" : "MIUIX") + " · " + (c.themePreset === "tempo_mint" ? "萤律青" : c.accent || "默认蓝") + " · " + (c.fontScaleMode === "system" ? "跟随系统字号" : c.fontScaleMode + "%");
+      info.appendChild(b);
+      info.appendChild(sm);
+      var btns = document.createElement("div");
+      btns.className = "home-edit-btns";
+      var useBtn = document.createElement("button");
+      useBtn.type = "button";
+      useBtn.className = "about-pill-btn about-pill-btn--accent";
+      useBtn.textContent = "应用";
+      useBtn.addEventListener("click", function(item) {
+        return function() {
+          applyThemeCombo(item);
+        };
+      }(c));
+      var delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "about-pill-btn";
+      delBtn.textContent = "删除";
+      delBtn.addEventListener("click", function(idx) {
+        return function() {
+          var next = state.themeCombos.slice();
+          next.splice(idx, 1);
+          state.themeCombos = next;
+          saveJsonPref(UI_THEME_COMBOS_KEY, next);
+          renderThemeCombos();
+          toast("已删除本地主题方案");
+        };
+      }(i));
+      btns.appendChild(useBtn);
+      btns.appendChild(delBtn);
+      row.appendChild(info);
+      row.appendChild(btns);
+      list.appendChild(row);
+    }
+  }
+  function initPersonalize() {
+    state.favorites = loadJsonPref(UI_FAVORITES_KEY, []);
+    if (!Array.isArray(state.favorites))
+      state.favorites = [];
+    state.homeConfig = normalizeHomeConfig(loadJsonPref(UI_HOME_CONFIG_KEY, null));
+    state.themeCombos = loadJsonPref(UI_THEME_COMBOS_KEY, []);
+    if (!Array.isArray(state.themeCombos))
+      state.themeCombos = [];
+    applyHomeLayout(state.status || {});
+    renderThemeCombos();
+    onEl("btnPendingCenter", "click", openPendingSheet);
+    var pLayer = $("pendingSheet");
+    if (pLayer) {
+      pLayer.addEventListener("click", function(e) {
+        if (e.target && e.target.hasAttribute && e.target.hasAttribute("data-close"))
+          closePendingSheet();
+      });
+    }
+    onEl("subpageFavBtn", "click", toggleCurrentPageFavorite);
+    onEl("openHomeEditBtn", "click", openHomeEditSheet);
+    var hLayer = $("homeEditSheet");
+    if (hLayer) {
+      hLayer.addEventListener("click", function(e) {
+        if (e.target && e.target.hasAttribute && e.target.hasAttribute("data-close"))
+          closeHomeEditSheet();
+      });
+    }
+    onEl("homeQuickShowSwitch", "click", function() {
+      var cfg = normalizeHomeConfig(state.homeConfig);
+      cfg.showQuickActions = !cfg.showQuickActions;
+      state.homeConfig = cfg;
+      saveJsonPref(UI_HOME_CONFIG_KEY, cfg);
+      applyHomeLayout();
+      renderHomeEditSheetBody();
+    });
+    onEl("homeEditResetBtn", "click", function() {
+      var def = defaultHomeConfig();
+      state.homeConfig = def;
+      saveJsonPref(UI_HOME_CONFIG_KEY, def);
+      applyHomeLayout();
+      renderHomeEditSheetBody();
+      toast("已恢复默认首页排布");
+    });
+    onEl("themeComboSaveBtn", "click", function() {
+      var inp = $("themeComboNameInput");
+      var combo = captureCurrentThemeCombo(inp ? inp.value : "");
+      var next = (Array.isArray(state.themeCombos) ? state.themeCombos : []).slice();
+      next.unshift(combo);
+      if (next.length > 8)
+        next.length = 8;
+      state.themeCombos = next;
+      if (inp)
+        inp.value = "";
+      saveJsonPref(UI_THEME_COMBOS_KEY, next);
+      renderThemeCombos();
+      toast("已保存主题方案「" + combo.name + "」");
+    });
+    onEl("themeDefaultResetBtn", "click", function() {
+      applyThemeCombo({
+        name: "默认外观",
+        uiStyle: "miuix",
+        themeMode: "auto",
+        amoledDark: "0",
+        themePreset: "default",
+        accent: "#3482ff",
+        fontScaleMode: "system",
+        uiDensity: "expert"
+      });
+    });
   }
 
   // webroot-src/js/diag.js
@@ -9593,10 +11533,13 @@
     var list = $("voterList");
     var sum = $("voterSummaryCard");
     var fb = $("voterForceBanner");
+    var concl = $("voterConclusionBanner");
     if (sum)
       sum.hidden = true;
     if (fb)
       fb.hidden = true;
+    if (concl)
+      concl.hidden = true;
     if (!list)
       return;
     list.textContent = "";
@@ -9611,8 +11554,15 @@
     var activeN = typeof parsed.activeCount === "number" ? parsed.activeCount : parsed.voters.length;
     if ($("voterSheetTitle"))
       $("voterSheetTitle").textContent = (parsed.node || "节点") + " 实时选票";
+    var conclData = formatVoterConclusion(parsed);
     if ($("voterSheetSub")) {
-      $("voterSheetSub").textContent = parsed.voteTypeText + " · 共 " + totalN + " 条 · " + activeN + " 条激活";
+      $("voterSheetSub").textContent = conclData.subline || parsed.voteTypeText + " · " + activeN + " 条有效 / 共 " + totalN + " 条";
+    }
+    var concl = $("voterConclusionBanner");
+    if (concl) {
+      concl.hidden = false;
+      concl.className = "voter-conclusion-banner tone-" + (conclData.tone || "ok");
+      concl.textContent = conclData.headline;
     }
     var sum = $("voterSummaryCard");
     if (sum) {
@@ -9955,6 +11905,12 @@
     var total = Number(kv && kv.CONFLICT_COUNT) || 0;
     var high = Number(kv && kv.HIGH_COUNT) || 0;
     var scanned = Number(kv && kv.SCANNED_MODULES) || 0;
+    var scanTime = formatClockHm(Date.now());
+    state.lastConflictScanAt = scanTime;
+    writeUiPref(UI_CONFLICT_LAST_SCAN_KEY, scanTime);
+    if ($("conflictLastScanTip")) {
+      $("conflictLastScanTip").textContent = "上次检查时间：" + scanTime + " · 已扫描 " + scanned + " 个模块（只读检测，绝不静默篡改配置）";
+    }
     if (badge) {
       badge.className = "badge";
       if (total === 0) {
@@ -10902,16 +12858,15 @@
     };
   }
   function wizConclusion(p) {
-    var dev = (p.PROBE_MODEL || "") + " " + (p.PROBE_DEVICE || "");
-    if (!/PKR110|Ace5Pro|ace5pro|Ace 5 Pro/i.test(dev))
-      return "不兼容（非 PKR110，仅适配 Ace 5 Pro）";
+    var tier = detectDeviceTier(p || {});
+    var tierLabel = tier === "flagship_pkr110" ? "一加 Ace 5 Pro 深度定制" : "欧加通用适配（内置 LZ4KDS 仅限 PKR110）";
     if (p.PROBE_KO_KMI_OK !== "1")
-      return "用户态降级（KMI 不匹配，KO 不加载）";
+      return tierLabel + " · 用户态安全降级（未匹配内置 KMI，KO 不加载）";
     if (p.PROBE_KO_LOADED === "1" && p.PROBE_HOOK_OK !== "1")
-      return "用户态降级（KO 探针异常）";
+      return tierLabel + " · 用户态降级（KO 探针异常）";
     if (p.PROBE_KO_LOADED === "1")
-      return "全功能就绪（cvchg.ko 已加载，钩子正常）";
-    return "全功能就绪（cvchg.ko 可加载，重启后生效）";
+      return tierLabel + " · 全功能就绪（cvchg.ko 已加载，钩子正常）";
+    return tierLabel + " · 全功能就绪（cvchg.ko 可加载，重启后生效）";
   }
   function wizClose() {
     var layer = $("wizardLayer");
@@ -11020,7 +12975,7 @@
     } else if (page === 1) {
       var warns = [
         ["修改版 DTBO 严禁回锁 BL", "如配合刷入过修改版 DTBO，切勿回锁 Bootloader，否则 AVB 哈希校验失败会直接变砖。"],
-        ["切勿随意抬高专家模式高压与温度红线", "默认性能档包络已在一加 Ace 5 Pro 实测标定；无可用 cvchg.ko 时运行期会自动降级到纯用户态安全包络，保留 50°C 高温退回与 FAILSAFE 锁存。"],
+        ["切勿随意抬高专家模式高压与温度红线", "默认安全包络支持一加 Ace 5 Pro 深度定制及其他欧加机型运行时标定；无可用 cvchg.ko 时运行期会自动降级到纯用户态安全包络，保留 50°C 高温退回与 FAILSAFE 锁存。"],
         ["绝不修改系统分区，卸载即还原", "本工具全部功能均通过运行期节点、overlay 与模块目录生效，关闭开关或卸载模块后即可恢复原厂行为。"],
         ["内置 LZ4KDS 零侵入且自动熔断", "仅在启用 ZRAM 并选择 lz4kds/lz4kd 时按需写入 KSU preinit，异常启动连续 3 次自动熔断回退原厂，切换原厂算法或关闭即自动清理。"]
       ];
@@ -11194,7 +13149,25 @@
       await hooks.loadStatus(true);
       if (ok) {
         var outcome = summarizeWriteOutcome(kv, state.status, { successMsg: "首次设置已应用" });
-        toast(outcome.hasPartialFail ? outcome.partialFails.join("；") : outcome.message);
+        var groups = [];
+        if (outcome.stage === "saved_and_applied")
+          groups.push("已立即生效");
+        if (outcome.needReplug)
+          groups.push("待重新拔插生效");
+        if (outcome.needReboot)
+          groups.push("待重启生效");
+        if (outcome.hasPartialFail)
+          groups.push("存在部分失败项");
+        if (typeof hooks.recordRecentChange === "function") {
+          hooks.recordRecentChange({
+            label: "设置向导",
+            stage: outcome.stage,
+            summary: outcome.message,
+            pageId: "charging:thermal",
+            domain: "charging"
+          });
+        }
+        toast((groups.length ? "[" + groups.join(" / ") + "] " : "") + outcome.message);
       }
     } catch (e) {
       toast("保存失败：" + (e && e.message || e));
@@ -11244,11 +13217,21 @@
       wizStart(kv);
     }).catch(function() {});
   }
+  function requestRerunWizard() {
+    openModal("重新运行设置向导", "重新运行并完成向导将覆盖当前场景预设对应的 10 项温控与电流上限参数（不会删除壁纸与自定义应用规则）。确定继续？", function() {
+      wizProbeAndStart();
+    }, { confirmText: "开始向导", cancelText: "取消" });
+  }
   function bindWizard() {
     onEl("wizardPrev", "click", wizPrev);
     onEl("wizardNext", "click", wizNext);
     onEl("wizardSkip", "click", wizSkip);
-    onEl("runWizardBtn", "click", wizProbeAndStart);
+    onEl("runWizardBtn", "click", requestRerunWizard);
+    onEl("settingsRunWizardBtn", "click", requestRerunWizard);
+    var lastScan = readUiPref(UI_CONFLICT_LAST_SCAN_KEY, "");
+    if (lastScan && $("conflictLastScanTip")) {
+      $("conflictLastScanTip").textContent = "上次检查时间：" + lastScan + "（点下方按钮可重新扫描）";
+    }
   }
 
   // webroot-src/js/shell.js
@@ -12434,9 +14417,21 @@
   }
   function bindCardJumps() {
     bindTappableAction("liveChartWrap", function() {
+      var ov = $("tab-overview");
+      if (ov)
+        state.overviewReturnScroll = ov.scrollTop || 0;
       jumpToCard("diag", null, "csvSessionsCard");
       if (!state.csvLoaded)
         triggerLoadDiag(true);
+    });
+    bindTappableAction("socRing", function() {
+      openBatteryDetail($("socRing"));
+    });
+    bindTappableAction("heroPowerBox", function() {
+      var d = state.status || {};
+      var at = state.lastStatusAt ? formatClockHm(state.lastStatusAt) : "—";
+      var ib = d.IBAT_MA || "—";
+      toast("采样 " + at + " · 2S 整包功率 · 电池电流 " + ib + " mA（负值充入 / 正值流出）");
     });
     bindTappableAction("protoChip", function() {
       var d = state.status || {};
@@ -12447,7 +14442,7 @@
       }
     });
     bindTappableAction("socChip", function() {
-      openHealthSheet();
+      openBatteryDetail($("socChip"));
     });
     bindTappableAction("hookChip", function() {
       jumpToCard("diag", "diag:hooks", "diagHookCard");
@@ -12468,16 +14463,19 @@
       jumpToCard("charging", "charging:thermal", "thermalTargetCard");
     });
     bindTappableAction("ovSvcPill", function() {
+      var ov = $("tab-overview");
+      if (ov)
+        state.overviewReturnScroll = ov.scrollTop || 0;
       jumpToCard("diag", "diag:logs", "maintenanceCard");
     });
     bindTappableAction("tfgTile", function() {
       jumpToCard("diag", "diag:hooks", "diagHookCard");
     });
     bindTappableAction("sohTile", function() {
-      openHealthSheet();
+      openBatteryDetail($("sohTile"));
     });
     bindTappableAction("cycleTile", function() {
-      openHealthSheet();
+      openBatteryDetail($("cycleTile"));
     });
     bindTappableAction("cutoffItem", function() {
       jumpToCard("features", "features:jierong", "jierongCard");
@@ -12577,6 +14575,12 @@
             exitSubpageQuiet();
           }
           switchTab(target);
+          if (target === "overview" && state.overviewReturnScroll > 0) {
+            var ovp = $("tab-overview");
+            if (ovp)
+              ovp.scrollTop = state.overviewReturnScroll;
+            state.overviewReturnScroll = 0;
+          }
         };
         if (isSubpageOpen() && state.dirty) {
           confirmLeaveIfDirty(doNav);
@@ -12594,7 +14598,7 @@
       toast("已刷新");
     });
     onEl("rebootBtn", "click", function() {
-      openModal("重启手机", "将立即重启设备（用于使 ZRAM 侧载、媒体音量或模块更新生效），确定继续？", function() {
+      openModal("重启设备", "将立即重启设备（用于使 ZRAM 侧载、媒体音量或模块更新生效），确定继续？", function() {
         enqueueMutation(async function() {
           toast("正在重启设备…");
           var res = await execAsync("svc power reboot || reboot", 1e4);
@@ -12602,7 +14606,7 @@
             toast("重启指令执行失败，请手动重启");
           }
         });
-      });
+      }, { confirmText: "立即重启设备", cancelText: "取消", confirmDanger: true });
     });
     function handleProtoSwitchClick(cfgKey, switchId) {
       enqueueMutation(async function() {
@@ -13373,7 +15377,8 @@
       var algos = raw ? raw.split(/\s+/).filter(Boolean) : [];
       var seen = {};
       var list = [];
-      var builtinOk = state.status.ZRAM_LZ4KDS_BUILTIN_SUPPORTED === "1" && state.status.ZRAM_LZ4KDS_CONFLICT !== "1";
+      var isPkr110 = isPkr110Device(state.status);
+      var builtinOk = isBuiltinLz4kdsAllowed(state.status);
       if (builtinOk) {
         var builtinAlgos = ["lz4kds", "lz4kd"];
         for (var bi = 0;bi < builtinAlgos.length; bi++) {
@@ -13401,7 +15406,22 @@
           badge: badgeTxt
         });
       }
-      if (!seen[cur]) {
+      if (!isPkr110 && !builtinOk) {
+        var sidecarCandidates = ["lz4kds", "lz4kd"];
+        for (var si = 0;si < sidecarCandidates.length; si++) {
+          var sn = sidecarCandidates[si];
+          if (!seen[sn]) {
+            options.push({
+              value: sn,
+              label: sn,
+              desc: "仅一加 Ace 5 Pro 支持内置驱动侧载",
+              badge: "不可用",
+              disabled: true
+            });
+          }
+        }
+      }
+      if (!seen[cur] && cur !== "lz4kds" && cur !== "lz4kd") {
         options.push({
           value: cur,
           label: cur,
@@ -13414,7 +15434,7 @@
       }
       openOptionSheet({
         title: "ZRAM 压缩算法",
-        subtitle: builtinOk ? "选 lz4kds/lz4kd 自动启用内置侧载（需重启）；选原厂算法即时切换并自动清理侧载" : "来自本机内核支持列表；切换后会立即尝试重建 zram0",
+        subtitle: builtinOk ? "选 lz4kds/lz4kd 自动启用内置侧载（需重启）；选原厂算法即时切换并自动清理侧载" : !isPkr110 ? "当前机型不支持内置 LZ4KDS 侧载，保留全部原厂内核支持算法正常切换" : "来自本机内核支持列表；切换后会立即尝试重建 zram0",
         options,
         current: cur,
         triggerId: "zramAlgoTrigger",
@@ -13705,7 +15725,7 @@
             setBusy(false);
           }
         });
-      });
+      }, { confirmText: "重启控制服务", cancelText: "取消" });
     });
     onEl("stopClearBtn", "click", function() {
       if (state.busy)
@@ -13728,7 +15748,7 @@
             setBusy(false);
           }
         });
-      });
+      }, { confirmText: "停用并释放节点", cancelText: "取消", confirmDanger: true });
     });
     onEl("clearNodesBtn", "click", function() {
       if (state.busy)
@@ -13750,7 +15770,7 @@
             await loadStatus(true);
           }
         });
-      });
+      }, { confirmText: "清空强控节点", cancelText: "取消" });
     });
     onEl("resetConfBtn", "click", function() {
       if (state.busy)
@@ -13782,7 +15802,7 @@
             setBusy(false);
           }
         });
-      });
+      }, { confirmText: "恢复默认配置", cancelText: "取消", confirmDanger: true });
     });
     onEl("inWarnZone", "input", function() {
       var w = Number(String(this.value || "").trim());
@@ -13881,6 +15901,12 @@
         return;
       requestApplyPreset(btn.getAttribute("data-preset"));
     });
+    onEl("chargingPresetGrid", "click", function(e) {
+      var btn = e.target && e.target.closest ? e.target.closest("[data-preset]") : null;
+      if (!btn || !this.contains(btn))
+        return;
+      requestApplyPreset(btn.getAttribute("data-preset"));
+    });
     onEl("shareSheetTrigger", "click", function() {
       if (state.busy)
         return;
@@ -13944,7 +15970,9 @@
       if (e.target.hasAttribute("data-close"))
         closeCsvSheet();
     });
-    onEl("healthMoreBtn", "click", openHealthSheet);
+    onEl("healthMoreBtn", "click", function() {
+      openBatteryDetail($("healthMoreBtn"));
+    });
     onEl("healthSheet", "click", function(e) {
       if (e.target.hasAttribute("data-close"))
         closeHealthSheet();
@@ -13955,16 +15983,35 @@
     });
     onEl("voterRefreshBtn", "click", refreshVoterSheet);
     onEl("voterCopyBtn", "click", copyVoterSnapshot);
+    function triggerLimitVoters() {
+      var cand = resolveLimitNodeCandidate(state.status);
+      if (!cand.ambiguous && cand.node) {
+        openVoterSheet(cand.node);
+        return;
+      }
+      openOptionSheet({
+        title: "选择要查看的控制节点",
+        subtitle: "当前协议无法唯一映射单一限流节点，请手动选择",
+        current: "",
+        triggerId: "chargeLimitVotersBtn",
+        options: cand.candidates.map(function(n) {
+          return { value: n, label: n, desc: "查看该节点实时内核选票" };
+        }),
+        onSelect: function(chosen) {
+          openVoterSheet(chosen);
+        }
+      });
+    }
     onEl("chargeLimitVotersBtn", "click", function(e) {
       if (e && typeof e.stopPropagation === "function")
         e.stopPropagation();
-      openVoterSheet(resolveLimitNodeName(state.status));
+      triggerLimitVoters();
     });
     onEl("chargeLimitVotersBtn", "keydown", function(e) {
       if (e && (e.key === "Enter" || e.key === " ")) {
         e.preventDefault();
         e.stopPropagation();
-        openVoterSheet(resolveLimitNodeName(state.status));
+        triggerLimitVoters();
       }
     });
     onEl("csvChartTrigger", "click", openCsvModal);
@@ -14071,6 +16118,18 @@
         }
         if (isOptionSheetOpen()) {
           closeOptionSheet();
+          return;
+        }
+        if ($("searchSheet") && !$("searchSheet").hidden) {
+          closeSearchSheet();
+          return;
+        }
+        if ($("pendingSheet") && !$("pendingSheet").hidden) {
+          closePendingSheet();
+          return;
+        }
+        if ($("homeEditSheet") && !$("homeEditSheet").hidden) {
+          closeHomeEditSheet();
           return;
         }
         if ($("ruleEditSheet") && !$("ruleEditSheet").hidden) {
@@ -14185,6 +16244,9 @@
         closeModal();
     });
     onEl("modalConfirm", "click", function() {
+      if (runtime.modalBusy)
+        return;
+      runtime.modalBusy = true;
       var cb = runtime.modalCallback;
       closeModal({ immediate: true });
       if (cb) {
@@ -14194,6 +16256,30 @@
           console.error(e);
         }
       }
+      setTimeout(function() {
+        runtime.modalBusy = false;
+      }, 200);
+    });
+    onEl("logWrapBtn", "click", function() {
+      var pre = $("logPre");
+      if (!pre)
+        return;
+      var wrapped = pre.classList.toggle("is-wrapped");
+      this.classList.toggle("active", wrapped);
+      this.textContent = wrapped ? "取消换行" : "自动换行";
+    });
+    onEl("copyLogBtn", "click", function() {
+      var txt = state.rawLogs || ($("logPre") ? $("logPre").textContent : "");
+      if (!txt || txt === "加载中…") {
+        toast("暂无可复制的日志");
+        return;
+      }
+      copyAboutText(txt, "运行日志");
+    });
+    onEl("aboutVersion", "click", function() {
+      var v = String(this.textContent || "").trim();
+      if (v && v !== "—")
+        copyAboutText(v, "版本号");
     });
     onEl("chargeLimitBar", "click", function(e) {
       var pKey = this.getAttribute("data-primary-key") || "";
@@ -14517,6 +16603,13 @@
   }, { passive: true });
   hooks.loadStatus = loadStatus;
   hooks.loadDiag = loadDiag;
+  hooks.refreshPending = refreshPendingBadge;
+  hooks.applyHomeLayout = applyHomeLayout;
+  hooks.renderBatteryDetail = renderBatteryDetail;
+  hooks.syncSubpageFav = syncSubpageFavButton;
+  hooks.recordRecentChange = recordRecentChange;
+  hooks.openPresetSheet = openPresetSheet;
+  hooks.openBatteryDetail = openBatteryDetail;
   hooks.discardDrafts = function() {
     restoreAllFieldsFromBaseline();
     setDirty(false);
@@ -14525,7 +16618,9 @@
     renderSubpageSummaries(state.status || null);
   };
   hooks.onSubpageOpen = function(key) {
-    if (key === "diag:adv") {
+    if (key === "overview:battery_detail") {
+      renderBatteryDetail(state.status || {});
+    } else if (key === "diag:adv") {
       loadAdvInfo(false).catch(function() {});
     } else if (key === "diag:hooks") {
       loadNodes().catch(function() {});
@@ -14556,6 +16651,9 @@
   initWallpaper();
   initTabs();
   initSubpages();
+  initPersonalize();
+  bindBatteryDetail();
+  bindGlobalSearch();
   bindEvents();
   bindSwipe();
   bindBackTop();
@@ -14566,6 +16664,9 @@
   bindLayerBack({
     healthSheet: closeHealthSheet,
     voterSheet: closeVoterSheet,
+    searchSheet: closeSearchSheet,
+    pendingSheet: closePendingSheet,
+    homeEditSheet: closeHomeEditSheet,
     csvSheet: closeCsvSheet,
     csvModal: closeCsvModal,
     modal: closeModal,
@@ -14579,7 +16680,10 @@
   });
   bindWizard();
   bindShellIntegration();
-  syncUiPrefsFromModule().catch(function() {});
+  syncUiPrefsFromModule().then(function(migrated) {
+    if (migrated)
+      applyHomeLayout(state.status || {});
+  }).catch(function() {});
   loadStatus(true).catch(function() {});
   maybeStartWizard();
   loadTouchRules().catch(function() {});

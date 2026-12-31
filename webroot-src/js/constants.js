@@ -10,6 +10,10 @@ export var UI_FONT_SCALE_KEY = "mht_font_scale";
 export var UI_DENSITY_KEY = "mht_density";
 export var UI_THEME_PRESET_KEY = "mht_theme_preset";
 export var UI_PREFS_MIGRATED_KEY = "mht_prefs_migrated_v340";
+export var UI_FAVORITES_KEY = "mht_favorites";
+export var UI_HOME_CONFIG_KEY = "mht_home_config";
+export var UI_THEME_COMBOS_KEY = "mht_theme_combos";
+export var UI_CONFLICT_LAST_SCAN_KEY = "mht_conflict_last_scan";
 export var UI_STYLE_LABELS = { miuix: "MIUIX", material: "Material 3" };
 export var UI_STYLE_ORDER = ["miuix", "material"];
 export var ACCENT_KEY = "mht_accent";
@@ -66,7 +70,7 @@ export var PHASE_MAP = {
 };
 
 export var ERR_MAP = {
-  menghua_ace5pro_not_loaded: "PKR110 内核模块未加载",
+  menghua_ace5pro_not_loaded: "充电内核模块（cvchg.ko）未加载",
   invalid_temp_bounds: "高温退回阈值无效：需满足 30°C ≤ 恢复 < 退回 ≤ 49.5°C",
   invalid_value: "参数超出安全校验范围，请检查输入",
   fv_lt_setpoint: "截止电压上限不能小于 UFCS 恒压目标",
@@ -232,11 +236,11 @@ export var HOOK_FAIL_SHORT = {
 export var HOOK_FAIL_TEXT = {
   none: "",
   susfs_uname_spoof: "检测到非标准 KMI / 疑似 SuSFS 伪装 uname：/proc/version 可解析出标准 GKI KMI，但 uname -r 被改写或两者不一致。请关闭 SuSFS 的 uname 伪装（或恢复原厂 GKI 内核）后重启；模块已 fail-closed 降级用户态控流，不会盲插 KO。",
-  nonstandard_kmi: "检测到非标准 KMI：/proc/version 与 uname -r 均无法解析出标准 GKI KMI（内核被改动或非官方内核）。请刷回官方 6.6-android15-8-4k GKI 内核，或接受用户态降级控流；模块不会盲插 KO。",
-  ko_not_available: "当前内核 KMI 不在内置 KO 支持范围（仅支持 6.6-android15-8-4k，常见于非一加 Ace 5 Pro 机型或跨版本内核），已 fail-closed 降级用户态控流，不会盲插 KO。",
+  nonstandard_kmi: "检测到非标准 KMI：/proc/version 与 uname -r 均无法解析出标准 GKI KMI（内核被改动或非官方内核）。内置多 KMI 内核模块（GKI 6.6 / 6.12，实验性 6.1 / 6.18），请确认运行官方 GKI 内核或接受用户态降级控流；模块不会盲插 KO。",
+  ko_not_available: "当前内核 KMI 不在内置多 KMI 内核模块支持范围（GKI 6.6 / 6.12，实验性 6.1 / 6.18），已 fail-closed 降级用户态控流，不会盲插 KO。",
   insmod_pending_guard: "上次 insmod 未返回，已触发防砖崩溃循环守卫：本次开机暂停加载 KO。请确认内核与模块版本匹配后重启；若已更换内核，删除 logs/.ko_insmod_pending 后再试。",
   selinux_denied: "KO 加载被 SELinux/权限拒绝（avc denied / permission denied）。请检查 KernelSU 的模块加载权限与 SELinux 策略，不要用强制 insmod 绕过。",
-  vermagic_crc_mismatch: "KO vermagic/CRC 不匹配（invalid module format / version magic / no symbol version）。请确认内核为 6.6-android15-8-4k 且 KO 为同版本构建产物，禁止跨 KMI 搬运。",
+  vermagic_crc_mismatch: "KO vermagic/CRC 不匹配（invalid module format / version magic / no symbol version）。模块内置多 KMI 内核模块（GKI 6.6 / 6.12，实验性 6.1 / 6.18），请确认内核与同版本构建产物匹配，禁止跨 KMI 搬运。",
   kprobe_register_failed: "KO 已插入但 kprobe 注册失败（探针未就绪）。请查看 dmesg 与 logs/menghua_tempo.log；模块已降级用户态控流，不会继续写内核钩子。",
   unknown: "未知钩子失败原因，已 fail-closed 降级用户态控流。请导出诊断包查看 logs/menghua_tempo.log 与 dmesg。"
 };
@@ -454,6 +458,7 @@ export var ZRAM_ALGO_DESC = {
 
 export var DISPLAY_OC_SKIP_TEXT = {
   "skip:dry_run": "当前为测试/预览模式，未实际下发",
+  "skip:external_oc_daemon": "检测到外部高刷守护活跃，已自动让渡",
   "skip:no_oc_mode": "当前未检测到 >120Hz 超频档位",
   "skip:target_not_found": "目标刷新率在当前分辨率档位表中不存在",
   "skip:parse_failed": "档位表解析失败",
@@ -502,8 +507,9 @@ export function parseHzCsv(raw) {
   return out;
 }
 
-/* V3.2.0：五页底栏与 19 个推入式二级详情页元数据（充电会话曲线直接铺开于诊断首页，维护重置合并至诊断日志页） */
+/* V3.4.0：五页底栏与 20 个推入式二级详情页元数据（含第 20 页 overview:battery_detail） */
 export var SUBPAGE_KEYS = [
+  "overview:battery_detail",
   "charging:thermal",
   "charging:proto",
   "charging:limit",
@@ -526,6 +532,16 @@ export var SUBPAGE_KEYS = [
 ];
 
 export var SUBPAGE_META = {
+  "overview:battery_detail": {
+    tab: "overview",
+    title: "电池全部数据",
+    badge: "只读体检",
+    guide: {
+      what: "并列对比系统表显健康度与模型反推健康度、设计/满充容量、Qmax 与历史 CSV 积分、双电芯电压与浮充下调量。",
+      recommend: "日常仅需关注模型反推健康度与趋势变化；不同口径（电量计 / 设备树模型 / 会话库仑积分）天然存在小幅偏差，建议结合多份有效满充会话综合参考。",
+      effect: "纯只读展示与本地纯文本摘要复制，不写入任何电池或充电控制节点。"
+    }
+  },
   "charging:thermal": {
     tab: "charging",
     title: "智能温控与亮屏快充",
@@ -582,7 +598,7 @@ export var SUBPAGE_META = {
     badge: "谨慎修改",
     guide: {
       what: "提供高温滞回退回、内核钩子（ladder / full / warm）、旁路强制 Buck、门控壳温注入、三协议电流封顶、恒压 PID 与高压保护阈值。",
-      recommend: "默认性能档已在 Ace 5 Pro 实测标定，日常无需改动；修改高压保护阈值前必须先了解电芯过压风险，无可用 cvchg.ko 时运行期会自动降级到安全包络。",
+      recommend: "默认性能档已按实机安全包络标定（PKR110 深度定制，其余欧加机型走运行时设备树自动标定），日常无需改动；修改高压保护阈值前必须先了解电芯过压风险，无可用 cvchg.ko 时运行期会自动降级到安全包络。",
       effect: "开关即时生效；数值参数修改后点「应用参数」热生效，异常阈值会被前后端双重校验拦截。"
     }
   },

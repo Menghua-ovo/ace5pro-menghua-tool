@@ -1,7 +1,8 @@
-/* 梦华 Ace 5 Pro 工具箱 WebUI —— sessions 模块（由 webroot-src 构建为 webroot/app.js） */
+/* 梦华萤律（Menghua Tempo）WebUI —— sessions 模块（由 webroot-src 构建为 webroot/app.js） */
 import { CSV_SERIES_META, NOTE_EVENT_MAP, PROTO_MAP } from "./constants.js";
 import { $, enqueueMutation, execAsync, formatCmdError, isCmdOk, isValidCsvName, num, parseKV, sh, valOr } from "./bridge.js";
 import { hooks, runtime, setBusy, state } from "./state.js";
+import { groupCsvSessionsByDate, parseCsvTimestampMs } from "./strategy.js";
 import { dSvgRect, layerBackPush, layerBackRequestClose, openModal, popModalFocus, pushModalFocus, syncScrollLock, toast } from "./ui-core.js";
 
 var csvScrubEls = null;
@@ -147,64 +148,88 @@ function renderCsvSelectFromLinesRaw(csvLines, key) {
 
 function syncCsvSheet(csvLines, current) {
   var list = [], i;
-  for (i = 0; i < csvLines.length; i++) list.push(csvLines[i].slice(4).split("|"));
+  for (i = 0; i < csvLines.length; i++) {
+    var seg = csvLines[i].slice(4).split("|");
+    var nm0 = seg[0] || "";
+    var rows0 = Number(seg[1]) || 0;
+    list.push({
+      name: nm0,
+      rows: rows0,
+      tsMs: parseCsvTimestampMs(nm0),
+      estCapMah: Number(seg[2]) || 0,
+      peakTempC: Number(seg[3]) || 0,
+      peakVbatV: Number(seg[4]) || 0
+    });
+  }
+  state.csvSessionsCache = list;
   var box = $("csvOptions");
   if (box) {
     box.textContent = "";
-    for (i = 0; i < list.length; i++) {
-      var nm = list[i][0], rows = list[i][1] || 0;
-      var rowWrap = document.createElement("div");
-      rowWrap.className = "mx-opt-row";
-      var btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "mx-opt";
-      btn.setAttribute("role", "option");
-      btn.setAttribute("data-v", nm);
-      btn.setAttribute("aria-selected", nm === current ? "true" : "false");
-      btn.appendChild(svgCheckIcon());
-      var optText = document.createElement("span");
-      optText.className = "mx-opt__text";
-      var optTitle = document.createElement("span");
-      optTitle.className = "mx-opt__title";
-      optTitle.textContent = nm;
-      var optSummary = document.createElement("span");
-      optSummary.className = "mx-opt__summary";
-      optSummary.textContent = rows + " 行";
-      optText.appendChild(optTitle);
-      optText.appendChild(optSummary);
-      btn.appendChild(optText);
-      btn.addEventListener("click", function () {
-        var v = this.getAttribute("data-v");
-        var sel = $("csvSelect");
-        if (sel) sel.value = v;
-        markCsvSelected();
-        closeCsvSheet();
-        loadCsvData(v);
-      });
-      var delBtn = document.createElement("button");
-      delBtn.type = "button";
-      delBtn.className = "mx-opt__del";
-      delBtn.setAttribute("data-del", nm);
-      delBtn.setAttribute("aria-label", "删除 " + nm);
-      delBtn.setAttribute("title", "删除此记录");
-      delBtn.appendChild(svgTrashIcon());
-      delBtn.addEventListener("click", function (ev) {
-        ev.stopPropagation();
-        var targetFile = this.getAttribute("data-del");
-        requestDeleteCsv(targetFile);
-      });
-      rowWrap.appendChild(btn);
-      rowWrap.appendChild(delBtn);
-      box.appendChild(rowWrap);
+    var groups = groupCsvSessionsByDate(list);
+    for (var gi = 0; gi < groups.length; gi++) {
+      var grp = groups[gi];
+      var gHead = document.createElement("div");
+      gHead.className = "csv-date-group-head";
+      gHead.textContent = grp.label + "（" + grp.items.length + " 份）";
+      box.appendChild(gHead);
+      for (i = 0; i < grp.items.length; i++) {
+        var it = grp.items[i];
+        var nm = it.name, rows = it.rows || 0;
+        var rowWrap = document.createElement("div");
+        rowWrap.className = "mx-opt-row";
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "mx-opt";
+        btn.setAttribute("role", "option");
+        btn.setAttribute("data-v", nm);
+        btn.setAttribute("aria-selected", nm === current ? "true" : "false");
+        btn.appendChild(svgCheckIcon());
+        var optText = document.createElement("span");
+        optText.className = "mx-opt__text";
+        var optTitle = document.createElement("span");
+        optTitle.className = "mx-opt__title";
+        optTitle.textContent = nm;
+        var optSummary = document.createElement("span");
+        optSummary.className = "mx-opt__summary";
+        optSummary.textContent = rows + " 条采样";
+        optText.appendChild(optTitle);
+        optText.appendChild(optSummary);
+        btn.appendChild(optText);
+        btn.addEventListener("click", function () {
+          var v = this.getAttribute("data-v");
+          var sel = $("csvSelect");
+          if (sel) sel.value = v;
+          markCsvSelected();
+          closeCsvSheet();
+          loadCsvData(v);
+        });
+        var delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "mx-opt__del";
+        delBtn.setAttribute("data-del", nm);
+        delBtn.setAttribute("aria-label", "删除 " + nm);
+        delBtn.setAttribute("title", "删除此记录");
+        delBtn.appendChild(svgTrashIcon());
+        delBtn.addEventListener("click", function (ev) {
+          ev.stopPropagation();
+          var targetFile = this.getAttribute("data-del");
+          requestDeleteCsv(targetFile);
+        });
+        rowWrap.appendChild(btn);
+        rowWrap.appendChild(delBtn);
+        box.appendChild(rowWrap);
+      }
     }
   }
   var lbl = $("csvSelectValue");
-  if (lbl) lbl.textContent = current || "—";
+  if (lbl) lbl.textContent = current || "暂无会话";
   var sm = $("csvSelectSummary");
   if (sm) {
     var cur = null;
-    for (i = 0; i < list.length; i++) if (list[i][0] === current) cur = list[i];
-    sm.textContent = cur ? (cur[1] || 0) + " 行 · 共 " + list.length + " 份会话" : "暂无充电会话记录";
+    for (i = 0; i < list.length; i++) if (list[i].name === current) cur = list[i];
+    sm.textContent = cur
+      ? ((cur.rows || 0) + " 条采样 · 共 " + list.length + " 份会话")
+      : "暂无充电会话记录；插入充电器持续充电后自动生成首条记录";
   }
   return current || "";
 }

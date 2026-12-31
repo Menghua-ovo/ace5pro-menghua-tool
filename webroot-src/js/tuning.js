@@ -1,8 +1,8 @@
-/* 梦华 Ace 5 Pro 工具箱 WebUI —— tuning 模块（由 webroot-src 构建为 webroot/app.js） */
+/* 梦华萤律（Menghua Tempo）WebUI —— tuning 模块（由 webroot-src 构建为 webroot/app.js） */
 import { DISPLAY_OC_SKIP_TEXT, FORM_FIELDS, SHELL_INJECT_STATE_TEXT, parseHzCsv, parsePpsUnlockStat } from "./constants.js";
 import { $, enqueueMutation, execAsync, formatCmdError, isCmdOk, num, parseKV, readShellClipboard, sh } from "./bridge.js";
 import { hooks, runtime, setBusy, state } from "./state.js";
-import { layerBackPush, layerBackRequestClose, openModal, popModalFocus, pushModalFocus, setFieldDraftDiff, setSwitch, syncBottomSafePad, syncScrollLock, toast } from "./ui-core.js";
+import { layerBackPush, layerBackRequestClose, openModal, popModalFocus, pushModalFocus, setFieldDraftDiff, setFieldError, setSwitch, syncBottomSafePad, syncScrollLock, toast } from "./ui-core.js";
 import { buildPresetChanges, matchPreset, presetById, validatePreset } from "./presets.js";
 import { SHARE_FIELD_RULES, collectShareValues, encodeShareValues, formatShareValue, parseShareCode, summarizeShareValues } from "./sharecode.js";
 import { applyTimingLabel, getSettingMeta } from "./registry.js";
@@ -36,38 +36,36 @@ export var FORM_LIMITS = {
 export function readNumInput(id, label, scale, confKey) {
   var el = $(id);
   if (!el) return null;
+  var failField = function (msg) {
+    setFieldError(el, msg);
+    toast(msg);
+    try { el.scrollIntoView({ block: "center", behavior: "smooth" }); } catch (e) {}
+    try { el.focus(); } catch (e2) {}
+    return null;
+  };
   var raw = String(el.value || "").trim();
-  if (!raw) {
-    toast("请填写有效数值: " + label);
-    return null;
-  }
+  if (!raw) return failField("请填写有效数值: " + label);
   var n = Number(raw);
-  if (!isFinite(n)) {
-    toast("数值格式无效: " + label);
-    return null;
-  }
+  if (!isFinite(n)) return failField("数值格式无效: " + label);
   var val = Math.round(n * (scale || 1));
-  if (!isFinite(val) || val < 0 || val > 1e9) {
-    toast("数值超出允许范围: " + label);
-    return null;
-  }
+  if (!isFinite(val) || val < 0 || val > 1e9) return failField("数值超出允许范围: " + label);
   var lim = confKey && FORM_LIMITS[confKey];
   if (lim) {
     if (val < lim.min || val > lim.max) {
       var rangeTxt = (scale === 10)
         ? ((lim.min / 10).toFixed(1) + "–" + (lim.max / 10).toFixed(1) + "°C")
         : (lim.min + "–" + lim.max);
-      toast(label + " 超出允许范围 (" + rangeTxt + ")");
-      try { el.focus(); } catch (e) {}
-      return null;
+      return failField(label + " 超出允许范围 (" + rangeTxt + ")");
     }
+    setFieldError(el, "");
     return val;
   }
   // 其余字段继续按既有 HTML min/max 预校验，避免无效值下发后端
   var mn = el.min !== "" ? Number(el.min) : NaN;
   var mx = el.max !== "" ? Number(el.max) : NaN;
-  if (isFinite(mn) && n < mn) { toast(label + " 不能小于 " + el.min); try { el.focus(); } catch (e) {} return null; }
-  if (isFinite(mx) && n > mx) { toast(label + " 不能大于 " + el.max); try { el.focus(); } catch (e) {} return null; }
+  if (isFinite(mn) && n < mn) return failField(label + " 不能小于 " + el.min);
+  if (isFinite(mx) && n > mx) return failField(label + " 不能大于 " + el.max);
+  setFieldError(el, "");
   return val;
 }
 
@@ -747,11 +745,36 @@ export async function applyConfPairs(pairs, opts) {
         formatSize: fmtZramSize
       });
       toast(outcome.message);
+      if (typeof hooks.recordRecentChange === "function") {
+        var firstKey = pairs.length ? pairs[0].split("=")[0] : "";
+        var meta0 = getSettingMeta(firstKey);
+        var isFeatureKey = /^(ZRAM_|TOUCH_|MEDIA_VOLUME_|DISPLAY_OC_|GAUGE_|SHUTDOWN_|LOW_BATT_)/.test(firstKey);
+        hooks.recordRecentChange({
+          label: opts.changeLabel || (meta0 ? meta0.title : (pairs.length > 1 ? ("批量配置（" + pairs.length + " 项）") : firstKey)),
+          stage: outcome.stage,
+          summary: outcome.message,
+          pageId: (meta0 && meta0.pageId) || state.subpage || "",
+          domain: isFeatureKey ? "feature" : "charging"
+        });
+      }
       if (!opts.keepDirty) setDirty(isFormDirty());
       await hooks.loadStatus(true);
       return true;
     } else {
-      toast(formatCmdError(res, kv, "保存失败"));
+      var errTxt = formatCmdError(res, kv, "保存失败");
+      toast(errTxt);
+      if (typeof hooks.recordRecentChange === "function") {
+        var fKey = pairs.length ? pairs[0].split("=")[0] : "";
+        var fMeta = getSettingMeta(fKey);
+        var fIsFeat = /^(ZRAM_|TOUCH_|MEDIA_VOLUME_|DISPLAY_OC_|GAUGE_|SHUTDOWN_|LOW_BATT_)/.test(fKey);
+        hooks.recordRecentChange({
+          label: opts.changeLabel || (fMeta ? fMeta.title : "配置保存"),
+          stage: "write_failed",
+          summary: errTxt,
+          pageId: (fMeta && fMeta.pageId) || state.subpage || "",
+          domain: fIsFeat ? "feature" : "charging"
+        });
+      }
       if (opts.onRollback) opts.onRollback();
       if (opts.revertOnFail) await hooks.loadStatus(true);
       return false;
@@ -765,11 +788,13 @@ export async function applyConfPairs(pairs, opts) {
 
 /* 根据当前实际配置刷新预设卡片高亮与状态指示；表单有未保存改动时视为「自定义」 */
 export function renderPresets(d) {
-  var badge = $("presetCurrent");
+  var badges = [$("presetCurrent"), $("chargingPresetBadge")];
   var dirVal = $("dirPresetVal");
   var btns = document.querySelectorAll("[data-preset]");
   if (!d) {
-    if (badge) { badge.className = "badge"; badge.textContent = "—"; }
+    for (var bi0 = 0; bi0 < badges.length; bi0++) {
+      if (badges[bi0]) { badges[bi0].className = "badge"; badges[bi0].textContent = "—"; }
+    }
     if (dirVal) { dirVal.textContent = "—"; dirVal.classList.remove("is-ok", "is-warn", "is-muted"); }
     for (var n = 0; n < btns.length; n++) {
       btns[n].classList.remove("active");
@@ -779,7 +804,9 @@ export function renderPresets(d) {
   }
   var matched = matchPreset(d);
   var dirty = !!state.dirty;
-  if (badge) {
+  for (var bi = 0; bi < badges.length; bi++) {
+    var badge = badges[bi];
+    if (!badge) continue;
     badge.className = "badge";
     if (dirty) {
       badge.classList.add("warn");
@@ -802,6 +829,8 @@ export function renderPresets(d) {
     var on = !dirty && !!matched && matched.id === id;
     btns[i].classList.toggle("active", on);
     btns[i].setAttribute("aria-pressed", on ? "true" : "false");
+    var tagEl = btns[i].querySelector(".preset-card__state");
+    if (tagEl) tagEl.textContent = on ? "当前" : "";
   }
 }
 

@@ -5,7 +5,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { CSV_NAME_RE, DEFAULT_MODULE_DIR, FORM_FIELDS, HOOK_FAIL_SHORT, HOOK_FAIL_TEXT, NOTE_EVENT_MAP, PHASE_MAP, PROTO_MAP, SUBPAGE_KEYS, SUBPAGE_META, TEMPO_MINT_DARK, TEMPO_MINT_LIGHT, UPDATE_URLS, ZRAM_ALGO_DESC, parseHzCsv, parsePpsUnlockStat } from "./constants.js";
+import { CSV_NAME_RE, DEFAULT_MODULE_DIR, DISPLAY_OC_SKIP_TEXT, FORM_FIELDS, HOOK_FAIL_SHORT, HOOK_FAIL_TEXT, NOTE_EVENT_MAP, PHASE_MAP, PROTO_MAP, SUBPAGE_KEYS, SUBPAGE_META, TEMPO_MINT_DARK, TEMPO_MINT_LIGHT, UPDATE_URLS, ZRAM_ALGO_DESC, parseHzCsv, parsePpsUnlockStat } from "./constants.js";
 import {
   FUTURE_SLOTS,
   GROUP_SLOTS,
@@ -13,9 +13,13 @@ import {
   PLAIN_TERM_MAP,
   SETTING_REGISTRY,
   THEME_PRESETS,
+  detectDeviceTier,
   getPageMeta,
   getSettingMeta,
-  searchRegistry
+  isBuiltinLz4kdsAllowed,
+  isPkr110Device,
+  searchRegistry,
+  suggestSearchTerms
 } from "./registry.js";
 import {
   SHARE_DEFAULTS,
@@ -41,18 +45,25 @@ import {
   VOTABLE_ALLOWLIST,
   VOTABLE_QUICK_NODES,
   appChargeProfileLabel,
+  buildBatteryHistorySeries,
+  buildPendingItems,
   buildReasonItems,
   computeEffectiveFontScale,
+  formatHealthTextReport,
   formatMiB,
   formatNightWindowSummary,
   formatTrueHealthSummary,
+  formatVoterConclusion,
   formatVoterValue,
   formatVotersSnapshot,
   formatZramRatio,
+  groupCsvSessionsByDate,
   isValidConfPair,
   isVotableNodeName,
   lz4kdsBlockReasonText,
   normalizeHmInput,
+  resolveLimitNodeCandidate,
+  resolveOverviewScenario,
   parseNodeVotersKv,
   pdWiredBoostViewState,
   resolveHeroPrimaryReason,
@@ -537,14 +548,16 @@ for (var ti = 0; ti < expectedTabs.length; ti++) {
   check("index.html has tab panel tab-" + tn, htmlText.indexOf('id="tab-' + tn + '"') >= 0);
   check("index.html has nav item data-tab=" + tn, htmlText.indexOf('data-tab="' + tn + '"') >= 0);
 }
-checkEq("SUBPAGE_KEYS count is 19", SUBPAGE_KEYS.length, 19);
+checkEq("SUBPAGE_KEYS count is 20", SUBPAGE_KEYS.length, 20);
 for (var ski = 0; ski < SUBPAGE_KEYS.length; ski++) {
   var sk = SUBPAGE_KEYS[ski];
   var sm = SUBPAGE_META[sk];
   check("SUBPAGE_META exists for " + sk, !!sm);
-  check("SUBPAGE_META title/badge valid for " + sk, !!(sm && sm.title && sm.badge && (sm.tab === "charging" || sm.tab === "features" || sm.tab === "diag" || sm.tab === "settings")));
+  check("SUBPAGE_META title/badge valid for " + sk, !!(sm && sm.title && sm.badge && (sm.tab === "overview" || sm.tab === "charging" || sm.tab === "features" || sm.tab === "diag" || sm.tab === "settings")));
   check("SUBPAGE_META guide complete for " + sk, !!(sm && sm.guide && sm.guide.what && sm.guide.recommend && sm.guide.effect));
-  check("index.html has subpage entry " + sk, htmlText.indexOf('data-open-subpage="' + sk + '"') >= 0);
+  check("index.html has subpage entry " + sk, sk === "overview:battery_detail"
+    ? (htmlText.indexOf('id="healthMoreBtn"') >= 0 && htmlText.indexOf('id="subpage-overview-battery_detail"') >= 0)
+    : htmlText.indexOf('data-open-subpage="' + sk + '"') >= 0);
   check("index.html has subpage view " + sk, htmlText.indexOf('data-subpage="' + sk + '"') >= 0);
 }
 check("diag sessions card is expanded directly on diag tab",
@@ -1320,8 +1333,8 @@ check("4G A07 customize.sh cmp -s migrated preservation and .zram_managed/.csv_r
 checkEq("5A PAGE_REGISTRY covers 20 subpages including battery_detail", PAGE_REGISTRY.length, 20);
 var regPageIds = PAGE_REGISTRY.map(function (p) { return p.id; });
 check("5A PAGE_REGISTRY has unique ids", new Set(regPageIds).size === PAGE_REGISTRY.length);
-check("5A PAGE_REGISTRY reserves overview:battery_detail", !!getPageMeta("overview:battery_detail") && getPageMeta("overview:battery_detail").ready === false);
-check("5A PAGE_REGISTRY covers all 19 active SUBPAGE_KEYS", SUBPAGE_KEYS.every(function (k) { var m = getPageMeta(k); return !!m && m.ready === true; }));
+check("5A PAGE_REGISTRY activates overview:battery_detail (20th subpage)", !!getPageMeta("overview:battery_detail") && getPageMeta("overview:battery_detail").ready === true);
+check("5A PAGE_REGISTRY covers all 20 active SUBPAGE_KEYS", SUBPAGE_KEYS.every(function (k) { var m = getPageMeta(k); return !!m && m.ready === true; }));
 check("5A GROUP_SLOTS defines performance/sysbatt/daily/charging slots", GROUP_SLOTS.length >= 10);
 check("5A SETTING_REGISTRY non-empty with valid timing/density", SETTING_REGISTRY.length >= 25 && SETTING_REGISTRY.every(function (s) {
   return s.id && s.confKey && s.title && s.techName && Array.isArray(s.keywords) && s.keywords.length > 0 &&
@@ -1346,7 +1359,7 @@ check("5A CSV_NAME_RE supports menghua_tempo/menghua_ace5pro/cvchg prefixes",
   CSV_NAME_RE.test("menghua_tempo-run-1700000000.csv.gz") &&
   CSV_NAME_RE.test("menghua_ace5pro-run-1700000000.csv") &&
   CSV_NAME_RE.test("cvchg-run-1700000000.csv.gz"));
-check("5A constants covers ko_not_available hook fail reason", !!HOOK_FAIL_SHORT.ko_not_available && HOOK_FAIL_TEXT.ko_not_available.indexOf("6.6-android15-8-4k") >= 0);
+check("5A constants covers ko_not_available multi-KMI hook fail reason", !!HOOK_FAIL_SHORT.ko_not_available && HOOK_FAIL_TEXT.ko_not_available.indexOf("GKI 6.6 / 6.12") >= 0);
 var bridgeText5a = readFileSync(join(jsDir, "bridge.js"), "utf8");
 check("5A bridge.js uses menghua_tempo_webui.sh and tempo callback",
   bridgeText5a.indexOf("menghua_tempo_webui.sh") >= 0 &&
@@ -1468,6 +1481,130 @@ check("5C.5 renderNotices gates hookReason/KMI/tfg/shell_inject/bypass_buck/isHt
   rnBody.slice(chargeMuteBlockIdx, touchIndepIdx).indexOf("if (isBypass)") >= 0 &&
   rnBody.indexOf("var protoConflict = chargeOn &&") >= 0 &&
   rnBody.indexOf('if (chargeOn && (d.RUN_MODE === "watchdog"') >= 0);
+
+// 13) V3.4.0 Wave 2 (W2-WEBUI-5BCD)：去单机型死绑、外机 LZ4KDS 门控、第 20 页电池详情、8 大情境、待处理 5C.5 免打扰、全局搜索与个性化套件
+// 13.1) 去单机型死绑与多 KMI 文案同步
+check("W2 index.html topbar subtitle removes Ace 5 Pro suffix", htmlText.indexOf('<p class="subtitle">Menghua Tempo</p>') >= 0 && htmlText.indexOf("Menghua Tempo · Ace 5 Pro") < 0);
+check("W2 overview.js removes Ace 5 Pro from fallback notice and uses multi-KMI copy",
+  ovText.indexOf("Ace 5 Pro 已进入用户态安全降级") < 0 &&
+  ovText.indexOf("已进入用户态安全降级（内核钩子不可用）") >= 0 &&
+  ovText.indexOf("GKI 6.6 / 6.12") >= 0);
+check("W2 about card shows multi-device positioning and on-demand ecosystem guidance",
+  htmlText.indexOf("欧加系（一加 / OPPO / 真我）充电管理与系统调校模块｜一加 Ace 5 Pro 深度定制") >= 0 &&
+  htmlText.indexOf("DTBO 属修改分区的进阶可选工具，日常使用无需安装") >= 0 &&
+  htmlText.indexOf("各司其职、互不冲突") < 0);
+check("W2 diag wizard supports non-PKR110 universal tier", diagText.indexOf("不兼容（非 PKR110，仅适配 Ace 5 Pro）") < 0 && diagText.indexOf("欧加通用适配") >= 0);
+
+// 13.2) registry deviceScope 与外机 LZ4KDS 自适应门控
+check("W2 all 20 PAGE_REGISTRY items declare valid deviceScope and ready=true",
+  PAGE_REGISTRY.every(function (p) { return p.ready === true && ["universal", "pkr110_only", "probe_gated"].indexOf(p.deviceScope) >= 0; }));
+check("W2 all SETTING_REGISTRY items declare valid deviceScope",
+  SETTING_REGISTRY.every(function (s) { return ["universal", "pkr110_only", "probe_gated"].indexOf(s.deviceScope) >= 0; }));
+checkEq("W2 detectDeviceTier PKR110", detectDeviceTier({ DEVICE_MODEL: "PKR110" }), "flagship_pkr110");
+checkEq("W2 detectDeviceTier PLR110 universal", detectDeviceTier({ DEVICE_MODEL: "PLR110" }), "oplus_universal");
+checkEq("W2 detectDeviceTier explicit DEVICE_TIER", detectDeviceTier({ DEVICE_TIER: "oplus_universal", DEVICE_MODEL: "PKR110" }), "oplus_universal");
+checkEq("W2 detectDeviceTier unsupported_device_model forces universal", detectDeviceTier({ DEVICE_MODEL: "PKR110", ZRAM_LZ4KDS_BUILTIN_BLOCK_REASON: "unsupported_device_model" }), "oplus_universal");
+check("W2 isBuiltinLz4kdsAllowed blocks non-PKR110 and allows supported PKR110",
+  !isBuiltinLz4kdsAllowed({ DEVICE_MODEL: "PLR110", ZRAM_LZ4KDS_BUILTIN_SUPPORTED: "1" }) &&
+  isBuiltinLz4kdsAllowed({ DEVICE_MODEL: "PKR110", ZRAM_LZ4KDS_BUILTIN_SUPPORTED: "1", ZRAM_LZ4KDS_CONFLICT: "0" }));
+check("W2 lz4kdsBlockReasonText covers unsupported_device_model", lz4kdsBlockReasonText("unsupported_device_model").indexOf("PKR110") >= 0);
+check("W2 main.js disables builtin lz4kds/lz4kd on non-PKR110 with reason", mainJsText.indexOf("仅一加 Ace 5 Pro 支持内置驱动侧载") >= 0 && mainJsText.indexOf("disabled: true") >= 0);
+check("W2 searchRegistry hides pkr110_only setting on universal device",
+  !searchRegistry("LZ4KDS", { deviceStatus: { DEVICE_MODEL: "PLR110" } }).some(function (x) { return x.id === "zram_lz4kds_builtin"; }));
+
+// 13.3) 5B 状态首页 8 大情境状态机 + 保护后失读兜底 + 功率正数绝对值
+var scDisch = resolveOverviewScenario({ WIRED_ONLINE: "1", CFG_CHARGE_ENABLE: "1", IBAT_MA: "420", PACK_MW: "3500", CTL_PHASE: "engaged" });
+check("W2 5B daily net discharging shows positive W and plain pill", scDisch.scenario === "daily_discharging" && scDisch.powerText === "3.5" && scDisch.pillText === "已接电，仍在放电");
+var scLim = resolveOverviewScenario({ WIRED_ONLINE: "1", CFG_CHARGE_ENABLE: "1", CHARGE_LIMIT_ACT_MODE: "suspend_mmi", CFG_CHARGE_LIMIT_SOC: "85", CFG_CHARGE_LIMIT_HYST: "4", PACK_MW: "0" });
+check("W2 5B charge_limit computes resume SOC 81% and 0.0 W", scLim.scenario === "charge_limit" && scLim.kicker.indexOf("降至 81% 后恢复") >= 0 && scLim.powerText === "0.0");
+var scSysOff = resolveOverviewScenario({ WIRED_ONLINE: "1", CFG_CHARGE_ENABLE: "0", PACK_MW: "18000", IBAT_MA: "-2000" });
+check("W2 5B system_managed blocks boost actions", scSysOff.scenario === "system_managed" && scSysOff.blockBoostActions && scSysOff.pillText === "未启用模块控充");
+var scHt = resolveOverviewScenario({ WIRED_ONLINE: "1", CFG_CHARGE_ENABLE: "1", CTL_PHASE: "high_temp", PACK_MW: "9000" });
+check("W2 5B high_temp marks protection and blocks boost", scHt.scenario === "high_temp" && scHt.isProtection && scHt.blockBoostActions);
+var scLostAfterProt = resolveOverviewScenario(null, { readFailed: true, lastProtection: { label: "高温保护", timeText: "14:20" } });
+check("W2 5B read failure after protection preserves timestamp & unknown state",
+  scLostAfterProt.scenario === "read_failed_after_protection" &&
+  scLostAfterProt.kicker.indexOf("上次检测到高温保护（14:20）") >= 0 &&
+  scLostAfterProt.kicker.indexOf("当前状态未知") >= 0 &&
+  scLostAfterProt.powerText === "—");
+var scUnplug = resolveOverviewScenario({ WIRED_ONLINE: "0", IBAT_MA: "300", PACK_MW: "2400" });
+check("W2 5B unplugged scenario reports ended session", scUnplug.scenario === "unplugged" && scUnplug.kicker.indexOf("上次充电已结束") >= 0);
+
+// 13.4) 5B 选票结论先行与模糊节点分流
+var ambCand = resolveLimitNodeCandidate({ CHARGE_TYPE: "0", LIMIT_CODE: "unknown" });
+check("W2 5B resolveLimitNodeCandidate flags ambiguous unknown node", ambCand.ambiguous && ambCand.candidates.length >= 4);
+var vConcl = formatVoterConclusion(parseNodeVotersKv({
+  NODE: "UFCS_CURR",
+  VOTE_TYPE: "Min",
+  EFFECTIVE_VAL: "2600",
+  EFFECTIVE_CLIENT: "BATT_TEMP_VOTER",
+  VOTER_COUNT: "3",
+  VOTER_1_CLIENT: "BATT_TEMP_VOTER", VOTER_1_VAL: "2600", VOTER_1_EN: "1",
+  VOTER_2_CLIENT: "SPEC_VOTER", VOTER_2_VAL: "10000", VOTER_2_EN: "1",
+  VOTER_3_CLIENT: "FFC_VOTER", VOTER_3_VAL: "0", VOTER_3_EN: "0"
+}));
+check("W2 5B formatVoterConclusion leads with plain summary and active/total counts",
+  vConcl.headline.indexOf("2600 mA") >= 0 && vConcl.headline.indexOf("2 条有效 / 共 3 条") >= 0);
+
+// 13.5) 5D 待处理中心同动作合并计数 + 放行令 5C.5 关充控 100% 免打扰
+var pendMerged = buildPendingItems(
+  { CFG_CHARGE_ENABLE: "1", CFG_MEDIA_VOLUME_STEPS: "30", MEDIA_VOLUME_ACTIVE: "15", ZRAM_LZ4KDS_BUILTIN_ENABLED: "1", ZRAM_LZ4KDS_BUILTIN_REBOOT_PENDING: "1" },
+  [{ stage: "saved_pending_replug", label: "协议开关", domain: "charging" }]
+);
+check("W2 5D buildPendingItems merges reboot actions and includes replug when chargeOn",
+  pendMerged.some(function (x) { return x.kind === "reboot" && x.title.indexOf("等 2 项需重启") >= 0; }) &&
+  pendMerged.some(function (x) { return x.kind === "replug"; }));
+var pendMuted = buildPendingItems(
+  { CFG_CHARGE_ENABLE: "0", CFG_MEDIA_VOLUME_STEPS: "30", MEDIA_VOLUME_ACTIVE: "15", HOOK_FAIL_REASON: "ko_not_available", KO_FALLBACK: "1" },
+  [
+    { stage: "saved_pending_replug", label: "协议开关", domain: "charging" },
+    { stage: "write_failed", label: "温控目标", domain: "charging" }
+  ]
+);
+check("W2 5C.5 buildPendingItems mutes charging replug/fail when CFG_CHARGE_ENABLE=0 while keeping volume reboot",
+  !pendMuted.some(function (x) { return x.kind === "replug" || x.kind === "fail"; }) &&
+  pendMuted.some(function (x) { return x.kind === "reboot" && x.title.indexOf("媒体音量") >= 0; }));
+
+// 13.6) 5B/5C/5D 电池详情趋势、本地摘要、日期分组、三大新建模块安全与预设完全匹配
+var groupedSess = groupCsvSessionsByDate([
+  { name: "menghua_tempo-run-1700000000.csv", rows: 50, tsMs: Date.now() - 10000 },
+  { name: "menghua_tempo-run-1699900000.csv", rows: 40, tsMs: Date.now() - 86400000 - 10000 }
+]);
+check("W2 5C groupCsvSessionsByDate groups today and yesterday", groupedSess.length === 2 && groupedSess[0].label === "今天" && groupedSess[1].label === "昨天");
+var histSeries = buildBatteryHistorySeries([
+  { name: "a.csv", tsMs: Date.now() - 2 * 86400000, estCapMah: 5900, peakTempC: 39.2, peakVbatV: 4.48 },
+  { name: "b.csv", tsMs: Date.now() - 50 * 86400000, estCapMah: 5950, peakTempC: 40.1, peakVbatV: 4.50 }
+], "30d", "cap");
+checkEq("W2 5B buildBatteryHistorySeries 30d filters old sessions", histSeries.length, 1);
+var emptyHealthRep = formatHealthTextReport({}, []);
+check("W2 5B formatHealthTextReport refuses estimate when data missing", !emptyHealthRep.ready && emptyHealthRep.text.indexOf("暂不生成") >= 0);
+var okHealthRep = formatHealthTextReport({ HEALTH_SOH: "98", BATT_DESIGN_CAP: "6100", HEALTH_FCC: "5980", BATT_TERM_COEFF_OK: "1", BATT_RAW_SOH: "94.0", BATT_RAW_FCC: "5734" }, []);
+check("W2 5B formatHealthTextReport outputs structured summary", okHealthRep.ready && okHealthRep.text.indexOf("系统表显健康度：98%") >= 0);
+check("W2 5D suggestSearchTerms returns non-empty chips", suggestSearchTerms("不存在的词").length >= 4);
+["battery-detail.js", "search.js", "personalize.js"].forEach(function (mf) {
+  var t = readFileSync(join(jsDir, mf), "utf8");
+  check("W2 new module " + mf + " has zero unsafe HTML injection", t.indexOf("inner" + "HTML") < 0 && t.indexOf("outer" + "HTML") < 0 && t.indexOf("insertAdjacent" + "HTML") < 0);
+});
+check("W2 charging tab renders inline 4-card preset grid & features tab uses 3 standard group slots",
+  htmlText.indexOf('id="chargingPresetGrid"') >= 0 &&
+  htmlText.indexOf('<div class="settings-group-label">性能</div>') >= 0 &&
+  htmlText.indexOf('<div class="settings-group-label">系统与电池</div>') >= 0 &&
+  htmlText.indexOf('<div class="settings-group-label">日常</div>') >= 0 &&
+  htmlText.indexOf('id="searchSheet"') >= 0 &&
+  htmlText.indexOf('id="pendingSheet"') >= 0 &&
+  htmlText.indexOf('id="homeEditSheet"') >= 0 &&
+  htmlText.indexOf('id="btnGlobalSearch"') >= 0 &&
+  htmlText.indexOf('id="btnPendingCenter"') >= 0);
+check("W2 presets.js matchPreset returns null when any of 10 fields differs (custom)",
+  matchPreset({
+    CFG_THERMAL_TARGET: "500", CFG_DERATE_FLOOR_MA: "910", CFG_UFCS_CAP_MAX: "13700",
+    CFG_PPS_CAP_MAX: "5000", CFG_SVOOC_CAP_MAX: "9100", CFG_RAMP_COARSE_MA: "500",
+    CFG_RAMP_COARSE_BELOW_PCT: "85", CFG_BRIGHT_SCREEN_CAP_ENABLE: "1",
+    CFG_BRIGHT_SCREEN_CAP_MAX: "7900", CFG_SCREEN_OFF_CAP_MAX: "13700"
+  }) === null);
+
+check("W2 display_oc external_oc_daemon skip text mapped cleanly",
+  DISPLAY_OC_SKIP_TEXT["skip:external_oc_daemon"].indexOf("自动让渡") >= 0);
 
 if (failed > 0) {
   console.error("selftest: " + passed + " passed, " + failed + " failed");

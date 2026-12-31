@@ -1805,3 +1805,41 @@ html[data-ui-style="material"][data-font-scale-large="1"] .hero-num {
     font-size: 1.75rem;
   }
 }
+
+/* ================= V3.4.0 Wave 2（5B / 5C / 5D）：Material 3 组件与窄屏适配 ================= */
+html[data-ui-style="material"] .subpage-fav-btn {
+  background: var(--md-surface-container-high);
+  border-color: var(--md-outline-variant);
+  color: var(--md-on-surface-variant);
+}
+html[data-ui-style="material"] .hero-quick-pill,
+html[data-ui-style="material"] .bd-hero-box,
+html[data-ui-style="material"] .bd-ref-item,
+html[data-ui-style="material"] .bd-trend-chart-wrap,
+html[data-ui-style="material"] .bd-summary-box,
+html[data-ui-style="material"] .search-res-row,
+html[data-ui-style="material"] .pending-item,
+html[data-ui-style="material"] .recent-change-row,
+html[data-ui-style="material"] .home-edit-row {
+  background: var(--md-surface-container);
+  border-color: var(--md-outline-variant);
+  color: var(--md-on-surface);
+}
+html[data-ui-style="material"] .bd-hero-box.is-accent {
+  background: var(--md-primary-container);
+  border-color: transparent;
+}
+html[data-ui-style="material"] .bd-hero-box.is-accent .bd-hero-val,
+html[data-ui-style="material"] .bd-hero-box.is-accent .bd-hero-label,
+html[data-ui-style="material"] .bd-hero-box.is-accent .bd-hero-sub {
+  color: var(--md-on-primary-container);
+}
+html[data-ui-style="material"] .voter-conclusion-banner {
+  background: var(--md-surface-container-high);
+  border-color: var(--md-outline-variant);
+  color: var(--md-on-surface);
+}
+html[data-ui-style="material"] .search-res-tag {
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+}

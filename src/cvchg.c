@@ -966,6 +966,7 @@ static bool puc_entry_ok(u32 insn)
 	/* 只接受"函数入口风格"的首指令（AArch64 编码精确掩码）：
 	 *   paciasp 0xD503233F / pacibsp 0xD503237F
 	 *   bti c 0xD503245F / bti j 0xD503249F / bti jc 0xD50324DF
+	 *   str x30,[x18],#8 0xF800865E（CONFIG_SHADOW_CALL_STACK 运行期 alternative 替换）
 	 *   stp x29,x30,[sp,#-N]!  (insn & 0xFFC07FFF) == 0xA9807BFD
 	 *   sub sp,sp,#N           (insn & 0xFF8003FF) == 0xD10003FF  <- 必须 Rn=Rd=SP
 	 *   mov x29,sp             0x910003FD */
@@ -975,6 +976,7 @@ static bool puc_entry_ok(u32 insn)
 	case 0xD503245F:
 	case 0xD503249F:
 	case 0xD50324DF:
+	case 0xF800865Eu:
 	case 0x910003FD:
 		return true;
 	default:
@@ -1142,7 +1144,8 @@ static inline bool a64_is_branch(u32 w)
 
 static inline bool a64_is_pac_entry(u32 w)
 {
-	return w == 0xD503233Fu || w == 0xD503237Fu;
+	/* paciasp / pacibsp / SCS shadow-stack push (str x30, [x18], #8) */
+	return w == 0xD503233Fu || w == 0xD503237Fu || w == 0xF800865Eu;
 }
 
 /* 扫描函数前 24 条指令，收集持有 x0 参数的基址寄存器位图（x0 及 mov xR, x0 别名；
@@ -1769,6 +1772,19 @@ static inline bool warm_val_near(s32 v, s32 ref)
 	return v >= ref - 20 && v <= ref + 20;
 }
 
+/* ColorOS 17.0.2.30x+ 在 normal_low_temp 与 normal_high_temp 间新增了 2 个可选子温区
+ * （normal_mid / normal_high_pre），DT 未配置时内核填 -EINVAL (-22)，顺次向前回退读取。 */
+static inline s32 warm_read_lo_temp(unsigned long nh_a)
+{
+	s32 v_lo = (s32)puc_rd_u32((const void *)(nh_a - 4));
+
+	if (v_lo == -22)
+		v_lo = (s32)puc_rd_u32((const void *)(nh_a - 8));
+	if (v_lo == -22)
+		v_lo = (s32)puc_rd_u32((const void *)(nh_a - 12));
+	return v_lo;
+}
+
 /* 写前对单个协议槽位做四重连续内存值域校验并写目标温度（需已持 warm_lock） */
 static int warm_apply_slot_locked(struct warm_slot *s, unsigned long def_a,
 				  unsigned long nh_a, unsigned long hi_a,
@@ -1778,13 +1794,7 @@ static int warm_apply_slot_locked(struct warm_slot *s, unsigned long def_a,
 	s32 v_lo, v_nh, v_hi, v_def, tgt;
 
 	if (!s->captured) {
-		/* ColorOS 17.0.2.30x+ 在 normal_low_temp 与 normal_high_temp 间新增了 2 个可选子温区
-		 * （normal_mid / normal_high_pre），DT 未配置时内核填 -EINVAL (-22)，顺次向前回退读取。 */
-		v_lo  = (s32)puc_rd_u32((const void *)(nh_a - 4));
-		if (v_lo == -22)
-			v_lo = (s32)puc_rd_u32((const void *)(nh_a - 8));
-		if (v_lo == -22)
-			v_lo = (s32)puc_rd_u32((const void *)(nh_a - 12));
+		v_lo  = warm_read_lo_temp(nh_a);
 		v_nh  = (s32)puc_rd_u32((const void *)nh_a);
 		v_hi  = (s32)puc_rd_u32((const void *)hi_a);
 		v_def = (s32)puc_rd_u32((const void *)def_a);
@@ -1843,7 +1853,7 @@ static int warm_apply_slot_locked(struct warm_slot *s, unsigned long def_a,
 			*out_tgt = s->target_temp;
 			return -3;
 		}
-		*out_lo  = (s32)puc_rd_u32((const void *)(s->nh_addr - 4));
+		*out_lo  = warm_read_lo_temp(s->nh_addr);
 		*out_hi  = s->over_high;
 		*out_def = s->orig_def;
 		*out_tgt = s->target_temp;
@@ -1939,18 +1949,26 @@ static void warm_handle_gated(int slot_idx, unsigned long base, int nh_off, int 
 		return;
 	}
 
-	/* 热路径免锁快速短路：已捕获且激活、地址一致、default == target_temp 且 over_high 未突变；
-	 * 若内核改写 default_nh_temp 或邻域 over_high 异常漂移，则穿透进锁内执行自愈或金丝雀熔断。 */
+	/* 热路径免锁快速短路：已捕获且激活、地址一致、default == target_temp、nh 在合法温区与滞回内
+	 * 且 over_high 未突变；若任一邻域漂移则穿透进锁内执行自愈或金丝雀熔断。 */
 	if (READ_ONCE(s->active) && READ_ONCE(s->captured)) {
 		unsigned long cap_def = READ_ONCE(s->def_addr);
+		unsigned long cap_nh  = READ_ONCE(s->nh_addr);
 		unsigned long cap_hi  = READ_ONCE(s->hi_addr);
-		s32 cap_tgt = READ_ONCE(s->target_temp);
+		s32 cap_tgt  = READ_ONCE(s->target_temp);
+		s32 cap_orig = READ_ONCE(s->orig_def);
 
-		if (cap_def == def_a && READ_ONCE(s->nh_addr) == nh_a &&
+		if (cap_def == def_a && cap_nh == nh_a &&
 		    cap_hi == hi_a &&
 		    (s32)puc_rd_u32((const void *)cap_def) == cap_tgt &&
-		    (s32)puc_rd_u32((const void *)cap_hi) == READ_ONCE(s->over_high))
-			return;
+		    (s32)puc_rd_u32((const void *)cap_hi) == READ_ONCE(s->over_high)) {
+			s32 cur_nh = (s32)puc_rd_u32((const void *)cap_nh);
+
+			if (cur_nh >= 300 && cur_nh <= 560 &&
+			    (warm_val_near(cur_nh, cap_tgt) ||
+			     warm_val_near(cur_nh, cap_orig)))
+				return;
+		}
 	}
 
 	warm_lock(&flags);

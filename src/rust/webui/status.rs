@@ -200,8 +200,28 @@ pub fn cmd_status(env: &SysEnv) -> String {
         None => (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
     };
 
+    // 39 列 battery_log 缺 BATT_FCC 时回退：battery_fcc -> charge_full(µAh 转 mAh) -> 0
+    let batt_fcc = if batt_fcc > 0 {
+        batt_fcc
+    } else {
+        read_trimmed(&env.batt_dir.join("battery_fcc"))
+            .and_then(|s| parse_i64_strict(&s))
+            .filter(|&v| v > 0)
+            .or_else(|| {
+                read_trimmed(&env.ps_batt_dir.join("charge_full"))
+                    .and_then(|s| parse_i64_strict(&s))
+                    .map(|raw| if raw > 20_000 { raw / 1000 } else { raw })
+                    .filter(|&v| (500..=20_000).contains(&v))
+            })
+            .unwrap_or(0)
+    };
     let (batt_real_fcc, batt_real_fcc_src) =
         read_real_fcc(env, (batt_fcc > 0).then_some(batt_fcc));
+    let batt_fcc = if batt_fcc > 0 {
+        batt_fcc
+    } else {
+        batt_real_fcc.filter(|&v| v > 0).unwrap_or(0)
+    };
     let batt_real_fcc_str = batt_real_fcc.map_or_else(String::new, |v| v.to_string());
     let batt_cycle_opt = read_trimmed(&env.batt_dir.join("battery_cc"))
         .and_then(|s| parse_i64_strict(&s))
@@ -1444,6 +1464,15 @@ pub fn cmd_status(env: &SysEnv) -> String {
     // 只追加，不改动任何既有键与单位。
     out.push_str("STATUS_SCHEMA_VER=2\n");
     out.push_str(&format!("MODULE_ID={}\n", crate::sys::MODULE_ID));
+    // V3.4.0 Wave 2：机型分层标识（旗舰深度定制 vs 欧加通用适配）
+    out.push_str(&format!(
+        "DEVICE_TIER={}\n",
+        if crate::device::is_pkr110_model(&policy.model) {
+            "flagship_pkr110"
+        } else {
+            "oplus_universal"
+        }
+    ));
     out.push_str(&format!(
         "SAMPLE_EPOCH_MS={}\n",
         crate::sys::unix_epoch_ms()
@@ -1722,7 +1751,15 @@ pub fn cmd_probe(env: &SysEnv) -> (i32, String) {
     } else {
         ""
     };
-    let kmi_ok = u8::from(kmi == "6.6-android15-8-4k");
+    // V3.4.0 Wave 2：多 KMI 矩阵——按当前 KMI 是否内置 `bin/ko/<kmi>.ko` 判定。
+    let kmi_ok = u8::from(
+        !kmi.is_empty()
+            && env
+                .mod_dir
+                .join("bin/ko")
+                .join(format!("{}.ko", kmi))
+                .is_file(),
+    );
     let ko_loaded = u8::from(cvchg_loaded(env));
     let puc = read_trimmed(&env.cvchg_param_dir.join("puc_stat")).unwrap_or_default();
     let hook_ok = {

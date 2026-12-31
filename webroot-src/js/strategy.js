@@ -1,4 +1,4 @@
-/* 梦华 Ace 5 Pro 工具箱 WebUI — strategy 模块：纯函数（无顶层 DOM 访问，供 overview/tuning/diag/selftest 复用） */
+/* 梦华萤律（Menghua Tempo）WebUI — strategy 模块：纯函数（无顶层 DOM 访问，供 overview/tuning/diag/battery-detail/personalize/selftest 复用） */
 
 export var PROTO_PRESET_LABELS = {
   auto: "自动",
@@ -19,6 +19,7 @@ export var APP_CHARGE_PROFILE_LABELS = {
 
 export var LZ4KDS_BLOCK_REASON_TEXT = {
   not_ksu: "未检测到 KernelSU 环境",
+  unsupported_device_model: "仅一加 Ace 5 Pro（PKR110）支持内置 LZ4KDS 驱动侧载，当前机型请使用原厂内核算法",
   ksu_late_load: "KernelSU 为 late-load 模式，不支持 preinit",
   bad_arch: "架构不是 arm64",
   bad_pagesize: "内核页大小不是 4K",
@@ -1210,4 +1211,500 @@ export function formatVotersSnapshot(parsed) {
     }
   }
   return lines.join("\n");
+}
+
+/* ================= V3.4.0 Wave 2（5B/5C/5D）：纯函数业务裁决与数据聚合 ================= */
+
+function pad2Num(n) {
+  return (n < 10 ? "0" : "") + String(n);
+}
+
+export function formatClockHm(tsMs) {
+  var d = tsMs ? new Date(tsMs) : new Date();
+  if (isNaN(d.getTime())) return "--:--";
+  return pad2Num(d.getHours()) + ":" + pad2Num(d.getMinutes());
+}
+
+/* 5B.2：8 大标准状态情境统一裁决 + 保护后失读兜底（纯展示裁决，不改变后台控制优先级） */
+export function resolveOverviewScenario(d, ctx) {
+  ctx = ctx || {};
+  var readFailed = !!ctx.readFailed || !d || typeof d !== "object";
+  if (readFailed) {
+    var lp = ctx.lastProtection;
+    if (lp && lp.label && lp.timeText) {
+      return {
+        scenario: "read_failed_after_protection",
+        pillText: "状态未知",
+        pillCls: "danger",
+        kicker: "上次检测到" + lp.label + "（" + lp.timeText + "）· 当前状态未知",
+        powerText: "—",
+        isProtection: true,
+        blockBoostActions: true,
+        detail: "读取状态失败，保留上次保护记录；请点击「重新读取」确认当前设备状态。"
+      };
+    }
+    return {
+      scenario: "read_failed",
+      pillText: "读取失败",
+      pillCls: "offline",
+      kicker: "读取设备状态失败 · 暂不沿用陈旧数值",
+      powerText: "—",
+      isProtection: false,
+      blockBoostActions: false,
+      detail: "未能获取最新充电遥测，请点击「重新读取」或进入诊断排查。"
+    };
+  }
+
+  var online = d.WIRED_ONLINE === "1";
+  var chargeOn = d.CFG_CHARGE_ENABLE !== "0";
+  var rawIbat = Number(d.IBAT_MA);
+  var packMw = Number(d.PACK_MW);
+  if (!isFinite(rawIbat)) rawIbat = 0;
+  if (!isFinite(packMw) || packMw < 0) packMw = 0;
+  var netDischarging = online && rawIbat > 0 && packMw >= 50;
+  var phase = String(d.CTL_PHASE || "").trim();
+  var isFailsafe = phase === "failsafe" || phase === "failsafe_latched" || d.FAILSAFE_LATCHED === "1";
+  var isHt = phase === "high_temp" || d.HT_HOLD === "1";
+  var isBypass = phase === "bypass" || d.PLC_BYPASS === "1";
+  var limAct = String(d.CHARGE_LIMIT_ACT_MODE || "off");
+  var limSoc = Math.round(Number(d.CFG_CHARGE_LIMIT_SOC));
+  var limHyst = Math.round(Number(d.CFG_CHARGE_LIMIT_HYST));
+  if (!isFinite(limSoc) || limSoc <= 0) limSoc = 85;
+  if (!isFinite(limHyst) || limHyst <= 0) limHyst = 3;
+  var resumeSoc = Math.max(1, limSoc - limHyst);
+
+  // 功率统一显示绝对值（方向由文案表达，窄屏不占额外负号宽）
+  var absW = (packMw / 1000).toFixed(1);
+
+  if (isFailsafe) {
+    return {
+      scenario: "failsafe",
+      pillText: phase === "failsafe_latched" ? "过压熔断退回" : "过压保护停充",
+      pillCls: "danger",
+      kicker: "已触发过压保护 · 等待满足恢复条件",
+      powerText: absW,
+      isProtection: true,
+      protectionLabel: "过压保护",
+      blockBoostActions: true,
+      detail: "已触发过压保护，提速操作已自动禁用。"
+    };
+  }
+  if (isHt) {
+    return {
+      scenario: "high_temp",
+      pillText: "高温交还原厂",
+      pillCls: "warn",
+      kicker: "已交还原厂 · 等待满足恢复条件",
+      powerText: absW,
+      isProtection: true,
+      protectionLabel: "高温保护",
+      blockBoostActions: true,
+      detail: "电池温度达到退回阈值，强控与内核钩子已释放交还原厂。"
+    };
+  }
+  if (!online) {
+    return {
+      scenario: "unplugged",
+      pillText: "等待插电",
+      pillCls: "",
+      kicker: rawIbat > 0 && packMw >= 50 ? "上次充电已结束 · 电池待机放电" : "上次充电已结束 · 未接入电源",
+      powerText: absW,
+      isProtection: false,
+      blockBoostActions: false,
+      detail: "上一段充电曲线已冻结，可查看上次充电会话。"
+    };
+  }
+  if (!chargeOn) {
+    return {
+      scenario: "system_managed",
+      pillText: "未启用模块控充",
+      pillCls: "offline",
+      kicker: netDischarging ? "已接电，仍在放电 · 系统原厂管理" : "系统原厂管理 · 模块控充已关闭",
+      powerText: absW,
+      isProtection: false,
+      blockBoostActions: true,
+      detail: "充电接管总开关已关闭，仅运行独立功能。"
+    };
+  }
+  if (limAct === "suspend_mmi" || limAct === "plc_passthrough" || phase === "charge_limit") {
+    var isPlc = limAct === "plc_passthrough";
+    return {
+      scenario: "charge_limit",
+      pillText: isPlc ? "旁路供电中" : "到量暂停充电",
+      pillCls: "warn",
+      kicker: isPlc
+        ? ("已达 " + limSoc + "% · PLC 旁路供电（降至 " + resumeSoc + "% 后恢复）")
+        : ("已达 " + limSoc + "% 暂停 · 降至 " + resumeSoc + "% 后恢复"),
+      powerText: packMw < 50 ? "0.0" : absW,
+      isProtection: false,
+      blockBoostActions: false,
+      detail: isPlc ? "系统 PLC 旁路直接供电给主板，减少电芯循环。" : ("已按阈值 " + limSoc + "% 暂停，降至 " + resumeSoc + "% 后自动恢复。")
+    };
+  }
+  if (isBypass) {
+    return {
+      scenario: "system_bypass",
+      pillText: "系统旁路供电",
+      pillCls: "warn",
+      kicker: "系统旁路供电（PLC）· 已释放接管",
+      powerText: absW,
+      isProtection: false,
+      blockBoostActions: false,
+      detail: "检测到系统旁路供电开启，关闭后自动恢复接管。"
+    };
+  }
+  if (d.APP_CHARGE_ACTIVE === "1") {
+    var fgName = String(ctx.fgAppName || d.APP_CHARGE_FG_PKG || "").trim();
+    var profLabel = appChargeProfileLabel(d.APP_CHARGE_PROFILE);
+    return {
+      scenario: "app_rule",
+      pillText: netDischarging ? "已接电，仍在放电" : "前台联动生效",
+      pillCls: netDischarging ? "warn" : "ok",
+      kicker: (fgName ? ("前台「" + fgName + "」· ") : "前台应用规则 · ") + profLabel + "（切出应用后结束）",
+      powerText: absW,
+      isProtection: false,
+      blockBoostActions: false,
+      detail: "当前命中前台应用规则，切出应用后自动恢复默认策略。"
+    };
+  }
+  if (d.NIGHT_MODE_ACTIVE === "1") {
+    var nEnd = String(d.CFG_NIGHT_END_HM || "07:00");
+    return {
+      scenario: "night_active",
+      pillText: netDischarging ? "已接电，仍在放电" : "夜间慢充中",
+      pillCls: netDischarging ? "warn" : "ok",
+      kicker: netDischarging
+        ? "已接电，仍在放电 · 夜间慢充时段"
+        : ("夜间慢充执行中 · " + nEnd + " 结束"),
+      powerText: absW,
+      isProtection: false,
+      blockBoostActions: false,
+      detail: "夜间慢充正在执行，时段结束后自动恢复常规策略。"
+    };
+  }
+  if (netDischarging) {
+    return {
+      scenario: "daily_discharging",
+      pillText: "已接电，仍在放电",
+      pillCls: "warn",
+      kicker: "已接电，仍在放电（负载大于当前充入功率）",
+      powerText: absW,
+      isProtection: false,
+      blockBoostActions: false,
+      detail: "当前整机耗电大于输入功率，电池净流出中。"
+    };
+  }
+  return {
+    scenario: "daily_charging",
+    pillText: "",
+    pillCls: "",
+    kicker: "2S 实时包功率",
+    powerText: absW,
+    isProtection: false,
+    blockBoostActions: false,
+    detail: ""
+  };
+}
+
+/* 5B.4：限流节点解析（无法唯一映射时显式标记 ambiguous，弹出节点选择而非盲跳） */
+export function resolveLimitNodeCandidate(d) {
+  d = d || {};
+  var code = String(d.LIMIT_CODE || "").trim().toLowerCase();
+  var ctype = String(d.CHARGE_TYPE || "").trim();
+  if (d.LIMIT_VOTABLE && isVotableNodeName(d.LIMIT_VOTABLE)) {
+    return { node: String(d.LIMIT_VOTABLE).trim(), ambiguous: false, candidates: [] };
+  }
+  if (code.indexOf("suspend") >= 0 || code.indexOf("limit") >= 0 || code.indexOf("bypass") >= 0 || code.indexOf("plc") >= 0) {
+    return { node: "CHG_DISABLE", ambiguous: false, candidates: [] };
+  }
+  if (ctype === "15") return { node: "UFCS_CURR", ambiguous: false, candidates: [] };
+  if (ctype === "8") return { node: "PPS_CURR", ambiguous: false, candidates: [] };
+  if (ctype === "14" || ctype === "13") return { node: "VOOC_CURR", ambiguous: false, candidates: [] };
+  if (ctype === "6" || ctype === "4" || ctype === "2" || ctype === "1") {
+    return { node: "WIRED_FCC", ambiguous: false, candidates: [] };
+  }
+  return {
+    node: "",
+    ambiguous: true,
+    candidates: ["UFCS_CURR", "PPS_CURR", "VOOC_CURR", "WIRED_FCC", "WIRED_ICL", "CHG_DISABLE"]
+  };
+}
+
+/* 5B.4：选票抽屉顶部白话结论生成 */
+export function formatVoterConclusion(parsed) {
+  if (!parsed || !parsed.node) {
+    return {
+      tone: "warn",
+      headline: "节点未知，尚未读取有效选票",
+      subline: "请在上方选择具体控制节点重新采集。"
+    };
+  }
+  var totalN = typeof parsed.totalCount === "number" ? parsed.totalCount : (parsed.voters ? parsed.voters.length : 0);
+  var activeN = typeof parsed.activeCount === "number" ? parsed.activeCount : 0;
+  var countTail = activeN + " 条有效 / 共 " + totalN + " 条";
+  if (parsed.forceActive) {
+    return {
+      tone: "warn",
+      headline: "强制覆盖生效为 " + (parsed.forceValText || "—") + " · " + countTail,
+      subline: "DEBUG_FORCE_CLIENT 已强制接管当前节点，下方常规投票暂被旁路。"
+    };
+  }
+  if (activeN === 0) {
+    return {
+      tone: "muted",
+      headline: "当前无有效限制票 · " + countTail,
+      subline: "节点处于默认放行或空闲状态，当前值 " + (parsed.effectiveValText || "—") + "。"
+    };
+  }
+  if (parsed.isTied && parsed.winners && parsed.winners.length > 1) {
+    var names = parsed.winners.slice(0, 2).map(function (w) { return w.label; }).join(" / ");
+    return {
+      tone: "info",
+      headline: parsed.winners.length + " 条同为最低值（" + (parsed.effectiveValText || "—") + "）· " + countTail,
+      subline: names + (parsed.winners.length > 2 ? " 等" : "") + "并列生效，未指定唯一来源。"
+    };
+  }
+  var winLabel = parsed.effectiveClientLabel ||
+    (parsed.winners && parsed.winners[0] ? parsed.winners[0].label : "内核策略");
+  return {
+    tone: "ok",
+    headline: winLabel + "限制为 " + (parsed.effectiveValText || "—") + " · " + countTail,
+    subline: "仲裁方式：" + (parsed.voteTypeText || "未知") + "（未启用票已置灰排在列表末尾）。"
+  };
+}
+
+/* 5D.2：待处理中心聚合纯函数（严守 5C.5：CFG_CHARGE_ENABLE=0 时绝不把充电域/KO 项计入待处理） */
+export function buildPendingItems(d, recentChanges, ctx) {
+  d = d || {};
+  recentChanges = Array.isArray(recentChanges) ? recentChanges : [];
+  ctx = ctx || {};
+  var chargeOn = d.CFG_CHARGE_ENABLE !== "0";
+  var items = [];
+
+  // 1) 需重启生效项（同动作合并计数，按活跃功能过滤）
+  var rebootFeatures = [];
+  var volCfg = Math.round(Number(d.CFG_MEDIA_VOLUME_STEPS));
+  var volAct = Math.round(Number(d.MEDIA_VOLUME_ACTIVE));
+  if (isFinite(volCfg) && volCfg > 0 && isFinite(volAct) && volAct > 0 && volCfg !== volAct) {
+    rebootFeatures.push({ label: "媒体音量阶数", pageId: "features:volume", detail: "已保存 " + volCfg + " 阶（当前 " + volAct + " 阶）" });
+  }
+  if (d.ZRAM_LZ4KDS_BUILTIN_ENABLED === "1" && d.ZRAM_LZ4KDS_BUILTIN_REBOOT_PENDING === "1") {
+    rebootFeatures.push({ label: "内置 LZ4KDS 侧载", pageId: "features:zram", detail: "preinit 已写入，重启后加载" });
+  }
+  for (var ri = 0; ri < recentChanges.length; ri++) {
+    var rc = recentChanges[ri];
+    if (rc && rc.stage === "saved_pending_reboot" && rc.label) {
+      var existsRb = rebootFeatures.some(function (x) { return x.label === rc.label; });
+      if (!existsRb) {
+        rebootFeatures.push({ label: rc.label, pageId: rc.pageId || "diag:logs", detail: rc.summary || "已保存，需重启生效" });
+      }
+    }
+  }
+  if (rebootFeatures.length === 1) {
+    items.push({
+      id: "pending_reboot",
+      kind: "reboot",
+      level: "warn",
+      title: rebootFeatures[0].label + "需重启生效",
+      detail: rebootFeatures[0].detail,
+      pageId: rebootFeatures[0].pageId,
+      actionLabel: "去查看"
+    });
+  } else if (rebootFeatures.length > 1) {
+    items.push({
+      id: "pending_reboot",
+      kind: "reboot",
+      level: "warn",
+      title: rebootFeatures[0].label + "等 " + rebootFeatures.length + " 项需重启",
+      detail: rebootFeatures.map(function (x) { return x.label; }).join("、") + " 已保存，重启设备后统一生效。",
+      pageId: "diag:logs",
+      actionLabel: "前往重启"
+    });
+  }
+
+  // 2) 需重新拔插生效项（严守 5C.5：关充控时不把充电域待重插计入待处理）
+  if (chargeOn) {
+    var replugLabels = [];
+    for (var pi = 0; pi < recentChanges.length; pi++) {
+      var rp = recentChanges[pi];
+      if (rp && rp.stage === "saved_pending_replug") {
+        replugLabels.push(rp.label || "快充协议变更");
+      }
+    }
+    if (replugLabels.length > 0) {
+      items.push({
+        id: "pending_replug",
+        kind: "replug",
+        level: "warn",
+        title: replugLabels.length === 1 ? (replugLabels[0] + "需重新拔插") : (replugLabels[0] + "等 " + replugLabels.length + " 项需重插"),
+        detail: "重新拔插充电线后触发新协议握手，生效后自动消除此提示。",
+        pageId: "charging:proto",
+        actionLabel: "查看协议"
+      });
+    }
+  }
+
+  // 3) 最近保存或恢复失败项（按功能域过滤，若失败项属充电且已关充控则仅保留独立功能失败）
+  for (var fi = 0; fi < recentChanges.length; fi++) {
+    var fc = recentChanges[fi];
+    if (!fc || (fc.stage !== "write_failed" && fc.stage !== "saved_apply_failed")) continue;
+    if (!chargeOn && fc.domain === "charging") continue;
+    items.push({
+      id: "pending_fail_" + fi,
+      kind: "fail",
+      level: "danger",
+      title: (fc.label || "配置操作") + (fc.stage === "write_failed" ? "保存失败" : "应用失败"),
+      detail: fc.summary || "请返回对应设置页重新应用或检查设备状态。",
+      pageId: fc.pageId || "diag:logs",
+      actionLabel: "去处理"
+    });
+    break;
+  }
+
+  // 4) 独立功能运行异常 / 容量越界
+  var zramOor = Math.round(Number(d.ZRAM_SIZE_OUT_OF_RANGE_MB));
+  if (isFinite(zramOor) && zramOor > 0) {
+    items.push({
+      id: "pending_zram_oor",
+      kind: "zram",
+      level: "warn",
+      title: "ZRAM 旧容量配置超出安全范围",
+      detail: "检测到 " + zramOor + " MB 低于 512 MB 下限，需重新确认容量。",
+      pageId: "features:zram",
+      actionLabel: "去调整"
+    });
+  }
+  if (d.TOUCH_RESTORE_FAILED === "1") {
+    items.push({
+      id: "pending_touch_restore",
+      kind: "touch",
+      level: "danger",
+      title: "触控采样率恢复 120Hz 失败",
+      detail: "关闭触控优化后未能确认恢复原厂采样率，建议前往重试。",
+      pageId: "features:touch",
+      actionLabel: "去检查"
+    });
+  }
+
+  // 5) 待确认模块冲突（关充控时若仅剩充电域冲突由后端计数，前端有非 0 仍引导查看独立域冲突）
+  var conflictCnt = Math.round(Number(d.CONFLICT_PENDING_COUNT));
+  if (isFinite(conflictCnt) && conflictCnt > 0) {
+    items.push({
+      id: "pending_conflicts",
+      kind: "conflict",
+      level: "warn",
+      title: "发现 " + conflictCnt + " 项模块冲突待裁决",
+      detail: "已自动避让冲突功能，请前往冲突体检确认保留本模块或对方模块。",
+      pageId: "diag:conflicts",
+      actionLabel: "去裁决"
+    });
+  }
+
+  // 6) OTA 自检待确认（仅系统版本/内核确实变化时）
+  if (d.OTA_NEED_ACK === "1") {
+    items.push({
+      id: "pending_ota",
+      kind: "ota",
+      level: "warn",
+      title: "系统更新后自检待确认",
+      detail: "检测到系统或内核版本变化，请核对首页自检结果并确认。",
+      pageId: "overview",
+      actionLabel: "去查看"
+    });
+  }
+
+  return items;
+}
+
+/* 5C.3：充电会话按日期分组（今日 / 昨日 / YYYY-MM-DD） */
+export function parseCsvTimestampMs(filename) {
+  var m = /-([0-9]{9,13})\.csv/.exec(String(filename || ""));
+  if (!m) return 0;
+  var n = Number(m[1]);
+  if (!isFinite(n) || n <= 0) return 0;
+  return n < 1e12 ? n * 1000 : n;
+}
+
+export function groupCsvSessionsByDate(sessions, nowMs) {
+  var list = Array.isArray(sessions) ? sessions : [];
+  var now = nowMs ? new Date(nowMs) : new Date();
+  var todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  var yesterdayStart = todayStart - 86400000;
+  var groups = [];
+  var map = {};
+  for (var i = 0; i < list.length; i++) {
+    var item = list[i];
+    var ts = item.tsMs || parseCsvTimestampMs(item.name);
+    var label = "更早记录";
+    if (ts > 0) {
+      var d = new Date(ts);
+      var dayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+      if (dayStart >= todayStart) label = "今天";
+      else if (dayStart >= yesterdayStart) label = "昨天";
+      else label = d.getFullYear() + "-" + pad2Num(d.getMonth() + 1) + "-" + pad2Num(d.getDate());
+    }
+    if (!map[label]) {
+      map[label] = { label: label, items: [] };
+      groups.push(map[label]);
+    }
+    map[label].items.push(item);
+  }
+  return groups;
+}
+
+/* 5B.3：电池详情页历史趋势聚合（近 30 天 / 90 天 / 全部 × 容量/峰值温度/峰值电压分开查看） */
+export function buildBatteryHistorySeries(sessions, range, metric, nowMs) {
+  var list = Array.isArray(sessions) ? sessions : [];
+  var now = nowMs || Date.now();
+  var cutoff = 0;
+  if (range === "30d") cutoff = now - 30 * 86400000;
+  else if (range === "90d") cutoff = now - 90 * 86400000;
+  var pts = [];
+  for (var i = 0; i < list.length; i++) {
+    var s = list[i];
+    if (!s) continue;
+    var ts = s.tsMs || parseCsvTimestampMs(s.name);
+    if (cutoff > 0 && ts > 0 && ts < cutoff) continue;
+    var val = NaN;
+    if (metric === "temp") val = Number(s.peakTempC);
+    else if (metric === "vbat") val = Number(s.peakVbatV);
+    else val = Number(s.estCapMah);
+    if (!isFinite(val) || val <= 0) continue;
+    var dt = ts > 0 ? new Date(ts) : null;
+    var label = dt ? (pad2Num(dt.getMonth() + 1) + "/" + pad2Num(dt.getDate())) : ("#" + (i + 1));
+    pts.push({ tsMs: ts, label: label, value: val, name: s.name || "" });
+  }
+  pts.sort(function (a, b) { return (a.tsMs || 0) - (b.tsMs || 0); });
+  return pts;
+}
+
+/* 5B.3：本地健康摘要纯文本生成（缺必要数据时绝不生成估算结论） */
+export function formatHealthTextReport(d, sessions) {
+  d = d || {};
+  var th = formatTrueHealthSummary(d);
+  var dispSoh = (d.HEALTH_SOH && d.HEALTH_SOH !== "0") ? d.HEALTH_SOH + "%" : ((d.BATT_SOH && d.BATT_SOH !== "0") ? d.BATT_SOH + "%" : "");
+  var cycle = String(d.BATT_CYCLE || d.HEALTH_CYCLE || "").trim();
+  var fcc = d.HEALTH_FCC || d.BATT_FCC || "";
+  var coeffOk = d.BATT_TERM_COEFF_OK === "1";
+  var hasCore = !!(dispSoh || fcc || (coeffOk && d.BATT_RAW_SOH));
+  if (!hasCore) {
+    return {
+      ready: false,
+      text: "当前缺少必要的电池健康度或容量读数，暂不生成估算摘要；请刷新状态或接入设备后重试。"
+    };
+  }
+  var lines = [
+    "【梦华萤律 · 电池健康只读摘要】",
+    "采样时间：" + formatClockHm(Date.now()) + (d.DEVICE_MODEL ? (" · 机型：" + d.DEVICE_MODEL) : ""),
+    "系统表显健康度：" + (dispSoh || "—") + (cycle ? (" · 循环 " + cycle + " 次") : ""),
+    "模型反推健康度：" + (coeffOk && th.rawSohText !== "—" ? th.rawSohText : "暂不能估算（未匹配设备树补偿表）"),
+    "容量对比：设计 " + th.designCapText + " / 表显满充 " + (fcc ? (fcc + " mAh") : "—") + " / 模型反推 " + (coeffOk ? th.rawFccText : "—")
+  ];
+  if (th.qmaxText !== "—") lines.push("化学容量 Qmax：" + th.qmaxText);
+  if (th.csvTrendText !== "—") lines.push("CSV 会话库仑积分参考：" + th.csvTrendText);
+  if (th.cellsText !== "—") lines.push("双电芯电压：" + th.cellsText);
+  if (th.fvDecText !== "—") lines.push("浮充下调量 FV_DEC：" + th.fvDecText);
+  var validSessions = Array.isArray(sessions) ? sessions.length : 0;
+  if (validSessions > 0) lines.push("已统计本地会话数：" + validSessions + " 份（各口径独立展示，不强取均值）");
+  return { ready: true, text: lines.join("\n") };
 }

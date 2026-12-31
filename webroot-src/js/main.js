@@ -1,6 +1,7 @@
-/* 梦华 Ace 5 Pro 工具箱 WebUI —— main 模块（由 webroot-src 构建为 webroot/app.js） */
+/* 梦华萤律（Menghua Tempo）WebUI —— main 模块（由 webroot-src 构建为 webroot/app.js） */
 import { CSV_SERIES_META, DISPLAY_OC_SKIP_TEXT, FORM_FIELDS, POLL_MS, ZRAM_ALGO_DESC, parseHzCsv } from "./constants.js";
 import { $, enqueueMutation, execAsync, formatCmdError, isCmdOk, isValidCsvName, num, onEl, openExternal, parseKV, sh } from "./bridge.js";
+import { isBuiltinLz4kdsAllowed, isPkr110Device } from "./registry.js";
 import { hooks, runtime, setBusy, state } from "./state.js";
 import { afterSlide, bindBackTop, bindBottomSafePadWatchers, bindLayerBack, bindSwipe, closeModal, closeOptionSheet, dSvgRect, initAccent, initDensity, initFontScale, initTabs, initTheme, initUiStyle, isOptionSheetOpen, openModal, openOptionSheet, setDiagActivate, setFieldError, setSwitch, switchTab, syncUiPrefsFromModule, toast, tryFullscreen } from "./ui-core.js";
 import { applyConfPairs, closePresetSheet, closeShareSheet, confirmShareImport, copyShareCode, fmtZramSize, invalidateShareParse, isFormDirty, loadAppChargeRules, openPresetSheet, openShareSheet, parseShareInput, readNumInput, readShareFromClipboard, renderBrightCap, renderDisplayOc, renderPresets, renderVolumeControls, renderZramControls, requestApplyPreset, restoreAllFieldsFromBaseline, restoreHvFieldsFromBaseline, setDirty, syncFormDraftHints, syncFsRecoverMax } from "./tuning.js";
@@ -8,10 +9,13 @@ import { closeSubpage, closeSubpageDom, confirmLeaveIfDirty, exitSubpageQuiet, i
 import { RULE_EDIT, clearTouchRuleDeleteError, closeAppPicker, closeRuleEdit, doAppSearch, loadAppNames, loadTouchRules, openAppPicker, renderTouchAuto, renderTouchRate, setTouchRuleDeleteError, updateTouchSelectedPreview } from "./touch.js";
 import { closeCsvModal, closeCsvSheet, loadCsvData, openCsvModal, openCsvSheet, renderCsvChart, renderCsvDetailChart, requestDeleteCsv, scrubCsvAtClientX, syncSeriesChipsUi, updateCsvScrubVisual } from "./sessions.js";
 import { ackOta, closeHealthSheet, loadStatus, openDtboToolbox, openHealthSheet, renderStatus } from "./overview.js";
+import { bindBatteryDetail, openBatteryDetail, renderBatteryDetail } from "./battery-detail.js";
+import { bindGlobalSearch, closeSearchSheet } from "./search.js";
+import { applyHomeLayout, closeHomeEditSheet, closePendingSheet, initPersonalize, recordRecentChange, refreshPendingBadge, syncSubpageFavButton } from "./personalize.js";
 import { bindUpdate, bindWizard, closeVoterSheet, copyVoterSnapshot, exportDiagBundle, loadAdvInfo, loadDiag, loadLogs, loadNodes, maybeStartWizard, openVoterSheet, refreshVoterSheet, renderLogs, runConflictScan, triggerLoadDiag } from "./diag.js";
 import { bindShellIntegration } from "./shell.js";
 import { closeCropModal, initWallpaper } from "./wallpaper.js";
-import { appChargeProfileLabel, normalizeHmInput, pps55wViewState, resolveLimitNodeName, validateNightWindow } from "./strategy.js";
+import { appChargeProfileLabel, formatClockHm, normalizeHmInput, pps55wViewState, resolveLimitNodeCandidate, resolveLimitNodeName, validateNightWindow } from "./strategy.js";
 
 function copyAboutText(val, label) {
   var tipOk = "已复制" + (label ? (label + "：") : "：") + val;
@@ -129,10 +133,21 @@ function bindTappableAction(id, handler) {
 }
 
 function bindCardJumps() {
-  // Hero 实时功率曲线 → 诊断页顶部铺开的充电会话曲线
+  // Hero 实时功率曲线 → 诊断页顶部铺开的充电会话曲线（记录首页滚动位置）
   bindTappableAction("liveChartWrap", function () {
+    var ov = $("tab-overview");
+    if (ov) state.overviewReturnScroll = ov.scrollTop || 0;
     jumpToCard("diag", null, "csvSessionsCard");
     if (!state.csvLoaded) triggerLoadDiag(true);
+  });
+
+  // Hero 电量环与功率区点击：电量环推入第 20 电池详情页，功率展示口径与采样时间
+  bindTappableAction("socRing", function () { openBatteryDetail($("socRing")); });
+  bindTappableAction("heroPowerBox", function () {
+    var d = state.status || {};
+    var at = state.lastStatusAt ? formatClockHm(state.lastStatusAt) : "—";
+    var ib = d.IBAT_MA || "—";
+    toast("采样 " + at + " · 2S 整包功率 · 电池电流 " + ib + " mA（负值充入 / 正值流出）");
   });
 
   // Hero 4 枚状态胶囊全量跳转
@@ -144,7 +159,7 @@ function bindCardJumps() {
       jumpToCard("charging", "charging:proto", "protoCard");
     }
   });
-  bindTappableAction("socChip", function () { openHealthSheet(); });
+  bindTappableAction("socChip", function () { openBatteryDetail($("socChip")); });
   bindTappableAction("hookChip", function () { jumpToCard("diag", "diag:hooks", "diagHookCard"); });
   bindTappableAction("svoocChip", function () { jumpToCard("diag", "diag:hooks", "diagHookCard"); });
 
@@ -155,12 +170,16 @@ function bindCardJumps() {
   bindTappableAction("heroThermalCeilTile", function () { jumpToCard("charging", "charging:thermal", "thermalTargetCard"); });
 
   // 功能落地总览右上角守护运行胶囊 → 诊断·日志与维护重置
-  bindTappableAction("ovSvcPill", function () { jumpToCard("diag", "diag:logs", "maintenanceCard"); });
+  bindTappableAction("ovSvcPill", function () {
+    var ov = $("tab-overview");
+    if (ov) state.overviewReturnScroll = ov.scrollTop || 0;
+    jumpToCard("diag", "diag:logs", "maintenanceCard");
+  });
 
   // 电池核心 4 格跳转（保护板温度 / 健康度 / 循环次数 / 截止电压）
   bindTappableAction("tfgTile", function () { jumpToCard("diag", "diag:hooks", "diagHookCard"); });
-  bindTappableAction("sohTile", function () { openHealthSheet(); });
-  bindTappableAction("cycleTile", function () { openHealthSheet(); });
+  bindTappableAction("sohTile", function () { openBatteryDetail($("sohTile")); });
+  bindTappableAction("cycleTile", function () { openBatteryDetail($("cycleTile")); });
   bindTappableAction("cutoffItem", function () { jumpToCard("features", "features:jierong", "jierongCard"); });
 
   // 扩展信息内卡片跳转（充电通道 / 亮屏上限 / 智能温控）
@@ -251,6 +270,11 @@ function bindEvents() {
           exitSubpageQuiet();
         }
         switchTab(target);
+        if (target === "overview" && state.overviewReturnScroll > 0) {
+          var ovp = $("tab-overview");
+          if (ovp) ovp.scrollTop = state.overviewReturnScroll;
+          state.overviewReturnScroll = 0;
+        }
       };
       if (isSubpageOpen() && state.dirty) {
         confirmLeaveIfDirty(doNav);
@@ -268,7 +292,7 @@ function bindEvents() {
   });
 
   onEl("rebootBtn", "click", function () {
-    openModal("重启手机", "将立即重启设备（用于使 ZRAM 侧载、媒体音量或模块更新生效），确定继续？", function () {
+    openModal("重启设备", "将立即重启设备（用于使 ZRAM 侧载、媒体音量或模块更新生效），确定继续？", function () {
       enqueueMutation(async function () {
         toast("正在重启设备…");
         var res = await execAsync("svc power reboot || reboot", 10000);
@@ -276,7 +300,7 @@ function bindEvents() {
           toast("重启指令执行失败，请手动重启");
         }
       });
-    });
+    }, { confirmText: "立即重启设备", cancelText: "取消", confirmDanger: true });
   });
 
   // Tab 2 协议开关（串行化 + 乐观更新 + 失败本地回滚，与表单 dirty 隔离）
@@ -1020,8 +1044,9 @@ function bindEvents() {
     var algos = raw ? raw.split(/\s+/).filter(Boolean) : [];
     var seen = {};
     var list = [];
-    // V3.2.0 3B：满足 6 项软门禁且无外部冲突时，将内置侧载算法 lz4kds / lz4kd 合并置顶供单开关点选
-    var builtinOk = state.status.ZRAM_LZ4KDS_BUILTIN_SUPPORTED === "1" && state.status.ZRAM_LZ4KDS_CONFLICT !== "1";
+    // V3.4.0 Wave 2：非 PKR110 外机自适应门控 —— 若本机内核本身不含 lz4kds/lz4kd，置灰不可选并说明原因
+    var isPkr110 = isPkr110Device(state.status);
+    var builtinOk = isBuiltinLz4kdsAllowed(state.status);
     if (builtinOk) {
       var builtinAlgos = ["lz4kds", "lz4kd"];
       for (var bi = 0; bi < builtinAlgos.length; bi++) {
@@ -1050,7 +1075,22 @@ function bindEvents() {
         badge: badgeTxt
       });
     }
-    if (!seen[cur]) {
+    if (!isPkr110 && !builtinOk) {
+      var sidecarCandidates = ["lz4kds", "lz4kd"];
+      for (var si = 0; si < sidecarCandidates.length; si++) {
+        var sn = sidecarCandidates[si];
+        if (!seen[sn]) {
+          options.push({
+            value: sn,
+            label: sn,
+            desc: "仅一加 Ace 5 Pro 支持内置驱动侧载",
+            badge: "不可用",
+            disabled: true
+          });
+        }
+      }
+    }
+    if (!seen[cur] && cur !== "lz4kds" && cur !== "lz4kd") {
       options.push({
         value: cur,
         label: cur,
@@ -1065,7 +1105,9 @@ function bindEvents() {
       title: "ZRAM 压缩算法",
       subtitle: builtinOk
         ? "选 lz4kds/lz4kd 自动启用内置侧载（需重启）；选原厂算法即时切换并自动清理侧载"
-        : "来自本机内核支持列表；切换后会立即尝试重建 zram0",
+        : (!isPkr110
+          ? "当前机型不支持内置 LZ4KDS 侧载，保留全部原厂内核支持算法正常切换"
+          : "来自本机内核支持列表；切换后会立即尝试重建 zram0"),
       options: options,
       current: cur,
       triggerId: "zramAlgoTrigger",
@@ -1332,7 +1374,7 @@ function bindEvents() {
           setTimeout(function () { loadStatus(true); }, 1500);
         } finally { setBusy(false); }
       });
-    });
+    }, { confirmText: "重启控制服务", cancelText: "取消" });
   });
 
   onEl("stopClearBtn", "click", function () {
@@ -1353,7 +1395,7 @@ function bindEvents() {
           await loadStatus(true);
         } finally { setBusy(false); }
       });
-    });
+    }, { confirmText: "停用并释放节点", cancelText: "取消", confirmDanger: true });
   });
 
   onEl("clearNodesBtn", "click", function () {
@@ -1375,7 +1417,7 @@ function bindEvents() {
           await loadStatus(true);
         }
       });
-    });
+    }, { confirmText: "清空强控节点", cancelText: "取消" });
   });
 
   onEl("resetConfBtn", "click", function () {
@@ -1405,7 +1447,7 @@ function bindEvents() {
           await loadStatus(true);
         } finally { setBusy(false); }
       });
-    });
+    }, { confirmText: "恢复默认配置", cancelText: "取消", confirmDanger: true });
   });
 
   onEl("inWarnZone", "input", function () {
@@ -1510,6 +1552,11 @@ function bindEvents() {
     if (!btn || !this.contains(btn)) return;
     requestApplyPreset(btn.getAttribute("data-preset"));
   });
+  onEl("chargingPresetGrid", "click", function (e) {
+    var btn = e.target && e.target.closest ? e.target.closest("[data-preset]") : null;
+    if (!btn || !this.contains(btn)) return;
+    requestApplyPreset(btn.getAttribute("data-preset"));
+  });
 
   // V2.4.1 / V3.2.0 配置分享码：快捷行打开 sheet，顶部切换导出/导入模式
   onEl("shareSheetTrigger", "click", function () {
@@ -1568,8 +1615,8 @@ function bindEvents() {
     if (e.target.hasAttribute("data-close")) closeCsvSheet();
   });
 
-  // 电池全部数据弹层
-  onEl("healthMoreBtn", "click", openHealthSheet);
+  // 电池全部数据（第 20 独立二级页，同时兼容保留旧弹层关闭）
+  onEl("healthMoreBtn", "click", function () { openBatteryDetail($("healthMoreBtn")); });
   onEl("healthSheet", "click", function (e) {
     if (e.target.hasAttribute("data-close")) closeHealthSheet();
   });
@@ -1578,15 +1625,30 @@ function bindEvents() {
   });
   onEl("voterRefreshBtn", "click", refreshVoterSheet);
   onEl("voterCopyBtn", "click", copyVoterSnapshot);
+  function triggerLimitVoters() {
+    var cand = resolveLimitNodeCandidate(state.status);
+    if (!cand.ambiguous && cand.node) {
+      openVoterSheet(cand.node);
+      return;
+    }
+    openOptionSheet({
+      title: "选择要查看的控制节点",
+      subtitle: "当前协议无法唯一映射单一限流节点，请手动选择",
+      current: "",
+      triggerId: "chargeLimitVotersBtn",
+      options: cand.candidates.map(function (n) { return { value: n, label: n, desc: "查看该节点实时内核选票" }; }),
+      onSelect: function (chosen) { openVoterSheet(chosen); }
+    });
+  }
   onEl("chargeLimitVotersBtn", "click", function (e) {
     if (e && typeof e.stopPropagation === "function") e.stopPropagation();
-    openVoterSheet(resolveLimitNodeName(state.status));
+    triggerLimitVoters();
   });
   onEl("chargeLimitVotersBtn", "keydown", function (e) {
     if (e && (e.key === "Enter" || e.key === " ")) {
       e.preventDefault();
       e.stopPropagation();
-      openVoterSheet(resolveLimitNodeName(state.status));
+      triggerLimitVoters();
     }
   });
 
@@ -1669,6 +1731,9 @@ function bindEvents() {
       if ($("modalBackdrop") && !$("modalBackdrop").hidden) { closeModal(); return; }
       if ($("cropModal") && !$("cropModal").hidden) { closeCropModal(); return; }
       if (isOptionSheetOpen()) { closeOptionSheet(); return; }
+      if ($("searchSheet") && !$("searchSheet").hidden) { closeSearchSheet(); return; }
+      if ($("pendingSheet") && !$("pendingSheet").hidden) { closePendingSheet(); return; }
+      if ($("homeEditSheet") && !$("homeEditSheet").hidden) { closeHomeEditSheet(); return; }
       if ($("ruleEditSheet") && !$("ruleEditSheet").hidden) { closeRuleEdit(); return; }
       if ($("appPickerSheet") && !$("appPickerSheet").hidden) { closeAppPicker(); return; }
       if ($("presetSheet") && !$("presetSheet").hidden) { closePresetSheet(); return; }
@@ -1738,17 +1803,38 @@ function bindEvents() {
     });
   }
 
-  // 确认弹窗事件（仅由 confirm 处理器调用一次 closeModal）
+  // 确认弹窗事件（防抖单次执行 + 仅由 confirm 处理器调用一次 closeModal）
   onEl("modalCancel", "click", closeModal);
   onEl("modalBackdrop", "click", function (e) {
     if (e.target === $("modalBackdrop")) closeModal();
   });
   onEl("modalConfirm", "click", function () {
+    if (runtime.modalBusy) return;
+    runtime.modalBusy = true;
     var cb = runtime.modalCallback;
     closeModal({ immediate: true });
     if (cb) {
       try { cb(); } catch (e) { console.error(e); }
     }
+    setTimeout(function () { runtime.modalBusy = false; }, 200);
+  });
+
+  // 日志区支持自动换行切换与一键复制，关于页版本号点击一键复制
+  onEl("logWrapBtn", "click", function () {
+    var pre = $("logPre");
+    if (!pre) return;
+    var wrapped = pre.classList.toggle("is-wrapped");
+    this.classList.toggle("active", wrapped);
+    this.textContent = wrapped ? "取消换行" : "自动换行";
+  });
+  onEl("copyLogBtn", "click", function () {
+    var txt = state.rawLogs || ($("logPre") ? $("logPre").textContent : "");
+    if (!txt || txt === "加载中…") { toast("暂无可复制的日志"); return; }
+    copyAboutText(txt, "运行日志");
+  });
+  onEl("aboutVersion", "click", function () {
+    var v = String(this.textContent || "").trim();
+    if (v && v !== "—") copyAboutText(v, "版本号");
   });
 
   // UI-1 / V3.4.0 5A：单一主因条全码点击跳转（同时兼容策略 key 与限流 code）
@@ -2048,9 +2134,16 @@ document.addEventListener("pointerdown", function once() {
   tryFullscreen();
 }, { passive: true });
 
-// 跨模块回调接线：hooks 供 tuning/diag/subpages 触发状态刷新与草稿放弃，closers 供返回键栈分发
+// 跨模块回调接线：hooks 供 tuning/diag/subpages/personalize 触发状态刷新与联动
 hooks.loadStatus = loadStatus;
 hooks.loadDiag = loadDiag;
+hooks.refreshPending = refreshPendingBadge;
+hooks.applyHomeLayout = applyHomeLayout;
+hooks.renderBatteryDetail = renderBatteryDetail;
+hooks.syncSubpageFav = syncSubpageFavButton;
+hooks.recordRecentChange = recordRecentChange;
+hooks.openPresetSheet = openPresetSheet;
+hooks.openBatteryDetail = openBatteryDetail;
 hooks.discardDrafts = function () {
   restoreAllFieldsFromBaseline();
   setDirty(false);
@@ -2059,7 +2152,9 @@ hooks.discardDrafts = function () {
   renderSubpageSummaries(state.status || null);
 };
 hooks.onSubpageOpen = function (key) {
-  if (key === "diag:adv") {
+  if (key === "overview:battery_detail") {
+    renderBatteryDetail(state.status || {});
+  } else if (key === "diag:adv") {
     loadAdvInfo(false).catch(function () {});
   } else if (key === "diag:hooks") {
     loadNodes().catch(function () {});
@@ -2088,6 +2183,9 @@ initDensity();
 initWallpaper();
 initTabs();
 initSubpages();
+initPersonalize();
+bindBatteryDetail();
+bindGlobalSearch();
 bindEvents();
 bindSwipe();
 bindBackTop();
@@ -2098,6 +2196,9 @@ bindCardJumps();
 bindLayerBack({
   healthSheet: closeHealthSheet,
   voterSheet: closeVoterSheet,
+  searchSheet: closeSearchSheet,
+  pendingSheet: closePendingSheet,
+  homeEditSheet: closeHomeEditSheet,
   csvSheet: closeCsvSheet,
   csvModal: closeCsvModal,
   modal: closeModal,
@@ -2111,7 +2212,9 @@ bindLayerBack({
 });
 bindWizard();
 bindShellIntegration();
-syncUiPrefsFromModule().catch(function () {});
+syncUiPrefsFromModule().then(function (migrated) {
+  if (migrated) applyHomeLayout(state.status || {});
+}).catch(function () {});
 loadStatus(true).catch(function () {});
 maybeStartWizard();
 loadTouchRules().catch(function () {});

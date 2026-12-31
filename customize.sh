@@ -9,12 +9,23 @@ if command -v getprop >/dev/null 2>&1; then
     _device=$(getprop ro.product.device 2>/dev/null)
 fi
 
+# 一加 Ace 5 Pro（PKR110）判定：与 Rust `device::is_pkr110_model` 同语义
+_mh_is_pkr110() {
+    case "$1" in
+        *PKR110*|*OP60EBL1*|*Ace5Pro*|*Ace\ 5\ Pro*|*ace5pro*|*ACE5PRO*) return 0 ;;
+    esac
+    return 1
+}
+
 ui_print "- 梦华萤律 / Menghua Tempo（MHT）${_ver}"
 ui_print "- 当前设备: ${_model:-未知} / ${_device:-未知}"
-case "$_model$_device" in
-    *PKR110*|*Ace5Pro*|*Ace\ 5\ Pro*|*ace5pro*) ;;
-    *) ui_print "- 警告: 未识别到 PKR110，默认电压/电流按 Ace 5 Pro 设定，请确认机型后再使用" ;;
-esac
+if _mh_is_pkr110 "$_model $_device"; then
+    ui_print "- 机型模式: 旗舰深度适配模式（一加 Ace 5 Pro 全套定制增强 + 内置 LZ4KDS 支持）"
+elif [ -d /sys/class/oplus_chg ] || [ -e /proc/oplus-votable ]; then
+    ui_print "- 机型模式: 欧加通用适配模式（运行时设备树自动标定 + 多 KMI 内核钩子；Ace 5 Pro 专属内置 LZ4KDS 已自动安全隔离）"
+else
+    ui_print "- 警告: 未检测到欧加系 oplus_chg 框架，充电控流仅支持欧加系设备；其余独立功能按需可用"
+fi
 ui_print "- 内置组件: menghua_core（Rust 主控）/ charge_monitor / touch / zram / volume / webui_config"
 ui_print "- menghua_core: UFCS/PPS 恒压、5A PPS、解容、亮屏快充、智能温控、触控采样率、ZRAM、媒体音量与防超级省电"
 ui_print "- charge_monitor: 充电曲线 CSV 记录、会话历史与 WebUI 图表"
@@ -23,7 +34,7 @@ ui_print "- media_volume: 媒体音量 原厂(不做修改)/适中(30，默认)/
 ui_print "- zram: 开机按配置重建 zram0，容量 10–24G 预设/自定义，算法自动检测内核支持"
 ui_print "- webui_config: KernelSU/Magisk WebUI 配置、状态与监控"
 ui_print "- 5A PPS 默认走免 DTBO 55W PPS 自动适配（Hook G）；已刷 5A 修改版 DTBO 则原生满血协同"
-ui_print "- 内置 bin/ko/6.6-android15-8-4k.ko（ko_abi=10，GKI 6.6 KMI）已在一加 Ace 5 Pro 内核实测可加载；启动时按 KMI 自动判断并用 puc_stat 校验钩子，不可用时降级用户态控充"
+ui_print "- 内置多 KMI 内核矩阵 bin/ko/<kmi>.ko（ko_abi=10；生产档 6.6 / 6.12-6 / 6.12-5，实验档 6.1 / 6.18）；启动时按 KMI 自动路由并用 puc_stat 校验钩子，不可用时降级用户态控充"
 
 # ---- 兼容性检测摘要（只读，不修改配置）----
 _mh_kmi_key() {
@@ -103,11 +114,12 @@ _mh_dtbo_pps_curr_max_ma() {
 }
 
 _mh_detect_summary() {
-    local _kver _kmi _ko_allow="6.6-android15-8-4k" _kmi_ok=0 _ko_loaded=0 _puc="" _hook_ok=0
+    local _kver _kmi _kmi_ok=0 _ko_loaded=0 _puc="" _hook_ok=0
     local _root="未知" _dtbo="未知" _dl="无" _soh="" _os="" _av="" _concl="" _b _v _dev_ok=0
     _kver=$(uname -r 2>/dev/null)
     _kmi=$(_mh_kmi_key "$_kver" 2>/dev/null)
-    [ "$_kmi" = "$_ko_allow" ] && _kmi_ok=1
+    # 多 KMI：只要 ZIP 内置了该 KMI 对应的 bin/ko/<kmi>.ko 即视为可加载
+    [ -n "$_kmi" ] && [ -f "$MODPATH/bin/ko/${_kmi}.ko" ] && _kmi_ok=1
     _root="未知"
     # 优先用安装器注入的环境变量判定 Root 方案，目录探测仅作兜底
     if [ -n "$KSU" ]; then _root="KernelSU"
@@ -143,19 +155,21 @@ _mh_detect_summary() {
     if [ -r /sys/class/oplus_chg/battery/battery_soh ]; then
         _soh=$(cat /sys/class/oplus_chg/battery/battery_soh 2>/dev/null | tr -d ' \r\n')
     fi
-    case "$_model$_device" in
-        *PKR110*|*Ace5Pro*|*Ace\ 5\ Pro*|*ace5pro*) _dev_ok=1 ;;
-    esac
+    _mh_is_pkr110 "$_model $_device" && _dev_ok=1
     if [ "$_dev_ok" != "1" ]; then
-        _concl="不兼容（非 PKR110，仅适配 Ace 5 Pro）"
+        if [ -d /sys/class/oplus_chg ] || [ -e /proc/oplus-votable ]; then
+            _concl="欧加通用适配模式（运行时设备树自动标定；Ace 5 Pro 专属内置 LZ4KDS 已隔离）"
+        else
+            _concl="非欧加系设备（仅充电控流受限，独立功能按需可用）"
+        fi
     elif [ "$_kmi_ok" != "1" ]; then
-        _concl="用户态降级（KMI 不匹配，KO 不加载）"
+        _concl="旗舰深度适配模式 · 用户态降级（KMI 未内置，KO 不加载）"
     elif [ "$_ko_loaded" = "1" ] && [ "$_hook_ok" != "1" ]; then
-        _concl="用户态降级（KO 探针异常）"
+        _concl="旗舰深度适配模式 · 用户态降级（KO 探针异常）"
     elif [ "$_ko_loaded" = "1" ]; then
-        _concl="全功能（KO 已加载，钩子正常）"
+        _concl="旗舰深度适配模式 · 全功能（KO 已加载，钩子正常）"
     else
-        _concl="全功能（KO 可加载，重启后生效）"
+        _concl="旗舰深度适配模式 · 全功能（KO 可加载，重启后生效）"
     fi
     ui_print "- [检测] 机型: ${_model:-未知} / ${_device:-未知}"
     ui_print "- [检测] 系统: ${_os:-未知}（Android ${_av:-未知}）"
@@ -443,7 +457,12 @@ _mh_clear_our_preinit_meta() {
         /data/adb/ksu/bin/ksud initrc refresh 2>/dev/null
     fi
 }
-if [ -f "$_old_preinit_conf" ] && [ "$_ext_conflict" = "0" ]; then
+if ! _mh_is_pkr110 "$_model $_device"; then
+    # 外机双保险：绝不部署 Ace 5 Pro 专属内置 LZ4KDS 侧载，并清理自身 metadata 副本
+    rm -rf "$MODPATH/preinit"
+    _mh_clear_our_preinit_meta
+    ui_print "- 非 PKR110 机型：Ace 5 Pro 专属内置 LZ4KDS 侧载已自动安全隔离（未创建 preinit/，已清理自身 metadata 副本）"
+elif [ -f "$_old_preinit_conf" ] && [ "$_ext_conflict" = "0" ]; then
     _ko_rel=""
     if [ -f "$MODPATH/bin/menghua_core" ]; then
         chmod 0755 "$MODPATH/bin/menghua_core" 2>/dev/null
@@ -766,6 +785,36 @@ if [ -f "$_new_conf" ]; then
     grep -q '^PD_WIRED_FCC_MA=' "$_new_conf" 2>/dev/null || {
         printf '# 2S 电池端等效充电电流上限（mA，1000..4500，默认 2200）\nPD_WIRED_FCC_MA=2200\n' >> "$_new_conf"
     }
+fi
+
+# ---- V3.4.0 Wave 2：非 PKR110 外机「首次全新安装」按本机运行时 DT 自动标定配置 ----
+# 随包 menghua_tempo.conf 写死了 PKR110 硅碳电芯的 4560mV 包络，外机直接沿用会过压；
+# 仅当本机不是 PKR110 且没有继承任何既有配置时，才用本机标定值覆盖模板。
+if [ "$_have_conf" = "0" ] && ! _mh_is_pkr110 "$_model $_device"; then
+    _init_conf_ok=0
+    if [ -f "$MODPATH/bin/menghua_core" ]; then
+        chmod 0755 "$MODPATH/bin/menghua_core" 2>/dev/null || true
+        if MODDIR="$MODPATH" "$MODPATH/bin/menghua_core" init-conf >/dev/null 2>&1 && [ -s "$_new_conf" ]; then
+            _init_conf_ok=1
+        fi
+    fi
+    if [ "$_init_conf_ok" = "1" ]; then
+        ui_print "- 欧加通用适配：已按本机运行时设备树自动标定 menghua_tempo.conf"
+    else
+        # 无法运行 init-conf（跨架构 Recovery / 沙盒）→ 保守 4.45V 安全包络，绝不沿用 4.56V
+        ui_print "- 欧加通用适配：本机无法执行 init-conf，已改用保守 4.45V 安全电压包络"
+        _set_conf_key SETPOINT 4450 "$_new_conf"
+        _set_conf_key VBAT_CV_ONLY 4450 "$_new_conf"
+        _set_conf_key PPS_SETPOINT 4440 "$_new_conf"
+        _set_conf_key VOLT_MAX 4455 "$_new_conf"
+        _set_conf_key WARN_ZONE 4390 "$_new_conf"
+        _set_conf_key STOP_ZONE 4420 "$_new_conf"
+        _set_conf_key HARD_RED 4460 "$_new_conf"
+        _set_conf_key FAILSAFE 4465 "$_new_conf"
+        _set_conf_key FV_TARGET 4450 "$_new_conf"
+        _set_conf_key PPS_CAP_MAX 3000 "$_new_conf"
+        _set_conf_key UFCS_CAP_MAX 9100 "$_new_conf"
+    fi
 fi
 
 # 注：V3.2.0 3G 起不再合并/移除 dtbo_desc_module，统一由 `_mh_scan_and_yield_conflicts`

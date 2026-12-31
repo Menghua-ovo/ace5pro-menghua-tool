@@ -94,6 +94,11 @@ jobs:
           grep -q 'SPDX-License-Identifier: GPL-2.0-only' tools/verify_zram_ko.py
           python3 -m json.tool src/zram_lz4kds/pkr110_exports.json >/dev/null
           python3 -m json.tool src/zram_lz4kds/pkr110_exports_6689.json >/dev/null
+          for f in abi/6.1-android14-11-4k.symvers abi/6.18-android17-5-4k.symvers; do
+            [ -f "$f" ] || { echo "::error::缺少实机符号文件 $f"; exit 1; }
+            grep -q 'SPDX-License-Identifier: GPL-2.0-only' "$f"
+            [ "$(grep -c $'\t' "$f")" -ge 11 ] || { echo "::error::$f 有效符号不足 11 条"; exit 1; }
+          done
           python3 - <<'PY'
           import json
           a = json.load(open('src/zram_lz4kds/pkr110_exports.json', encoding='utf-8'))
@@ -186,7 +191,7 @@ jobs:
           PY
 
   build:
-    needs: [validate, build-rust, build-ko]
+    needs: [validate, build-rust, build-ko, build-zram-ko]
     if: startsWith(github.ref, 'refs/tags/V') || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     permissions:
@@ -289,11 +294,13 @@ jobs:
           name: menghua_core-aarch64-musl
           path: _artifacts/core
 
-      - name: Download cvchg.ko artifact
+      - name: Download all cvchg.ko (multi-KMI) artifacts
         uses: actions/download-artifact@v4
         with:
-          name: ko-6.6-android15-8-4k
+          # 只匹配 cvchg-ko-* 前缀，与 ko-zram-lz4kds-pkr110 物理隔离（零前缀重叠）
+          pattern: cvchg-ko-*
           path: _artifacts/ko
+          merge-multiple: true
 
       - name: Download oplus_bsp_hybridswap_zram.ko artifact
         uses: actions/download-artifact@v4
@@ -339,7 +346,7 @@ jobs:
           # 读取版本号
           prop = io.open(os.path.join(BASE, 'module.prop'), encoding='utf-8').read()
           version = re.search(r'^version=(.+)$', prop, re.M).group(1).strip().replace('\r', '')
-          out_name = 'menghua-tempo-ace5pro-%s.zip' % version
+          out_name = 'menghua-tempo-%s.zip' % version
 
           files = []
           for rel in sorted(ALLOW_FILES):
@@ -365,14 +372,32 @@ jobs:
           core_src = os.path.join(BASE, '_artifacts', 'core', 'menghua_core')
           if not os.path.isfile(core_src):
               raise SystemExit('缺少 build-rust 产物: _artifacts/core/menghua_core')
-          ko_src = os.path.join(BASE, '_artifacts', 'ko', '6.6-android15-8-4k.ko')
-          if not os.path.isfile(ko_src):
-              raise SystemExit('缺少 build-ko 产物: _artifacts/ko/6.6-android15-8-4k.ko')
+          # 5-KMI 内核矩阵：3 个 Production 必需 + 2 个实验可选
+          ALLOWED_KO_KMIS = (
+              '6.6-android15-8-4k', '6.12-android16-6-4k', '6.12-android16-5-4k',
+              '6.1-android14-11-4k', '6.18-android17-5-4k',
+          )
+          PROD_KMIS = ('6.6-android15-8-4k', '6.12-android16-6-4k', '6.12-android16-5-4k')
+          EXP_KMIS = ('6.1-android14-11-4k', '6.18-android17-5-4k')
+          ko_dir = os.path.join(BASE, '_artifacts', 'ko')
+          ko_map = {}
+          if os.path.isdir(ko_dir):
+              for n in sorted(os.listdir(ko_dir)):
+                  if not n.endswith('.ko'):
+                      continue
+                  kmi = n[:-3]
+                  if kmi not in ALLOWED_KO_KMIS:
+                      raise SystemExit('非法或未知 KMI 产物: %s（允许: %s）'
+                                       % (n, ', '.join(ALLOWED_KO_KMIS)))
+                  ko_map[kmi] = os.path.join(ko_dir, n)
+          missing_prod = [k for k in PROD_KMIS if k not in ko_map]
+          if missing_prod:
+              raise SystemExit('缺少必需 Production KMI 产物: %s' % ', '.join(missing_prod))
           zram_ko_c17 = os.path.join(BASE, '_artifacts', 'zram', 'oplus_bsp_hybridswap_zram_c17.ko')
           zram_ko_c16 = os.path.join(BASE, '_artifacts', 'zram', 'oplus_bsp_hybridswap_zram_c16.ko')
           for _p in (zram_ko_c17, zram_ko_c16):
               if not os.path.isfile(_p):
-                  raise SystemExit('缺少 build-ko 产物: ' + _p)
+                  raise SystemExit('缺少 build-zram-ko 产物: ' + _p)
 
           def add_artifact(zf, arcname, src, mode):
               zi = zipfile.ZipInfo(arcname)
@@ -390,7 +415,8 @@ jobs:
                       zf.write(full, rel)
               # V3.0 Rust 主控与 ko_abi=10 .ko
               add_artifact(zf, 'bin/menghua_core', core_src, 0o755)
-              add_artifact(zf, 'bin/ko/6.6-android15-8-4k.ko', ko_src, 0o644)
+              for _kmi in sorted(ko_map):
+                  add_artifact(zf, 'bin/ko/%s.ko' % _kmi, ko_map[_kmi], 0o644)
               # V3.2 内置 LZ4KDS 侧载 KO（仅驻留 lib/zram，默认关闭，不打包 preinit/）
               # c17 = ColorOS 17（6.6.118 导出 CRC 集），c16 = ColorOS 15/16（6.6.89 导出 CRC 集）
               add_artifact(zf, 'lib/zram/oplus_bsp_hybridswap_zram_c17.ko', zram_ko_c17, 0o644)
@@ -414,7 +440,27 @@ jobs:
               zf.writestr(zi_ver, sv + '\n')
 
           size = os.path.getsize(out_name)
-          print('打包: %.1f KB  条目 %d' % (size / 1024, len(files) + 6))
+          print('打包: %.1f KB  条目 %d  KMI=%s'
+                % (size / 1024, len(files) + 5 + len(ko_map), ','.join(sorted(ko_map))))
+
+          # KMI 矩阵状态表（Step Summary + 发布说明）
+          report_lines = ['| KMI | 分级 | 状态 | 文件大小 |', '| :--- | :--- | :--- | :--- |']
+          for _kmi in PROD_KMIS:
+              _sz = os.path.getsize(ko_map[_kmi])
+              report_lines.append('| `%s.ko` | Production | Included | %d B |' % (_kmi, _sz))
+          for _kmi in EXP_KMIS:
+              if _kmi in ko_map:
+                  _sz = os.path.getsize(ko_map[_kmi])
+                  report_lines.append('| `%s.ko` | Experimental | Included | %d B |' % (_kmi, _sz))
+              else:
+                  report_lines.append('| `%s.ko` | Experimental | Missing (userspace fallback) | - |' % _kmi)
+          kmi_report = '\n'.join(report_lines) + '\n'
+          with open('kmi_matrix.md', 'w', encoding='utf-8', newline='\n') as f:
+              f.write('### 内置 GKI KMI 内核模块矩阵\n\n' + kmi_report)
+          print(kmi_report)
+          if os.environ.get('GITHUB_STEP_SUMMARY'):
+              with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as f:
+                  f.write('\n### 内置 GKI KMI 内核模块矩阵\n\n' + kmi_report)
 
           # 校验：白名单断言
           with zipfile.ZipFile(out_name) as zf:
@@ -422,14 +468,18 @@ jobs:
               bad = [n for n in names if '\\' in n]
               assert not bad, '发现反斜杠路径: %s' % bad[:3]
               allowed = set(ALLOW_FILES) | {'apk/menghua_tempo.apk', 'apk/version',
-                                             'bin/menghua_core', 'bin/ko/6.6-android15-8-4k.ko',
+                                             'bin/menghua_core',
                                              'lib/zram/oplus_bsp_hybridswap_zram_c17.ko',
                                              'lib/zram/oplus_bsp_hybridswap_zram_c16.ko'}
+              allowed |= {'bin/ko/%s.ko' % k for k in ko_map}
               unexpected = [n for n in names
                             if n not in allowed and not any(n.startswith(d) for d in ALLOW_DIRS)]
               assert not unexpected, 'ZIP 包含白名单外文件: %s' % unexpected[:5]
               assert not any(n == 'preinit' or n.startswith('preinit/') for n in names), \
                   'ZIP 根目录严禁包含 preinit/'
+              bad_ko = [n for n in names
+                        if n.startswith('bin/ko/') and n[len('bin/ko/'):-3] not in ALLOWED_KO_KMIS]
+              assert not bad_ko, 'ZIP 包含非法 KMI 后缀或未知 .ko: %s' % bad_ko[:5]
               # 额外防线：绝不打包源码目录、任务书/审查文档或任何私钥材料
               banned_prefix = ('.git/', 'webroot-src/', 'docs/', 'tools/', 'src/', 'dtbo/', 'node_modules/', '.cargo/', 'target/')
               banned_names = ('package.json', 'bun.lock', 'bun.lockb', 'Cargo.toml', 'Cargo.lock')
@@ -445,13 +495,14 @@ jobs:
                           'action.sh',
                           'bin/menghua_core', 'bin/menghua_tempo_webui.sh',
                           'bin/menghua_ace5pro_webui.sh',
-                          'bin/ko/6.6-android15-8-4k.ko',
                           'lib/zram/oplus_bsp_hybridswap_zram_c17.ko',
                           'lib/zram/oplus_bsp_hybridswap_zram_c16.ko',
                           'META-INF/com/google/android/update-binary',
                           'META-INF/com/google/android/updater-script',
                           'apk/menghua_tempo.apk', 'apk/version'):
                   assert req in names, '缺少必需文件: ' + req
+              for _kmi in PROD_KMIS:
+                  assert ('bin/ko/%s.ko' % _kmi) in names, '缺少必需 Production KMI: ' + _kmi
               assert 'bin/menghua_ace5pro_power_policy.ko' not in names, 'ZIP 包含旧版 V2.4.2 .ko'
               assert 'bin/menghua_ace5pro_power_policy.sh' not in names, 'ZIP 包含已归档 Shell 主控'
               assert 'bin/menghua_ace5pro_touch_policy.sh' not in names, 'ZIP 包含已归档 Shell 触控'
@@ -470,7 +521,6 @@ jobs:
           path: |
             ${{ steps.build.outputs.zip }}
             apk/menghua-tempo-*.apk
-            apk/menghua-ace5pro-toolbox-*.apk
           if-no-files-found: error
 
       # ==================== 发布 ====================
@@ -495,6 +545,10 @@ jobs:
             printf -- '- **回退步骤**：管理器内刷回上一版本 ZIP（保留 conf 与 logs）→ 重启；或卸载模块恢复原厂。\n'
             printf -- '- **诊断**：WebUI / APK 诊断页「导出快照」可一键打包版本、KMI、配置与日志。\n'
             printf '\n---\n\n'
+            if [ -f kmi_matrix.md ]; then
+              cat kmi_matrix.md
+              printf '\n'
+            fi
             printf '**完整文档**：[README](https://github.com/%s#readme)\n' "${{ github.repository }}"
           } > release_body.md
           echo "=== 提取结果（前 20 行）==="
@@ -508,8 +562,7 @@ jobs:
           files: |
             ${{ steps.build.outputs.zip }}
             apk/menghua-tempo-*.apk
-            apk/menghua-ace5pro-toolbox-*.apk
-          name: 梦华萤律 ${{ steps.ver.outputs.version }}｜一加 Ace 5 Pro
+          name: 梦华萤律 ${{ steps.ver.outputs.version }}
           generate_release_notes: false
           body_path: release_body.md
 
@@ -574,10 +627,247 @@ jobs:
             fi
           fi
 
-  # ==================== V3.1 阶段 2E-1：同树双 KO 构建（cvchg.ko + LZ4KDS ZRAM KO） ====================
-  # 一次 modules_prepare 编出两个 KO；产物分别注入模块 ZIP 的 bin/ko/ 与 lib/zram/，均不写入仓库。
+  # ==================== V3.4.0 Wave 2：5-KMI 通用 cvchg.ko 构建矩阵 ====================
+  # 3 个 Production KMI（6.6 / 6.12-6 / 6.12-5）+ 2 个实验 KMI（6.1 / 6.18，continue-on-error）。
+  # artifact 统一命名 cvchg-ko-<kmi>，与 ko-zram-lz4kds-pkr110 物理隔离（零前缀重叠）。
   build-ko:
-    name: Build cvchg.ko + oplus_bsp_hybridswap_zram.ko (6.6-android15-8-4k)
+    name: Build cvchg.ko (${{ matrix.kmi }})
+    runs-on: ubuntu-24.04
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kmi: "6.6-android15-8-4k"
+            repo: "https://github.com/OnePlusOSS/android_kernel_common_oneplus_sm8750.git"
+            branch: "oneplus/sm8750_b_16.0.0_oneplus_ace5_pro"
+            cfi_cfg: "CONFIG_CFI_CLANG"
+            cfi_norm: "false"
+            ext_modver: "false"
+            kunit: "m"
+            localversion: "-android15-8-o-4k"
+            tm_size: "0x600"
+            init_off: "0x188"
+            exit_off: "0x5b8"
+            cfi_hash: "0x36b1c5a6"
+            canary_off: "1568"
+            skip_pac_note: "false"
+            override_symvers: "src/cvchg.symvers"
+            experimental: false
+          - kmi: "6.12-android16-6-4k"
+            repo: "https://github.com/OnePlusOSS/android_kernel_common_oneplus_sm8850.git"
+            branch: "oneplus/sm8850_b_16.0.0_oneplus_15"
+            cfi_cfg: "CONFIG_CFI_CLANG"
+            cfi_norm: "true"
+            ext_modver: "true"
+            kunit: "m"
+            localversion: ""
+            tm_size: "0x640"
+            init_off: "0x188"
+            exit_off: "0x5f8"
+            cfi_hash: "0"
+            canary_off: "0"
+            skip_pac_note: "true"
+            override_symvers: ""
+            experimental: false
+          - kmi: "6.12-android16-5-4k"
+            repo: "https://github.com/OnePlusOSS/android_kernel_common_oneplus_sm8845.git"
+            branch: "oneplus/sm8845_b_16.0.0_ace_6t"
+            cfi_cfg: "CONFIG_CFI_CLANG"
+            cfi_norm: "true"
+            ext_modver: "true"
+            kunit: "m"
+            localversion: ""
+            tm_size: "0x640"
+            init_off: "0x188"
+            exit_off: "0x5f8"
+            cfi_hash: "0"
+            canary_off: "0"
+            skip_pac_note: "true"
+            override_symvers: ""
+            experimental: false
+          - kmi: "6.1-android14-11-4k"
+            repo: "https://github.com/aosp-mirror/kernel_common.git"
+            branch: "android14-6.1-lts"
+            cfi_cfg: "CONFIG_CFI_CLANG"
+            cfi_norm: "false"
+            ext_modver: "false"
+            kunit: "y"
+            localversion: ""
+            tm_size: "0x440"
+            init_off: ""
+            exit_off: ""
+            cfi_hash: "0"
+            canary_off: "0"
+            skip_pac_note: "true"
+            override_symvers: "abi/6.1-android14-11-4k.symvers"
+            experimental: true
+          - kmi: "6.18-android17-5-4k"
+            repo: "https://android.googlesource.com/kernel/common"
+            branch: "5489049a844229f181e7a839b9e707e23a78ef19"
+            cfi_cfg: "CONFIG_CFI"
+            cfi_norm: "true"
+            ext_modver: "true"
+            kunit: "m"
+            localversion: ""
+            tm_size: "0x680"
+            init_off: "0x178"
+            exit_off: "0x600"
+            cfi_hash: "0"
+            canary_off: "0"
+            skip_pac_note: "true"
+            override_symvers: "abi/6.18-android17-5-4k.symvers"
+            experimental: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install LLVM/Clang & kernel module build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libelf-dev libdw-dev libssl-dev zlib1g-dev pkg-config kmod cpio dwarves file
+          sudo apt-get install -y --no-install-recommends python3-pyelftools \
+            || python3 -m pip install --break-system-packages pyelftools
+          if sudo apt-get install -y --no-install-recommends clang-19 lld-19 llvm-19; then
+            echo "LLVM_BIN=/usr/lib/llvm-19/bin" >> "$GITHUB_ENV"
+          elif sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18; then
+            echo "LLVM_BIN=/usr/lib/llvm-18/bin" >> "$GITHUB_ENV"
+          else
+            sudo apt-get install -y --no-install-recommends clang lld llvm
+            echo "LLVM_BIN=/usr/bin" >> "$GITHUB_ENV"
+          fi
+
+      - name: Shallow-clone GKI tree, verify ABI config & modules_prepare (${{ matrix.kmi }})
+        run: |
+          set -euo pipefail
+          export PATH="${LLVM_BIN}:$PATH"
+          clang --version | head -n 2
+          KT="/tmp/kt_${{ matrix.kmi }}"
+          rm -rf "$KT"
+          mkdir -p "$KT"
+          git -C "$KT" init -q
+          git -C "$KT" remote add origin "${{ matrix.repo }}"
+          git -C "$KT" fetch --depth=1 origin "${{ matrix.branch }}"
+          git -C "$KT" checkout -q FETCH_HEAD
+
+          make -C "$KT" ARCH=arm64 LLVM=1 gki_defconfig
+          "$KT/scripts/config" --file "$KT/.config" \
+            --disable CONFIG_RUST \
+            --disable CONFIG_ANDROID_BINDER_IPC_RUST \
+            --disable CONFIG_ASHMEM_RUST \
+            --disable CONFIG_RUST_INLINE_HELPERS \
+            --disable CONFIG_MODULE_SIG_PROTECT \
+            --disable CONFIG_MODULE_SIG_ALL
+          if [ -n "${{ matrix.localversion }}" ]; then
+            "$KT/scripts/config" --file "$KT/.config" \
+              --set-str CONFIG_LOCALVERSION "${{ matrix.localversion }}" \
+              --disable CONFIG_LOCALVERSION_AUTO
+          fi
+          if [ "${{ matrix.cfi_norm }}" = "true" ]; then
+            "$KT/scripts/config" --file "$KT/.config" --enable CONFIG_CFI_ICALL_NORMALIZE_INTEGERS
+          fi
+          if [ "${{ matrix.ext_modver }}" = "true" ]; then
+            "$KT/scripts/config" --file "$KT/.config" --enable CONFIG_EXTENDED_MODVERSIONS
+          fi
+          make -C "$KT" ARCH=arm64 LLVM=1 olddefconfig
+
+          echo "== Verify exact GKI ABI flags for ${{ matrix.kmi }} =="
+          REQ_CFGS=(
+            "^${{ matrix.cfi_cfg }}=y$"
+            "^# CONFIG_CFI_PERMISSIVE is not set$"
+            "^CONFIG_SHADOW_CALL_STACK=y$"
+            "^CONFIG_DEBUG_INFO_BTF=y$"
+            "^CONFIG_DEBUG_INFO_BTF_MODULES=y$"
+            "^CONFIG_MODVERSIONS=y$"
+            "^CONFIG_KUNIT=${{ matrix.kunit }}$"
+            "^CONFIG_MODULE_SIG=y$"
+          )
+          if [ "${{ matrix.cfi_norm }}" = "true" ]; then
+            REQ_CFGS+=("^CONFIG_CFI_ICALL_NORMALIZE_INTEGERS=y$")
+          fi
+          if [ "${{ matrix.ext_modver }}" = "true" ]; then
+            REQ_CFGS+=("^CONFIG_EXTENDED_MODVERSIONS=y$")
+          fi
+          for cfg in "${REQ_CFGS[@]}"; do
+            grep -qE "$cfg" "$KT/.config" || {
+              echo "::error::Missing required GKI ABI config for ${{ matrix.kmi }}: $cfg"
+              grep -E 'CONFIG_(CFI|SHADOW_CALL|DEBUG_INFO_BTF|MODVERSIONS|EXTENDED_MODVERSIONS|KUNIT|MODULE_SIG)' "$KT/.config" || true
+              exit 1
+            }
+          done
+
+          # Strip .git so scripts/setlocalversion never appends '+' to vermagic
+          rm -rf "$KT/.git"
+
+          LOCALVERSION="" make -C "$KT" ARCH=arm64 LLVM=1 \
+            HOSTCFLAGS="-Wno-error=incompatible-pointer-types-discards-qualifiers" \
+            -j"$(nproc)" modules_prepare
+
+      - name: Compile cvchg.ko (${{ matrix.kmi }}) — LLVM, kCFI + PAC/SCS
+        run: |
+          set -euo pipefail
+          export PATH="${LLVM_BIN}:$PATH"
+          KT="/tmp/kt_${{ matrix.kmi }}"
+          # 11 符号 CRC：优先用 abi/ 实机表，否则用 GKI abi.stg + src/cvchg.symvers 覆盖
+          if [ -n "${{ matrix.override_symvers }}" ]; then
+            python3 tools/gen_symvers.py "$KT" "$KT/Module.symvers" --override "${{ matrix.override_symvers }}"
+          else
+            python3 tools/gen_symvers.py "$KT" "$KT/Module.symvers"
+          fi
+          B="/tmp/build_cvchg_${{ matrix.kmi }}"
+          rm -rf "$B"
+          mkdir -p "$B"
+          cp src/cvchg.c "$B/cvchg.c"
+          printf 'obj-m := cvchg.o\n' > "$B/Makefile"
+          LOCALVERSION="" make -C "$KT" ARCH=arm64 LLVM=1 M="$B" modules
+          ls -l "$B/cvchg.ko"
+          grep -q -- '-fsanitize=kcfi' "$B/.cvchg.o.cmd"
+          grep -qE -- '(-mbranch-protection=pac-ret|-fsanitize=shadow-call-stack)' "$B/.cvchg.o.cmd"
+          if [ "${{ matrix.cfi_norm }}" = "true" ]; then
+            grep -q -- '-fsanitize-cfi-icall-experimental-normalize-integers' "$B/.cvchg.o.cmd"
+          fi
+          cp -f "$B/cvchg.ko" "$B/${{ matrix.kmi }}.ko"
+          echo "KO_PATH=$B/${{ matrix.kmi }}.ko" >> "$GITHUB_ENV"
+
+      - name: ELF / ABI / CRC gates + llvm-strip --strip-debug (${{ matrix.kmi }})
+        run: |
+          set -euo pipefail
+          ARGS=(--tm-size "${{ matrix.tm_size }}"
+                --init-off "${{ matrix.init_off }}"
+                --exit-off "${{ matrix.exit_off }}"
+                --cfi-hash "${{ matrix.cfi_hash }}"
+                --stack-canary-off "${{ matrix.canary_off }}")
+          if [ "${{ matrix.skip_pac_note }}" = "true" ]; then
+            ARGS+=(--skip-pac-note)
+          fi
+          echo "== 1/2 pre-strip gates =="
+          python3 tools/verify_ko_elf.py "$KO_PATH" "${ARGS[@]}"
+
+          # 剥离 DWARF 调试段（对齐上游 src/build.sh），避免 5 个 .ko 让 ZIP 膨胀
+          "${LLVM_BIN:+$LLVM_BIN/}llvm-strip" --strip-debug "$KO_PATH"
+
+          echo "== 2/2 post-strip gates（确认 .BTF/.symtab/__versions 完好） =="
+          python3 tools/verify_ko_elf.py "$KO_PATH" "${ARGS[@]}"
+
+          modinfo "$KO_PATH" | grep -E '^(vermagic|license):|^parm:[[:space:]]+(ko_abi|tfg_stat|svooc_stat):'
+          VM=$(modinfo -F vermagic "$KO_PATH")
+          echo "vermagic: $VM"
+          echo "$VM" | grep -q "SMP preempt mod_unload modversions aarch64"
+          ls -l "$KO_PATH"
+
+      - name: Upload cvchg-ko-${{ matrix.kmi }} artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cvchg-ko-${{ matrix.kmi }}
+          path: ${{ env.KO_PATH }}
+          if-no-files-found: error
+          retention-days: 7
+
+  # ==================== PKR110 专属：oplus_bsp_hybridswap_zram.ko（c17 + c16 双变体七重门禁） ====================
+  # 从原 build-ko 的 Step B 原样拆出，仅服务 Ace 5 Pro（PKR110）内置 LZ4KDS 侧载，逻辑 100% 不退化。
+  build-zram-ko:
+    name: Build oplus_bsp_hybridswap_zram.ko (PKR110 c17 + c16)
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
@@ -661,42 +951,7 @@ jobs:
             HOSTCFLAGS="-Wno-error=incompatible-pointer-types-discards-qualifiers" \
             -j"$(nproc)" modules_prepare
 
-      # ---- Step A：cvchg.ko（ko_abi=10，与既有消费端 100% 兼容）----
-      - name: Step A - generate symvers & compile cvchg.ko (LLVM, kCFI + PAC/SCS)
-        run: |
-          set -euo pipefail
-          export PATH="${LLVM_BIN}:$PATH"
-          KT=/tmp/kt_6.6-android15-8-4k
-          # 11 符号 CRC 来自 GKI abi.stg；叠加 src/cvchg.symvers 中真机实证的 CRC
-          python3 tools/gen_symvers.py "$KT" "$KT/Module.symvers" --override src/cvchg.symvers
-          B=/tmp/build_cvchg
-          rm -rf "$B"
-          mkdir -p "$B"
-          cp src/cvchg.c "$B/cvchg.c"
-          printf 'obj-m := cvchg.o\n' > "$B/Makefile"
-          LOCALVERSION="" make -C "$KT" ARCH=arm64 LLVM=1 M="$B" modules
-          ls -l "$B/cvchg.ko"
-          grep -q -- '-fsanitize=kcfi' "$B/.cvchg.o.cmd"
-          grep -qE -- '(-mbranch-protection=pac-ret|-fsanitize=shadow-call-stack)' "$B/.cvchg.o.cmd"
-          echo "KO_PATH=$B/cvchg.ko" >> "$GITHUB_ENV"
-
-      - name: Step A - ELF / ABI / CRC gates (verify_ko_elf.py)
-        run: |
-          set -euo pipefail
-          python3 tools/verify_ko_elf.py "$KO_PATH"
-          modinfo "$KO_PATH" | grep -E '^(vermagic|license):|^parm:[[:space:]]+(ko_abi|tfg_stat|svooc_stat):'
-          cp -f "$KO_PATH" /tmp/build_cvchg/6.6-android15-8-4k.ko
-          ls -l /tmp/build_cvchg/6.6-android15-8-4k.ko
-
-      - name: Step A - Upload 6.6-android15-8-4k.ko artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ko-6.6-android15-8-4k
-          path: /tmp/build_cvchg/6.6-android15-8-4k.ko
-          if-no-files-found: error
-          retention-days: 7
-
-      # ---- Step B：oplus_bsp_hybridswap_zram.ko（LZ4KD + SDDC，PKR110 c17 + c16 双变体 7 重门禁）----
+      # ---- 原 Step B：oplus_bsp_hybridswap_zram.ko（LZ4KD + SDDC，PKR110 c17 + c16 双变体 7 重门禁）----
       - name: Step B - generate symvers & compile oplus_bsp_hybridswap_zram.ko (c17 + c16)
         run: |
           set -euo pipefail

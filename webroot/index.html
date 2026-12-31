@@ -52,20 +52,24 @@
         <div class="topbar-left">
           <div class="title-wrap">
             <h1>梦华萤律</h1>
-            <p class="subtitle">Menghua Tempo · Ace 5 Pro</p>
+            <p class="subtitle">Menghua Tempo</p>
           </div>
         </div>
         <div class="topbar-actions">
+          <button class="pending-pill-btn" id="btnPendingCenter" type="button" title="查看待处理事项与最近变更" aria-label="待处理事项" hidden>
+            <span class="pending-dot" aria-hidden="true"></span>
+            <span id="pendingCenterText">待处理 0 项</span>
+          </button>
+          <button class="icon-btn" id="btnGlobalSearch" type="button" title="全局搜索页面与设置项" aria-label="全局搜索">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+          </button>
           <button class="icon-btn" id="refreshBtn" type="button" title="刷新状态" aria-label="刷新状态">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
               <polyline points="21 3 21 9 15 9"></polyline>
-            </svg>
-          </button>
-          <button class="icon-btn" id="rebootBtn" type="button" title="重启手机" aria-label="重启手机">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path>
-              <line x1="12" y1="2" x2="12" y2="12"></line>
             </svg>
           </button>
         </div>
@@ -78,14 +82,21 @@
           <span>返回</span>
         </button>
         <h2 class="subpage-title" id="subpageTitle">—</h2>
-        <button class="subpage-guide-btn" id="subpageGuideBtn" type="button" aria-label="展开或收起设置指南">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="10"></circle>
-            <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
-            <line x1="12" y1="17" x2="12.01" y2="17"></line>
-          </svg>
-          <span>指南</span>
-        </button>
+        <div class="subpage-right-actions">
+          <button class="subpage-fav-btn" id="subpageFavBtn" type="button" aria-pressed="false" aria-label="收藏此页面" title="收藏此页面以便搜索置顶">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+            </svg>
+          </button>
+          <button class="subpage-guide-btn" id="subpageGuideBtn" type="button" aria-label="展开或收起设置指南">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="10"></circle>
+              <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
+              <line x1="12" y1="17" x2="12.01" y2="17"></line>
+            </svg>
+            <span>指南</span>
+          </button>
+        </div>
       </div>
     </header>
 
@@ -95,6 +106,7 @@
     <div class="mx-swipe" id="mxSwipe">
     <div class="mx-swipe__track" id="mxTrack" style="--mx-tab-count:5">
 <main class="tab-panel active" id="tab-overview">
+      <div class="subpage-index" id="overviewIndex" data-subpage-index="overview">
       <!-- OTA 后自检（仅检测到系统版本/内核变化时显示） -->
       <section class="miuix-card ota-card" id="otaCard" hidden>
         <div class="card-head">
@@ -117,8 +129,8 @@
           <div class="hero-bg-layer__scrim"></div>
         </div>
         <div class="hero-top">
-          <div class="hero-metric">
-            <span class="hero-kicker" id="heroKicker">charge_monitor · 2S 实时包功率</span>
+          <div class="hero-metric" id="heroPowerBox" role="button" tabindex="0" aria-label="点击查看功率口径与采样时刻">
+            <span class="hero-kicker" id="heroKicker">2S 实时包功率</span>
             <div class="hero-num-line">
               <span class="hero-num" id="heroPower">0.0</span>
               <span class="hero-unit">W</span>
@@ -192,6 +204,11 @@
         <div class="reason-bar" id="strategyReasonBar" aria-label="当前充电策略" hidden></div>
       </section>
 
+      <!-- V3.4.0 5D：可选轻磨砂首页快捷操作小胶囊（默认关闭，可在「编辑首页」中按需开启与替换） -->
+      <div class="hero-quick-actions" id="heroQuickActions" role="group" aria-label="首页快捷操作" hidden></div>
+
+      <!-- 主卡下方可排序/显隐的常规摘要卡容器（保护告警与 OTA 永远独立于上方，严禁隐藏） -->
+      <div class="home-cards-container" id="homeCardsContainer">
       <!-- V3.2.0 3C：功能落地总览（2 列点击直达网格） -->
       <section class="miuix-card" id="featureOverviewCard">
         <div class="card-head">
@@ -203,7 +220,7 @@
         </div>
         <div class="ov-grid" id="featureOverviewGrid">
           <button type="button" class="ov-tile" id="ovLz4kds">
-            <span class="ov-tile-head"><i class="status-dot"></i><span>LZ4KDS 内存压缩</span></span>
+            <span class="ov-tile-head"><i class="status-dot"></i><span id="ovLz4kdsTitle">LZ4KDS 内存压缩</span></span>
             <b class="ov-tile-main" id="ovLz4kdsMain">—</b>
             <small class="ov-tile-sub" id="ovLz4kdsSub">点击查看 ZRAM 与侧载</small>
           </button>
@@ -320,6 +337,150 @@
           </div>
         </div>
       </section>
+      </div>
+
+      <div class="home-edit-footer">
+        <button type="button" class="text-btn home-edit-trigger" id="openHomeEditBtn">编辑首页布局与快捷动作 ›</button>
+      </div>
+      </div>
+
+      <!-- V3.4.0 5B：第 20 个独立推入式二级详情页 —— 电池全部数据 -->
+      <div class="subpage-stage" id="overviewStage" hidden>
+        <div class="subpage-view" id="subpage-overview-battery_detail" data-subpage="overview:battery_detail" hidden>
+          <!-- 第 1 屏：系统表显 vs 模型反推双大卡 -->
+          <section class="miuix-card" id="bdHeadlineCard">
+            <div class="card-head">
+              <div>
+                <h2>健康度核心对比</h2>
+                <p>系统表显常带正向补偿；右侧基于设备树表扣除补偿反推原始健康度</p>
+              </div>
+              <span class="badge">纯只读</span>
+            </div>
+            <div class="bd-hero-pair">
+              <div class="bd-hero-box">
+                <span class="bd-hero-label">系统表显健康度</span>
+                <b class="bd-hero-val" id="bdDispSoh">—</b>
+                <small class="bd-hero-sub" id="bdDispSohSub">系统电量计表显值</small>
+              </div>
+              <div class="bd-hero-box is-accent">
+                <span class="bd-hero-label">模型反推健康度</span>
+                <b class="bd-hero-val" id="bdModelSoh">—</b>
+                <small class="bd-hero-sub" id="bdModelSohSub">扣除设备树正向补偿</small>
+              </div>
+            </div>
+          </section>
+
+          <!-- 第 2 屏 ①：容量对比与折叠估算依据 -->
+          <section class="miuix-card" id="bdCapacityCard">
+            <div class="card-head">
+              <div>
+                <h2>容量对比</h2>
+                <p>设计容量、表显满充、模型反推与本次实际补偿差额</p>
+              </div>
+            </div>
+            <div class="kv-grid">
+              <div class="kv-cell"><span>设计容量</span><b id="bdDesignCap">—</b></div>
+              <div class="kv-cell"><span>表显满充容量 (FCC)</span><b id="bdDispFcc">—</b></div>
+              <div class="kv-cell wide"><span>模型反推原始容量</span><b id="bdRawFcc">—</b></div>
+              <div class="kv-cell wide"><span>本次实际差额</span><b id="bdActualDelta">—</b></div>
+            </div>
+            <details class="sub-fold" id="bdBasisFold">
+              <summary class="sub-fold-head">
+                <div>
+                  <b>估算依据（设备树静态系数）</b>
+                  <small>展开查看补偿档位系数与只读反推说明</small>
+                </div>
+                <span class="accordion-chev" aria-hidden="true">▾</span>
+              </summary>
+              <div class="sub-fold-body">
+                <p class="touch-tip" id="bdStaticCoeffLine">—</p>
+                <p class="touch-tip" id="bdModelBasisText">—</p>
+                <div class="future-slot" data-slot="health-model-basis" hidden></div>
+              </div>
+            </details>
+          </section>
+
+          <!-- 第 2 屏 ②：交叉参考（Qmax vs CSV 积分独立分行） -->
+          <section class="miuix-card" id="bdCrossRefCard">
+            <div class="card-head">
+              <div>
+                <h2>交叉参考（独立口径）</h2>
+                <p>不同来源单独列示，不强取平均也不预言剩余寿命</p>
+              </div>
+            </div>
+            <div class="bd-ref-list">
+              <div class="bd-ref-item">
+                <div>
+                  <b>电池化学容量（Qmax）</b>
+                  <small id="bdQmaxMeta">—</small>
+                </div>
+                <strong id="bdQmaxVal">—</strong>
+              </div>
+              <div class="bd-ref-item">
+                <div>
+                  <b>有效充电会话库仑积分</b>
+                  <small id="bdCsvRefMeta">—</small>
+                </div>
+                <strong id="bdCsvRefVal">—</strong>
+              </div>
+            </div>
+          </section>
+
+          <!-- 第 2 屏 ③：双电芯均衡、老化扣压与解容 -->
+          <section class="miuix-card" id="bdCellsCard">
+            <div class="card-head">
+              <div>
+                <h2>双电芯电压与浮充下调</h2>
+                <p>同一时刻电芯实读压差与原厂循环老化扣压（纯只读）</p>
+              </div>
+            </div>
+            <div class="kv-grid">
+              <div class="kv-cell"><span>电芯一电压</span><b id="bdCell1">—</b></div>
+              <div class="kv-cell"><span>电芯二电压</span><b id="bdCell2">—</b></div>
+              <div class="kv-cell wide"><span>实时双芯压差</span><b id="bdCellDiff">暂无压差</b></div>
+              <div class="kv-cell wide"><span>浮充电压下调量 (FV_DEC)</span><b id="bdFvDec">—</b></div>
+              <div class="kv-cell"><span>剩余容量 (RM)</span><b id="bdRmVal">—</b></div>
+              <div class="kv-cell"><span>软件关机电压</span><b id="bdCutoffVal">—</b></div>
+              <div class="kv-cell wide"><span>电池生产日期</span><b id="bdManuVal">—</b></div>
+            </div>
+          </section>
+
+          <!-- 第 3 屏：历史趋势 + 本地纯文本健康摘要 -->
+          <section class="miuix-card" id="bdTrendCard">
+            <div class="card-head">
+              <div>
+                <h2>历史趋势与本地摘要</h2>
+                <p>基于已记录的本地充电会话按指标分开查看</p>
+              </div>
+            </div>
+            <div class="bd-trend-controls">
+              <div class="style-segmented" role="group" aria-label="趋势时间范围">
+                <button type="button" class="style-seg-btn active" data-bd-range="30d" aria-pressed="true">近 30 天</button>
+                <button type="button" class="style-seg-btn" data-bd-range="90d" aria-pressed="false">近 90 天</button>
+                <button type="button" class="style-seg-btn" data-bd-range="all" aria-pressed="false">全部</button>
+              </div>
+              <div class="style-segmented" role="group" aria-label="趋势指标">
+                <button type="button" class="style-seg-btn active" data-bd-metric="cap" aria-pressed="true">容量</button>
+                <button type="button" class="style-seg-btn" data-bd-metric="temp" aria-pressed="false">峰值温度</button>
+                <button type="button" class="style-seg-btn" data-bd-metric="vbat" aria-pressed="false">峰值电压</button>
+              </div>
+            </div>
+            <div class="bd-trend-chart-wrap">
+              <svg id="bdTrendSvg" viewBox="0 0 320 112" aria-label="电池历史趋势图" hidden></svg>
+              <div class="empty-tip" id="bdTrendEmpty">暂无可比较的记录</div>
+            </div>
+            <p class="touch-tip" id="bdTrendMeta">—</p>
+            <div class="bd-summary-box">
+              <div class="bd-summary-head">
+                <b>本地健康文本摘要</b>
+                <button type="button" class="miuix-btn neutral small" id="bdCopySummaryBtn">复制摘要</button>
+              </div>
+              <pre class="bd-summary-pre" id="bdSummaryPreview">—</pre>
+            </div>
+            <div class="future-slot" data-slot="health-share-image" hidden></div>
+          </section>
+        </div>
+      </div>
     </main>
 
     <!-- TAB 2: 充电（一级分组目录 + 推入式二级详情页） -->
@@ -338,14 +499,45 @@
                 <b>充电接管总开关</b>
                 <small class="node-pill" id="chargeEnablePill">—</small>
               </div>
+              <span id="chargeControlOwner" class="control-owner-line">当前控制方：梦华萤律控充引擎</span>
               <span id="chargeEnableHint">关闭后自动释放充电节点并停止 cvchg.ko，可随时重新开启</span>
             </div>
             <button class="miuix-switch" id="chargeEnableSwitch" type="button" role="switch" aria-checked="true" aria-label="充电接管总开关"><span></span></button>
           </div>
         </section>
         <div class="future-slot" data-slot="temp-session-card" hidden></div>
+
+        <!-- V3.4.0 5C：两列四张场景预设卡直铺（仅 10 字段完全匹配才标「当前」，窄屏大字退单列） -->
+        <section class="miuix-card chg-dependent-card" id="chargingPresetCard">
+          <div class="card-head">
+            <div>
+              <h2>场景预设</h2>
+              <p>仅全部受控参数完全一致时标「当前」，手动改动后自动显示「自定义」</p>
+            </div>
+            <span class="badge" id="chargingPresetBadge">—</span>
+          </div>
+          <div class="preset-grid" id="chargingPresetGrid" role="group" aria-label="充电场景预设">
+            <button type="button" class="preset-card" data-preset="daily" aria-pressed="false">
+              <span class="preset-card__head"><b>日常均衡</b><small class="preset-card__state"></small></span>
+              <span class="preset-card__desc">平衡速度与温度，50.0°C 温控 + 亮屏 8A</span>
+            </button>
+            <button type="button" class="preset-card" data-preset="turbo" aria-pressed="false">
+              <span class="preset-card__head"><b>极速快充</b><small class="preset-card__state"></small></span>
+              <span class="preset-card__desc">适度放宽上限缩短 0–80% 时间，亮屏 10A</span>
+            </button>
+            <button type="button" class="preset-card" data-preset="gentle" aria-pressed="false">
+              <span class="preset-card__head"><b>低温护电池</b><small class="preset-card__state"></small></span>
+              <span class="preset-card__desc">41.0°C 收紧温控与电流，降低高热损耗</span>
+            </button>
+            <button type="button" class="preset-card" data-preset="gaming" aria-pressed="false">
+              <span class="preset-card__head"><b>边玩边充</b><small class="preset-card__state"></small></span>
+              <span class="preset-card__desc">39.0°C 温和温控 + 亮屏 3.5A 兼顾游戏控温</span>
+            </button>
+          </div>
+        </section>
+
         <div class="settings-group-label">快捷场景与临时切换</div>
-        <section class="miuix-card dir-quick-card dir-card" id="protoPresetCard">
+        <section class="miuix-card dir-quick-card dir-card chg-dependent-card" id="protoPresetCard">
           <div class="card-head dir-quick-head">
             <div>
               <h2>快捷操作</h2>
@@ -1131,7 +1323,7 @@
     <!-- TAB 3: 功能（一级分组目录 + 推入式二级详情页） -->
     <main class="tab-panel" id="tab-features" aria-hidden="true" inert>
       <div class="subpage-index" id="featuresIndex" data-subpage-index="features">
-        <div class="settings-group-label">性能与显示</div>
+        <div class="settings-group-label">性能</div>
         <section class="miuix-card dir-list-card dir-card">
           <div class="dir-rows">
             <button type="button" class="mx-row dir-row" data-open-subpage="features:zram">
@@ -1150,8 +1342,9 @@
                 </svg>
               </span>
               <span class="mx-row__center">
-                <span class="mx-row__title">ZRAM 与 LZ4KDS 内存压缩</span>
-                <span class="mx-row__summary">内存压缩容量、算法与内置 LZ4KDS 侧载</span>
+                <span class="mx-row__title" id="dirFeaturesZramTitle">ZRAM 与 LZ4KDS 内存压缩</span>
+                <span class="mx-row__summary" id="dirFeaturesZramSummary">内存压缩容量、算法与内置 LZ4KDS 侧载</span>
+                <span class="dir-val-sub" id="dirFeaturesZramValSub" hidden></span>
               </span>
               <span class="mx-row__end">
                 <span class="mx-row__value dir-val" id="dirFeaturesZramVal">—</span>
@@ -1179,12 +1372,6 @@
                 </svg>
               </span>
             </button>
-          </div>
-        </section>
-
-        <div class="settings-group-label">操控与影音</div>
-        <section class="miuix-card dir-list-card dir-card">
-          <div class="dir-rows">
             <button type="button" class="mx-row dir-row" data-open-subpage="features:touch">
               <span class="dir-ico dir-ico--curr" aria-hidden="true">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1205,29 +1392,10 @@
                 </svg>
               </span>
             </button>
-            <button type="button" class="mx-row dir-row" data-open-subpage="features:volume">
-              <span class="dir-ico dir-ico--green" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
-                  <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
-                  <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
-                </svg>
-              </span>
-              <span class="mx-row__center">
-                <span class="mx-row__title">媒体音量总阶数</span>
-                <span class="mx-row__summary">原厂 / 30 阶 / 50 阶或 5–100 自定义阶数</span>
-              </span>
-              <span class="mx-row__end">
-                <span class="mx-row__value dir-val" id="dirFeaturesVolumeVal">—</span>
-                <svg class="mx-chevron" width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true">
-                  <path fill-rule="evenodd" clip-rule="evenodd" d="M1.65 1.469C1.929 1.19 2.381 1.19 2.66 1.469L8.721 7.53C9 7.809 9 8.261 8.721 8.54L2.66 14.601C2.381 14.88 1.929 14.88 1.65 14.601C1.371 14.322 1.371 13.87 1.65 13.591L7.205 8.035L1.65 2.479C1.371 2.2 1.371 1.748 1.65 1.469Z"/>
-                </svg>
-              </span>
-            </button>
           </div>
         </section>
 
-        <div class="settings-group-label">电池底层增强</div>
+        <div class="settings-group-label">系统与电池</div>
         <section class="miuix-card dir-list-card dir-card">
           <div class="dir-rows">
             <button type="button" class="mx-row dir-row" data-open-subpage="features:jierong">
@@ -1264,6 +1432,32 @@
               </span>
               <span class="mx-row__end">
                 <span class="mx-row__value dir-val" id="dirFeaturesSuperPsVal">—</span>
+                <svg class="mx-chevron" width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true">
+                  <path fill-rule="evenodd" clip-rule="evenodd" d="M1.65 1.469C1.929 1.19 2.381 1.19 2.66 1.469L8.721 7.53C9 7.809 9 8.261 8.721 8.54L2.66 14.601C2.381 14.88 1.929 14.88 1.65 14.601C1.371 14.322 1.371 13.87 1.65 13.591L7.205 8.035L1.65 2.479C1.371 2.2 1.371 1.748 1.65 1.469Z"/>
+                </svg>
+              </span>
+            </button>
+          </div>
+        </section>
+
+        <div class="settings-group-label">日常</div>
+        <section class="miuix-card dir-list-card dir-card">
+          <div class="dir-rows">
+            <button type="button" class="mx-row dir-row" data-open-subpage="features:volume">
+              <span class="dir-ico dir-ico--green" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                  <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                  <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+                </svg>
+              </span>
+              <span class="mx-row__center">
+                <span class="mx-row__title">媒体音量总阶数</span>
+                <span class="mx-row__summary">原厂 / 30 阶 / 50 阶或 5–100 自定义阶数</span>
+                <span class="dir-val-sub" id="dirFeaturesVolumeValSub" hidden></span>
+              </span>
+              <span class="mx-row__end">
+                <span class="mx-row__value dir-val" id="dirFeaturesVolumeVal">—</span>
                 <svg class="mx-chevron" width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true">
                   <path fill-rule="evenodd" clip-rule="evenodd" d="M1.65 1.469C1.929 1.19 2.381 1.19 2.66 1.469L8.721 7.53C9 7.809 9 8.261 8.721 8.54L2.66 14.601C2.381 14.88 1.929 14.88 1.65 14.601C1.371 14.322 1.371 13.87 1.65 13.591L7.205 8.035L1.65 2.479C1.371 2.2 1.371 1.748 1.65 1.469Z"/>
                 </svg>
@@ -1480,7 +1674,7 @@
             </div>
             <p class="touch-tip" id="displayOcFormTip">修改延迟或跳板间隔后请点击底栏「应用参数」生效；开关与档位选择即时生效。</p>
             <div class="card-actions">
-              <button class="miuix-btn primary small" id="displayOcKickBtn" type="button">立即重踢测试</button>
+              <button class="miuix-btn primary small" id="displayOcKickBtn" type="button">测试恢复刷新率</button>
               <button class="miuix-btn neutral small" id="displayOcProbeBtn" type="button">刷新档位</button>
             </div>
             <p class="touch-tip" id="displayOcKickResult"></p>
@@ -1723,9 +1917,19 @@
       </div>
     </main>
 
-    <!-- TAB 4: 诊断（充电会话曲线直接铺开 + 4 项推入式二级详情页） -->
+    <!-- TAB 4: 诊断（体检总结论 + 充电会话曲线 + 4 项推入式二级详情页） -->
     <main class="tab-panel" id="tab-diag" aria-hidden="true" inert>
       <div class="subpage-index" id="diagIndex">
+        <section class="miuix-card" id="diagSummaryCard">
+          <div class="card-head">
+            <div>
+              <h2 id="diagSummaryTitle">系统自检概览</h2>
+              <p id="diagSummaryDesc">正在检查守护进程、内核钩子与冲突状态…</p>
+            </div>
+            <span class="badge" id="diagSummaryBadge">检测中</span>
+          </div>
+        </section>
+
         <section class="miuix-card" id="csvSessionsCard">
           <div class="card-head">
             <div>
@@ -1951,6 +2155,7 @@
         <div class="card-actions" style="margin-top:0;margin-bottom:10px">
           <button class="miuix-btn primary small" id="conflictScanBtn" type="button">一键检测冲突模块</button>
         </div>
+        <p class="touch-tip" id="conflictLastScanTip">尚未执行扫描；只读检测绝不静默篡改配置。</p>
         <div class="conflict-list" id="conflictList">
           <div class="empty-tip">点击「一键检测冲突模块」扫描已安装模块</div>
         </div>
@@ -1979,6 +2184,8 @@
             <button type="button" class="chip-btn active" data-filter="all">全部</button>
             <button type="button" class="chip-btn" data-filter="events">关键事件</button>
             <button type="button" class="chip-btn" data-filter="warn">告警/保护</button>
+            <button type="button" class="chip-btn" id="logWrapBtn">自动换行</button>
+            <button type="button" class="chip-btn" id="copyLogBtn">复制日志</button>
           </div>
           <pre class="log-pre" id="logPre">加载中…</pre>
         </div>
@@ -2000,6 +2207,7 @@
           </button>
           <button class="miuix-btn neutral" id="resetConfBtn" type="button">恢复默认配置</button>
           <button class="miuix-btn neutral" id="runWizardBtn" type="button">重新运行设置向导</button>
+          <button class="miuix-btn danger-tinted" id="rebootBtn" type="button">重启设备</button>
         </div>
       </section>
         </div>
@@ -2070,6 +2278,23 @@
                 </svg>
               </span>
             </button>
+            <button type="button" class="mx-row dir-row" id="settingsRunWizardBtn">
+              <span class="dir-ico dir-ico--amber" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+                </svg>
+              </span>
+              <span class="mx-row__center">
+                <span class="mx-row__title">重跑设置向导</span>
+                <span class="mx-row__summary">重新自检环境、选择起步场景与外观（不删壁纸）</span>
+              </span>
+              <span class="mx-row__end">
+                <span class="mx-row__value dir-val">5 步指引</span>
+                <svg class="mx-chevron" width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true">
+                  <path fill-rule="evenodd" clip-rule="evenodd" d="M1.65 1.469C1.929 1.19 2.381 1.19 2.66 1.469L8.721 7.53C9 7.809 9 8.261 8.721 8.54L2.66 14.601C2.381 14.88 1.929 14.88 1.65 14.601C1.371 14.322 1.371 13.87 1.65 13.591L7.205 8.035L1.65 2.479C1.371 2.2 1.371 1.748 1.65 1.469Z"/>
+                </svg>
+              </span>
+            </button>
           </div>
         </section>
 
@@ -2085,12 +2310,12 @@
             </span>
             <h2>关于梦华萤律</h2>
           </div>
-          <p class="about-ref-sub">Menghua Tempo · 一加 Ace 5 Pro 充电管理与系统调校（原「梦华 Ace 5 Pro 工具箱」）</p>
+          <p class="about-ref-sub">欧加系（一加 / OPPO / 真我）充电管理与系统调校模块｜一加 Ace 5 Pro 深度定制（原「梦华 Ace 5 Pro 工具箱」）</p>
           <div class="about-kv-list">
             <div class="about-kv-row"><span>作者</span><b>menghua-ovo</b></div>
-            <div class="about-kv-row"><span>版本</span><b id="aboutVersion">—</b></div>
+            <div class="about-kv-row"><span>版本（点击复制）</span><b id="aboutVersion" class="copyable" role="button" tabindex="0" title="点击复制版本号">—</b></div>
             <div class="about-kv-row"><span>运行外壳</span><b id="aboutApkLine">WebUI</b></div>
-            <div class="about-kv-row"><span>支持内核</span><b>6.6 Android15-8 4K · PKR110</b></div>
+            <div class="about-kv-row"><span>内置内核</span><b>GKI 6.6 / 6.12（实验性 6.1 / 6.18）· 多机型适配</b></div>
           </div>
           <div class="about-action-list">
             <div class="about-action-row">
@@ -2147,12 +2372,12 @@
             </span>
             <h2>关联生态项目</h2>
           </div>
-          <p class="about-ref-sub">Ace 5 Pro 配套独立开源仓库，各司其职、互不冲突</p>
+          <p class="about-ref-sub">DTBO 工具箱与独立 LZ4KDS 模块仅面向一加 Ace 5 Pro（PKR110），且 DTBO 属修改分区的进阶可选工具，日常使用无需安装；独立 LZ4KDS 与内置方案二选一</p>
           <div class="about-action-list">
             <div class="about-action-row">
               <div class="about-action-info">
                 <b class="about-mono">ace5pro-dtbo-tweaker</b>
-                <small>DTBO 工具箱：5A PPS / 7A UFCS / 高刷超频</small>
+                <small>DTBO 工具箱：5A PPS / 7A UFCS / 高刷超频 · <em id="ecoDtboStatus">检测中</em></small>
               </div>
               <div class="about-action-btns">
                 <button class="about-pill-btn" type="button" data-copy="https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker" data-copy-label="DTBO 工具箱地址">复制</button>
@@ -2165,7 +2390,7 @@
             <div class="about-action-row">
               <div class="about-action-info">
                 <b class="about-mono">ace5pro-lz4kds-zram</b>
-                <small>PKR110 独立开源 LZ4KDS + SDDC 侧载仓</small>
+                <small>PKR110 独立开源 LZ4KDS + SDDC 侧载仓 · <em id="ecoLz4kdsStatus">检测中</em></small>
               </div>
               <div class="about-action-btns">
                 <button class="about-pill-btn" type="button" data-copy="https://github.com/Menghua-ovo/ace5pro-lz4kds-zram" data-copy-label="LZ4KDS 独立仓地址">复制</button>
@@ -2283,7 +2508,7 @@
         <div class="about-brand">
           <div class="about-title">
             <h2>梦华萤律</h2>
-            <p>Menghua Tempo · 一加 Ace 5 Pro 在线安全更新</p>
+            <p>Menghua Tempo · 模块与「萤律」App 在线安全更新</p>
             <div class="about-pills">
               <span class="chip accent" id="updateCurrent">—</span>
               <span class="chip" id="aboutApkVer">WebUI</span>
@@ -2342,7 +2567,11 @@
                 <span class="tp-dot tp-dot--surface2"></span>
                 <span class="tp-dot tp-dot--text"></span>
               </div>
-              <small class="theme-preview-hint">调整下方配色、裁剪壁纸或卡片透明度时实时联动预览</small>
+              <small class="theme-preview-hint">调整下方配色、字号、壁纸或卡片透明度时实时联动预览</small>
+              <div class="theme-composite-sample" aria-hidden="true">
+                <span class="tcs-input">温控目标 50.0°C</span>
+                <span class="tcs-notice">✓ 对比度实时预览</span>
+              </div>
             </div>
           </section>
 
@@ -2448,6 +2677,20 @@
                 </div>
               </div>
               <p class="touch-tip" id="accentTip">点击色块快速切换，也可用取色器或输入 #RRGGBB 自定义；当前使用默认蓝。</p>
+            </div>
+            <div class="setting-block" id="themeCombosBlock">
+              <div class="setting-label">
+                <b>本地主题组合方案</b>
+                <small>保存当前风格、明暗、配色与字号组合，切换与恢复默认均不触碰业务配置</small>
+              </div>
+              <div class="accent-custom-row">
+                <input type="text" id="themeComboNameInput" class="accent-hex" maxlength="20" placeholder="方案名（如 夜间护眼）" autocomplete="off" aria-label="主题方案名称">
+                <div class="accent-btn-pair">
+                  <button class="miuix-btn primary small" id="themeComboSaveBtn" type="button">保存组合</button>
+                  <button class="miuix-btn neutral small" id="themeDefaultResetBtn" type="button">恢复默认外观</button>
+                </div>
+              </div>
+              <div class="theme-combo-list" id="themeComboList"></div>
             </div>
           </section>
 
@@ -2688,14 +2931,12 @@
         <div class="health-kv"><span>循环次数</span><b id="hsCycle">—</b></div>
         <div class="health-kv"><span>剩余容量 RM</span><b id="hsRm">—</b></div>
         <div class="health-explain" id="hsExplain">欧加冰川硅碳电池表显健康度通常含正向补偿；升级或读取设备树补偿表后将自动反推未补偿原始值（纯只读）。</div>
-        <div class="future-slot" data-slot="health-model-basis" hidden></div>
 
         <div class="health-sheet-group">解容与出厂信息</div>
         <div class="health-kv"><span>软件关机电压</span><b id="hsCutoff">—</b></div>
         <div class="health-kv"><span>电量计截止电压</span><b id="hsTerm">—</b></div>
         <div class="health-kv advice"><span>低电压保护</span><b id="hsUvGuard">—</b></div>
         <div class="health-kv"><span>电池生产日期</span><b id="hsManu">—</b></div>
-        <div class="future-slot" data-slot="health-share-image" hidden></div>
       </div>
       <div class="mx-sheet__actions">
         <button type="button" class="mx-btn" data-close>关闭</button>
@@ -2703,11 +2944,12 @@
     </div>
   </div>
 
-  <!-- V3.3.0 阶段 4C：Votable 实时选票透视底部抽屉 -->
+  <!-- V3.3.0 / V3.4.0 5B：Votable 实时选票透视底部抽屉（结论先行） -->
   <div class="mx-sheet-layer" id="voterSheet" hidden>
     <div class="mx-sheet-dim" data-close></div>
     <div class="mx-sheet" role="dialog" aria-modal="true" aria-labelledby="voterSheetTitle">
       <h2 class="mx-sheet__title" id="voterSheetTitle">实时选票透视</h2>
+      <div class="voter-conclusion-banner" id="voterConclusionBanner" hidden></div>
       <p class="mx-sheet__sub" id="voterSheetSub">正在读取节点选票…</p>
       <div class="voter-quick-bar" id="voterQuickBar" role="tablist" aria-label="快捷切换核心节点"></div>
       <div class="voter-sheet-body">
@@ -2883,6 +3125,65 @@
           <button type="button" class="miuix-btn neutral small" id="cropCancelBtn">取消</button>
           <button type="button" class="miuix-btn primary small" id="cropApplyBtn">确认裁剪并应用</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- V3.4.0 5D：全局秒搜直达抽屉 -->
+  <div class="mx-sheet-layer" id="searchSheet" hidden>
+    <div class="mx-sheet-dim" data-close></div>
+    <div class="mx-sheet" role="dialog" aria-modal="true" aria-labelledby="searchSheetTitle">
+      <h2 class="mx-sheet__title" id="searchSheetTitle">全局搜索</h2>
+      <div class="app-picker-search">
+        <input id="globalSearchInput" type="search" placeholder="搜功能名或缩写（如 电流 / ICL / 旁路 / 144 / 压缩）" autocomplete="off">
+      </div>
+      <div class="search-results-list" id="globalSearchResults"></div>
+      <div class="mx-sheet__actions">
+        <button type="button" class="mx-btn" data-close>关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- V3.4.0 5D：首页「待处理中心」与「本次会话最近变更」抽屉 -->
+  <div class="mx-sheet-layer" id="pendingSheet" hidden>
+    <div class="mx-sheet-dim" data-close></div>
+    <div class="mx-sheet" role="dialog" aria-modal="true" aria-labelledby="pendingSheetTitle">
+      <h2 class="mx-sheet__title" id="pendingSheetTitle">待处理中心与最近变更</h2>
+      <p class="mx-sheet__sub">仅查看不销项，实测生效或处理完成后自动移除</p>
+      <div class="pending-sheet-body">
+        <div class="search-sec-label">待处理事项</div>
+        <div class="pending-list" id="pendingList"></div>
+        <div class="search-sec-label">本次会话最近变更</div>
+        <div class="recent-changes-list" id="recentChangesList"></div>
+      </div>
+      <div class="mx-sheet__actions">
+        <button type="button" class="mx-btn" data-close>关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- V3.4.0 5D：「编辑首页」抽屉（快捷操作胶囊 + 摘要卡排序显隐，严禁隐藏保护告警） -->
+  <div class="mx-sheet-layer" id="homeEditSheet" hidden>
+    <div class="mx-sheet-dim" data-close></div>
+    <div class="mx-sheet" role="dialog" aria-modal="true" aria-labelledby="homeEditSheetTitle">
+      <h2 class="mx-sheet__title" id="homeEditSheetTitle">编辑首页</h2>
+      <p class="mx-sheet__sub">可调整常规摘要卡顺序与显隐；高温/过压等保护告警与失败提示始终锁定可见</p>
+      <div class="home-edit-body">
+        <div class="shell-switch-row" style="margin-bottom:10px">
+          <div class="setting-label">
+            <b>显示首页快捷操作胶囊（最多 3 项）</b>
+            <small>轻磨砂小胶囊，高温或过压保护期间自动屏蔽提速动作</small>
+          </div>
+          <button class="miuix-switch" id="homeQuickShowSwitch" type="button" role="switch" aria-checked="false" aria-label="显示首页快捷操作胶囊"><span></span></button>
+        </div>
+        <div class="search-sec-label">选择快捷动作（点击增删，最多 3 项）</div>
+        <div class="search-suggest-chips" id="homeQuickActionPick"></div>
+        <div class="search-sec-label" style="margin-top:14px">主卡下方常规摘要卡排序与显隐</div>
+        <div class="home-card-order-list" id="homeCardOrderList"></div>
+      </div>
+      <div class="mx-sheet__actions">
+        <button type="button" class="mx-btn" id="homeEditResetBtn">恢复默认</button>
+        <button type="button" class="mx-btn" data-close>完成</button>
       </div>
     </div>
   </div>

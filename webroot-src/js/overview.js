@@ -1,11 +1,12 @@
-/* 梦华 Ace 5 Pro 工具箱 WebUI —— overview 模块（由 webroot-src 构建为 webroot/app.js） */
+/* 梦华萤律（Menghua Tempo）WebUI —— overview 模块（由 webroot-src 构建为 webroot/app.js） */
 import { DTBO_REPO_URL, DTBO_TOOL_PKG, HOOK_FAIL_SHORT, HOOK_FAIL_TEXT, KMI_STATUS_TEXT, LIVE_MAX, PHASE_MAP, PROTO_MAP, SHELL_INJECT_STATE_TEXT } from "./constants.js";
 import { $, execAsync, hasKsu, isCmdOk, num, openExternal, parseKV, sh, shQuote } from "./bridge.js";
-import { runtime, setBusy, state } from "./state.js";
+import { isPkr110Device } from "./registry.js";
+import { hooks, runtime, setBusy, state } from "./state.js";
 import { layerBackPush, layerBackRequestClose, popModalFocus, pushModalFocus, setSwitch, syncScrollLock, toast } from "./ui-core.js";
 import { fillTuningForm, fmtZramSize, jierongAdviceText, ppsUnlockStatText, renderAppChargeControls, renderBrightCap, renderBypassBuckControls, renderChargeLimitControls, renderDisplayOc, renderNightModeControls, renderPdWiredBoost, renderPresets, renderPps55w, renderProtoPreset, renderShellInjectControls, renderVolumeControls, renderZramControls } from "./tuning.js";
-import { renderTouchAuto, renderTouchRate } from "./touch.js";
-import { appChargeProfileLabel, buildReasonItems, formatMiB, formatTrueHealthSummary, formatZramRatio, pdWiredBoostViewState, pps55wViewState, protoPresetLabel, resolveHeroPrimaryReason, zramLz4kdsState } from "./strategy.js";
+import { appLabel, renderTouchAuto, renderTouchRate } from "./touch.js";
+import { appChargeProfileLabel, buildReasonItems, formatClockHm, formatMiB, formatTrueHealthSummary, formatZramRatio, pdWiredBoostViewState, pps55wViewState, protoPresetLabel, resolveHeroPrimaryReason, resolveOverviewScenario, zramLz4kdsState } from "./strategy.js";
 import { openSubpage, renderSubpageSummaries } from "./subpages.js";
 
 var polling = false;
@@ -187,7 +188,7 @@ function kmiStatusReasonText(status) {
   var k = String(status || "");
   if (k === "uname_spoof_suspect") return HOOK_FAIL_TEXT.susfs_uname_spoof;
   if (k === "nonstandard_kmi") return HOOK_FAIL_TEXT.nonstandard_kmi;
-  if (k === "unknown") return "无法识别内核 KMI：uname -r 与 /proc/version 均无法解析出标准 GKI KMI。请确认内核是否为官方 6.6-android15-8-4k；模块已 fail-closed 降级用户态控流，不会盲插 KO。";
+  if (k === "unknown") return "无法识别内核 KMI：uname -r 与 /proc/version 均无法解析出标准 GKI KMI。当前模块内置多 KMI 内核模块（GKI 6.6 / 6.12，实验性 6.1 / 6.18），请确认运行官方 GKI 内核；模块已 fail-closed 降级用户态控流，不会盲插 KO。";
   return "";
 }
 
@@ -304,7 +305,10 @@ function renderFeatureOverview(d) {
     svcPill.textContent = svcUp ? (zwUp ? "守护活跃 · 控充中 ›" : "守护运行中 ›") : "服务未运行 ›";
   }
 
-  // 1. LZ4KDS 内存压缩
+  // 1. ZRAM / LZ4KDS 内存压缩（非 PKR110 外机自动切为通用标题「ZRAM 内存压缩」）
+  var isPkr110 = isPkr110Device(d);
+  var lzTitleEl = $("ovLz4kdsTitle");
+  if (lzTitleEl) lzTitleEl.textContent = isPkr110 ? "LZ4KDS 内存压缩" : "ZRAM 内存压缩";
   var bState = zramLz4kdsState(d);
   var ratioTxt = formatZramRatio(d.ZRAM_MM_ORIG_BYTES, d.ZRAM_MM_COMPR_BYTES);
   var savedTxt = formatMiB(d.ZRAM_SDDC_SAVED_BYTES);
@@ -316,16 +320,21 @@ function renderFeatureOverview(d) {
       isSddcDefer ? "SDDC 已激活 · 已让渡" : "外挂接管 · 已让渡",
       (isSddcDefer ? "当前 ZRAM 已激活 SDDC" : (d.ZRAM_LZ4KDS_EXT_ID || "独立模块")) + (ratioTxt !== "—" ? (" · " + ratioTxt) : "")
     );
-  } else if (bState.key === "active") {
+  } else if (isPkr110 && bState.key === "active") {
     var sub1 = (savedTxt !== "—" ? ("省 " + savedTxt) : fmtZramSize(d.ZRAM_SIZE_ACTIVE_MB || d.CFG_ZRAM_SIZE_MB)) + (ratioTxt !== "—" ? (" (" + ratioTxt + ")") : "");
     setOvTile("ovLz4kds", "ok", "内置生效 · " + (d.ZRAM_ALGO_ACTIVE || "lz4kds"), sub1);
-  } else if (bState.key === "pending") {
+  } else if (isPkr110 && bState.key === "pending") {
     setOvTile("ovLz4kds", "warn", "已写入 · 待重启", "重启后生效内置 LZ4KDS");
   } else if (d.CFG_ZRAM_ENABLE === "1") {
     var algo = String(d.ZRAM_ALGO_ACTIVE || d.CFG_ZRAM_ALGO || "zstd");
-    setOvTile("ovLz4kds", "ok", "原厂 " + algo + (ratioTxt !== "—" ? (" (" + ratioTxt + ")") : ""), fmtZramSize(d.ZRAM_SIZE_ACTIVE_MB || d.CFG_ZRAM_SIZE_MB));
+    setOvTile("ovLz4kds", "ok", (isPkr110 ? "原厂 " : "") + algo + (ratioTxt !== "—" ? (" (" + ratioTxt + ")") : ""), fmtZramSize(d.ZRAM_SIZE_ACTIVE_MB || d.CFG_ZRAM_SIZE_MB));
   } else {
-    setOvTile("ovLz4kds", "offline", "未启用", ratioTxt !== "—" ? ("系统默认 · " + ratioTxt) : "点击配置 ZRAM / LZ4KDS");
+    var defaultAlgo = String(d.ZRAM_ALGO_ACTIVE || "").trim();
+    var defaultMb = fmtZramSize(d.ZRAM_SIZE_ACTIVE_MB);
+    var universalSub = (!isPkr110 && defaultAlgo && defaultMb !== "—")
+      ? ("系统默认 " + defaultMb + " · " + defaultAlgo + (ratioTxt !== "—" ? (" (" + ratioTxt + ")") : ""))
+      : (ratioTxt !== "—" ? ("系统默认 · " + ratioTxt) : (isPkr110 ? "点击配置 ZRAM / LZ4KDS" : "点击配置 ZRAM 容量与算法"));
+    setOvTile("ovLz4kds", "offline", "未启用", universalSub);
   }
 
   // 2. 55W PPS（合并展示，不区分底层 DTBO / 内核路径）
@@ -489,7 +498,7 @@ function renderNotices(d) {
     if (d.KO_FALLBACK === "1" || d.HOOK_LOADED !== "1") {
       var effTh = (num(d.EFF_THERMAL_TARGET, 430) / 10).toFixed(1);
       var effPps = num(d.EFF_PPS_SETPOINT, 4550);
-      addNotice("warn", "Ace 5 Pro 已进入用户态安全降级（内核钩子不可用）：温控目标 " + effTh + "°C，PPS 目标 " + effPps + "mV，UFCS 目标 ≤4500mV；满充票拦截/阶梯改写/WARM 扩展关闭。");
+      addNotice("warn", "已进入用户态安全降级（内核钩子不可用）：温控目标 " + effTh + "°C，PPS 目标 " + effPps + "mV，UFCS 目标 ≤4500mV；满充票拦截/阶梯改写/WARM 扩展关闭。");
     } else if (d.CFG_FULL_HOOK_ENABLE !== "1") {
       addNotice("warn", "满充票拦截未开启，PPS/UFCS 可能在原厂满充阈值附近误判满充而掉回 5V。");
     }
@@ -648,12 +657,15 @@ function liveRender() {
   // 清空画布
   while (svg.firstChild) svg.removeChild(svg.firstChild);
 
+  var wrap = $("liveChartWrap");
   if (buf.length < 2) {
+    if (wrap) wrap.classList.add("is-empty");
     if (nowEl) nowEl.textContent = "— W";
-    if (rangeEl) rangeEl.textContent = curOnline ? "等待数据" : "未插电";
-    if (hintEl) hintEl.textContent = curOnline ? "实时 · 最近 10 分钟" : "未插电 · 等待插电采样";
+    if (rangeEl) rangeEl.textContent = curOnline ? "等待首个样本" : "未插电 · 等待采样";
+    if (hintEl) hintEl.textContent = curOnline ? "实时 · 最近 10 分钟" : "未插电 · 可点击查看历史会话";
     return;
   }
+  if (wrap) wrap.classList.remove("is-empty");
 
   var W = 340, H = 76, padT = 8, padB = 8;
   var vals = [];
@@ -953,6 +965,8 @@ export function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "
   var svs = parseSvoocStat(d);
 
   state.status = d;
+  state.statusFailed = false;
+  state.lastStatusAt = Date.now();
   if (!state.statusLoadedOnce) {
     state.statusLoadedOnce = true;
     if (document.documentElement && document.documentElement.classList) {
@@ -961,24 +975,74 @@ export function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "
   }
   if ($("aboutVersion")) $("aboutVersion").textContent = d.MOD_VERSION || "—";
 
+  var fgAppName = d.APP_CHARGE_ACTIVE === "1" && d.APP_CHARGE_FG_PKG ? (appLabel(d.APP_CHARGE_FG_PKG) || d.APP_CHARGE_FG_PKG) : "";
+  var sc = resolveOverviewScenario(d, { fgAppName: fgAppName, lastProtection: state.lastProtection });
+  if (sc.isProtection && sc.protectionLabel) {
+    state.lastProtection = { label: sc.protectionLabel, timeText: formatClockHm(state.lastStatusAt) };
+  }
+
   var ph = PHASE_MAP[d.CTL_PHASE] || { text: d.CTL_PHASE || "未知", cls: "offline" };
   var pill = $("phasePill");
-  pill.className = "status-pill " + (ph.cls || "");
-  $("phaseText").textContent = ph.text;
+  pill.className = "status-pill " + (sc.pillCls || ph.cls || "");
+  $("phaseText").textContent = sc.pillText || ph.text;
 
   renderNotices(d);
   renderChargeLimit(d);
   renderStrategyReason(d);
   renderOtaAlert(d);
 
-  var rawIbat = num(d.IBAT_MA, 0);
-  var packMw = num(d.PACK_MW, 0);
-  var isDischarging = rawIbat > 0 && packMw > 0;
-  var pwrW = (isDischarging && packMw >= 50 ? "-" : "") + (packMw / 1000).toFixed(1);
-  $("heroPower").textContent = pwrW;
-  $("heroKicker").textContent = d.WIRED_ONLINE === "1"
-    ? (isDischarging ? "2S 实时包功率 · 净放电" : "2S 实时包功率")
-    : (isDischarging ? "未接入电源 · 电池待机放电" : "未接入电源 · 电池待机");
+  // 5B.1：功率等宽数字统一显示绝对值，充/放方向由状态胶囊与副标直白表达
+  $("heroPower").textContent = sc.powerText;
+  $("heroKicker").textContent = sc.kicker;
+
+  // 关联生态卡本机接管状态直显 + 诊断主页顶部体检总结论同步
+  var ecoDtboSt = $("ecoDtboStatus");
+  if (ecoDtboSt) {
+    ecoDtboSt.textContent = d.DTBO_PPS_5A === "1" ? "本机已检测 5A DTBO" : "未刷入（日常无需安装）";
+  }
+  var ecoLzSt = $("ecoLz4kdsStatus");
+  if (ecoLzSt) {
+    ecoLzSt.textContent = d.ZRAM_LZ4KDS_CONFLICT === "1"
+      ? ("外挂模块接管中（" + (d.ZRAM_LZ4KDS_EXT_ID || "独立仓") + "）")
+      : (d.ZRAM_LZ4KDS_BUILTIN_ACTIVE === "1" ? "已使用内置方案（无需另装）" : (isPkr110Device(d) ? "可选二选一" : "仅 PKR110 适用"));
+  }
+  var diagSumTitle = $("diagSummaryTitle");
+  var diagSumDesc = $("diagSummaryDesc");
+  var diagSumBadge = $("diagSummaryBadge");
+  if (diagSumTitle && diagSumDesc && diagSumBadge) {
+    var svcUpD = num(d.SVC_PID, 0) > 0;
+    var confCntD = Math.round(num(d.CONFLICT_PENDING_COUNT, 0));
+    var chargeOnD = d.CFG_CHARGE_ENABLE !== "0";
+    if (!svcUpD) {
+      diagSumBadge.className = "badge warn";
+      diagSumBadge.textContent = "服务未运行";
+      diagSumTitle.textContent = "后台服务未在运行";
+      diagSumDesc.textContent = "点击下方「日志、诊断包与维护重置」检查日志或重启控制服务。";
+    } else if (confCntD > 0) {
+      diagSumBadge.className = "badge warn";
+      diagSumBadge.textContent = confCntD + " 项冲突";
+      diagSumTitle.textContent = "发现 " + confCntD + " 项模块冲突待裁决";
+      diagSumDesc.textContent = "本模块已自动避让冲突域，前往「冲突模块一键体检」确认保留方案。";
+    } else if (chargeOnD && (d.KO_FALLBACK === "1" || d.HOOK_LOADED !== "1")) {
+      diagSumBadge.className = "badge warn";
+      diagSumBadge.textContent = "用户态降级";
+      diagSumTitle.textContent = "充电内核钩子未加载，已安全降级用户态";
+      diagSumDesc.textContent = "可在「进程、内核钩子与控制节点」查看 KMI 核验与钩子归因。";
+    } else {
+      diagSumBadge.className = "badge ok";
+      diagSumBadge.textContent = "状态良好";
+      diagSumTitle.textContent = chargeOnD ? "守护进程与控充引擎运行正常" : "独立功能守护运行正常（模块控充已关闭）";
+      diagSumDesc.textContent = "随时可查看下方历史充电曲线，或按需导出脱敏诊断包排查细节。";
+    }
+  }
+
+  // 充电主页总开关关闭态柔灰联动
+  var chgIdx = $("chargingIndex");
+  if (chgIdx) chgIdx.classList.toggle("is-master-off", d.CFG_CHARGE_ENABLE === "0");
+  var chgOwner = $("chargeControlOwner");
+  if (chgOwner) {
+    chgOwner.textContent = d.CFG_CHARGE_ENABLE === "0" ? "当前控制方：系统原厂充电管理" : "当前控制方：梦华萤律控充引擎";
+  }
 
   var protoName = d.CHARGE_TYPE === "6"
     ? pdWiredBoostViewState(d).protoLabel
@@ -1376,6 +1440,15 @@ export function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "
   }
   renderPresets(d);
   renderSubpageSummaries(d);
+  if (typeof hooks.refreshPending === "function") {
+    try { hooks.refreshPending(d); } catch (e) {}
+  }
+  if (typeof hooks.applyHomeLayout === "function") {
+    try { hooks.applyHomeLayout(d); } catch (e) {}
+  }
+  if (state.subpage === "overview:battery_detail" && typeof hooks.renderBatteryDetail === "function") {
+    try { hooks.renderBatteryDetail(d); } catch (e) {}
+  }
   if (typeof window !== "undefined" && typeof window.__menghuaShellSync === "function") {
     try { window.__menghuaShellSync(); } catch (e) {}
   }
@@ -1394,8 +1467,18 @@ export async function loadStatus(force) {
     if (isCmdOk(res, kv)) {
       renderStatus(kv);
     } else {
-      $("phasePill").className = "status-pill offline";
-      $("phaseText").textContent = hasKsu() ? "读取失败" : "预览模式";
+      state.statusFailed = true;
+      var failSc = resolveOverviewScenario(null, { readFailed: true, lastProtection: state.lastProtection });
+      $("phasePill").className = "status-pill " + (hasKsu() ? failSc.pillCls : "offline");
+      $("phaseText").textContent = hasKsu() ? failSc.pillText : "预览模式";
+      if (hasKsu()) {
+        if ($("heroPower")) $("heroPower").textContent = "—";
+        if ($("heroKicker")) $("heroKicker").textContent = failSc.kicker;
+        if ($("ibatVal")) $("ibatVal").textContent = "—";
+        if ($("tempVal")) $("tempVal").textContent = "—";
+        if ($("targetVal")) $("targetVal").textContent = "—";
+        if ($("thermalCeil")) $("thermalCeil").textContent = "—";
+      }
       renderNotices({});
     }
   } finally {

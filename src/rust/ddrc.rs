@@ -60,7 +60,120 @@ fn parse_ddrc_table(bytes: &[u8]) -> Option<Vec<(u32, i64, i64)>> {
     Some(rows)
 }
 
-fn find_ddrc_dir(dt_root: &Path) -> Option<PathBuf> {
+/// 在一个 `mms_gauge` 节点下找一个启用的 `ddrc_strategy[_0]`。
+fn ddrc_child_of(node: &Path) -> Option<PathBuf> {
+    for sub in ["ddrc_strategy", "ddrc_strategy_0"] {
+        let cand = node.join(sub);
+        if cand.is_dir() && dt_node_enabled(&cand) {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+/// `mms_gauge` 节点本身或其直接子节点下是否存在启用的 `ddrc_strategy[_0]`。
+fn gauge_has_ddrc(dir: &Path) -> bool {
+    if ddrc_child_of(dir).is_some() {
+        return true;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|e| {
+        e.file_type().is_ok_and(|t| t.is_dir())
+            && dt_node_enabled(&e.path())
+            && ddrc_child_of(&e.path()).is_some()
+    })
+}
+
+fn find_gauge_dir(dir: &Path, depth: usize) -> Option<PathBuf> {
+    if depth > 4 || !dt_node_enabled(dir) {
+        return None;
+    }
+    if let Some(name) = dir.file_name().and_then(|n| n.to_str()) {
+        if name.contains("mms_gauge") && gauge_has_ddrc(dir) {
+            return Some(dir.to_path_buf());
+        }
+    }
+    let entries = fs::read_dir(dir).ok()?;
+    let mut dirs: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .collect();
+    dirs.sort();
+    for d in dirs {
+        if let Some(found) = find_gauge_dir(&d, depth + 1) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// 定位 `mms_gauge` 节点（快路径优先，失败再做深度 ≤4 的有界递归）。
+fn locate_gauge_dir(dt_root: &Path) -> Option<PathBuf> {
+    for rel in [
+        "soc/oplus,mms_gauge",
+        "oplus,mms_gauge",
+        "soc/oplus_chg/oplus,mms_gauge",
+    ] {
+        let cand = dt_root.join(rel);
+        if cand.is_dir() && dt_node_enabled(&cand) && gauge_has_ddrc(&cand) {
+            return Some(cand);
+        }
+    }
+    if dt_root.is_dir() {
+        return find_gauge_dir(dt_root, 0);
+    }
+    None
+}
+
+/// 定位权威 `ddrc_strategy` 目录。
+///
+/// 优先级（镜像 OEM `oplus_get_node_by_type` = `of_get_child_by_name` + 父节点回退）：
+/// 1. `<mms_gauge>/<battery_type>/ddrc_strategy[_0]`（`battery_type` 匹配时）；
+/// 2. `battery_type` 已知但无匹配子节点 → 回退 `<mms_gauge>/ddrc_strategy[_0]`
+///    （兼容 `RMX5200` 等「父节点 v2 + 子节点 v1」混合 DTBO）；
+/// 3. 仅有子节点候选且 `battery_type` 未知/多候选 → fail-closed（不猜）；
+/// 4. 找不到 `mms_gauge` 时保留既有 `walk` 兜底（仍需 `mms_gauge` 祖先，诱饵目录仍被过滤）。
+fn find_ddrc_dir(dt_root: &Path, batt_type: Option<&str>) -> Option<PathBuf> {
+    if let Some(gauge) = locate_gauge_dir(dt_root) {
+        if let Some(bt) = batt_type.filter(|s| !s.is_empty()) {
+            let bdir = gauge.join(bt);
+            if bdir.is_dir() && dt_node_enabled(&bdir) {
+                if let Some(hit) = ddrc_child_of(&bdir) {
+                    return Some(hit);
+                }
+            }
+            if let Some(top) = ddrc_child_of(&gauge) {
+                return Some(top);
+            }
+        } else if let Some(top) = ddrc_child_of(&gauge) {
+            return Some(top);
+        }
+        // 子节点候选：battery_type 未知时多候选 fail-closed；已知时只接受同名子节点。
+        let mut child_hits: Vec<(String, PathBuf)> = Vec::new();
+        if let Ok(entries) = fs::read_dir(&gauge) {
+            for ent in entries.flatten() {
+                if !ent.file_type().is_ok_and(|t| t.is_dir()) {
+                    continue;
+                }
+                let name = ent.file_name().to_string_lossy().into_owned();
+                if name.starts_with("ddrc_strategy") || !dt_node_enabled(&ent.path()) {
+                    continue;
+                }
+                if let Some(hit) = ddrc_child_of(&ent.path()) {
+                    child_hits.push((name, hit));
+                }
+            }
+        }
+        child_hits.sort_by(|a, b| a.0.cmp(&b.0));
+        if child_hits.len() == 1 && batt_type.is_none() {
+            return Some(child_hits.remove(0).1);
+        }
+        // 已定位到 mms_gauge 却无可信 ddrc_strategy：fail-closed，绝不猜其它电芯子表。
+        return None;
+    }
     fn walk(dir: &Path, depth: usize, in_gauge: bool) -> Option<PathBuf> {
         if depth > 6 || !dt_node_enabled(dir) {
             return None;
@@ -156,7 +269,8 @@ fn read_cycle_count(env: &SysEnv) -> Option<i64> {
 /// - cycle count available: last row with `cycle_thr <= cycle` (or first row if all larger);
 /// - cycle count unavailable: conservative `max(v0)` / `max(v1)` over all rows (never underestimate).
 pub fn probe_ddrc_summary(env: &SysEnv) -> DtDdrcSummary {
-    let Some(ddrc_dir) = find_ddrc_dir(&env.dt_root) else {
+    let batt_type = read_battery_type(env);
+    let Some(ddrc_dir) = find_ddrc_dir(&env.dt_root, batt_type.as_deref()) else {
         return DtDdrcSummary::default();
     };
     let ddrc_rel = ddrc_dir
@@ -169,7 +283,6 @@ pub fn probe_ddrc_summary(env: &SysEnv) -> DtDdrcSummary {
         orig_v1_mv: None,
         ddrc_rel,
     };
-    let batt_type = read_battery_type(env);
     let Some(tbl) = room_temp_table(&ddrc_dir, batt_type.as_deref()) else {
         return summary;
     };
