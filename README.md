@@ -93,28 +93,27 @@
   <img src="docs/images/webui-charging.jpg" width="31%" alt="充电主页：充电接管总开关、四档场景预设与快捷操作" />
   <img src="docs/images/webui-features.jpg" width="31%" alt="功能主页：内置 LZ4KDS、高刷恢复、触控采样率与解容" />
 </p>
-
 <p align="center"><sub><b>状态首页</b> · <b>充电主页</b> · <b>功能主页</b>（出厂默认启用「萤律青」双态渐变主题，支持白底描边 / 沉浸融合小卡、简洁 / 专家双密度、全站秒搜与 75%–125% 界面缩放）</sub></p>
 
-<details>
-<summary><b>点击展开：诊断曲线、设置与关于、六宫格主题中心、透明壁纸、电池真健康与内置 LZ4KDS 更多实机截图</b></summary>
-
-<br />
 <p align="center">
   <img src="docs/images/webui-diag.jpg" width="31%" alt="诊断页：充电会话曲线、多协议握手阻抗与内核钩子" />
   <img src="docs/images/webui-settings.jpg" width="31%" alt="设置页：外观与主题、萤律桌面入口、检查更新与生态联动" />
   <img src="docs/images/webui-theme.jpg" width="31%" alt="外观与主题中心：六宫格分类、实时手机预览与 MIUIX / Material 3" />
 </p>
 <p align="center"><sub><b>诊断与会话曲线</b> · <b>设置与关于</b> · <b>外观与主题六宫格</b></sub></p>
-<br />
+
 <p align="center">
   <img src="docs/images/webui-wallpaper.jpg" width="31%" alt="自定义全局壁纸磨砂沉浸效果" />
   <img src="docs/images/webui-battery.jpg" width="31%" alt="独立电池全部数据二级页：去虚标真健康反推、Qmax 与库仑积分" />
-  <img src="docs/images/webui-zram.jpg" width="31%" alt="ZRAM 与内置 LZ4KDS 内核侧载：4.56x 压缩比与去重省内存透视" />
+  <img src="docs/images/webui-zram.jpg" width="31%" alt="ZRAM 与内置 LZ4KDS 内核侧载：5.06x 压缩比与去重省内存透视" />
 </p>
 <p align="center"><sub><b>自定义壁纸磨砂沉浸</b> · <b>电池全部数据（真健康透视）</b> · <b>ZRAM 与内置 LZ4KDS</b></sub></p>
 
-</details>
+<p align="center">
+  <img src="docs/images/webui-voters.jpg" width="31%" alt="实时 Votable 选票透视抽屉：5A PPS 接管与强制覆盖结论先行" />
+  <img src="docs/images/webui-conflicts.jpg" width="31%" alt="冲突模块一键体检与二选一裁决" />
+</p>
+<p align="center"><sub><b>实时 Votable 选票透视（5A PPS 接管）</b> · <b>冲突模块一键体检与裁决</b></sub></p>
 
 ## 机型支持分级与内核矩阵
 
@@ -158,29 +157,13 @@
 - **只想单独用 Ace 5 Pro 的 LZ4KDS 内存压缩（不装整套工具箱）**：可单独选择 [Ace 5 Pro LZ4KDS ZRAM](https://github.com/Menghua-ovo/ace5pro-lz4kds-zram)（仅限一加 Ace 5 Pro `PKR110` + 支持原生 `preinit` 的 KernelSU，**与本模块内置 `lz4kds` 单开关二选一**，同时存在时本模块自动让渡不双加载）。
 - **需要解锁 Ace 5 Pro 额外硬件上限（公版 UFCS 7A / 标准 ≤144Hz 或超限 AD296 真物理 218Hz 刷新率超频）**：属进阶可选操作，日常使用非必装。仅一加 Ace 5 Pro（`PKR110`）用户可搭配离线分区工具 [**萤律 DTBO**（`ace5pro-dtbo-tweaker`）](https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker) 使用（操作前务必阅读其备份与严禁回锁 BL 红线）；本模块的「亮屏恢复超频刷新率」负责防息屏回落 120 Hz，不负责往分区写入新刷新率档位。
 
-<details>
-<summary><b>冲突模块自动避让裁决与旧版模块迁移指南（附冲突一键体检实拍）</b></summary>
+### 外部模块冲突自动避让与旧版迁移
 
-<br />
-<table>
-  <tr>
-    <td width="34%" align="center">
-      <img src="docs/images/webui-conflicts.jpg" width="230" alt="冲突模块一键体检与二选一裁决" /><br />
-      <sub><b>冲突模块一键体检</b> · 只读扫描与二选一裁决</sub>
-    </td>
-    <td valign="top">
-      <ul>
-        <li><b>外部模块冲突治理（绝不静默删改对方文件）</b>：安装与运行期只读扫描充电、ZRAM、解容、触控、音量等六大功能域；检测到重叠模块时自动避让本模块对应项，可在「诊断 → 冲突模块一键体检」中直观二选一裁决（保留对方 / 标记卸载对方并启用本功能）。</li>
-        <li><b>原「梦华 Ace 5 Pro 工具箱」（<code>menghua_ace5pro</code>）</b>：无需卸载，直接刷入新版 <code>menghua-tempo-V3.5.0.zip</code> 重启即可自动无损继承全部配置与壁纸，并自动移除旧壳。</li>
-        <li><b><a href="https://github.com/Menghua-ovo/Ace5Pro-Touch-Module">早期独立触控模块</a></b>：功能已完整并入梦华萤律，移除旧模块重启后在「功能 → 触控采样率」配置即可。</li>
-        <li><b><a href="https://github.com/Menghua-ovo/ace5pro-pps5a-ko">5A PPS 早期研究归档</a></b>：仅作机理留档，请移除旧实验模块后直接使用梦华萤律内置 Hook G。</li>
-        <li><b><a href="https://github.com/Menghua-ovo/ace5pro-dtbo-charging-tweaker">早期仅充电 DTBO 工具</a></b>：已由新版 <a href="https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker"><b>萤律 DTBO</b></a> 全面接替。</li>
-      </ul>
-    </td>
-  </tr>
-</table>
-
-</details>
+- **外部模块冲突治理（绝不静默删改对方文件）**：安装与运行期只读扫描充电、ZRAM、解容、触控、音量等六大功能域；检测到重叠模块时自动避让本模块对应项，可在「诊断 → 冲突模块一键体检」中直观二选一裁决（保留对方 / 标记卸载对方并启用本功能）。
+- **原「梦华 Ace 5 Pro 工具箱」（`menghua_ace5pro`）**：无需卸载，直接刷入新版 `menghua-tempo-V3.5.0.zip` 重启即可自动无损继承全部配置与壁纸，并自动移除旧壳。
+- **[早期独立触控模块](https://github.com/Menghua-ovo/Ace5Pro-Touch-Module)**：功能已完整并入梦华萤律，移除旧模块重启后在「功能 → 触控采样率」配置即可。
+- **[5A PPS 早期研究归档](https://github.com/Menghua-ovo/ace5pro-pps5a-ko)**：仅作机理留档，请移除旧实验模块后直接使用梦华萤律内置 Hook G。
+- **[早期仅充电 DTBO 工具](https://github.com/Menghua-ovo/ace5pro-dtbo-charging-tweaker)**：已由新版 [**萤律 DTBO**](https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker) 全面接替。
 
 ## 核心功能
 
