@@ -652,6 +652,7 @@ jobs:
             cfi_hash: "0x36b1c5a6"
             canary_off: "1568"
             skip_pac_note: "false"
+            allow_syms: ""
             override_symvers: "src/cvchg.symvers"
             experimental: false
           - kmi: "6.12-android16-6-4k"
@@ -668,6 +669,7 @@ jobs:
             cfi_hash: "0"
             canary_off: "0"
             skip_pac_note: "true"
+            allow_syms: ""
             override_symvers: ""
             experimental: false
           - kmi: "6.12-android16-5-4k"
@@ -684,6 +686,7 @@ jobs:
             cfi_hash: "0"
             canary_off: "0"
             skip_pac_note: "true"
+            allow_syms: ""
             override_symvers: ""
             experimental: false
           - kmi: "6.1-android14-11-4k"
@@ -700,6 +703,8 @@ jobs:
             cfi_hash: "0"
             canary_off: "0"
             skip_pac_note: "true"
+            # ARM64 GKI 6.1 CONFIG_ARM64_PSEUDO_NMI local_irq_save 额外引用标准 GKI 导出符号 gic_nonsecure_priorities
+            allow_syms: "gic_nonsecure_priorities"
             override_symvers: "abi/6.1-android14-11-4k.symvers"
             experimental: true
           - kmi: "6.18-android17-5-4k"
@@ -716,6 +721,7 @@ jobs:
             cfi_hash: "0"
             canary_off: "0"
             skip_pac_note: "true"
+            allow_syms: ""
             override_symvers: "abi/6.18-android17-5-4k.symvers"
             experimental: true
     steps:
@@ -840,6 +846,9 @@ jobs:
                 --stack-canary-off "${{ matrix.canary_off }}")
           if [ "${{ matrix.skip_pac_note }}" = "true" ]; then
             ARGS+=(--skip-pac-note)
+          fi
+          if [ -n "${{ matrix.allow_syms }}" ]; then
+            ARGS+=(--allow-sym "${{ matrix.allow_syms }}")
           fi
           echo "== 1/2 pre-strip gates =="
           python3 tools/verify_ko_elf.py "$KO_PATH" "${ARGS[@]}"

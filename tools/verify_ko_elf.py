@@ -253,6 +253,7 @@ def build_parser():
     ap.add_argument("--exit-off", default="0x5b8", help="期望 cleanup_module 重定位偏移（默认 0x5b8；空/0=只校验符号存在）")
     ap.add_argument("--cfi-hash", default="0x36b1c5a6", help="期望 init_module kCFI 哈希（默认 0x36b1c5a6；空/0=跳过数值比对）")
     ap.add_argument("--stack-canary-off", default="1568", help="期望 stack canary 偏移（默认 1568；空/0=跳过比对）")
+    ap.add_argument("--allow-sym", action="append", default=[], help="额外放行的特定 KMI 标准 GKI 符号（逗号分隔或重复传入）")
     ap.add_argument("--skip-pac-note", action="store_true", help="跳过 .note.gnu.property PAC 位断言（6.12/6.18/6.1 等 SCS 构建）")
     ap.add_argument("--self-check", action="store_true", help="只做参数解析/分支自检（不读 ELF），exit 0")
     return ap
@@ -263,6 +264,12 @@ def normalize_expectations(args):
     exp_tm = int((args.tm_size or "").strip() or "0", 0)
     if exp_tm <= 0:
         fail("--tm-size 必须为正数（不接受 0，防止绕过 this_module 布局门禁）")
+    extra_syms = set()
+    for raw_s in (args.allow_sym or []):
+        for tok in (raw_s or "").split(","):
+            t = tok.strip()
+            if t:
+                extra_syms.add(t)
     return {
         "tm": exp_tm,
         "init": parse_opt_i64(args.init_off, "init-off"),
@@ -270,6 +277,7 @@ def normalize_expectations(args):
         "cfi": parse_opt_i64(args.cfi_hash, "cfi-hash"),
         "canary": parse_opt_i64(args.stack_canary_off, "stack-canary-off"),
         "skip_pac_note": bool(args.skip_pac_note),
+        "extra_syms": extra_syms,
     }
 
 
@@ -283,7 +291,8 @@ def self_check():
           "--cfi-hash", "0", "--stack-canary-off", "0", "--skip-pac-note"],
          0x640, 0x188, 0x5f8, None, None, True),
         (["--tm-size", "0x440", "--init-off", "", "--exit-off", "",
-          "--cfi-hash", "", "--stack-canary-off", "", "--skip-pac-note"],
+          "--cfi-hash", "", "--stack-canary-off", "", "--skip-pac-note",
+          "--allow-sym", "gic_nonsecure_priorities"],
          0x440, None, None, None, None, True),
         (["--tm-size", "0x680", "--init-off", "0x178", "--exit-off", "0x600",
           "--cfi-hash", "0", "--stack-canary-off", "0", "--skip-pac-note"],
@@ -301,6 +310,8 @@ def self_check():
     a2 = ap.parse_args(["dummy.ko", "--cfi-hash", ""])
     assert normalize_expectations(a1)["cfi"] is None
     assert normalize_expectations(a2)["cfi"] is None
+    a61 = ap.parse_args(["dummy.ko", "--tm-size", "0x440", "--allow-sym", "gic_nonsecure_priorities"])
+    assert normalize_expectations(a61)["extra_syms"] == {"gic_nonsecure_priorities"}
     # --tm-size 0 必须拒绝
     try:
         normalize_expectations(ap.parse_args(["dummy.ko", "--tm-size", "0"]))
@@ -339,13 +350,14 @@ def main(argv):
         fail("e_machine=%s，非 AArch64" % ef["e_machine"])
 
     # ---- 门禁 1：未定义符号白名单 ----
-    print("== 门禁 1：外部未定义符号白名单（GKI 11 符号） ==")
+    allowed_syms = set(GKI66_SYMBOL_WHITELIST) | exp["extra_syms"]
+    print("== 门禁 1：外部未定义符号白名单（GKI %d 符号） ==" % len(allowed_syms))
     undef = read_undef_symbols(ef)
     if not undef:
         fail("未找到任何未定义符号（异常：至少应引用 register_kprobe 等）")
-    extra = sorted(s for s in undef if s not in GKI66_SYMBOL_WHITELIST)
+    extra = sorted(s for s in undef if s not in allowed_syms)
     for s in sorted(undef):
-        print("   %s%s" % ("OK  " if s in GKI66_SYMBOL_WHITELIST else "BAD ", s))
+        print("   %s%s" % ("OK  " if s in allowed_syms else "BAD ", s))
     if extra:
         fail("发现白名单外未定义符号: %s" % ", ".join(extra))
     print("   未定义符号 %d 个，全部在白名单内" % len(undef))
