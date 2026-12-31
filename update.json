@@ -1,10 +1,10 @@
 {
-  "version": "V3.3.0",
-  "versionCode": 30300,
-  "apkVersionCode": 20502,
-  "zipUrl": "https://github.com/Menghua-ovo/ace5pro-menghua-tool/releases/download/V3.3.0/ace5pro-menghua-tool-V3.3.0.zip",
-  "changelog": "https://raw.githubusercontent.com/Menghua-ovo/ace5pro-menghua-tool/main/changelog/V3.3.0.md",
-  "sha256": "4b7a78e2347adc1c72f978cf2e17ed1d26cd31446eb00cf6ed7e0aad204eba09",
-  "apkUrl": "https://github.com/Menghua-ovo/ace5pro-menghua-tool/releases/download/V3.3.0/menghua-ace5pro-toolbox-V3.3.0.apk",
-  "apkSha256": "1bb3308342977921e9efe9f441c8c6a09c0d7f842f129f5930934d641caa8bae"
+  "version": "V3.5.0",
+  "versionCode": 30500,
+  "apkVersionCode": 20503,
+  "zipUrl": "https://github.com/Menghua-ovo/menghua-tempo/releases/download/V3.5.0/menghua-tempo-V3.5.0.zip",
+  "changelog": "https://raw.githubusercontent.com/Menghua-ovo/menghua-tempo/main/changelog/V3.5.0.md",
+  "sha256": "9ab0329463da442be7a7b08bf08949b38084ed3c1122ce8a2ecf4e6ab06ec2eb",
+  "apkUrl": "https://github.com/Menghua-ovo/menghua-tempo/releases/download/V3.5.0/menghua-tempo-V3.5.0.apk",
+  "apkSha256": "82936537f81a6b9512d6276d80d611a1695cf200427f1f1b21859be246fb750e"
 }

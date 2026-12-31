@@ -1,2 +1,2 @@
-4b7a78e2347adc1c72f978cf2e17ed1d26cd31446eb00cf6ed7e0aad204eba09  ace5pro-menghua-tool-V3.3.0.zip
-1bb3308342977921e9efe9f441c8c6a09c0d7f842f129f5930934d641caa8bae  menghua-ace5pro-toolbox-V3.3.0.apk
+9ab0329463da442be7a7b08bf08949b38084ed3c1122ce8a2ecf4e6ab06ec2eb  menghua-tempo-V3.5.0.zip
+82936537f81a6b9512d6276d80d611a1695cf200427f1f1b21859be246fb750e  menghua-tempo-V3.5.0.apk
