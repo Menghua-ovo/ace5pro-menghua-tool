@@ -66,12 +66,15 @@ public final class MainActivity extends Activity {
 
     private int lastTop = -1;
     private int lastBottom = -1;
+    private volatile String pendingNavTarget = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
         enableEdgeToEdge();
+        captureNavTarget(getIntent());
+        ShellState.registerDynamicShortcuts(this);
 
         webrootDir = new File(getFilesDir(), "webroot");
         root = new FrameLayout(this);
@@ -80,6 +83,34 @@ public final class MainActivity extends Activity {
 
         showLoading();
         prepareAsync();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        captureNavTarget(intent);
+        dispatchPendingNavTargetJs();
+    }
+
+    private void captureNavTarget(Intent it) {
+        if (it == null) {
+            return;
+        }
+        String t = it.getStringExtra("tempo_target");
+        if ("battery_detail".equals(t) || "diag_sessions".equals(t)) {
+            pendingNavTarget = t;
+        }
+    }
+
+    private void dispatchPendingNavTargetJs() {
+        final String t = pendingNavTarget;
+        if (t == null || webView == null) {
+            return;
+        }
+        pendingNavTarget = null;
+        evalJs("if(typeof window.__menghuaNavigateTarget==='function'){"
+                + "window.__menghuaNavigateTarget(" + KsuBridge.jsStr(t) + ");}");
     }
 
     /** 开启 Edge-to-Edge 全屏透明状态栏/导航栏，让自定义壁纸完整穿透系统栏背后。 */
@@ -348,6 +379,7 @@ public final class MainActivity extends Activity {
                     injectInsetsJs(lastTop, lastBottom);
                 }
                 applyInsets();
+                dispatchPendingNavTargetJs();
             }
         });
 
@@ -825,6 +857,8 @@ public final class MainActivity extends Activity {
         }
         injectHostFontScaleJs();
         evalJs("window.__menghuaShellSync && window.__menghuaShellSync();");
+        dispatchPendingNavTargetJs();
+        TempoWidgetProvider.requestAsyncUpdate(this, false);
     }
 
     void evalJs(String js) {

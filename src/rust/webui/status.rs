@@ -1628,12 +1628,12 @@ fn dumpsys_field(text: &str, key: &str) -> String {
     String::new()
 }
 
-fn probe_apk() -> (u8, String, String) {
+fn probe_apk() -> (u8, String, String, String) {
     let Ok(out) = Command::new(find_cmd("pm"))
         .args(["list", "packages"])
         .output()
     else {
-        return (0, String::new(), String::new());
+        return (0, String::new(), String::new(), String::new());
     };
     let stdout = String::from_utf8_lossy(&out.stdout);
     let pkg = if stdout.lines().any(|l| l.trim() == "package:com.menghua.tempo") {
@@ -1644,7 +1644,7 @@ fn probe_apk() -> (u8, String, String) {
     {
         "com.menghua.ace5pro"
     } else {
-        return (0, String::new(), String::new());
+        return (0, String::new(), String::new(), String::new());
     };
     let ver = Command::new(find_cmd("dumpsys"))
         .args(["package", pkg])
@@ -1656,6 +1656,7 @@ fn probe_apk() -> (u8, String, String) {
         1,
         dumpsys_field(&ver, "versionCode="),
         dumpsys_field(&ver, "versionName="),
+        pkg.to_string(),
     )
 }
 
@@ -1777,7 +1778,7 @@ pub fn cmd_probe(env: &SysEnv) -> (i32, String) {
     let soh = read_trimmed(&env.batt_dir.join("battery_soh")).unwrap_or_default();
     let ram_mb = read_mem_total_mb();
     let (algos, default_algo, default_mb) = read_zram_probe(ram_mb);
-    let (apk_installed, apk_ver, apk_name) = probe_apk();
+    let (apk_installed, apk_ver, apk_name, apk_pkg) = probe_apk();
     let bundled = u8::from(
         env.mod_dir.join("apk/menghua_tempo.apk").is_file()
             || env.mod_dir.join("apk/menghua_ace5pro_toolbox.apk").is_file(),
@@ -1811,6 +1812,7 @@ pub fn cmd_probe(env: &SysEnv) -> (i32, String) {
     out.push_str(&format!("PROBE_APK_INSTALLED={}\n", apk_installed));
     out.push_str(&format!("PROBE_APK_VERSION={}\n", apk_ver));
     out.push_str(&format!("PROBE_APK_NAME={}\n", apk_name));
+    out.push_str(&format!("PROBE_APK_PKG={}\n", apk_pkg));
     out.push_str(&format!("PROBE_BUNDLED_APK={}\n", bundled));
     out.push_str(&format!("PROBE_BUNDLED_VER={}\n", bundled_ver));
     out.push_str(&format!("PROBE_FIRST_RUN_DONE={}\n", first));

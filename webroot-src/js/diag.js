@@ -1,6 +1,6 @@
 /* 梦华萤律（Menghua Tempo）WebUI —— diag 模块（由 webroot-src 构建为 webroot/app.js） */
 import { UI_CONFLICT_LAST_SCAN_KEY, UPDATE_ERR, UPDATE_HOSTS, UPDATE_URLS } from "./constants.js";
-import { $, execAsync, formatCmdError, hasKsu, isCmdOk, moduleDir, onEl, openExternal, parseKV, sh, shQuote } from "./bridge.js";
+import { $, execAsync, formatCmdError, getShellFeatures, hasKsu, isCmdOk, moduleDir, onEl, openExternal, parseKV, sh, shQuote, shareShellLocalFile } from "./bridge.js";
 import { detectDeviceTier } from "./registry.js";
 import { hooks, readUiPref, setBusy, state, writeUiPref } from "./state.js";
 import { openModal, layerBackPush, layerBackRequestClose, popModalFocus, pushModalFocus, syncScrollLock, toast } from "./ui-core.js";
@@ -1159,6 +1159,36 @@ var DIAG_BUNDLE_ERR = {
 };
 
 var diagBundleBusy = false;
+var lastExportedBundlePath = "";
+
+function syncShareDiagBundleBtn() {
+  var row = $("diagShareRow");
+  var btn = $("shareDiagBundleBtn");
+  if (!row || !btn) return;
+  var f = getShellFeatures();
+  var canShare = !!(lastExportedBundlePath && f && f.shareFile);
+  row.hidden = !canShare;
+}
+
+export function shareLastDiagBundle() {
+  if (!lastExportedBundlePath) {
+    toast("请先点击「一键导出脱敏诊断包」生成文件");
+    return false;
+  }
+  var r = shareShellLocalFile(lastExportedBundlePath, "application/gzip", "分享梦华萤律脱敏诊断包");
+  if (r === "ok") {
+    toast("正在唤起系统分享面板…");
+    return true;
+  }
+  if (r === "error:file_not_found") {
+    toast("导出的诊断包已被移动或清理，请重新导出");
+  } else if (r === "error:unsupported") {
+    toast("原生系统分享仅在独立「萤律」App 内可用，管理器下请前往 /sdcard/Download 发送");
+  } else {
+    toast("拉起系统分享失败：" + (r || "error:unknown"));
+  }
+  return false;
+}
 
 function fmtBundleSize(n) {
   n = Number(n);
@@ -1188,6 +1218,8 @@ export function isDiagBundleBusy() { return diagBundleBusy; }
 export async function exportDiagBundle() {
   if (diagBundleBusy) return false;
   diagBundleBusy = true;
+  lastExportedBundlePath = "";
+  syncShareDiagBundleBtn();
   setDiagBundleBusy(true);
   setDiagBundleResult("正在打包脱敏诊断包…", false);
   try {
@@ -1195,7 +1227,9 @@ export async function exportDiagBundle() {
     var kv = parseKV(res.out);
     if (isCmdOk(res, kv)) {
       var p = kv.PATH || "";
+      lastExportedBundlePath = p;
       setDiagBundleResult("已导出：" + p + "\n体积：" + fmtBundleSize(kv.SIZE), false);
+      syncShareDiagBundleBtn();
       toast("脱敏诊断包已导出");
       return true;
     }

@@ -12,11 +12,13 @@ import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.graphics.drawable.Icon;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.util.Log;
+import android.widget.Toast;
 
 import java.util.Locale;
 import java.util.Map;
@@ -25,16 +27,16 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * 充电实时常驻通知（「萤律」APK V2.5.3 / F11 简洁与详细双态切换）。
+ * 充电实时常驻通知 + 动态切档双交互按钮 + 停充进度条 + 拔线一行静音小战报（「萤律」APK V2.5.3）。
  *
  * 生命周期红线：
  *   - 仅在开关开启 + 已授通知权限 + 当前插电时由 ShellState.startChargingService 启动；
- *   - onStartCommand 第一时间建通道并 startForeground，随后才做 Shell 读取；
- *   - 拔线（广播或轮询确认）立即 stopForeground + stopSelf，未插电零常驻、零轮询；
- *   - 支持简洁模式（一行直出状态/功率/电量）与详细模式（含温度与主要限流原因）即时热切换；
- *   - 亮屏每 4 秒刷新，息屏降频至 20 秒，亮屏瞬间立即刷新，静默不发声不震动。
+ *   - 拔线（广播或轮询确认）在退出前一拍按需发送一条静音无震动小战报，随即立即 stopForeground + stopSelf，
+ *     未插电期间 0 常驻、0 轮询；
+ *   - 插电采样期间顺路搭便车调用 TempoWidgetProvider.pushLiveSnapshot() 同步桌面 2x2 小组件。
  */
 public final class ChargingNotifyService extends Service {
 
@@ -42,26 +44,41 @@ public final class ChargingNotifyService extends Service {
     public static final String ACTION_STOP = "com.menghua.tempo.action.CHARGING_LIVE_STOP";
     public static final String ACTION_STOP_BUTTON = "com.menghua.tempo.action.CHARGING_LIVE_STOP_BUTTON";
     public static final String ACTION_REFRESH = "com.menghua.tempo.action.CHARGING_LIVE_REFRESH";
+    public static final String ACTION_TOGGLE_TEMP_FULL = "com.menghua.tempo.action.CHARGING_TOGGLE_TEMP_FULL";
+    public static final String ACTION_TOGGLE_GAMING = "com.menghua.tempo.action.CHARGING_TOGGLE_GAMING";
+
     public static final String CHANNEL_ID = "menghua_charging_live";
+    public static final String SUMMARY_CHANNEL_ID = "menghua_charging_summary";
 
     private static final String TAG = "TempoChargingLive";
     private static final int NOTIF_ID = 20402;
+    private static final int NOTIF_SUMMARY_ID = 20403;
     private static final long INTERVAL_SCREEN_ON_MS = 4000L;
     private static final long INTERVAL_SCREEN_OFF_MS = 20000L;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ShellExecutor shell = new ShellExecutor();
     private final Object notifLock = new Object();
+    private final AtomicBoolean actionBusy = new AtomicBoolean(false);
     private ScheduledExecutorService sched;
     private ScheduledFuture<?> pending;
     private BroadcastReceiver powerReceiver;
     private volatile boolean running = false;
     private volatile boolean screenOn = true;
 
+    // 本次插电会话轻量内存统计（供拔线瞬间推送一行小战报，不写盘、不常驻）
+    private long sessionStartMs = 0L;
+    private int sessionStartSoc = -1;
+    private int sessionLastSoc = -1;
+    private double sessionPeakW = 0.0;
+    private double sessionPeakTempC = 0.0;
+    private int sessionSamples = 0;
+    private boolean summarySentForSession = false;
+
     @Override
     public void onCreate() {
         super.onCreate();
-        createChannel();
+        createChannels();
         sched = Executors.newSingleThreadScheduledExecutor(new ThreadFactory() {
             @Override
             public Thread newThread(Runnable r) {
@@ -86,11 +103,17 @@ public final class ChargingNotifyService extends Service {
             scheduleNext(0L);
             return START_NOT_STICKY;
         }
+        if ((ACTION_TOGGLE_TEMP_FULL.equals(action) || ACTION_TOGGLE_GAMING.equals(action)) && running) {
+            handleQuickActionAsync(action);
+            return START_NOT_STICKY;
+        }
 
         // 第一时间：建通道 + 前台化（在任何 su 耗时之前）
-        createChannel();
+        createChannels();
         if (!running) {
-            Notification initial = buildNotification("正在读取充电状态", "等待充电数据…", false);
+            resetSessionStats();
+            Notification initial = buildNotification("正在读取充电状态", "等待充电数据…", false,
+                    -1, 100, null);
             try {
                 if (Build.VERSION.SDK_INT >= 34) {
                     startForeground(NOTIF_ID, initial, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
@@ -113,20 +136,70 @@ public final class ChargingNotifyService extends Service {
                         .putBoolean(ShellState.KEY_LIVE_NOTIFY, false).commit();
             } catch (Throwable ignored) {
             }
-            stopLive();
+            stopLive(false);
             return START_NOT_STICKY;
         }
         if (ACTION_STOP.equals(action)) {
-            stopLive();
+            stopLive(true);
             return START_NOT_STICKY;
         }
         if (!ShellState.isLiveNotifyEnabled(this) || !ShellState.isPlugged(this)) {
-            stopLive();
+            stopLive(false);
             return START_NOT_STICKY;
         }
         running = true;
-        scheduleNext(0L);
+        if (ACTION_TOGGLE_TEMP_FULL.equals(action) || ACTION_TOGGLE_GAMING.equals(action)) {
+            handleQuickActionAsync(action);
+        } else {
+            scheduleNext(0L);
+        }
         return START_NOT_STICKY;
+    }
+
+    private void resetSessionStats() {
+        sessionStartMs = System.currentTimeMillis();
+        sessionStartSoc = -1;
+        sessionLastSoc = -1;
+        sessionPeakW = 0.0;
+        sessionPeakTempC = 0.0;
+        sessionSamples = 0;
+        summarySentForSession = false;
+    }
+
+    private void handleQuickActionAsync(final String action) {
+        if (sched == null || !actionBusy.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            sched.execute(new Runnable() {
+                @Override
+                public void run() {
+                    String msg;
+                    try {
+                        if (ACTION_TOGGLE_TEMP_FULL.equals(action)) {
+                            msg = ShellState.toggleTempFullOnWorker(shell);
+                        } else {
+                            msg = ShellState.toggleGamingPresetOnWorker(shell);
+                        }
+                        ShellState.requestTileRefresh(ChargingNotifyService.this);
+                    } catch (Throwable t) {
+                        msg = "操作失败，请打开应用检查";
+                    } finally {
+                        actionBusy.set(false);
+                    }
+                    final String toastText = msg;
+                    main.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            Toast.makeText(getApplicationContext(), toastText, Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                    scheduleNext(0L);
+                }
+            });
+        } catch (Throwable t) {
+            actionBusy.set(false);
+        }
     }
 
     @Override
@@ -175,26 +248,41 @@ public final class ChargingNotifyService extends Service {
         return null;
     }
 
-    private void createChannel() {
+    private void createChannels() {
         try {
             if (Build.VERSION.SDK_INT < 26) {
                 return;
             }
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-            if (nm == null || nm.getNotificationChannel(CHANNEL_ID) != null) {
+            if (nm == null) {
                 return;
             }
-            NotificationChannel ch = new NotificationChannel(
-                    CHANNEL_ID,
-                    getString(R.string.charging_live_channel_name),
-                    NotificationManager.IMPORTANCE_LOW);
-            ch.setDescription(getString(R.string.charging_live_channel_desc));
-            ch.setSound(null, null);
-            ch.enableVibration(false);
-            ch.enableLights(false);
-            ch.setShowBadge(false);
-            ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
-            nm.createNotificationChannel(ch);
+            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                NotificationChannel ch = new NotificationChannel(
+                        CHANNEL_ID,
+                        getString(R.string.charging_live_channel_name),
+                        NotificationManager.IMPORTANCE_LOW);
+                ch.setDescription(getString(R.string.charging_live_channel_desc));
+                ch.setSound(null, null);
+                ch.enableVibration(false);
+                ch.enableLights(false);
+                ch.setShowBadge(false);
+                ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                nm.createNotificationChannel(ch);
+            }
+            if (nm.getNotificationChannel(SUMMARY_CHANNEL_ID) == null) {
+                NotificationChannel sumCh = new NotificationChannel(
+                        SUMMARY_CHANNEL_ID,
+                        getString(R.string.charging_summary_channel_name),
+                        NotificationManager.IMPORTANCE_LOW);
+                sumCh.setDescription(getString(R.string.charging_summary_channel_desc));
+                sumCh.setSound(null, null);
+                sumCh.enableVibration(false);
+                sumCh.enableLights(false);
+                sumCh.setShowBadge(false);
+                sumCh.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                nm.createNotificationChannel(sumCh);
+            }
         } catch (Throwable ignored) {
         }
     }
@@ -212,7 +300,7 @@ public final class ChargingNotifyService extends Service {
                     }
                     String a = intent.getAction();
                     if (Intent.ACTION_POWER_DISCONNECTED.equals(a)) {
-                        stopLive();
+                        stopLive(true);
                     } else if (Intent.ACTION_SCREEN_ON.equals(a)) {
                         screenOn = true;
                         scheduleNext(0L);
@@ -271,12 +359,12 @@ public final class ChargingNotifyService extends Service {
             return;
         }
         if (!ShellState.isPlugged(this)) {
-            postStop();
+            postStop(true);
             return;
         }
         String modDir = ShellState.resolveActiveModuleDir(shell);
         if (modDir == null) {
-            postStop();
+            postStop(false);
             return;
         }
         ShellExecutor.Result r = shell.exec(
@@ -285,24 +373,34 @@ public final class ChargingNotifyService extends Service {
         if (kv == null || !"ok".equals(kv.get("RESULT"))) {
             return;
         }
-        if ("0".equals(kv.get("WIRED_ONLINE")) || "1".equals(kv.get("MOD_DISABLED"))) {
-            postStop();
+        if ("0".equals(kv.get("WIRED_ONLINE"))) {
+            postStop(true);
+            return;
+        }
+        if ("1".equals(kv.get("MOD_DISABLED"))) {
+            postStop(false);
             return;
         }
         updateNotification(kv);
+        TempoWidgetProvider.pushLiveSnapshot(this, kv);
     }
 
-    private void postStop() {
+    private void postStop(final boolean allowSummary) {
         main.post(new Runnable() {
             @Override
             public void run() {
-                stopLive();
+                stopLive(allowSummary);
             }
         });
     }
 
-    private void stopLive() {
+    private void stopLive(boolean allowSummary) {
+        boolean shouldSendSummary = false;
         synchronized (notifLock) {
+            if (allowSummary && !summarySentForSession) {
+                shouldSendSummary = true;
+                summarySentForSession = true;
+            }
             running = false;
             try {
                 NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
@@ -311,6 +409,10 @@ public final class ChargingNotifyService extends Service {
                 }
             } catch (Throwable ignored) {
             }
+        }
+        if (shouldSendSummary) {
+            maybePostUnplugSummary();
+            TempoWidgetProvider.requestAsyncUpdate(getApplicationContext(), false);
         }
         synchronized (this) {
             if (pending != null) {
@@ -331,6 +433,57 @@ public final class ChargingNotifyService extends Service {
         }
     }
 
+    /** 拔线瞬间发送一行静音充电小结通知（发完服务立即销毁，0 后台驻留）。 */
+    private void maybePostUnplugSummary() {
+        try {
+            if (!ShellState.isPlugSummaryEnabled(this) || !ShellState.hasNotifPermission(this)) {
+                return;
+            }
+            long elapsedSec = (System.currentTimeMillis() - sessionStartMs) / 1000L;
+            if (sessionSamples < 3 || elapsedSec < 30L) {
+                return;
+            }
+            String durText;
+            if (elapsedSec >= 3600L) {
+                durText = (elapsedSec / 3600L) + "小时" + ((elapsedSec % 3600L) / 60L) + "分";
+            } else if (elapsedSec >= 60L) {
+                durText = (elapsedSec / 60L) + "分" + (elapsedSec % 60L) + "秒";
+            } else {
+                durText = elapsedSec + "秒";
+            }
+            String socRange = (sessionStartSoc >= 0 && sessionLastSoc >= 0)
+                    ? (sessionStartSoc + "% → " + sessionLastSoc + "%")
+                    : (sessionLastSoc >= 0 ? ("至 " + sessionLastSoc + "%") : "已拔线");
+            String title = "本次充电结束：" + socRange + "（" + durText + "）";
+            String body = String.format(Locale.US,
+                    "峰值 %.1f W · 最高温 %.1f°C · 点击查看会话曲线",
+                    sessionPeakW, sessionPeakTempC);
+
+            Intent open = new Intent(this, MainActivity.class);
+            open.setAction("com.menghua.tempo.action.OPEN_TARGET");
+            open.putExtra("tempo_target", "diag_sessions");
+            open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            PendingIntent pi = PendingIntent.getActivity(this, 203, open,
+                    PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+
+            Notification n = new Notification.Builder(this, SUMMARY_CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_tile_charge)
+                    .setContentTitle(title)
+                    .setContentText(body)
+                    .setStyle(new Notification.BigTextStyle().bigText(body))
+                    .setAutoCancel(true)
+                    .setOngoing(false)
+                    .setContentIntent(pi)
+                    .build();
+
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.notify(NOTIF_SUMMARY_ID, n);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void updateNotification(Map<String, String> kv) {
         try {
             if (!running) {
@@ -347,9 +500,35 @@ public final class ChargingNotifyService extends Service {
             boolean compact = ShellState.NOTIFY_MODE_COMPACT.equals(
                     ShellState.getLiveNotifyMode(this));
 
+            // 累加本次会话峰值统计
+            if (soc >= 0) {
+                if (sessionStartSoc < 0) {
+                    sessionStartSoc = soc;
+                }
+                sessionLastSoc = soc;
+            }
+            if (!netDischarging && powerW > sessionPeakW) {
+                sessionPeakW = powerW;
+            }
+            if (tempC > sessionPeakTempC) {
+                sessionPeakTempC = tempC;
+            }
+            sessionSamples++;
+
             String rawPhase = kv.get("CTL_PHASE");
             String phase = chargeDisabled ? "未启用模块控充" : phaseLabel(rawPhase);
             String limit = chargeDisabled ? "" : safeStr(kv.get("LIMIT_TEXT"));
+
+            // 计算停充进度条目标
+            int progressMax = 100;
+            int progressCur = (!netDischarging && soc >= 0) ? soc : -1;
+            if ("1".equals(kv.get("CFG_CHARGE_LIMIT_ENABLE"))
+                    && !"1".equals(kv.get("TEMP_FULL_ONCE_ACTIVE"))) {
+                int stopVal = (int) Math.round(parseDouble(kv.get("CFG_CHARGE_LIMIT_SOC")));
+                if (stopVal >= 40 && stopVal <= 100) {
+                    progressMax = stopVal;
+                }
+            }
 
             String title;
             String text;
@@ -379,7 +558,7 @@ public final class ChargingNotifyService extends Service {
                 }
             }
 
-            Notification n = buildNotification(title, text, !compact);
+            Notification n = buildNotification(title, text, !compact, progressCur, progressMax, kv);
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
             if (nm != null) {
                 synchronized (notifLock) {
@@ -469,21 +648,17 @@ public final class ChargingNotifyService extends Service {
         return "充电中";
     }
 
-    private Notification buildNotification(String title, String text, boolean useBigText) {
+    private Notification buildNotification(String title, String text, boolean useBigText,
+                                           int progressCur, int progressMax,
+                                           Map<String, String> kv) {
         Intent open = new Intent(this, MainActivity.class);
         open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent contentIntent = PendingIntent.getActivity(this, 1, open,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
 
-        Intent stop = new Intent(this, ChargingNotifyService.class);
-        stop.setAction(ACTION_STOP_BUTTON);
-        PendingIntent stopIntent = PendingIntent.getService(this, 2, stop,
-                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-
-        Notification.Action action = new Notification.Action.Builder(
-                Icon.createWithResource(this, R.drawable.ic_tile_charge),
-                getString(R.string.charging_live_stop),
-                stopIntent).build();
+        Icon smallIc = Icon.createWithResource(this, R.drawable.ic_tile_charge);
+        Bundle extras = new Bundle();
+        extras.putBoolean("android.requestPromotedOngoing", true);
 
         Notification.Builder b = new Notification.Builder(this, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_tile_charge)
@@ -491,8 +666,53 @@ public final class ChargingNotifyService extends Service {
                 .setOnlyAlertOnce(true)
                 .setOngoing(true)
                 .setAutoCancel(false)
-                .setContentIntent(contentIntent)
-                .addAction(action);
+                .setExtras(extras)
+                .setContentIntent(contentIntent);
+
+        if (progressCur >= 0 && progressMax > 0) {
+            b.setProgress(progressMax, Math.min(progressCur, progressMax), false);
+        }
+
+        // 动态快捷切档双按钮（仅在控充已启用且非高温/过压保护期展示）
+        if (kv != null && !"0".equals(kv.get("CFG_CHARGE_ENABLE"))) {
+            String ph = kv.get("CTL_PHASE");
+            boolean inProt = "high_temp".equals(ph) || "failsafe".equals(ph)
+                    || "failsafe_latched".equals(ph);
+            if (!inProt) {
+                boolean tempFullOn = "1".equals(kv.get("TEMP_FULL_ONCE_ACTIVE"));
+                boolean limitPaused = "charge_limit".equals(ph);
+                String btn1Label;
+                if (limitPaused) {
+                    btn1Label = "立即充满";
+                } else if (tempFullOn) {
+                    btn1Label = "恢复停充";
+                } else {
+                    btn1Label = "本次充满";
+                }
+                Intent tfIt = new Intent(this, ChargingNotifyService.class);
+                tfIt.setAction(ACTION_TOGGLE_TEMP_FULL);
+                PendingIntent tfPi = PendingIntent.getService(this, 11, tfIt,
+                        PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+                b.addAction(new Notification.Action.Builder(smallIc, btn1Label, tfPi).build());
+
+                int gamingIdx = ShellState.presetIndex("gaming");
+                boolean isGaming = ShellState.matchesPreset(gamingIdx, kv);
+                String btn2Label = isGaming ? "切回日常" : "边玩边充";
+                Intent gmIt = new Intent(this, ChargingNotifyService.class);
+                gmIt.setAction(ACTION_TOGGLE_GAMING);
+                PendingIntent gmPi = PendingIntent.getService(this, 12, gmIt,
+                        PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+                b.addAction(new Notification.Action.Builder(smallIc, btn2Label, gmPi).build());
+            }
+        }
+
+        Intent stop = new Intent(this, ChargingNotifyService.class);
+        stop.setAction(ACTION_STOP_BUTTON);
+        PendingIntent stopIntent = PendingIntent.getService(this, 2, stop,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        b.addAction(new Notification.Action.Builder(
+                smallIc, getString(R.string.charging_live_stop), stopIntent).build());
+
         if (text != null && text.length() > 0) {
             b.setContentText(text);
             if (useBigText) {

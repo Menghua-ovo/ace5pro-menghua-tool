@@ -1613,6 +1613,61 @@ check("W2 presets.js matchPreset returns null when any of 10 fields differs (cus
 check("W2 display_oc external_oc_daemon skip text mapped cleanly",
   DISPLAY_OC_SKIP_TEXT["skip:external_oc_daemon"].indexOf("自动让渡") >= 0);
 
+// 13.7) V3.4.0 -> V3.5.0 元旦首发收官：桌面入口一键装卸 + APK 5 大专属原生能力硬门禁
+var shortcutJava = readFileSync(join(apkJavaDir, "ShortcutActionActivity.java"), "utf8");
+var shareProviderJava = readFileSync(join(apkJavaDir, "TempoShareProvider.java"), "utf8");
+var widgetJava = readFileSync(join(apkJavaDir, "TempoWidgetProvider.java"), "utf8");
+var widgetInfoXml = readFileSync(join(rootDir, "apk", "res", "xml", "widget_tempo_info.xml"), "utf8");
+var shortcutsXml = readFileSync(join(rootDir, "apk", "res", "xml", "shortcuts.xml"), "utf8");
+var bridgeJsLatest = readFileSync(join(jsDir, "bridge.js"), "utf8");
+var shellJsLatest = readFileSync(join(jsDir, "shell.js"), "utf8");
+var diagJsLatest = readFileSync(join(jsDir, "diag.js"), "utf8");
+var touchJsLatest = readFileSync(join(jsDir, "touch.js"), "utf8");
+var mainJsLatest = readFileSync(join(jsDir, "main.js"), "utf8");
+var opsRsLatest = readFileSync(join(rootDir, "src", "rust", "webui", "ops.rs"), "utf8");
+
+check("APK Widget enforces updatePeriodMillis=0 zero periodic wakeup",
+  widgetInfoXml.indexOf('android:updatePeriodMillis="0"') >= 0 &&
+  widgetJava.indexOf("pushLiveSnapshot") >= 0 &&
+  widgetJava.indexOf("requestAsyncUpdate") >= 0);
+check("APK TempoShareProvider is pure Android SDK ContentProvider with zero AndroidX",
+  shareProviderJava.indexOf("extends ContentProvider") >= 0 &&
+  shareProviderJava.indexOf("androidx.") < 0 &&
+  shareProviderJava.indexOf("isAllowedCanonicalPath") >= 0);
+check("APK ShortcutActionActivity verifies 128-bit shortcut_token",
+  shortcutJava.indexOf("getOrCreateShortcutToken") >= 0 &&
+  shortcutsXml.indexOf("battery_detail") >= 0 &&
+  shortcutsXml.indexOf("diag_sessions") >= 0);
+check("APK ChargingNotifyService implements dual dynamic buttons, setProgress, and plug summary",
+  notifyJava.indexOf("ACTION_TOGGLE_TEMP_FULL") >= 0 &&
+  notifyJava.indexOf("ACTION_TOGGLE_GAMING") >= 0 &&
+  notifyJava.indexOf("setProgress(") >= 0 &&
+  notifyJava.indexOf("requestPromotedOngoing") >= 0 &&
+  notifyJava.indexOf("maybePostUnplugSummary") >= 0);
+check("APK KsuBridge exposes setPlugSummaryEnabled, shareLocalFile, getAppIconBase64",
+  ksuJava.indexOf("setPlugSummaryEnabled") >= 0 &&
+  ksuJava.indexOf("shareLocalFile") >= 0 &&
+  ksuJava.indexOf("getAppIconBase64") >= 0);
+check("WebUI & Rust wire one-click install/uninstall APK, plug summary, share bundle, app icons, and deep nav",
+  opsRsLatest.indexOf("pub fn cmd_uninstall_apk()") >= 0 &&
+  htmlText.indexOf('id="shellInstallApkBtn"') >= 0 &&
+  htmlText.indexOf('id="shellUninstallApkBtn"') >= 0 &&
+  htmlText.indexOf('id="plugSummarySwitch"') >= 0 &&
+  htmlText.indexOf('id="shareDiagBundleBtn"') >= 0 &&
+  bridgeJsLatest.indexOf("setShellPlugSummary") >= 0 &&
+  bridgeJsLatest.indexOf("shareShellLocalFile") >= 0 &&
+  bridgeJsLatest.indexOf("getShellAppIcon") >= 0 &&
+  shellJsLatest.indexOf('sh("uninstall_apk")') >= 0 &&
+  shellJsLatest.indexOf('sh("install_apk")') >= 0 &&
+  diagJsLatest.indexOf("shareLastDiagBundle") >= 0 &&
+  touchJsLatest.indexOf("attachAppIconSlot") >= 0 &&
+  mainJsLatest.indexOf("window.__menghuaNavigateTarget") >= 0);
+["shell.js", "touch.js", "bridge.js"].forEach(function (mf) {
+  var t = readFileSync(join(jsDir, mf), "utf8");
+  check("Updated module " + mf + " has zero unsafe HTML injection",
+    t.indexOf("inner" + "HTML") < 0 && t.indexOf("outer" + "HTML") < 0 && t.indexOf("insertAdjacent" + "HTML") < 0);
+});
+
 if (failed > 0) {
   console.error("selftest: " + passed + " passed, " + failed + " failed");
   process.exit(1);

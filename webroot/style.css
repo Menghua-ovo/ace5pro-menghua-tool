@@ -2815,7 +2815,11 @@ html[data-ui-style="material"] .bright-preset-group .chip-btn.bright-preset {
   font-size: 14px;
   font-weight: 600;
   color: var(--mx-text);
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  max-width: 52%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .app-picker-pkg {
@@ -2824,8 +2828,42 @@ html[data-ui-style="material"] .bright-preset-group .chip-btn.bright-preset {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  flex: 1 1 auto;
+  flex: 1 1 0;
+  min-width: 0;
   text-align: right;
+}
+
+/* 应用真实彩色图标槽（APK 壳内 28x28 分帧填充，未返回前显示首字底徽） */
+.app-icon-slot {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  flex: 0 0 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--mx-primary-tint);
+  color: var(--mx-primary-text);
+  font-size: 12px;
+  font-weight: 700;
+  overflow: hidden;
+  user-select: none;
+}
+.app-icon-slot.has-img {
+  background: transparent;
+}
+.app-picker-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  object-fit: cover;
+  display: block;
+}
+.app-rule-row .app-icon-slot {
+  margin-right: 8px;
+}
+.touch-rule-main .app-icon-slot {
+  margin-right: 2px;
 }
 
 /* 规则行可点击 */
@@ -3191,7 +3229,48 @@ html.has-hero-bg .hero-card > .charge-limit-bar .charge-limit-label {
   border-color: transparent;
 }
 
-/* ---- V2.4.2 APK 壳集成 ---- */
+/* ---- V2.4.2 / V3.4.0 APK 桌面入口管理与壳集成 ---- */
+.diag-share-row {
+  margin: 8px 0 4px;
+}
+.diag-share-row[hidden] { display: none; }
+.diag-share-row .miuix-btn {
+  width: 100%;
+}
+.shell-entry-box {
+  padding: 12px 13px;
+  margin-bottom: 12px;
+  border-radius: 14px;
+  background: var(--mx-surface-2);
+  border: 1px solid var(--mx-border);
+}
+.shell-entry-desc {
+  margin: 0 0 10px;
+  font-size: 12.5px;
+  line-height: 1.52;
+  color: var(--mx-text-sec);
+}
+.shell-entry-caps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.shell-entry-caps .chip {
+  font-size: 11px;
+  padding: 3px 8px;
+}
+.shell-entry-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.shell-entry-actions .miuix-btn {
+  flex: 1 1 132px;
+}
+.shell-entry-actions .miuix-btn[hidden] {
+  display: none;
+}
 .shell-switch-row {
   display: flex;
   align-items: center;
@@ -3200,7 +3279,7 @@ html.has-hero-bg .hero-card > .charge-limit-bar .charge-limit-label {
 }
 .shell-switch-row .setting-label { margin-bottom: 0; }
 .shell-fallback-tip {
-  margin: 0;
+  margin: 8px 0 0;
   font-size: 12.5px;
   line-height: 1.5;
   color: var(--mx-text-sec);

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="battery_detail"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_health_short"
+        android:shortcutLongLabel="@string/shortcut_health_long">
+        <intent
+            android:action="com.menghua.tempo.action.OPEN_TARGET"
+            android:targetPackage="com.menghua.tempo"
+            android:targetClass="com.menghua.tempo.MainActivity">
+            <extra android:name="tempo_target" android:value="battery_detail" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="recent_curve"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_curve_short"
+        android:shortcutLongLabel="@string/shortcut_curve_long">
+        <intent
+            android:action="com.menghua.tempo.action.OPEN_TARGET"
+            android:targetPackage="com.menghua.tempo"
+            android:targetClass="com.menghua.tempo.MainActivity">
+            <extra android:name="tempo_target" android:value="diag_sessions" />
+        </intent>
+    </shortcut>
+</shortcuts>

@@ -480,6 +480,10 @@ pub fn cmd_install_apk(env: &SysEnv) -> (i32, String) {
         Err(e) => e.to_string(),
     };
     if text.contains("Success") {
+        // 新壳安装成功后，若本机仍残留旧包名 com.menghua.ace5pro 则顺手静默清理防双桌面图标
+        let _ = Command::new(find_cmd("pm"))
+            .args(["uninstall", "com.menghua.ace5pro"])
+            .output();
         (0, "RESULT=ok\nCODE=ok\n".into())
     } else {
         let detail: String = text
@@ -492,6 +496,59 @@ pub fn cmd_install_apk(env: &SysEnv) -> (i32, String) {
             format!(
                 "RESULT=err\nCODE=install_failed\nERR=install_failed\nDETAIL={}\n",
                 detail.trim()
+            ),
+        )
+    }
+}
+
+pub fn cmd_uninstall_apk() -> (i32, String) {
+    let mut removed_any = false;
+    let mut last_err = String::new();
+    for pkg in ["com.menghua.tempo", "com.menghua.ace5pro"] {
+        let check = Command::new(find_cmd("pm"))
+            .args(["path", pkg])
+            .output();
+        let installed = check
+            .as_ref()
+            .map(|o| {
+                o.status.success()
+                    && String::from_utf8_lossy(&o.stdout)
+                        .lines()
+                        .any(|l| l.trim().starts_with("package:"))
+            })
+            .unwrap_or(false);
+        if !installed {
+            continue;
+        }
+        let out = Command::new(find_cmd("pm"))
+            .args(["uninstall", pkg])
+            .output();
+        let text = match out {
+            Ok(o) => format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+            Err(e) => e.to_string(),
+        };
+        if text.contains("Success") {
+            removed_any = true;
+        } else {
+            last_err = text
+                .replace(&['\n', '\r'][..], " ")
+                .chars()
+                .take(200)
+                .collect();
+        }
+    }
+    if removed_any || last_err.is_empty() {
+        (0, "RESULT=ok\nCODE=ok\n".into())
+    } else {
+        (
+            1,
+            format!(
+                "RESULT=err\nCODE=uninstall_failed\nERR=uninstall_failed\nDETAIL={}\n",
+                last_err.trim()
             ),
         )
     }

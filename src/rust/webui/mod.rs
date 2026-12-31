@@ -25,7 +25,7 @@ pub use ops::{
     cmd_clear_forces, cmd_diag_bundle, cmd_display_oc_kick, cmd_export, cmd_first_run_done,
     cmd_install_apk, cmd_logs, cmd_ota_ack, cmd_restart_service, cmd_stop_and_clear,
     cmd_super_ps_backup, cmd_super_ps_restore, cmd_touch_apps, cmd_touch_names, cmd_touch_rules,
-    cmd_ui_prefs,
+    cmd_ui_prefs, cmd_uninstall_apk,
 };
 pub use status::{
     cmd_diag, cmd_display_oc_probe, cmd_node_voters, cmd_nodes, cmd_probe, cmd_snapshot, cmd_status,
@@ -215,6 +215,7 @@ pub fn dispatch_webui(env: &SysEnv, args: &[String]) -> (i32, String) {
         "probe" => cmd_probe(env),
         "first_run_done" => cmd_first_run_done(env),
         "install_apk" => cmd_install_apk(env),
+        "uninstall_apk" => cmd_uninstall_apk(),
         "ota_ack" => cmd_ota_ack(env),
         "zram_lz4kds_enable" => cmd_zram_lz4kds_enable(env, rest),
         "zram_lz4kds_disable" => cmd_zram_lz4kds_disable(env),

@@ -7,7 +7,7 @@ import { buildPresetChanges, matchPreset, presetById, validatePreset } from "./p
 import { SHARE_FIELD_RULES, collectShareValues, encodeShareValues, formatShareValue, parseShareCode, summarizeShareValues } from "./sharecode.js";
 import { applyTimingLabel, getSettingMeta } from "./registry.js";
 import { appChargeProfileLabel, formatMiB, formatNightWindowSummary, formatZramRatio, isValidConfPair, lz4kdsBlockReasonText, pdWiredBoostViewState, pps55wViewState, protoPresetLabel, summarizeWriteOutcome, zramLz4kdsState, zramSelftestItemState, zramSelftestState } from "./strategy.js";
-import { appLabel } from "./touch.js";
+import { appLabel, attachAppIconSlot } from "./touch.js";
 
 /* V3.0 阶段 E2：关键封顶/壳温字段的 JS 越界边界（不依赖 HTML min/max 属性）。 */
 export var FORM_LIMITS = {
@@ -424,9 +424,10 @@ export function renderAppChargeRules(kv) {
     if (!pkg) continue;
     var row = document.createElement("div");
     row.className = "app-rule-row";
+    var name = (state.appNames && state.appNames[pkg]) || appLabel(pkg) || "";
+    attachAppIconSlot(row, pkg, name);
     var info = document.createElement("span");
     info.className = "app-rule-info";
-    var name = (state.appNames && state.appNames[pkg]) || appLabel(pkg) || "";
     info.textContent = (name ? (name + "（" + pkg + "）") : pkg) + " · " + appChargeProfileLabel(prof);
     var del = document.createElement("button");
     del.type = "button";

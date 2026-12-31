@@ -940,6 +940,8 @@
       toFallback();
     }, 1500));
   }
+  var appIconCache = {};
+  var appIconCacheCount = 0;
   function shellFallbackFeatures() {
     return {
       available: false,
@@ -947,9 +949,14 @@
       liveNotify: false,
       clipboardRead: false,
       consoleLogcat: false,
+      shareFile: false,
+      appIcons: false,
+      shortcuts: false,
+      widget: false,
       tileBinding: "bright_cap",
       liveNotifyEnabled: false,
       liveNotifyMode: "detailed",
+      plugSummaryEnabled: true,
       notifPermGranted: false,
       hostFontScale: 1,
       sdkInt: 0
@@ -967,9 +974,14 @@
           f.liveNotify = !!obj.liveNotify;
           f.clipboardRead = !!obj.clipboardRead;
           f.consoleLogcat = !!obj.consoleLogcat;
+          f.shareFile = !!obj.shareFile;
+          f.appIcons = !!obj.appIcons;
+          f.shortcuts = !!obj.shortcuts;
+          f.widget = !!obj.widget;
           f.tileBinding = typeof obj.tileBinding === "string" && obj.tileBinding ? obj.tileBinding : "bright_cap";
           f.liveNotifyEnabled = !!obj.liveNotifyEnabled;
           f.liveNotifyMode = obj.liveNotifyMode === "compact" ? "compact" : "detailed";
+          f.plugSummaryEnabled = obj.plugSummaryEnabled === undefined ? true : !!obj.plugSummaryEnabled;
           f.notifPermGranted = !!obj.notifPermGranted;
           var hfs = Number(obj.hostFontScale);
           f.hostFontScale = isFinite(hfs) && hfs > 0.5 && hfs < 3 ? hfs : 1;
@@ -1007,6 +1019,46 @@
       }
     } catch (e) {}
     return "error:unsupported";
+  }
+  function setShellPlugSummary(enable) {
+    try {
+      if (window.ksu && typeof window.ksu.setPlugSummaryEnabled === "function") {
+        var r = window.ksu.setPlugSummaryEnabled(!!enable);
+        return String(r == null ? "" : r);
+      }
+    } catch (e) {}
+    return "error:unsupported";
+  }
+  function shareShellLocalFile(absPath, mimeType, title) {
+    try {
+      if (window.ksu && typeof window.ksu.shareLocalFile === "function") {
+        var r = window.ksu.shareLocalFile(String(absPath == null ? "" : absPath), String(mimeType == null ? "application/gzip" : mimeType), String(title == null ? "分享诊断文件" : title));
+        return String(r == null ? "" : r);
+      }
+    } catch (e) {}
+    return "error:unsupported";
+  }
+  function getShellAppIcon(pkg) {
+    var clean = String(pkg == null ? "" : pkg).trim();
+    if (!clean || clean.length > 128)
+      return "";
+    if (Object.prototype.hasOwnProperty.call(appIconCache, clean)) {
+      return appIconCache[clean];
+    }
+    try {
+      if (window.ksu && typeof window.ksu.getAppIconBase64 === "function") {
+        var uri = String(window.ksu.getAppIconBase64(clean) || "");
+        var valid = uri.indexOf("data:image/") === 0 ? uri : "";
+        if (appIconCacheCount >= 256) {
+          appIconCache = {};
+          appIconCacheCount = 0;
+        }
+        appIconCache[clean] = valid;
+        appIconCacheCount++;
+        return valid;
+      }
+    } catch (e) {}
+    return "";
   }
   function readShellClipboard() {
     try {
@@ -1259,9 +1311,9 @@
       tab: "settings",
       groupSlot: "settings_core",
       title: "「萤律」App 壳集成",
-      techName: "com.menghua.tempo / Tile / Notify",
-      shortHint: "配置下拉「萤律充电」磁贴动作与插电实时通知（简洁/详细双态）。",
-      keywords: ["APK", "外壳", "萤律", "磁贴", "通知", "tile", "notify", "shell"],
+      techName: "com.menghua.tempo / Widget / Tile / Notify",
+      shortHint: "一键安装或卸载桌面入口，管理 2×2 零耗电小组件、长按图标快捷动作、下拉磁贴、插电通知与拔线小结。",
+      keywords: ["APK", "外壳", "萤律", "桌面", "安装", "卸载", "小组件", "widget", "快捷方式", "磁贴", "通知", "战报", "小结", "分享", "tile", "notify", "shell"],
       applyTiming: "instant",
       density: "both",
       deviceScope: "universal",
@@ -5478,6 +5530,50 @@
   }
 
   // webroot-src/js/touch.js
+  var iconLoadQueue = [];
+  var iconLoadRaf = 0;
+  function flushIconLoadQueue() {
+    iconLoadRaf = 0;
+    var batch = 6;
+    while (batch > 0 && iconLoadQueue.length > 0) {
+      batch--;
+      var task = iconLoadQueue.shift();
+      if (!task || !task.slot || !task.slot.isConnected)
+        continue;
+      var uri = getShellAppIcon(task.pkg);
+      if (uri && uri.indexOf("data:image/") === 0) {
+        task.slot.textContent = "";
+        var img = document.createElement("img");
+        img.className = "app-picker-icon";
+        img.alt = "";
+        img.decoding = "async";
+        img.src = uri;
+        task.slot.appendChild(img);
+        task.slot.classList.add("has-img");
+      }
+    }
+    if (iconLoadQueue.length > 0) {
+      iconLoadRaf = requestAnimationFrame(flushIconLoadQueue);
+    }
+  }
+  function attachAppIconSlot(hostRow, pkg, label) {
+    if (!hostRow || !pkg)
+      return null;
+    var f = getShellFeatures();
+    if (!f || !f.appIcons)
+      return null;
+    var slot = document.createElement("span");
+    slot.className = "app-icon-slot";
+    slot.setAttribute("aria-hidden", "true");
+    var seed = String(label || pkg.split(".").pop() || "?").trim();
+    slot.textContent = seed ? seed.slice(0, 1).toUpperCase() : "?";
+    hostRow.appendChild(slot);
+    iconLoadQueue.push({ slot, pkg });
+    if (!iconLoadRaf) {
+      iconLoadRaf = requestAnimationFrame(flushIconLoadQueue);
+    }
+    return slot;
+  }
   function setEmptyTip(box, text) {
     if (!box)
       return;
@@ -5615,6 +5711,7 @@
       var badge = document.createElement("span");
       badge.className = "touch-rule-rate";
       badge.textContent = rate + "Hz";
+      attachAppIconSlot(mainBtn, pkg, _al);
       mainBtn.appendChild(textBox);
       mainBtn.appendChild(badge);
       (function(p, r) {
@@ -5799,6 +5896,7 @@
       var pg = document.createElement("span");
       pg.className = "app-picker-pkg";
       pg.textContent = p;
+      attachAppIconSlot(row, p, label);
       row.appendChild(nm);
       row.appendChild(pg);
       row.addEventListener("click", function() {
@@ -6369,9 +6467,10 @@
         continue;
       var row = document.createElement("div");
       row.className = "app-rule-row";
+      var name = state.appNames && state.appNames[pkg] || appLabel(pkg) || "";
+      attachAppIconSlot(row, pkg, name);
       var info = document.createElement("span");
       info.className = "app-rule-info";
-      var name = state.appNames && state.appNames[pkg] || appLabel(pkg) || "";
       info.textContent = (name ? name + "（" + pkg + "）" : pkg) + " · " + appChargeProfileLabel(prof);
       var del = document.createElement("button");
       del.type = "button";
@@ -12790,6 +12889,35 @@
     redact_failed: "脱敏过滤失败，已中止导出"
   };
   var diagBundleBusy = false;
+  var lastExportedBundlePath = "";
+  function syncShareDiagBundleBtn() {
+    var row = $("diagShareRow");
+    var btn = $("shareDiagBundleBtn");
+    if (!row || !btn)
+      return;
+    var f = getShellFeatures();
+    var canShare = !!(lastExportedBundlePath && f && f.shareFile);
+    row.hidden = !canShare;
+  }
+  function shareLastDiagBundle() {
+    if (!lastExportedBundlePath) {
+      toast("请先点击「一键导出脱敏诊断包」生成文件");
+      return false;
+    }
+    var r = shareShellLocalFile(lastExportedBundlePath, "application/gzip", "分享梦华萤律脱敏诊断包");
+    if (r === "ok") {
+      toast("正在唤起系统分享面板…");
+      return true;
+    }
+    if (r === "error:file_not_found") {
+      toast("导出的诊断包已被移动或清理，请重新导出");
+    } else if (r === "error:unsupported") {
+      toast("原生系统分享仅在独立「萤律」App 内可用，管理器下请前往 /sdcard/Download 发送");
+    } else {
+      toast("拉起系统分享失败：" + (r || "error:unknown"));
+    }
+    return false;
+  }
   function fmtBundleSize(n) {
     n = Number(n);
     if (!isFinite(n) || n < 0)
@@ -12822,6 +12950,8 @@
     if (diagBundleBusy)
       return false;
     diagBundleBusy = true;
+    lastExportedBundlePath = "";
+    syncShareDiagBundleBtn();
     setDiagBundleBusy(true);
     setDiagBundleResult("正在打包脱敏诊断包…", false);
     try {
@@ -12829,8 +12959,10 @@
       var kv = parseKV(res.out);
       if (isCmdOk(res, kv)) {
         var p = kv.PATH || "";
+        lastExportedBundlePath = p;
         setDiagBundleResult("已导出：" + p + `
 体积：` + fmtBundleSize(kv.SIZE), false);
+        syncShareDiagBundleBtn();
         toast("脱敏诊断包已导出");
         return true;
       }
@@ -13268,12 +13400,148 @@
   };
   var shellState = {
     features: null,
+    probe: null,
+    apkBusy: false,
     tileBusy: false,
-    liveBusy: false
+    liveBusy: false,
+    summaryBusy: false,
+    pendingPermTarget: ""
   };
+  function updateDirSummary(f, p) {
+    var dirShell = $("dirSettingsShellVal");
+    if (!dirShell)
+      return;
+    var supported = !!(f && (f.tile || f.liveNotify));
+    dirShell.classList.remove("is-ok", "is-warn", "is-muted");
+    if (supported) {
+      var want = TILE_BINDINGS[f.tileBinding] ? f.tileBinding : "bright_cap";
+      var modeTxt = f.liveNotifyMode === "compact" ? "简洁" : "详细";
+      dirShell.textContent = TILE_BINDINGS[want] + (f.liveNotifyEnabled ? " · 通知(" + modeTxt + ")" : "");
+      dirShell.classList.add("is-ok");
+      return;
+    }
+    if (p) {
+      var installed = p.PROBE_APK_INSTALLED === "1";
+      var bundled = p.PROBE_BUNDLED_APK === "1";
+      var curVer = parseInt(p.PROBE_APK_VERSION, 10) || 0;
+      var bunVer = parseInt(p.PROBE_BUNDLED_VER, 10) || 0;
+      var isLegacyPkg = p.PROBE_APK_PKG === "com.menghua.ace5pro";
+      if (installed && bundled && (bunVer > curVer || isLegacyPkg)) {
+        dirShell.textContent = "可升级内置版";
+        dirShell.classList.add("is-warn");
+      } else if (installed) {
+        var vName = p.PROBE_APK_NAME || (curVer ? String(curVer) : "");
+        dirShell.textContent = "已安装" + (vName ? " " + vName : "");
+        dirShell.classList.add("is-ok");
+      } else if (bundled) {
+        dirShell.textContent = "未装 · 可一键安装";
+        dirShell.classList.add("is-muted");
+      } else {
+        dirShell.textContent = "未安装桌面入口";
+        dirShell.classList.add("is-muted");
+      }
+      return;
+    }
+    dirShell.textContent = "桌面入口管理";
+    dirShell.classList.add("is-muted");
+  }
+  function renderShellDesktopEntry() {
+    var badge = $("shellApkStatusBadge");
+    var desc = $("shellApkStatusDesc");
+    var installBtn = $("shellInstallApkBtn");
+    var uninstallBtn = $("shellUninstallApkBtn");
+    var f = shellState.features || getShellFeatures();
+    var p = shellState.probe;
+    var inApp = !!(f && f.available);
+    if (!p) {
+      if (badge) {
+        badge.className = "badge" + (inApp ? " ok" : "");
+        badge.textContent = inApp ? "当前在 App 内运行" : hasKsu() ? "检测中…" : "离线预览";
+      }
+      if (desc) {
+        desc.textContent = inApp ? "当前正在「萤律」独立桌面入口内运行；已启用桌面 2×2 零耗电小组件、长按图标快捷菜单、插电通知双按钮与原生分享。" : "正在检测本机「萤律」桌面入口与模块内置安装包状态…";
+      }
+      if (installBtn) {
+        installBtn.disabled = shellState.apkBusy || !hasKsu();
+        installBtn.textContent = inApp ? "重新安装内置版" : "一键安装桌面入口";
+      }
+      if (uninstallBtn) {
+        uninstallBtn.hidden = !inApp;
+        uninstallBtn.disabled = shellState.apkBusy || !hasKsu();
+      }
+      return;
+    }
+    var installed = p.PROBE_APK_INSTALLED === "1" || inApp;
+    var bundled = p.PROBE_BUNDLED_APK === "1";
+    var curVer = parseInt(p.PROBE_APK_VERSION, 10) || 0;
+    var bunVer = parseInt(p.PROBE_BUNDLED_VER, 10) || 0;
+    var vName = p.PROBE_APK_NAME || (curVer ? "#" + curVer : "");
+    var isLegacyPkg = p.PROBE_APK_PKG === "com.menghua.ace5pro" && !inApp;
+    var hasUpgrade = installed && bundled && (bunVer > curVer || isLegacyPkg);
+    if (badge) {
+      if (hasUpgrade) {
+        badge.className = "badge warn";
+        badge.textContent = isLegacyPkg ? "待迁移至萤律新壳" : "可更新 #" + bunVer;
+      } else if (installed) {
+        badge.className = "badge ok";
+        badge.textContent = "已安装" + (vName ? " · " + vName : "");
+      } else {
+        badge.className = "badge";
+        badge.textContent = "未安装";
+      }
+    }
+    if (desc) {
+      if (hasUpgrade) {
+        desc.textContent = isLegacyPkg ? "检测到旧版桌面壳（com.menghua.ace5pro），点击下方按钮可一键无损安装新版「萤律」并自动清理旧桌面图标。" : "本机当前版本 " + (vName || curVer) + "，模块内置更新版本（#" + bunVer + "），可一键覆盖升级。";
+      } else if (installed) {
+        desc.textContent = inApp ? "当前正在「萤律」独立 App 内运行；您可随时将「萤律 2×2」小组件添加至桌面，或长按桌面图标秒切临时充满与游戏模式。" : "本机已安装「萤律」桌面入口；从桌面启动或添加桌面 2×2 小组件即可使用磁贴、快捷动作、插电通知与拔线小结。";
+      } else if (bundled) {
+        desc.textContent = "模块已内置「萤律」桌面入口安装包（无需联网下载），点击下方按钮即可一键安装至桌面；不需要时也可随时一键卸载。";
+      } else {
+        desc.textContent = "当前模块目录未检出内置 APK 包（apk/menghua_tempo.apk），可从发布页单独安装或刷入完整正式包。";
+      }
+    }
+    if (installBtn) {
+      installBtn.hidden = !bundled;
+      installBtn.disabled = shellState.apkBusy || !bundled || !hasKsu();
+      if (shellState.apkBusy) {
+        installBtn.textContent = "正在处理…";
+      } else if (hasUpgrade) {
+        installBtn.textContent = isLegacyPkg ? "一键升级迁移至「萤律」" : "一键更新至内置新版";
+      } else if (installed) {
+        installBtn.textContent = "覆盖重装内置桌面入口";
+      } else {
+        installBtn.textContent = "一键安装桌面入口";
+      }
+    }
+    if (uninstallBtn) {
+      uninstallBtn.hidden = !installed;
+      uninstallBtn.disabled = shellState.apkBusy || !hasKsu();
+    }
+  }
+  async function refreshShellApkProbe() {
+    if (!hasKsu()) {
+      renderShellDesktopEntry();
+      return null;
+    }
+    try {
+      var res = await execAsync(sh("probe"), 1e4);
+      var kv = parseKV(res.out);
+      if (isCmdOk(res, kv)) {
+        shellState.probe = kv;
+        renderShellDesktopEntry();
+        updateDirSummary(shellState.features || getShellFeatures(), kv);
+        return kv;
+      }
+    } catch (e) {}
+    renderShellDesktopEntry();
+    return null;
+  }
   function renderShellIntegration(features) {
     var f = features || getShellFeatures();
     shellState.features = f;
+    renderShellDesktopEntry();
+    updateDirSummary(f, shellState.probe);
     var nativeBox = $("shellNativeControls");
     var tip = $("shellFallbackTip");
     var supported = !!(f && (f.tile || f.liveNotify));
@@ -13281,24 +13549,12 @@
       nativeBox.hidden = !supported;
     if (tip)
       tip.hidden = supported;
-    var dirShell = $("dirSettingsShellVal");
     if (!supported) {
-      if (dirShell) {
-        dirShell.textContent = "仅「萤律」App 可用";
-        dirShell.classList.remove("is-ok", "is-warn", "is-muted");
-        dirShell.classList.add("is-muted");
-      }
       return f;
     }
     var want = TILE_BINDINGS[f.tileBinding] ? f.tileBinding : "bright_cap";
     if ($("tileBindingValue"))
       $("tileBindingValue").textContent = TILE_BINDINGS[want];
-    if (dirShell) {
-      var modeTxt = f.liveNotifyMode === "compact" ? "简洁" : "详细";
-      dirShell.textContent = TILE_BINDINGS[want] + (f.liveNotifyEnabled ? " · 通知(" + modeTxt + ")" : "");
-      dirShell.classList.remove("is-ok", "is-warn", "is-muted");
-      dirShell.classList.add("is-ok");
-    }
     var trig = $("tileBindingTrigger");
     if (trig)
       trig.disabled = !f.tile;
@@ -13306,6 +13562,11 @@
     if (sw) {
       setSwitch("liveNotifySwitch", !!f.liveNotifyEnabled);
       sw.disabled = !f.liveNotify;
+    }
+    var sumSw = $("plugSummarySwitch");
+    if (sumSw) {
+      setSwitch("plugSummarySwitch", f.plugSummaryEnabled !== false);
+      sumSw.disabled = !f.liveNotify;
     }
     var curMode = f.liveNotifyMode === "compact" ? "compact" : "detailed";
     var mBtns = document.querySelectorAll(".notify-mode-btn[data-notify-mode]");
@@ -13321,6 +13582,61 @@
       unpluggedTip.hidden = plugged || !f.liveNotifyEnabled;
     }
     return f;
+  }
+  function bindDesktopEntryActions() {
+    var installBtn = $("shellInstallApkBtn");
+    if (installBtn) {
+      installBtn.addEventListener("click", function() {
+        if (shellState.apkBusy || !hasKsu())
+          return;
+        var inApp = !!(shellState.features && shellState.features.available);
+        enqueueMutation(async function() {
+          shellState.apkBusy = true;
+          renderShellDesktopEntry();
+          toast(inApp ? "正在覆盖安装内置版（完成后本窗口将自动关闭刷新）…" : "正在静默安装「萤律」桌面入口…");
+          try {
+            var res = await execAsync(sh("install_apk"), 60000);
+            var kv = parseKV(res.out);
+            if (isCmdOk(res, kv)) {
+              toast("「萤律」桌面入口已安装完成，现在可从系统桌面启动或添加 2×2 小组件");
+            } else {
+              toast(formatCmdError(res, kv, "安装桌面入口失败"));
+            }
+          } finally {
+            shellState.apkBusy = false;
+            await refreshShellApkProbe();
+          }
+        });
+      });
+    }
+    var uninstallBtn = $("shellUninstallApkBtn");
+    if (uninstallBtn) {
+      uninstallBtn.addEventListener("click", function() {
+        if (shellState.apkBusy || !hasKsu())
+          return;
+        var inApp = !!(shellState.features && shellState.features.available);
+        var msg = inApp ? "当前正在「萤律」App 内打开：确认卸载后本窗口会立即自动关闭，桌面图标与小组件将被移除。模块本体不受任何影响，您随时可在 KernelSU / APatch / Magisk 管理器的 WebUI 中继续使用或重新一键安装。" : "将卸载桌面上的「萤律」App（同时移除桌面小组件、快捷磁贴与充电通知）。主模块本体与后台控流守护完全不受影响，后续随时可在此一键重装。确定卸载？";
+        openModal("卸载桌面入口", msg, function() {
+          enqueueMutation(async function() {
+            shellState.apkBusy = true;
+            renderShellDesktopEntry();
+            toast("正在卸载桌面入口…");
+            try {
+              var res = await execAsync(sh("uninstall_apk"), 30000);
+              var kv = parseKV(res.out);
+              if (isCmdOk(res, kv)) {
+                toast("已卸载「萤律」桌面入口（模块本体不受影响）");
+              } else {
+                toast(formatCmdError(res, kv, "卸载桌面入口失败"));
+              }
+            } finally {
+              shellState.apkBusy = false;
+              await refreshShellApkProbe();
+            }
+          });
+        }, { confirmText: "确认卸载", cancelText: "取消", confirmDanger: true });
+      });
+    }
   }
   function currentBinding() {
     var f = shellState.features;
@@ -13417,6 +13733,7 @@
         return;
       }
       shellState.liveBusy = true;
+      shellState.pendingPermTarget = "live";
       setSwitch("liveNotifySwitch", false);
       var r = "";
       try {
@@ -13426,6 +13743,7 @@
       }
       shellState.liveBusy = false;
       if (r === "ok") {
+        shellState.pendingPermTarget = "";
         f.liveNotifyEnabled = true;
         setSwitch("liveNotifySwitch", true);
         renderShellIntegration(f);
@@ -13435,26 +13753,85 @@
         setSwitch("liveNotifySwitch", false);
         toast("请在系统弹窗中授予通知权限");
       } else {
+        shellState.pendingPermTarget = "";
         f.liveNotifyEnabled = false;
         setSwitch("liveNotifySwitch", false);
         toast("开启失败：" + (r || "error:unknown"));
       }
     });
   }
+  function bindPlugSummarySwitch() {
+    var sw = $("plugSummarySwitch");
+    if (!sw)
+      return;
+    sw.addEventListener("click", function() {
+      if (shellState.summaryBusy)
+        return;
+      var f = shellState.features || getShellFeatures();
+      if (!f || !f.liveNotify) {
+        setSwitch("plugSummarySwitch", false);
+        return;
+      }
+      var curOn = f.plugSummaryEnabled !== false;
+      var nextOn = !curOn;
+      shellState.summaryBusy = true;
+      if (nextOn)
+        shellState.pendingPermTarget = "summary";
+      var r = "";
+      try {
+        r = setShellPlugSummary(nextOn);
+      } catch (e) {
+        r = "error:exception";
+      }
+      shellState.summaryBusy = false;
+      if (r === "ok") {
+        shellState.pendingPermTarget = "";
+        f.plugSummaryEnabled = nextOn;
+        setSwitch("plugSummarySwitch", nextOn);
+        toast(nextOn ? "拔线充电小结通知已开启" : "拔线充电小结通知已关闭");
+      } else if (r === "need_permission") {
+        f.plugSummaryEnabled = false;
+        setSwitch("plugSummarySwitch", false);
+        toast("请在系统弹窗中授予通知权限");
+      } else if (r === "error:unsupported") {
+        shellState.pendingPermTarget = "";
+        toast("请更新至最新版「萤律」桌面入口以启用拔线充电小结");
+      } else {
+        shellState.pendingPermTarget = "";
+        setSwitch("plugSummarySwitch", curOn);
+        toast("设置拔线小结失败：" + (r || "error:unknown"));
+      }
+    });
+  }
   function bindPermissionCallback() {
     window.__menghuaShellNotifyPerm = function(granted) {
       try {
+        var target = shellState.pendingPermTarget;
+        shellState.pendingPermTarget = "";
         if (!shellState.features)
           shellState.features = getShellFeatures();
         if (granted === true) {
-          shellState.features.liveNotifyEnabled = true;
           shellState.features.notifPermGranted = true;
-          setSwitch("liveNotifySwitch", true);
-          toast("通知权限已授予，插电时将自动显示实时通知");
+          if (target === "summary") {
+            setShellPlugSummary(true);
+            shellState.features.plugSummaryEnabled = true;
+            setSwitch("plugSummarySwitch", true);
+            toast("通知权限已授予，拔线小结已开启");
+          } else {
+            shellState.features.liveNotifyEnabled = true;
+            setSwitch("liveNotifySwitch", true);
+            toast("通知权限已授予，插电时将自动显示实时通知");
+          }
+          renderShellIntegration(shellState.features);
         } else {
-          shellState.features.liveNotifyEnabled = false;
+          if (target === "summary") {
+            shellState.features.plugSummaryEnabled = false;
+            setSwitch("plugSummarySwitch", false);
+          } else {
+            shellState.features.liveNotifyEnabled = false;
+            setSwitch("liveNotifySwitch", false);
+          }
           shellState.features.notifPermGranted = false;
-          setSwitch("liveNotifySwitch", false);
           toast("未授予通知权限，可在系统应用设置中开启");
         }
       } catch (e) {}
@@ -13488,8 +13865,10 @@
   }
   function bindShellIntegration() {
     renderShellIntegration();
+    bindDesktopEntryActions();
     bindTileSelect();
     bindLiveNotifySwitch();
+    bindPlugSummarySwitch();
     bindLiveNotifyMode();
     bindPermissionCallback();
     window.__menghuaShellSync = function() {
@@ -16249,6 +16628,9 @@
     onEl("exportDiagBundleBtn", "click", function() {
       exportDiagBundle();
     });
+    onEl("shareDiagBundleBtn", "click", function() {
+      shareLastDiagBundle();
+    });
     onEl("conflictScanBtn", "click", function() {
       runConflictScan(true);
     });
@@ -16652,7 +17034,29 @@
       runConflictScan(false).catch(function() {});
     } else if (key === "diag:logs") {
       loadLogs().catch(function() {});
+    } else if (key === "settings:shell") {
+      refreshShellApkProbe();
     }
+  };
+  window.__menghuaNavigateTarget = function(target) {
+    try {
+      if (target === "battery_detail") {
+        if (isSubpageOpen())
+          exitSubpageQuiet();
+        if (state.tab !== "overview") {
+          switchTab("overview");
+          afterSlide(function() {
+            openBatteryDetail($("socRing"));
+          });
+        } else {
+          openBatteryDetail($("socRing"));
+        }
+      } else if (target === "diag_sessions") {
+        jumpToCard("diag", null, "csvSessionsCard");
+        if (!state.csvLoaded)
+          triggerLoadDiag(true);
+      }
+    } catch (e) {}
   };
   setDiagActivate(function() {
     if (state.tab !== "diag")
@@ -16709,6 +17113,9 @@
       applyHomeLayout(state.status || {});
   }).catch(function() {});
   loadStatus(true).catch(function() {});
+  setTimeout(function() {
+    refreshShellApkProbe();
+  }, 600);
   maybeStartWizard();
   loadTouchRules().catch(function() {});
   loadAppChargeRules().catch(function() {});

@@ -3,10 +3,19 @@ package com.menghua.tempo;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.drawable.Drawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Base64;
+import android.util.LruCache;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsetsController;
@@ -14,6 +23,8 @@ import android.webkit.JavascriptInterface;
 
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -41,6 +52,7 @@ public final class KsuBridge {
     private final String activeModuleDir;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService pool;
+    private final LruCache<String, String> iconCache = new LruCache<String, String>(128);
 
     public KsuBridge(MainActivity activity, ShellExecutor shell, String activeModuleDir) {
         this.activity = activity;
@@ -200,9 +212,14 @@ public final class KsuBridge {
             o.put("liveNotify", true);
             o.put("clipboardRead", true);
             o.put("consoleLogcat", true);
+            o.put("shareFile", true);
+            o.put("appIcons", true);
+            o.put("shortcuts", true);
+            o.put("widget", true);
             o.put("tileBinding", ShellState.getTileBinding(activity));
             o.put("liveNotifyEnabled", ShellState.isLiveNotifyEnabled(activity));
             o.put("liveNotifyMode", ShellState.getLiveNotifyMode(activity));
+            o.put("plugSummaryEnabled", ShellState.isPlugSummaryEnabled(activity));
             o.put("notifPermGranted", ShellState.hasNotifPermission(activity));
             o.put("plugged", ShellState.isPlugged(activity));
             o.put("hostFontScale", (double) activity.getHostFontScale());
@@ -342,6 +359,107 @@ public final class KsuBridge {
             return "ok";
         } catch (Throwable t) {
             return "error:" + t.getClass().getSimpleName();
+        }
+    }
+
+    /** 开关拔线瞬间一行静音快充小战报通知。 */
+    @JavascriptInterface
+    public String setPlugSummaryEnabled(boolean enable) {
+        try {
+            if (enable && Build.VERSION.SDK_INT >= 33 && !ShellState.hasNotifPermission(activity)) {
+                activity.requestNotificationPermission();
+                return "need_permission";
+            }
+            boolean ok = ShellState.prefs(activity).edit()
+                    .putBoolean(ShellState.KEY_PLUG_SUMMARY, enable).commit();
+            return ok ? "ok" : "error:save_failed";
+        } catch (Throwable t) {
+            return "error:" + t.getClass().getSimpleName();
+        }
+    }
+
+    /**
+     * 拉起 Android 原生系统分享面板直传本地导出文件（如脱敏诊断包 .tar.gz）。
+     * 严格经过 TempoShareProvider 白名单校验，禁止分享非本模块导出文件。
+     */
+    @JavascriptInterface
+    public String shareLocalFile(final String absPath, final String mimeType, final String title) {
+        try {
+            if (absPath == null || absPath.trim().length() == 0) {
+                return "error:empty_path";
+            }
+            final File f = new File(absPath.trim());
+            if (!f.isFile()) {
+                return "error:file_not_found";
+            }
+            final Uri uri = TempoShareProvider.buildUriForFile(activity, f);
+            if (uri == null) {
+                return "error:not_allowed";
+            }
+            final String mime = (mimeType != null && mimeType.trim().length() > 0)
+                    ? mimeType.trim() : "application/gzip";
+            final String chooserTitle = (title != null && title.trim().length() > 0)
+                    ? title.trim() : "分享诊断文件";
+            main.post(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        Intent send = new Intent(Intent.ACTION_SEND);
+                        send.setType(mime);
+                        send.putExtra(Intent.EXTRA_STREAM, uri);
+                        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        Intent chooser = Intent.createChooser(send, chooserTitle);
+                        activity.startActivity(chooser);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+            return "ok";
+        } catch (Throwable t) {
+            return "error:" + t.getClass().getSimpleName();
+        }
+    }
+
+    /**
+     * 按包名读取本机已安装应用的真实彩色图标（48x48 PNG Base64 Data URI，带内存缓存）。
+     * 供 WebUI「前台应用联动 / 触控按应用规则」列表展示直观彩色图标。
+     */
+    @JavascriptInterface
+    public String getAppIconBase64(String pkg) {
+        if (pkg == null) {
+            return "";
+        }
+        String clean = pkg.trim();
+        if (clean.length() == 0 || clean.length() > 128) {
+            return "";
+        }
+        String cached = iconCache.get(clean);
+        if (cached != null) {
+            return cached;
+        }
+        try {
+            PackageManager pm = activity.getPackageManager();
+            ApplicationInfo ai = pm.getApplicationInfo(clean, 0);
+            Drawable dr = pm.getApplicationIcon(ai);
+            if (dr == null) {
+                iconCache.put(clean, "");
+                return "";
+            }
+            int size = 64;
+            Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(bmp);
+            dr.setBounds(0, 0, size, size);
+            dr.draw(canvas);
+            ByteArrayOutputStream bos = new ByteArrayOutputStream(2048);
+            bmp.compress(Bitmap.CompressFormat.PNG, 90, bos);
+            bmp.recycle();
+            String dataUri = "data:image/png;base64,"
+                    + Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP);
+            iconCache.put(clean, dataUri);
+            return dataUri;
+        } catch (Throwable t) {
+            iconCache.put(clean, "");
+            return "";
         }
     }
 

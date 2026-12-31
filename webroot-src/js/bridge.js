@@ -244,7 +244,10 @@ export function openExternal(scheme, fallback, label) {
   }, 1500));
 }
 
-/* ================= V2.4.2 阶段 C：APK 壳能力封装 ================= */
+/* ================= V2.4.2 阶段 C / V3.4.0 扩展：APK 壳能力封装 ================= */
+
+var appIconCache = {};
+var appIconCacheCount = 0;
 
 function shellFallbackFeatures() {
   return {
@@ -253,9 +256,14 @@ function shellFallbackFeatures() {
     liveNotify: false,
     clipboardRead: false,
     consoleLogcat: false,
+    shareFile: false,
+    appIcons: false,
+    shortcuts: false,
+    widget: false,
     tileBinding: "bright_cap",
     liveNotifyEnabled: false,
     liveNotifyMode: "detailed",
+    plugSummaryEnabled: true,
     notifPermGranted: false,
     hostFontScale: 1.0,
     sdkInt: 0
@@ -275,9 +283,14 @@ export function getShellFeatures() {
         f.liveNotify = !!obj.liveNotify;
         f.clipboardRead = !!obj.clipboardRead;
         f.consoleLogcat = !!obj.consoleLogcat;
+        f.shareFile = !!obj.shareFile;
+        f.appIcons = !!obj.appIcons;
+        f.shortcuts = !!obj.shortcuts;
+        f.widget = !!obj.widget;
         f.tileBinding = typeof obj.tileBinding === "string" && obj.tileBinding ? obj.tileBinding : "bright_cap";
         f.liveNotifyEnabled = !!obj.liveNotifyEnabled;
         f.liveNotifyMode = obj.liveNotifyMode === "compact" ? "compact" : "detailed";
+        f.plugSummaryEnabled = obj.plugSummaryEnabled === undefined ? true : !!obj.plugSummaryEnabled;
         f.notifPermGranted = !!obj.notifPermGranted;
         var hfs = Number(obj.hostFontScale);
         f.hostFontScale = (isFinite(hfs) && hfs > 0.5 && hfs < 3.0) ? hfs : 1.0;
@@ -321,6 +334,55 @@ export function setShellLiveNotify(enable) {
     }
   } catch (e) {}
   return "error:unsupported";
+}
+
+/* 开关拔线瞬间一行静音快充小战报通知；无桥接返回 error:unsupported */
+export function setShellPlugSummary(enable) {
+  try {
+    if (window.ksu && typeof window.ksu.setPlugSummaryEnabled === "function") {
+      var r = window.ksu.setPlugSummaryEnabled(!!enable);
+      return String(r == null ? "" : r);
+    }
+  } catch (e) {}
+  return "error:unsupported";
+}
+
+/* 调用 Android 原生系统分享面板直传模块导出的本地文件（经 TempoShareProvider 白名单校验） */
+export function shareShellLocalFile(absPath, mimeType, title) {
+  try {
+    if (window.ksu && typeof window.ksu.shareLocalFile === "function") {
+      var r = window.ksu.shareLocalFile(
+        String(absPath == null ? "" : absPath),
+        String(mimeType == null ? "application/gzip" : mimeType),
+        String(title == null ? "分享诊断文件" : title)
+      );
+      return String(r == null ? "" : r);
+    }
+  } catch (e) {}
+  return "error:unsupported";
+}
+
+/* 按包名读取本机已安装应用真实彩色图标（64x64 PNG Data URI，前端 + Java 双层缓存） */
+export function getShellAppIcon(pkg) {
+  var clean = String(pkg == null ? "" : pkg).trim();
+  if (!clean || clean.length > 128) return "";
+  if (Object.prototype.hasOwnProperty.call(appIconCache, clean)) {
+    return appIconCache[clean];
+  }
+  try {
+    if (window.ksu && typeof window.ksu.getAppIconBase64 === "function") {
+      var uri = String(window.ksu.getAppIconBase64(clean) || "");
+      var valid = uri.indexOf("data:image/") === 0 ? uri : "";
+      if (appIconCacheCount >= 256) {
+        appIconCache = {};
+        appIconCacheCount = 0;
+      }
+      appIconCache[clean] = valid;
+      appIconCacheCount++;
+      return valid;
+    }
+  } catch (e) {}
+  return "";
 }
 
 /* 原生读取主剪贴板纯文本；无桥接返回 { supported: false, text: "" } */

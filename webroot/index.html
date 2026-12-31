@@ -2237,6 +2237,9 @@
         <div class="future-slot" data-slot="bundle-preview" hidden></div>
         <p class="diag-bundle-tip">诊断包导出至下载目录（/sdcard/Download），包含配置、状态、冲突模块检测报告、日志与最近 2 份充电记录，可直接发给开发者排查问题。</p>
         <pre class="diag-bundle-result" id="diagBundleResult" hidden></pre>
+        <div class="diag-share-row" id="diagShareRow" hidden>
+          <button class="miuix-btn tinted small" id="shareDiagBundleBtn" type="button">调用系统分享面板发送诊断包</button>
+        </div>
         <div class="diag-log-block">
           <div class="log-filters" id="logFilters">
             <button type="button" class="chip-btn active" data-filter="all">全部</button>
@@ -2307,8 +2310,8 @@
                 </svg>
               </span>
               <span class="mx-row__center">
-                <span class="mx-row__title">APK 壳集成</span>
-                <span class="mx-row__summary">下拉快捷磁贴绑定与充电实时常驻通知</span>
+                <span class="mx-row__title">「萤律」App 桌面入口</span>
+                <span class="mx-row__summary">一键安装 / 卸载桌面入口、2×2 状态小组件、快捷磁贴与充电通知</span>
               </span>
               <span class="mx-row__end">
                 <span class="mx-row__value dir-val" id="dirSettingsShellVal">—</span>
@@ -2513,8 +2516,24 @@
           <section class="miuix-card" id="shellIntegrationCard">
         <div class="card-head">
           <div>
-            <h2>「萤律」App 壳集成</h2>
-            <p>下拉「萤律充电」快捷磁贴与插电实时通知</p>
+            <h2>「萤律」App 桌面入口与集成</h2>
+            <p>一键安装 / 卸载桌面入口，管理 2×2 零耗电小组件、快捷磁贴与充电通知</p>
+          </div>
+          <span class="badge" id="shellApkStatusBadge">检测中…</span>
+        </div>
+        <div class="shell-entry-box" id="shellDesktopEntryBlock">
+          <p class="shell-entry-desc" id="shellApkStatusDesc">正在检测本机「萤律」桌面入口与模块内置安装包状态…</p>
+          <div class="shell-entry-caps" aria-label="桌面入口专属系统能力">
+            <span class="chip">桌面 2×2 零耗电小组件</span>
+            <span class="chip">长按图标快捷切档</span>
+            <span class="chip">下拉「萤律充电」磁贴</span>
+            <span class="chip">插电进度与双按钮通知</span>
+            <span class="chip">拔线一行静音小结</span>
+            <span class="chip">诊断包系统分享 &amp; 应用彩标</span>
+          </div>
+          <div class="shell-entry-actions">
+            <button class="miuix-btn primary small" id="shellInstallApkBtn" type="button">一键安装桌面入口</button>
+            <button class="miuix-btn danger-tinted small" id="shellUninstallApkBtn" type="button" hidden>卸载桌面入口</button>
           </div>
         </div>
         <div id="shellNativeControls" hidden>
@@ -2540,7 +2559,7 @@
             <div class="shell-switch-row">
               <div class="setting-label">
                 <b>充电实时常驻通知</b>
-                <small>仅插电时显示实时功率、温度与限流归因，拔线自动销毁</small>
+                <small>仅插电时显示实时功率、停充进度条与双快捷按钮，拔线自动销毁零驻留</small>
               </div>
               <button class="miuix-switch" id="liveNotifySwitch" type="button" role="switch" aria-checked="false" aria-label="启用充电实时常驻通知"><span></span></button>
             </div>
@@ -2556,8 +2575,17 @@
               <button type="button" class="style-seg-btn notify-mode-btn" data-notify-mode="compact" aria-pressed="false">简洁</button>
             </div>
           </div>
+          <div class="setting-block">
+            <div class="shell-switch-row">
+              <div class="setting-label">
+                <b>拔线充电小结通知</b>
+                <small>拔下充电器瞬间推送一行静音快充战报（起止电量、耗时、峰值功率与最高温），点开直达曲线页</small>
+              </div>
+              <button class="miuix-switch" id="plugSummarySwitch" type="button" role="switch" aria-checked="true" aria-label="启用拔线充电小结通知"><span></span></button>
+            </div>
+          </div>
         </div>
-        <p class="shell-fallback-tip" id="shellFallbackTip" hidden>该页的快捷磁贴与充电实时通知仅在独立「萤律」App 内可用，在管理器 WebUI 内不影响模块本体任何功能。</p>
+        <p class="shell-fallback-tip" id="shellFallbackTip" hidden>当前在管理器 WebUI 内打开：如需使用上方列出的 6 项桌面级系统能力，点击「一键安装桌面入口」即可，随后从桌面打开「萤律」App 进行通知与磁贴细项配置；不安装也不影响主模块任何功能。</p>
       </section>
         </div>
 

@@ -12,8 +12,8 @@ import { ackOta, closeHealthSheet, loadStatus, openDtboToolbox, openHealthSheet,
 import { bindBatteryDetail, openBatteryDetail, renderBatteryDetail } from "./battery-detail.js";
 import { bindGlobalSearch, closeSearchSheet } from "./search.js";
 import { applyHomeLayout, closeHomeEditSheet, closePendingSheet, initPersonalize, recordRecentChange, refreshPendingBadge, syncSubpageFavButton } from "./personalize.js";
-import { bindUpdate, bindWizard, closeVoterSheet, copyVoterSnapshot, exportDiagBundle, loadAdvInfo, loadDiag, loadLogs, loadNodes, maybeStartWizard, openVoterSheet, refreshVoterSheet, renderLogs, runConflictScan, triggerLoadDiag } from "./diag.js";
-import { bindShellIntegration } from "./shell.js";
+import { bindUpdate, bindWizard, closeVoterSheet, copyVoterSnapshot, exportDiagBundle, loadAdvInfo, loadDiag, loadLogs, loadNodes, maybeStartWizard, openVoterSheet, refreshVoterSheet, renderLogs, runConflictScan, shareLastDiagBundle, triggerLoadDiag } from "./diag.js";
+import { bindShellIntegration, refreshShellApkProbe } from "./shell.js";
 import { closeCropModal, initWallpaper } from "./wallpaper.js";
 import { appChargeProfileLabel, formatClockHm, normalizeHmInput, pps55wViewState, resolveLimitNodeCandidate, resolveLimitNodeName, validateNightWindow } from "./strategy.js";
 
@@ -1789,8 +1789,9 @@ function bindEvents() {
     } finally { setBusy(false); }
   });
 
-  // V2.4.2 一键脱敏诊断包 & V3.2.0 冲突模块一键体检
+  // V2.4.2 一键脱敏诊断包 & 原生系统分享直传 & V3.2.0 冲突模块一键体检
   onEl("exportDiagBundleBtn", "click", function () { exportDiagBundle(); });
+  onEl("shareDiagBundleBtn", "click", function () { shareLastDiagBundle(); });
   onEl("conflictScanBtn", "click", function () { runConflictScan(true); });
 
   var fBtns = $("logFilters").querySelectorAll(".chip-btn");
@@ -2162,7 +2163,27 @@ hooks.onSubpageOpen = function (key) {
     runConflictScan(false).catch(function () {});
   } else if (key === "diag:logs") {
     loadLogs().catch(function () {});
+  } else if (key === "settings:shell") {
+    refreshShellApkProbe();
   }
+};
+
+// 桌面长按快捷方式 / 拔线快充小战报通知 / 桌面 2×2 小组件点击直达深层路由
+window.__menghuaNavigateTarget = function (target) {
+  try {
+    if (target === "battery_detail") {
+      if (isSubpageOpen()) exitSubpageQuiet();
+      if (state.tab !== "overview") {
+        switchTab("overview");
+        afterSlide(function () { openBatteryDetail($("socRing")); });
+      } else {
+        openBatteryDetail($("socRing"));
+      }
+    } else if (target === "diag_sessions") {
+      jumpToCard("diag", null, "csvSessionsCard");
+      if (!state.csvLoaded) triggerLoadDiag(true);
+    }
+  } catch (e) {}
 };
 setDiagActivate(function () {
   if (state.tab !== "diag") return;
@@ -2216,6 +2237,7 @@ syncUiPrefsFromModule().then(function (migrated) {
   if (migrated) applyHomeLayout(state.status || {});
 }).catch(function () {});
 loadStatus(true).catch(function () {});
+setTimeout(function () { refreshShellApkProbe(); }, 600);
 maybeStartWizard();
 loadTouchRules().catch(function () {});
 loadAppChargeRules().catch(function () {});

@@ -1,8 +1,53 @@
-/* 梦华 Ace 5 Pro 工具箱 WebUI —— touch 模块（由 webroot-src 构建为 webroot/app.js） */
+/* 梦华萤律（Menghua Tempo）WebUI —— touch 模块（由 webroot-src 构建为 webroot/app.js） */
 import { APP_ALIAS } from "./constants.js";
-import { $, execAsync, num, parseKV, sh } from "./bridge.js";
+import { $, execAsync, getShellAppIcon, getShellFeatures, num, parseKV, sh } from "./bridge.js";
 import { state } from "./state.js";
 import { createInlineNotice, layerBackPush, layerBackRequestClose, popModalFocus, pushModalFocus, setSwitch, syncScrollLock, toast } from "./ui-core.js";
+
+var iconLoadQueue = [];
+var iconLoadRaf = 0;
+
+function flushIconLoadQueue() {
+  iconLoadRaf = 0;
+  var batch = 6;
+  while (batch > 0 && iconLoadQueue.length > 0) {
+    batch--;
+    var task = iconLoadQueue.shift();
+    if (!task || !task.slot || !task.slot.isConnected) continue;
+    var uri = getShellAppIcon(task.pkg);
+    if (uri && uri.indexOf("data:image/") === 0) {
+      task.slot.textContent = "";
+      var img = document.createElement("img");
+      img.className = "app-picker-icon";
+      img.alt = "";
+      img.decoding = "async";
+      img.src = uri;
+      task.slot.appendChild(img);
+      task.slot.classList.add("has-img");
+    }
+  }
+  if (iconLoadQueue.length > 0) {
+    iconLoadRaf = requestAnimationFrame(flushIconLoadQueue);
+  }
+}
+
+/* 在「萤律」App 内为应用行左侧挂载 28x28 真实彩色图标槽（分帧异步加载，管理器 WebUI 下零改动不渲染） */
+export function attachAppIconSlot(hostRow, pkg, label) {
+  if (!hostRow || !pkg) return null;
+  var f = getShellFeatures();
+  if (!f || !f.appIcons) return null;
+  var slot = document.createElement("span");
+  slot.className = "app-icon-slot";
+  slot.setAttribute("aria-hidden", "true");
+  var seed = String(label || pkg.split(".").pop() || "?").trim();
+  slot.textContent = seed ? seed.slice(0, 1).toUpperCase() : "?";
+  hostRow.appendChild(slot);
+  iconLoadQueue.push({ slot: slot, pkg: pkg });
+  if (!iconLoadRaf) {
+    iconLoadRaf = requestAnimationFrame(flushIconLoadQueue);
+  }
+  return slot;
+}
 
 /* V3.0 阶段 E2：空态提示统一用 DOM API，禁止 HTML 字符串注入。 */
 function setEmptyTip(box, text) {
@@ -141,6 +186,7 @@ function renderTouchRules(kv) {
     badge.className = "touch-rule-rate";
     badge.textContent = rate + "Hz";
 
+    attachAppIconSlot(mainBtn, pkg, _al);
     mainBtn.appendChild(textBox);
     mainBtn.appendChild(badge);
     (function (p, r) {
@@ -332,6 +378,7 @@ function renderAppRows(list, keyword) {
     pg.className = "app-picker-pkg";
     pg.textContent = p;
 
+    attachAppIconSlot(row, p, label);
     row.appendChild(nm);
     row.appendChild(pg);
     row.addEventListener("click", function () {

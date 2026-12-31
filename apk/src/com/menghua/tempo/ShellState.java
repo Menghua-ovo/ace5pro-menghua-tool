@@ -27,6 +27,8 @@ public final class ShellState {
     public static final String KEY_TILE_BINDING = "tile_binding";
     public static final String KEY_LIVE_NOTIFY = "live_notify_enabled";
     public static final String KEY_LIVE_NOTIFY_MODE = "live_notify_mode";
+    public static final String KEY_PLUG_SUMMARY = "plug_summary_enabled";
+    public static final String KEY_SHORTCUT_TOKEN = "shortcut_sec_token";
     public static final String KEY_LEGACY_MIG_DONE = "legacy_prefs_migrated_v1";
 
     public static final String NOTIFY_MODE_DETAILED = "detailed";
@@ -245,6 +247,148 @@ public final class ShellState {
         } catch (Throwable t) {
             return false;
         }
+    }
+
+    /** 拔线瞬间一行静音快充小战报开关（默认开启）。 */
+    public static boolean isPlugSummaryEnabled(Context c) {
+        try {
+            return prefs(c).getBoolean(KEY_PLUG_SUMMARY, true);
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    /** 生成或读取本机私有 128-bit 快捷方式令牌，防止外部无权限 App 伪造 Intent 静默改配置。 */
+    public static synchronized String getOrCreateShortcutToken(Context c) {
+        try {
+            SharedPreferences sp = prefs(c);
+            String cur = sp.getString(KEY_SHORTCUT_TOKEN, null);
+            if (cur != null && cur.length() >= 24) {
+                return cur;
+            }
+            String gen = java.util.UUID.randomUUID().toString().replace("-", "");
+            sp.edit().putString(KEY_SHORTCUT_TOKEN, gen).commit();
+            return gen;
+        } catch (Throwable t) {
+            return "tempo_fallback_local";
+        }
+    }
+
+    /** 注册带私有令牌的桌面长按动态快捷菜单（本次临时充满 + 边玩边充/日常往返切换）。 */
+    public static void registerDynamicShortcuts(Context c) {
+        if (c == null || Build.VERSION.SDK_INT < 25) {
+            return;
+        }
+        try {
+            android.content.pm.ShortcutManager sm = c.getSystemService(
+                    android.content.pm.ShortcutManager.class);
+            if (sm == null) {
+                return;
+            }
+            String tok = getOrCreateShortcutToken(c);
+            android.graphics.drawable.Icon ic = android.graphics.drawable.Icon
+                    .createWithResource(c, R.mipmap.ic_launcher);
+
+            Intent itFull = new Intent(c, ShortcutActionActivity.class);
+            itFull.setAction(ShortcutActionActivity.ACTION_SHORTCUT_TEMP_FULL);
+            itFull.putExtra(ShortcutActionActivity.EXTRA_TOKEN, tok);
+            android.content.pm.ShortcutInfo sFull = new android.content.pm.ShortcutInfo.Builder(
+                    c, "dyn_temp_full")
+                    .setShortLabel(c.getString(R.string.shortcut_temp_full_short))
+                    .setLongLabel(c.getString(R.string.shortcut_temp_full_long))
+                    .setIcon(ic)
+                    .setRank(0)
+                    .setIntent(itFull)
+                    .build();
+
+            Intent itGame = new Intent(c, ShortcutActionActivity.class);
+            itGame.setAction(ShortcutActionActivity.ACTION_SHORTCUT_TOGGLE_GAMING);
+            itGame.putExtra(ShortcutActionActivity.EXTRA_TOKEN, tok);
+            android.content.pm.ShortcutInfo sGame = new android.content.pm.ShortcutInfo.Builder(
+                    c, "dyn_gaming_preset")
+                    .setShortLabel(c.getString(R.string.shortcut_gaming_short))
+                    .setLongLabel(c.getString(R.string.shortcut_gaming_long))
+                    .setIcon(ic)
+                    .setRank(1)
+                    .setIntent(itGame)
+                    .build();
+
+            java.util.ArrayList<android.content.pm.ShortcutInfo> list =
+                    new java.util.ArrayList<android.content.pm.ShortcutInfo>(2);
+            list.add(sFull);
+            list.add(sGame);
+            sm.setDynamicShortcuts(list);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 后台线程安全切换「本次临时充满」（供长按快捷方式与通知栏按钮共用）。 */
+    public static String toggleTempFullOnWorker(ShellExecutor sh) {
+        String modDir = resolveActiveModuleDir(sh);
+        if (modDir == null) {
+            return "未检测到「梦华萤律」模块";
+        }
+        ShellExecutor.Result stRes = sh.exec(buildWebuiCmd(modDir, "status") + " 2>&1", 12000L);
+        Map<String, String> kv = stRes.code == 0 ? parseKv(stRes.out) : null;
+        if (kv == null || !"ok".equals(kv.get("RESULT"))) {
+            return "读取模块状态失败";
+        }
+        if ("0".equals(kv.get("CFG_CHARGE_ENABLE"))) {
+            return "未启用模块控充，无法开启本次充满";
+        }
+        String phase = kv.get("CTL_PHASE");
+        if ("high_temp".equals(phase) || "failsafe".equals(phase) || "failsafe_latched".equals(phase)) {
+            return "当前处于高温/过压保护期，已拒绝提速操作";
+        }
+        boolean curOn = "1".equals(kv.get("TEMP_FULL_ONCE_ACTIVE"));
+        String nextArg = curOn ? "0" : "1";
+        ShellExecutor.Result r = sh.exec(
+                buildWebuiCmd(modDir, "charge_limit_temp_full " + nextArg) + " 2>&1", 12000L);
+        Map<String, String> outKv = parseKv(r.out);
+        if (r.code == 0 && "ok".equals(outKv.get("RESULT"))) {
+            if (!curOn) {
+                String stopSoc = kv.get("CFG_CHARGE_LIMIT_SOC");
+                String tip = (stopSoc != null && stopSoc.length() > 0) ? ("（拔线恢复 " + stopSoc + "%）") : "";
+                return "已开启本次临时充满 100%" + tip;
+            }
+            return "已取消本次临时充满，恢复长期停充策略";
+        }
+        return "操作未生效，已保持原状";
+    }
+
+    /** 后台线程安全往返切换「边玩边充 / 日常均衡」（高温/过压保护态拒绝切高档）。 */
+    public static String toggleGamingPresetOnWorker(ShellExecutor sh) {
+        String modDir = resolveActiveModuleDir(sh);
+        if (modDir == null) {
+            return "未检测到「梦华萤律」模块";
+        }
+        ShellExecutor.Result stRes = sh.exec(buildWebuiCmd(modDir, "status") + " 2>&1", 12000L);
+        Map<String, String> kv = stRes.code == 0 ? parseKv(stRes.out) : null;
+        if (kv == null || !"ok".equals(kv.get("RESULT"))) {
+            return "读取模块状态失败";
+        }
+        if ("0".equals(kv.get("CFG_CHARGE_ENABLE"))) {
+            return "未启用模块控充，无法切换场景预设";
+        }
+        int gamingIdx = presetIndex("gaming");
+        int dailyIdx = presetIndex("daily");
+        boolean isGamingNow = matchesPreset(gamingIdx, kv);
+        int targetIdx = isGamingNow ? dailyIdx : gamingIdx;
+        String phase = kv.get("CTL_PHASE");
+        if (!isGamingNow ? false : ("high_temp".equals(phase) || "failsafe".equals(phase)
+                || "failsafe_latched".equals(phase))) {
+            return "当前处于高温/过压保护期，暂不切高功率档位";
+        }
+        String[] pairs = presetArgs(targetIdx);
+        StringBuilder sb = new StringBuilder("set_conf");
+        for (int i = 0; i < pairs.length; i++) {
+            sb.append(" '").append(pairs[i]).append("'");
+        }
+        ShellExecutor.Result r = sh.exec(buildWebuiCmd(modDir, sb.toString()) + " 2>&1", 15000L);
+        if (r.code == 0 && r.out.contains("RESULT=ok")) {
+            return "已切换场景预设：" + PRESET_LABELS[targetIdx];
+        }
+        return "场景切换未生效，已保留原状";
     }
 
     /** 读取粘性 BATTERY_CHANGED 判断当前是否插电。 */

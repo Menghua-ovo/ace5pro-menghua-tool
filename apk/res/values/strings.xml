@@ -3,6 +3,17 @@
     <string name="app_name">萤律</string>
     <string name="tile_label">萤律充电</string>
     <string name="charging_live_channel_name">萤律充电实时状态</string>
-    <string name="charging_live_channel_desc">插电时显示实时充电功率、电量、温度与限流归因（支持简洁/详细模式）</string>
-    <string name="charging_live_stop">停止通知</string>
+    <string name="charging_live_channel_desc">插电时显示实时充电功率、电量、温度、停充进度与快捷切档按钮</string>
+    <string name="charging_summary_channel_name">萤律拔线充电小结</string>
+    <string name="charging_summary_channel_desc">拔掉充电器瞬间静音推送本次充电耗时、峰值功率与最高温度摘要</string>
+    <string name="charging_live_stop">关闭通知</string>
+    <string name="shortcut_temp_full_short">本次充满</string>
+    <string name="shortcut_temp_full_long">本次临时充满 100%</string>
+    <string name="shortcut_gaming_short">边玩边充</string>
+    <string name="shortcut_gaming_long">切换：边玩边充 / 日常均衡</string>
+    <string name="shortcut_health_short">真健康度</string>
+    <string name="shortcut_health_long">查看电池真健康详情</string>
+    <string name="shortcut_curve_short">最近曲线</string>
+    <string name="shortcut_curve_long">查看最近充电曲线</string>
+    <string name="widget_desc">流萤青 / 琉璃宝蓝零待机耗电状态卡（插电搭便车刷新功率，待机展示真健康与策略摘要）</string>
 </resources>

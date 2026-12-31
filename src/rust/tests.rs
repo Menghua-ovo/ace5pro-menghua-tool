@@ -21389,3 +21389,32 @@ fn test_v340_w2_display_oc_external_yield_and_lhbm_parse() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn test_v340_webui_apk_install_uninstall_and_probe_pkg() {
+    let (base, env) = make_temp_env("v340_apk_entry_ops");
+
+    // 1) 无内置 APK 时 install_apk 明确返回 no_apk
+    let (c_inst, out_inst) = crate::webui::dispatch_webui(&env, &["install_apk".to_string()]);
+    assert_eq!(c_inst, 1);
+    assert!(out_inst.contains("CODE=no_apk"), "out={}", out_inst);
+
+    // 2) 宿主机未安装目标包时 uninstall_apk 幂等成功返回 RESULT=ok
+    let (c_uninst, out_uninst) =
+        crate::webui::dispatch_webui(&env, &["uninstall_apk".to_string()]);
+    assert_eq!(c_uninst, 0);
+    assert!(out_uninst.contains("RESULT=ok"), "out={}", out_uninst);
+
+    // 3) probe 输出包含 PROBE_APK_PKG 与 PROBE_BUNDLED_APK=1（内置 menghua_tempo.apk 时）
+    let apk_dir = env.mod_dir.join("apk");
+    fs::create_dir_all(&apk_dir).unwrap();
+    fs::write(apk_dir.join("menghua_tempo.apk"), b"dummy_apk").unwrap();
+    fs::write(apk_dir.join("version"), "20503\n").unwrap();
+    let (c_probe, out_probe) = crate::webui::dispatch_webui(&env, &["probe".to_string()]);
+    assert_eq!(c_probe, 0);
+    assert!(out_probe.contains("PROBE_BUNDLED_APK=1\n"), "out={}", out_probe);
+    assert!(out_probe.contains("PROBE_BUNDLED_VER=20503\n"), "out={}", out_probe);
+    assert!(out_probe.contains("PROBE_APK_PKG="), "out={}", out_probe);
+
+    let _ = fs::remove_dir_all(&base);
+}
