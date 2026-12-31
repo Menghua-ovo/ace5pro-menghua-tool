@@ -2118,7 +2118,7 @@ function bindEvents() {
         quiet: true,
         revertOnFail: true,
         keepDirty: true,
-        successMsg: "已关闭工具箱 ZRAM 接管"
+        successMsg: "已关闭本模块 ZRAM 接管"
       });
       loadStatus(true);
     });

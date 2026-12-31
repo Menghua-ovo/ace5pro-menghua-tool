@@ -71,10 +71,8 @@
       <div class="topbar-inner" id="topbarMain">
         <div class="topbar-left">
           <span class="brand-app-logo" aria-hidden="true">
-            <svg viewBox="0 0 512 512" aria-hidden="true">
+            <svg viewBox="58 104 396 292" aria-hidden="true">
               <defs>
-                <radialGradient id="mhtAppLogo_ink" gradientUnits="userSpaceOnUse" cx="239" cy="200" r="331"><stop stop-color="#204554"/><stop offset=".58" stop-color="#0d2639"/><stop offset="1" stop-color="#071328"/></radialGradient>
-                <radialGradient id="mhtAppLogo_wash"><stop stop-color="#25edd7" stop-opacity=".29"/><stop offset="1" stop-color="#18aea9" stop-opacity="0"/></radialGradient>
                 <radialGradient id="mhtAppLogo_goldwash"><stop stop-color="#ffbb56" stop-opacity=".53"/><stop offset="1" stop-color="#ef912f" stop-opacity="0"/></radialGradient>
                 <linearGradient id="mhtAppLogo_pearl" gradientUnits="userSpaceOnUse" x1="134" y1="147" x2="198" y2="267"><stop stop-color="#fffdf1"/><stop offset=".54" stop-color="#e9f5f9"/><stop offset="1" stop-color="#98bcdb"/></linearGradient>
                 <linearGradient id="mhtAppLogo_edge" gradientUnits="userSpaceOnUse" x1="96" y1="166" x2="202" y2="261"><stop stop-color="#dde9f5"/><stop offset=".63" stop-color="#a6b6d2"/><stop offset="1" stop-color="#687f9b"/></linearGradient>
@@ -94,8 +92,6 @@
                   <path fill="url(#mhtAppLogo_gold)" d="M189 121Q222 138 243 187L223 167Q209 143 189 121Z"/>
                 </g>
               </defs>
-              <path fill="url(#mhtAppLogo_ink)" d="M0 0h512v512H0z"/>
-              <ellipse fill="url(#mhtAppLogo_wash)" cx="256" cy="292" rx="237" ry="181"/>
               <use href="#mhtAppLogo_wing"/><use href="#mhtAppLogo_wing" transform="translate(512 0) scale(-1 1)"/>
               <ellipse fill="url(#mhtAppLogo_goldwash)" cx="256" cy="250" rx="64" ry="92"/>
               <path fill="url(#mhtAppLogo_gold)" d="M256 190C263 221 269 238 295 250C272 261 264 280 256 321C248 280 240 261 217 250C243 238 249 221 256 190Z"/>
@@ -105,13 +101,7 @@
           </span>
           <div class="title-wrap">
             <h1>梦华萤律</h1>
-            <p class="subtitle">
-              <svg class="sub-mono-wing" viewBox="0 0 416 416" aria-hidden="true">
-                <path class="wing-sil-body" d="M 29,83.5 C 62,102.5 107,94.5 148,129.5 L 188,174.5 L 165,207.5 C 149,176.5 109,172.5 82,155.5 C 53,136.5 40,111.5 29,83.5 Z M 48,129.5 Q 61,161.5 73,180.5 C 89,205.5 119,213.5 159,210.5 L 142,180.5 L 130,183.5 Q 91,180.5 71,157.5 Q 58,144.5 48,129.5 Z M 141,76.5 Q 174,93.5 195,142.5 L 175,122.5 Q 161,98.5 141,76.5 Z M 171,223.5 C 114,218.5 71,247.5 53,319.5 Q 71,304.5 105,291.5 C 135,279.5 158,258.5 171,223.5 Z M 173,251.5 Q 159,289.5 122,311.5 L 95,339.5 L 129,320.5 Q 163,299.5 173,251.5 Z M 387,83.5 C 354,102.5 309,94.5 268,129.5 L 228,174.5 L 251,207.5 C 267,176.5 307,172.5 334,155.5 C 363,136.5 376,111.5 387,83.5 Z M 368,129.5 Q 355,161.5 343,180.5 C 327,205.5 297,213.5 257,210.5 L 274,180.5 L 286,183.5 Q 325,180.5 345,157.5 Q 358,144.5 368,129.5 Z M 275,76.5 Q 242,93.5 221,142.5 L 241,122.5 Q 255,98.5 275,76.5 Z M 245,223.5 C 302,218.5 345,247.5 363,319.5 Q 345,304.5 311,291.5 C 281,279.5 258,258.5 245,223.5 Z M 243,251.5 Q 257,289.5 294,311.5 L 321,339.5 L 287,320.5 Q 253,299.5 243,251.5 Z M 195,283.5 L 208,297.5 L 221,283.5 L 208,328.5 Z"/>
-                <path class="wing-sil-core" d="M 208,145.5 C 215,176.5 221,193.5 247,205.5 C 224,216.5 216,235.5 208,276.5 C 200,235.5 192,216.5 169,205.5 C 195,193.5 201,176.5 208,145.5 Z"/>
-              </svg>
-              <span>Menghua Tempo</span>
-            </p>
+            <p class="subtitle"><span>Menghua Tempo</span></p>
           </div>
         </div>
         <div class="topbar-actions">
@@ -159,13 +149,12 @@
       </div>
     </header>
 
-    <div class="notices" id="notices" aria-live="polite"></div>
-
     <!-- TAB 1: 状态 -->
     <div class="mx-swipe" id="mxSwipe">
     <div class="mx-swipe__track" id="mxTrack" style="--mx-tab-count:5">
 <main class="tab-panel active" id="tab-overview">
       <div class="subpage-index" id="overviewIndex" data-subpage-index="overview">
+      <div class="notices" id="notices" aria-live="polite"></div>
       <!-- OTA 后自检（仅检测到系统版本/内核变化时显示） -->
       <section class="miuix-card ota-card" id="otaCard" hidden>
         <div class="card-head">
@@ -177,7 +166,7 @@
         </div>
         <div class="ota-lines" id="otaLines"></div>
         <div class="ota-actions">
-          <button class="miuix-btn primary small" id="otaToolBtn" type="button" hidden>打开 DTBO 工具箱补刷</button>
+          <button class="miuix-btn primary small" id="otaToolBtn" type="button" hidden>打开萤律 DTBO 补刷</button>
           <button class="miuix-btn neutral small" id="otaAckBtn" type="button">已知晓，忽略本次系统版本</button>
         </div>
       </section>
@@ -1574,8 +1563,8 @@
               </div>
             </div>
             <div class="notice warn zram-alert" id="zramLz4kdsWarn" hidden>
-              <div class="zram-alert__text" id="zramLz4kdsWarnText">检测到外部独立模块正在接管 ZRAM，工具箱已自动让渡。</div>
-              <button class="miuix-btn neutral small" id="zramDisableToolBtn" type="button" hidden>一键关闭工具箱 ZRAM</button>
+              <div class="zram-alert__text" id="zramLz4kdsWarnText">检测到外部独立模块正在接管 ZRAM，梦华萤律已自动让渡。</div>
+              <button class="miuix-btn neutral small" id="zramDisableToolBtn" type="button" hidden>一键关闭本模块 ZRAM</button>
             </div>
 
             <div class="miuix-row">
@@ -2468,30 +2457,30 @@
             </span>
             <h2>关联生态项目</h2>
           </div>
-          <p class="about-ref-sub">DTBO 工具箱与独立 LZ4KDS 模块仅面向一加 Ace 5 Pro（PKR110），且 DTBO 属修改分区的进阶可选工具，日常使用无需安装；独立 LZ4KDS 与内置方案二选一</p>
+          <p class="about-ref-sub">以下两项仅面向一加 Ace 5 Pro（PKR110）：萤律 DTBO 属修改分区的进阶可选工具，日常使用无需安装；独立 LZ4KDS 与内置方案二选一。</p>
           <div class="about-action-list">
             <div class="about-action-row">
               <div class="about-action-info">
-                <b class="about-mono">ace5pro-dtbo-tweaker</b>
-                <small>DTBO 工具箱：5A PPS / 7A UFCS / 高刷超频 · <em id="ecoDtboStatus">检测中</em></small>
+                <b>萤律 DTBO</b>
+                <small>5A PPS / 7A UFCS / 双模高刷 · <em id="ecoDtboStatus">检测中</em></small>
               </div>
               <div class="about-action-btns">
-                <button class="about-pill-btn" type="button" data-copy="https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker" data-copy-label="DTBO 工具箱地址">复制</button>
+                <button class="about-pill-btn" type="button" data-copy="https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker" data-copy-label="萤律 DTBO 地址">复制</button>
                 <button class="about-pill-btn about-pill-btn--accent" type="button"
-                        data-label="ace5pro-dtbo-tweaker"
+                        data-label="萤律 DTBO"
                         data-scheme="https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker"
                         data-fallback="https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker">打开</button>
               </div>
             </div>
             <div class="about-action-row">
               <div class="about-action-info">
-                <b class="about-mono">ace5pro-lz4kds-zram</b>
-                <small>PKR110 独立开源 LZ4KDS + SDDC 侧载仓 · <em id="ecoLz4kdsStatus">检测中</em></small>
+                <b>独立 LZ4KDS ZRAM</b>
+                <small>PKR110 纯开源侧载模块 · <em id="ecoLz4kdsStatus">检测中</em></small>
               </div>
               <div class="about-action-btns">
-                <button class="about-pill-btn" type="button" data-copy="https://github.com/Menghua-ovo/ace5pro-lz4kds-zram" data-copy-label="LZ4KDS 独立仓地址">复制</button>
+                <button class="about-pill-btn" type="button" data-copy="https://github.com/Menghua-ovo/ace5pro-lz4kds-zram" data-copy-label="独立 LZ4KDS 地址">复制</button>
                 <button class="about-pill-btn about-pill-btn--accent" type="button"
-                        data-label="ace5pro-lz4kds-zram"
+                        data-label="独立 LZ4KDS ZRAM"
                         data-scheme="https://github.com/Menghua-ovo/ace5pro-lz4kds-zram"
                         data-fallback="https://github.com/Menghua-ovo/ace5pro-lz4kds-zram">打开</button>
               </div>
@@ -2628,7 +2617,13 @@
       <section class="miuix-card about-card" id="updateCard">
         <div class="about-brand">
           <div class="about-title">
-            <h2>梦华萤律</h2>
+            <h2>
+              <svg class="sub-mono-wing" viewBox="0 0 416 416" aria-hidden="true">
+                <path class="wing-sil-body" d="M 29,83.5 C 62,102.5 107,94.5 148,129.5 L 188,174.5 L 165,207.5 C 149,176.5 109,172.5 82,155.5 C 53,136.5 40,111.5 29,83.5 Z M 48,129.5 Q 61,161.5 73,180.5 C 89,205.5 119,213.5 159,210.5 L 142,180.5 L 130,183.5 Q 91,180.5 71,157.5 Q 58,144.5 48,129.5 Z M 141,76.5 Q 174,93.5 195,142.5 L 175,122.5 Q 161,98.5 141,76.5 Z M 171,223.5 C 114,218.5 71,247.5 53,319.5 Q 71,304.5 105,291.5 C 135,279.5 158,258.5 171,223.5 Z M 173,251.5 Q 159,289.5 122,311.5 L 95,339.5 L 129,320.5 Q 163,299.5 173,251.5 Z M 387,83.5 C 354,102.5 309,94.5 268,129.5 L 228,174.5 L 251,207.5 C 267,176.5 307,172.5 334,155.5 C 363,136.5 376,111.5 387,83.5 Z M 368,129.5 Q 355,161.5 343,180.5 C 327,205.5 297,213.5 257,210.5 L 274,180.5 L 286,183.5 Q 325,180.5 345,157.5 Q 358,144.5 368,129.5 Z M 275,76.5 Q 242,93.5 221,142.5 L 241,122.5 Q 255,98.5 275,76.5 Z M 245,223.5 C 302,218.5 345,247.5 363,319.5 Q 345,304.5 311,291.5 C 281,279.5 258,258.5 245,223.5 Z M 243,251.5 Q 257,289.5 294,311.5 L 321,339.5 L 287,320.5 Q 253,299.5 243,251.5 Z M 195,283.5 L 208,297.5 L 221,283.5 L 208,328.5 Z"/>
+                <path class="wing-sil-core" d="M 208,145.5 C 215,176.5 221,193.5 247,205.5 C 224,216.5 216,235.5 208,276.5 C 200,235.5 192,216.5 169,205.5 C 195,193.5 201,176.5 208,145.5 Z"/>
+              </svg>
+              <span>梦华萤律</span>
+            </h2>
             <p>Menghua Tempo · 模块与「萤律」App 在线安全更新</p>
             <div class="about-pills">
               <span class="chip accent" id="updateCurrent">—</span>

@@ -620,7 +620,7 @@ export var SUBPAGE_META = {
     badge: "即时 / 重启",
     guide: {
       what: "配置开机及运行期 zram0 交换区容量、压缩算法，并支持内置 LZ4KDS 内核侧载以显著提升后台留存与压缩率。",
-      recommend: "12G/16G 运存机型推荐容量设 16G；若本机支持内置 LZ4KDS 可开启侧载获更高压缩比，否则可选 zstd / lz4；若已安装外部独立 lz4kds 模块工具箱会自动让渡不冲突。",
+      recommend: "12G/16G 运存机型推荐容量设 16G；若本机支持内置 LZ4KDS 可开启侧载获更高压缩比，否则可选 zstd / lz4；若已安装外部独立 lz4kds 模块，梦华萤律会自动让渡不冲突。",
       effect: "容量与原厂算法修改会立即尝试重建 zram0；启用或关闭 LZ4KDS 内核侧载写入/清理 preinit，需重启生效。"
     }
   },

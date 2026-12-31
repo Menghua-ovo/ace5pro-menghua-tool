@@ -902,21 +902,21 @@ var thZeroOff = formatTrueHealthSummary({
 });
 check("4E zero-offset marks no offset and explains 2800 mV", thZeroOff.rawSohText.indexOf("当前无补偿偏移") >= 0 && thZeroOff.explainText.indexOf("2800 mV") >= 0 && thZeroOff.explainText.indexOf("低于设备树补偿起算档") >= 0);
 
-// V3.3.0 / V3.4.0 元数据与更新日志对齐门禁
+// V3.3.0 / V3.5.0 元数据与更新日志对齐门禁
 var modProp330 = readFileSync(join(rootDir, "module.prop"), "utf8");
 var cargoToml330 = readFileSync(join(rootDir, "Cargo.toml"), "utf8");
 var sysRs330 = readFileSync(join(rootDir, "src", "rust", "sys.rs"), "utf8");
 var cl330 = readFileSync(join(rootDir, "changelog", "V3.3.0.md"), "utf8");
+var cl350 = readFileSync(join(rootDir, "changelog", "V3.5.0.md"), "utf8");
 var fullCl330 = readFileSync(join(rootDir, "CHANGELOG.md"), "utf8");
-check("module.prop version aligned (V3.3.0 or V3.4.0)",
-  (modProp330.indexOf("version=V3.4.0") >= 0 && modProp330.indexOf("versionCode=30400") >= 0) ||
-  (modProp330.indexOf("version=V3.3.0") >= 0 && modProp330.indexOf("versionCode=30300") >= 0));
-check("Cargo.toml version aligned (3.3.0 or 3.4.0)",
-  cargoToml330.indexOf('version = "3.4.0"') >= 0 || cargoToml330.indexOf('version = "3.3.0"') >= 0);
-check("sys.rs MODULE_VERSION aligned (v3.3.0 or v3.4.0)",
-  sysRs330.indexOf('pub const MODULE_VERSION: &str = "v3.4.0";') >= 0 ||
-  sysRs330.indexOf('pub const MODULE_VERSION: &str = "v3.3.0";') >= 0);
+check("module.prop version aligned (V3.5.0 / 30500)",
+  modProp330.indexOf("version=V3.5.0") >= 0 && modProp330.indexOf("versionCode=30500") >= 0);
+check("Cargo.toml version aligned (3.5.0)",
+  cargoToml330.indexOf('version = "3.5.0"') >= 0);
+check("sys.rs MODULE_VERSION aligned (v3.5.0)",
+  sysRs330.indexOf('pub const MODULE_VERSION: &str = "v3.5.0";') >= 0);
 check("V3.3.0 changelog exists and covers highlights", cl330.indexOf("V3.3.0（30300）") >= 0 && cl330.indexOf("V2.5.2（20502）") >= 0 && fullCl330.indexOf("## V3.3.0") >= 0);
+check("V3.5.0 changelog exists and covers highlights", cl350.indexOf("V3.5.0（30500）") >= 0 && cl350.indexOf("V2.5.3（20503）") >= 0 && fullCl330.indexOf("## V3.5.0") >= 0);
 
 check("4C VOTABLE_ALLOWLIST >= 15 nodes", VOTABLE_ALLOWLIST.length >= 15);
 check("4C VOTABLE_ALLOWLIST covers *_NOT_ALLOW", ["VOOC_NOT_ALLOW", "PPS_NOT_ALLOW", "UFCS_NOT_ALLOW"].every(function (n) { return isVotableNodeName(n); }));
@@ -1417,10 +1417,16 @@ check("5A style.css & material.css define tempo_mint and semantic tokens",
   materialCss.indexOf('data-theme-preset="tempo_mint"') >= 0 &&
   materialCss.indexOf("--md-primary: #0ea8a6;") >= 0 &&
   materialCss.indexOf("--md-on-primary: #061830;") >= 0);
-check("5A index.html embeds brand-app-logo, sub-mono-wing, hero-wing-emblem and default tempo_mint",
+var titleWrapMatch = htmlText.match(/<div class="title-wrap">[\s\S]*?<\/div>/);
+var aboutBrandMatch = htmlText.match(/<div class="about-brand">[\s\S]*?<div class="about-update"/);
+check("5A index.html removes topbar sub-mono-wing, embeds about-brand sub-mono-wing, brand-app-logo, hero-wing-emblem and default tempo_mint",
   htmlText.indexOf('data-theme-preset="tempo_mint"') >= 0 &&
   htmlText.indexOf('class="brand-app-logo"') >= 0 &&
-  htmlText.indexOf('class="sub-mono-wing"') >= 0 &&
+  !!titleWrapMatch &&
+  titleWrapMatch[0].indexOf("sub-mono-wing") < 0 &&
+  titleWrapMatch[0].indexOf("<span>Menghua Tempo</span>") >= 0 &&
+  !!aboutBrandMatch &&
+  aboutBrandMatch[0].indexOf('class="sub-mono-wing"') >= 0 &&
   htmlText.indexOf('class="hero-wing-emblem"') >= 0 &&
   htmlText.indexOf('id="tempoRingGrad"') >= 0);
 check("5A style.css has wallpaper badge backdrop and prefers-reduced-motion",

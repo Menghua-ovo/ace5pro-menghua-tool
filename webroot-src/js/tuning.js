@@ -228,7 +228,7 @@ export function renderZramControls(d) {
     warn.hidden = !extConflict;
     if (extConflict) {
       var wt = $("zramLz4kdsWarnText");
-      if (wt) wt.textContent = "检测到外部独立模块 " + (extId || "lz4kds") + " 正在接管 ZRAM，工具箱已自动让渡（不双加载）。";
+      if (wt) wt.textContent = "检测到外部独立模块 " + (extId || "lz4kds") + " 正在接管 ZRAM，梦华萤律已自动让渡（不双加载）。";
       var disableBtn = $("zramDisableToolBtn");
       if (disableBtn) disableBtn.hidden = !extId;
     }

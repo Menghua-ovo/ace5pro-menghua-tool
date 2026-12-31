@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::device::{parse_kmi_key, PlatformCaps, ProtoDisableMode};
 
-pub const MODULE_VERSION: &str = "v3.4.0";
+pub const MODULE_VERSION: &str = "v3.5.0";
 /// V3.4.0 模块新名片（`module.prop` 的 `id=`）。
 pub const MODULE_ID: &str = "menghua_tempo";
 /// V3.4.0 前身模块 ID（跨 ID 升级后旧目录保留至重启清理）。

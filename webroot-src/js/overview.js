@@ -560,9 +560,9 @@ function renderNotices(d) {
   if (d.ZRAM_LZ4KDS_CONFLICT === "1") {
     var extId = String(d.ZRAM_LZ4KDS_EXT_ID || "").trim();
     if (isSddcDeferN) {
-      addNotice("warn", "检测到当前 ZRAM 已激活 SDDC 压缩，工具箱已自动让渡并跳过重建；如需改由工具箱管理，请先停用对应驱动或重启恢复原厂。");
+      addNotice("warn", "检测到当前 ZRAM 已激活 SDDC 压缩，梦华萤律已自动让渡并跳过重建；如需改由本模块管理，请先停用对应驱动或重启恢复原厂。");
     } else {
-      addNotice("warn", "检测到外部独立模块 " + (extId || "lz4kds") + " 正在接管 ZRAM，工具箱已自动让渡（不双加载）；如需改由工具箱管理，请先关闭该模块。");
+      addNotice("warn", "检测到外部独立模块 " + (extId || "lz4kds") + " 正在接管 ZRAM，梦华萤律已自动让渡（不双加载）；如需改由本模块管理，请先关闭该模块。");
     }
   } else if (d.ZRAM_LZ4KDS_BUILTIN_ENABLED === "1" && d.ZRAM_LZ4KDS_BUILTIN_REBOOT_PENDING === "1") {
     addNotice("info", "内置 LZ4KDS 侧载已写入，重启后生效。");
@@ -894,7 +894,7 @@ function renderOtaAlert(d) {
   if (toolBtn) {
     var reverted = d.OTA_DTBO_REVERTED === "1";
     toolBtn.hidden = !reverted;
-    toolBtn.textContent = d.DTBO_TOOL_INSTALLED === "1" ? "打开 DTBO 工具箱补刷" : "下载 DTBO 工具箱";
+    toolBtn.textContent = d.DTBO_TOOL_INSTALLED === "1" ? "打开萤律 DTBO 补刷" : "下载萤律 DTBO";
   }
   var badge = $("otaBadge");
   if (badge) {
@@ -913,8 +913,8 @@ function renderOtaAlert(d) {
 export function openDtboToolbox() {
   var installed = !!(state.status && state.status.DTBO_TOOL_INSTALLED === "1");
   if (!installed) {
-    toast("未安装 DTBO 工具箱，已打开下载页");
-    openExternal(DTBO_REPO_URL, DTBO_REPO_URL, "DTBO 工具箱");
+    toast("未安装萤律 DTBO，已打开下载页");
+    openExternal(DTBO_REPO_URL, DTBO_REPO_URL, "萤律 DTBO");
     return;
   }
   var cmd = "am start -n " + shQuote(DTBO_TOOL_PKG + "/.MainActivity") +
@@ -922,14 +922,14 @@ export function openDtboToolbox() {
   execAsync(cmd, 8000).then(function (r) {
     var outErr = String((r && r.out) || "") + String((r && r.err) || "");
     if (r && r.code === 0 && !/Error|Exception|does not exist|Unable to find|Activity class/i.test(outErr)) {
-      toast("已打开 DTBO 工具箱");
+      toast("已打开萤律 DTBO");
       return;
     }
-    toast("无法拉起 DTBO 工具箱，已改用浏览器");
-    openExternal(DTBO_REPO_URL, DTBO_REPO_URL, "DTBO 工具箱");
+    toast("无法拉起萤律 DTBO，已改用浏览器");
+    openExternal(DTBO_REPO_URL, DTBO_REPO_URL, "萤律 DTBO");
   })["catch"](function () {
-    toast("无法拉起 DTBO 工具箱，已改用浏览器");
-    openExternal(DTBO_REPO_URL, DTBO_REPO_URL, "DTBO 工具箱");
+    toast("无法拉起萤律 DTBO，已改用浏览器");
+    openExternal(DTBO_REPO_URL, DTBO_REPO_URL, "萤律 DTBO");
   });
 }
 
@@ -1002,13 +1002,13 @@ export function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "
   // 关联生态卡本机接管状态直显 + 诊断主页顶部体检总结论同步
   var ecoDtboSt = $("ecoDtboStatus");
   if (ecoDtboSt) {
-    ecoDtboSt.textContent = d.DTBO_PPS_5A === "1" ? "本机已检测 5A DTBO" : "未刷入（日常无需安装）";
+    ecoDtboSt.textContent = d.DTBO_PPS_5A === "1" ? "已刷 5A DTBO" : "未刷入（日常免装）";
   }
   var ecoLzSt = $("ecoLz4kdsStatus");
   if (ecoLzSt) {
     ecoLzSt.textContent = d.ZRAM_LZ4KDS_CONFLICT === "1"
-      ? ("外挂模块接管中（" + (d.ZRAM_LZ4KDS_EXT_ID || "独立仓") + "）")
-      : (d.ZRAM_LZ4KDS_BUILTIN_ACTIVE === "1" ? "已使用内置方案（无需另装）" : (isPkr110Device(d) ? "可选二选一" : "仅 PKR110 适用"));
+      ? ("外挂接管中（" + (d.ZRAM_LZ4KDS_EXT_ID || "独立仓") + "）")
+      : (d.ZRAM_LZ4KDS_BUILTIN_ACTIVE === "1" ? "已启用内置方案" : (isPkr110Device(d) ? "与内置二选一" : "仅限 PKR110"));
   }
   var diagSumTitle = $("diagSummaryTitle");
   var diagSumDesc = $("diagSummaryDesc");

@@ -1810,7 +1810,7 @@ export function setFieldDraftDiff(inputOrId, text) {
 export function bindBackTop() {
   var btn = $("backTopBtn");
   if (!btn) return;
-  var THRESHOLD = 360;
+  var THRESHOLD = 200;
   var ticking = false;
   var idleTimer = null;
 
@@ -1851,8 +1851,10 @@ export function bindBackTop() {
     ticking = false;
     var p = currentPanel();
     var scrollTop = p ? (p.scrollTop || 0) : 0;
+    var maxScroll = p ? Math.max(0, (p.scrollHeight || 0) - (p.clientHeight || 0)) : 0;
     document.documentElement.classList.toggle("is-scrolled", scrollTop > 8);
-    var show = scrollTop > THRESHOLD;
+    var nearBottom = maxScroll >= 110 && scrollTop >= Math.min(THRESHOLD, Math.max(76, maxScroll - 28));
+    var show = scrollTop > THRESHOLD || nearBottom;
     btn.hidden = false; // 先解除 hidden，交给 class 控制可见性
     btn.classList.toggle("is-visible", show);
     btn.style.setProperty("--back-top-shift", (show ? badgeShift(p) : 0) + "px");

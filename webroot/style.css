@@ -487,6 +487,7 @@ html, body {
 .subtitle {
   margin: 2px 0 0;
   font-size: 11.5px;
+  letter-spacing: 0.02em;
   color: var(--mx-text-sec);
   white-space: nowrap;
   overflow: hidden;
@@ -561,7 +562,7 @@ html[data-theme="dark"] .status-pill.warn .pulse { background: #ffb238; }
   flex-direction: column;
   gap: 6px;
   flex: none;
-  padding: 0 14px;
+  padding: 0;
   margin-bottom: 10px;
 }
 .notices:empty { display: none; }
@@ -2224,13 +2225,19 @@ body.modal-open {
 }
 .mx-opt__summary { font-size: 12px; color: var(--mx-text-sec); line-height: 1.3; }
 .mx-opt[aria-selected="true"] .mx-opt__title { color: var(--mx-primary); }
-.mx-sheet__actions { display: flex; justify-content: flex-end; padding-top: 10px; flex: none; }
+.mx-sheet__actions { display: flex; justify-content: flex-end; gap: 10px; padding-top: 12px; flex: none; }
 .mx-btn {
-  min-width: 58px; min-height: 38px; padding: 11px 16px; line-height: 1; border: 0;
-  border-radius: 10px; background: var(--mx-surface-2); color: var(--mx-text);
-  font: inherit; font-size: 15px; cursor: pointer; display: inline-flex;
+  min-width: 64px; min-height: 38px; padding: 10px 16px; line-height: 1;
+  border: 1px solid var(--mx-border);
+  border-radius: 12px; background: var(--mx-surface-2); color: var(--mx-text);
+  font: inherit; font-size: 14.5px; font-weight: 600; cursor: pointer; display: inline-flex;
   align-items: center; justify-content: center; position: relative;
   -webkit-tap-highlight-color: transparent;
+}
+.mx-sheet__actions .mx-btn:last-child:not(:only-child) {
+  background: var(--tempo-tinted-grad, var(--mx-primary-tint));
+  border-color: var(--tempo-tinted-bd, var(--mx-border));
+  color: var(--mx-primary-text);
 }
 .mx-btn::after {
   content: ""; position: absolute; inset: 0; border-radius: inherit;
@@ -2474,9 +2481,16 @@ body.modal-open {
 }
 .about-title h2 {
   margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-size: 16px;
   font-weight: 700;
   line-height: 1.3;
+}
+.about-title h2 .sub-mono-wing {
+  width: 16px;
+  height: 16px;
 }
 .about-title p {
   margin: 3px 0 0;
@@ -3042,23 +3056,26 @@ html[data-ui-style="material"] .bright-preset-group .chip-btn.bright-preset {
 .wizard-item-title { font-size: 14px; font-weight: 600; margin-bottom: 4px; }
 .wizard-item-desc { font-size: 12px; color: var(--mx-text-sec); line-height: 1.5; margin-bottom: 8px; }
 .wizard-opts { display: flex; flex-wrap: wrap; gap: 8px; }
+.wizard-opts + .wizard-opts { margin-top: 8px; }
 .wizard-opt {
-  border: 0;
-  border-radius: 10px;
+  border: 1px solid var(--mx-border);
+  border-radius: 12px;
   padding: 9px 12px;
   font: inherit;
   font-size: 13px;
+  font-weight: 500;
   background: var(--mx-surface-2);
   color: var(--mx-text);
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
-.wizard-opt.on { background: var(--mx-primary); color: #fff; }
-.wizard-probe { display: grid; gap: 6px; font-size: 12.5px; }
+.wizard-opt.on { background: var(--tempo-grad, var(--mx-primary)); border-color: transparent; color: #fff; font-weight: 600; box-shadow: 0 3px 10px color-mix(in srgb, var(--mx-primary) 24%, transparent); }
+.wizard-probe { display: grid; gap: 7px; font-size: 12.5px; padding: 11px 13px; border-radius: 14px; background: var(--mx-surface-2); border: 1px solid var(--mx-border); }
 .wizard-probe > div { display: flex; justify-content: space-between; gap: 12px; }
 .wizard-probe span { color: var(--mx-text-sec); flex: none; }
 .wizard-probe b { text-align: right; font-weight: 600; word-break: break-word; }
-.wizard-concl { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--mx-surface-2); font-size: 12.5px; line-height: 1.5; }
+.wizard-concl { margin-top: 10px; padding: 10px 12px; border-radius: 12px; background: var(--mx-surface-2); border: 1px solid var(--mx-border); font-size: 12.5px; line-height: 1.5; }
+.wizard-intro-banner { margin-top: 0; margin-bottom: 10px; }
 .wizard-emoji { text-align: center; font-size: 96px; line-height: 1.2; margin: 24px 0; }
 .wizard-done-tip { text-align: center; font-size: 13px; color: var(--mx-text-sec); }
 
@@ -3459,6 +3476,10 @@ html.has-hero-bg .hero-card > .charge-limit-bar .charge-limit-label {
 .dir-row .mx-row__summary {
   margin-top: 2px;
   font-size: 11.5px;
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
 }
 .dir-ico {
   flex: none;
@@ -3483,9 +3504,14 @@ html.has-hero-bg .hero-card > .charge-limit-bar .charge-limit-label {
 .dir-ico--purple { background: color-mix(in srgb, var(--mx-soc) 14%, transparent); color: var(--mx-soc); }
 
 .dir-val {
-  max-width: 156px;
+  max-width: 52%;
   font-size: 12px;
   font-weight: 600;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  text-align: right;
+  line-height: 1.3;
 }
 .dir-val.is-ok { color: var(--mx-primary-text); }
 .dir-val.is-warn { color: var(--mx-amber); }
@@ -3495,7 +3521,7 @@ html.has-hero-bg .hero-card > .charge-limit-bar .charge-limit-label {
   .dir-row { padding: 9px 10px; gap: 9px; }
   .dir-ico { width: 30px; height: 30px; border-radius: 9px; }
   .dir-ico svg { width: 16px; height: 16px; }
-  .dir-val { max-width: 106px; font-size: 11.5px; }
+  .dir-val { max-width: 48%; font-size: 11.5px; }
   .nav-item { font-size: 10.5px; }
   .nav-item svg { width: 19px; height: 19px; }
 }
@@ -3715,7 +3741,7 @@ html.has-hero-bg .hero-card > .charge-limit-bar .charge-limit-label {
   border-radius: 999px;
   font-size: 11px;
   line-height: 1.6;
-  background: var(--mx-surface);
+  background: var(--mx-surface-2);
   border: 1px solid var(--mx-border);
   color: var(--mx-text);
 }
@@ -3864,25 +3890,38 @@ html.has-hero-bg .hero-card > .charge-limit-bar .charge-limit-label {
   gap: 2px;
 }
 .about-action-info b {
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--mx-text);
-  line-height: 1.3;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 1.34;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
 }
 .about-action-info b.about-mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 13.5px;
 }
+.about-action-info b .about-slug {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--mx-text-muted);
+  margin-left: 4px;
+}
 .about-action-info small {
   font-size: 11.5px;
   color: var(--mx-text-sec);
-  line-height: 1.35;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 1.42;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+.about-action-info small em {
+  font-style: normal;
+  font-weight: 600;
+  color: var(--mx-primary-text);
 }
 .about-action-btns {
   display: flex;
@@ -3894,7 +3933,7 @@ html.has-hero-bg .hero-card > .charge-limit-bar .charge-limit-label {
   appearance: none;
   border: 0;
   border-radius: 999px;
-  padding: 6px 13px;
+  padding: 6px 11px;
   font: inherit;
   font-size: 12.5px;
   font-weight: 600;
@@ -3905,6 +3944,10 @@ html.has-hero-bg .hero-card > .charge-limit-bar .charge-limit-label {
   white-space: nowrap;
   -webkit-tap-highlight-color: transparent;
   transition: transform .14s ease, opacity .14s ease, background .16s ease;
+}
+@media (max-width: 360px) {
+  .about-action-btns { gap: 5px; }
+  .about-pill-btn { padding: 5px 9px; font-size: 11.5px; }
 }
 .about-pill-btn:active {
   transform: scale(0.95);
@@ -4153,45 +4196,31 @@ html.has-wallpaper.wp-glass.prog-blur .topbar::before {
 html.has-wallpaper.is-scrolled.prog-blur .topbar::before {
   opacity: 1;
 }
-/* 主卡片：随 --wp-card-pct 实时半透明（不再绑死在毛玻璃开关上） */
-html.has-wallpaper .miuix-card {
+/* 主卡片 / 底部弹层 / 对话框 / 向导卡：随 --wp-card-pct 实时半透明沉浸 */
+html.has-wallpaper :is(.miuix-card, .mx-sheet, .miuix-dialog, .csv-modal-sheet, .wizard-card) {
   background: color-mix(in srgb, var(--mx-surface) var(--wp-card-pct, 62%), transparent);
-  border-color: rgba(255, 255, 255, 0.42);
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
 }
 @media (prefers-color-scheme: dark) {
-  html.has-wallpaper:not([data-theme="light"]) .miuix-card {
+  html.has-wallpaper:not([data-theme="light"]) :is(.miuix-card, .mx-sheet, .miuix-dialog, .csv-modal-sheet, .wizard-card) {
     border-color: rgba(255, 255, 255, 0.14);
-    box-shadow: 0 6px 22px rgba(0, 0, 0, 0.32);
+    box-shadow: 0 6px 22px rgba(0, 0, 0, 0.34);
   }
 }
-html.has-wallpaper[data-theme="dark"] .miuix-card {
+html.has-wallpaper[data-theme="dark"] :is(.miuix-card, .mx-sheet, .miuix-dialog, .csv-modal-sheet, .wizard-card) {
   border-color: rgba(255, 255, 255, 0.14);
-  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.32);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.34);
 }
-html.wp-glass .miuix-card {
+html.wp-glass :is(.miuix-card, .mx-sheet, .miuix-dialog, .csv-modal-sheet, .wizard-card, .notice) {
   backdrop-filter: blur(18px) saturate(150%);
   -webkit-backdrop-filter: blur(18px) saturate(150%);
 }
-/* 卡片内二级容器统一轻透化，告别实色灰块遮挡壁纸 */
-html.has-wallpaper .mx-row,
-html.has-wallpaper .dir-row,
-html.has-wallpaper .ov-tile,
-html.has-wallpaper .tele-item,
-html.has-wallpaper .kv-cell,
-html.has-wallpaper .csv-stat-cell,
-html.has-wallpaper .csv-chart-wrap,
-html.has-wallpaper .csv-detail-btn,
-html.has-wallpaper .zram-metric,
-html.has-wallpaper .live-chart,
-html.has-wallpaper .live-chart-wrap,
-html.has-wallpaper .wp-adjust,
-html.has-wallpaper .guide-card,
-html.has-wallpaper .about-card-link,
-html.has-wallpaper .about-meta > div,
-html.has-wallpaper .about-pill-btn:not(.about-pill-btn--accent),
-html.has-wallpaper .status-tile,
-html.has-wallpaper .log-pre {
+html.has-wallpaper .notice {
+  border: 1px solid rgba(255, 255, 255, 0.34);
+}
+/* 卡片与弹层内全量二级容器、页面提醒、折叠块统一轻透化，告别实色灰白块遮挡壁纸 */
+html.has-wallpaper :where(.mx-row, .dir-row, .ov-tile, .tele-item, .kv-cell, .csv-stat-cell, .csv-chart-wrap, .csv-detail-btn, .zram-metric, .live-chart, .live-chart-wrap, .wp-adjust, .guide-card, .guide-row, .sub-fold, .algo-guide-item, .night-window-bar, .inline-notice:not(.inline-notice--danger):not(.inline-notice--warn):not(.inline-notice--ok), .health-explain, .bd-hero-box, .bd-ref-item, .bd-summary-box, .bd-trend-chart-wrap, .preset-card, .conflict-item, .shell-entry-box, .app-rule-row, .touch-rule-main, .node-item, .voter-summary-cell, .voter-row:not(.is-winner), .voter-conclusion-banner, .search-res-row, .pending-item, .recent-change-row, .home-edit-row, .app-picker-item, .wizard-probe, .wizard-concl, .wizard-opt:not(.on), .mx-btn:not(:last-child), .chip-btn:not(.active), .about-card-link, .about-meta > div, .about-pill-btn:not(.about-pill-btn--accent), .status-tile, .log-pre) {
   background: color-mix(in srgb, var(--mx-surface-2) var(--wp-sub-pct, 36%), transparent);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
@@ -4216,6 +4245,7 @@ html.has-wallpaper:not(.wp-glass) .floating-nav {
 /* 顶栏按钮与状态胶囊同步通透（保留 ok/warn/danger 语义底色与文字对比度） */
 html.has-wallpaper .icon-btn,
 html.has-wallpaper .subpage-back-btn,
+html.has-wallpaper .subpage-fav-btn:not(.is-fav),
 html.has-wallpaper .status-pill {
   background: color-mix(in srgb, var(--mx-surface) var(--wp-nav-pct, 70%), transparent);
 }
@@ -5934,33 +5964,39 @@ html[data-font-scale-large="1"] .preset-grid {
    - 自动礼让：html.has-wallpaper（自定义壁纸）与 html.amoled-dark（纯黑省电）及警告/危险语义色绝不覆盖
    ========================================================================== */
 
-/* ---- 0) 方案三：左上角圆角超椭圆软件主图标 + 副标双色缩略小翼标 + 头卡背景剪影图腾 ---- */
+/* ---- 0) 左上角去黑底纯中心裸翼主图标 + 青黛/星辉微投影 + 副标双色缩略小翼标 + 头卡背景剪影图腾 ---- */
 .brand-app-logo {
   width: 38px;
   height: 38px;
   flex: none;
-  border-radius: 26%;
-  overflow: hidden;
+  background: transparent;
+  border-radius: 0;
+  overflow: visible;
   display: inline-flex;
-  box-shadow: 0 4px 12px rgba(10, 42, 68, 0.18), 0 0 0 1px rgba(255, 255, 255, 0.62);
+  align-items: center;
+  justify-content: center;
+  box-shadow: none;
 }
 .brand-app-logo svg {
   width: 100%;
   height: 100%;
   display: block;
+  overflow: visible;
+  filter: drop-shadow(0 1.5px 2.4px rgba(10, 62, 78, 0.34)) drop-shadow(0 0 0.9px rgba(8, 72, 86, 0.44));
 }
 html[data-theme="dark"] .brand-app-logo {
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(110, 204, 255, 0.36);
+  box-shadow: none;
+}
+html[data-theme="dark"] .brand-app-logo svg {
+  filter: drop-shadow(0 2px 5.5px rgba(34, 232, 208, 0.30)) drop-shadow(0 1px 2px rgba(0, 0, 0, 0.56));
 }
 @media (prefers-color-scheme: dark) {
   html:not([data-theme="light"]) .brand-app-logo {
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(110, 204, 255, 0.36);
+    box-shadow: none;
   }
-}
-.title-wrap .subtitle {
-  display: flex;
-  align-items: center;
-  gap: 5px;
+  html:not([data-theme="light"]) .brand-app-logo svg {
+    filter: drop-shadow(0 2px 5.5px rgba(34, 232, 208, 0.30)) drop-shadow(0 1px 2px rgba(0, 0, 0, 0.56));
+  }
 }
 .sub-mono-wing {
   width: 14px;
@@ -6221,10 +6257,7 @@ html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:
     radial-gradient(90% 340px at 94% 2%, rgba(252, 202, 86, 0.20), transparent 65%);
   background-attachment: fixed;
 }
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .miuix-card,
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .mx-sheet,
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .miuix-dialog,
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .csv-modal-sheet {
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) :is(.miuix-card, .mx-sheet, .miuix-dialog, .csv-modal-sheet, .wizard-card) {
   background:
     radial-gradient(240px 175px at 92% 12%, rgba(255, 202, 84, 0.30), transparent 74%),
     radial-gradient(185px 130px at 42% 0%, rgba(198, 160, 255, 0.13), transparent 72%),
@@ -6233,10 +6266,7 @@ html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:
   box-shadow: 0 10px 26px rgba(18, 122, 148, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.96);
 }
 @media (prefers-color-scheme: light) {
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .miuix-card,
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .mx-sheet,
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .miuix-dialog,
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .csv-modal-sheet {
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) :is(.miuix-card, .mx-sheet, .miuix-dialog, .csv-modal-sheet, .wizard-card) {
     background:
       radial-gradient(240px 175px at 92% 12%, rgba(255, 202, 84, 0.30), transparent 74%),
       radial-gradient(185px 130px at 42% 0%, rgba(198, 160, 255, 0.13), transparent 72%),
@@ -6358,20 +6388,74 @@ html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:
   color: var(--mx-primary-text);
 }
 
-/* ---- 1B) B 亮色模式候选方案二（data-subcard-style="immersive"）：未生效小卡去白底完全沉浸于大卡渐变 + 保留青色边框，生效小卡点亮晶透高光 ---- */
+/* ---- 1A.5) 萤律青亮色全局提醒横幅、未开开关底槽与弹层/向导白底模式统一描边 ---- */
 @media (prefers-color-scheme: light) {
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"]:not([data-theme="dark"]):not(.has-wallpaper) .miuix-card :where(.tele-item, .ov-tile:not(.ok), .mx-row, .dir-row, .preset-card, .zram-metric, .kv-cell, .node-item, .csv-stat-cell, .csv-chart-wrap, .csv-detail-btn, .app-rule-row, .touch-rule-main, .conflict-item, .bd-hero-box, .bd-ref-item, .bd-summary-box, .bd-trend-chart-wrap, .shell-entry-box, .wp-adjust, .wizard-concl, .log-pre, .diag-bundle-result:not(.err)),
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"]:not([data-theme="dark"]):not(.has-wallpaper) .mx-sheet :where(.voter-summary-cell, .voter-conclusion-banner, .search-hit, .pending-item),
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .miuix-switch:not(.on) {
+    background: rgba(15, 134, 144, 0.16);
+    box-shadow: inset 0 0 0 1px rgba(15, 162, 162, 0.36);
+  }
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .notice {
+    border-radius: 15px;
+    border: 1px solid rgba(18, 176, 170, 0.36);
+    background: linear-gradient(135deg, rgba(213, 236, 255, 0.78), rgba(206, 248, 236, 0.82));
+    box-shadow: 0 4px 12px rgba(16, 114, 134, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.88);
+  }
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .notice.warn {
+    background: linear-gradient(135deg, rgba(255, 240, 206, 0.82), rgba(252, 232, 192, 0.78));
+    border-color: rgba(214, 142, 24, 0.38);
+  }
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .notice.danger {
+    background: linear-gradient(135deg, rgba(255, 224, 230, 0.86), rgba(255, 214, 222, 0.80));
+    border-color: rgba(224, 58, 82, 0.38);
+  }
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .notice.ok {
+    background: linear-gradient(135deg, rgba(206, 250, 234, 0.86), rgba(196, 246, 228, 0.80));
+    border-color: rgba(18, 174, 136, 0.40);
+  }
+}
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .miuix-switch:not(.on) {
+  background: rgba(15, 134, 144, 0.16);
+  box-shadow: inset 0 0 0 1px rgba(15, 162, 162, 0.36);
+}
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .notice {
+  border-radius: 15px;
+  border: 1px solid rgba(18, 176, 170, 0.36);
+  background: linear-gradient(135deg, rgba(213, 236, 255, 0.78), rgba(206, 248, 236, 0.82));
+  box-shadow: 0 4px 12px rgba(16, 114, 134, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.88);
+}
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .notice.warn {
+  background: linear-gradient(135deg, rgba(255, 240, 206, 0.82), rgba(252, 232, 192, 0.78));
+  border-color: rgba(214, 142, 24, 0.38);
+}
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .notice.danger {
+  background: linear-gradient(135deg, rgba(255, 224, 230, 0.86), rgba(255, 214, 222, 0.80));
+  border-color: rgba(224, 58, 82, 0.38);
+}
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .notice.ok {
+  background: linear-gradient(135deg, rgba(206, 250, 234, 0.86), rgba(196, 246, 228, 0.80));
+  border-color: rgba(18, 174, 136, 0.40);
+}
+
+/* ---- 1B) B 亮色模式候选方案二（data-subcard-style="immersive"）：100% 真全局沉浸融合（覆盖所有小卡、提醒卡、折叠块、底部弹层、模态框、向导与次级胶囊按钮） ---- */
+@media (prefers-color-scheme: light) {
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"]:not([data-theme="dark"]):not(.has-wallpaper) {
+    --mx-surface-2: rgba(255, 255, 255, 0.20);
+    --mx-surface-3: rgba(255, 255, 255, 0.34);
+  }
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"]:not([data-theme="dark"]):not(.has-wallpaper) :is(.miuix-card, .mx-sheet, .miuix-dialog, .csv-modal-sheet, .wizard-card) :where(.tele-item, .ov-tile:not(.ok), .mx-row, .dir-row, .preset-card, .zram-metric, .kv-cell, .node-item, .csv-stat-cell, .csv-chart-wrap, .csv-detail-btn, .app-rule-row, .touch-rule-main, .conflict-item, .bd-hero-box, .bd-ref-item, .bd-summary-box, .bd-trend-chart-wrap, .shell-entry-box, .wp-adjust, .sub-fold, .guide-row, .algo-guide-item, .night-window-bar, .inline-notice:not(.inline-notice--danger):not(.inline-notice--warn):not(.inline-notice--ok), .health-explain, .voter-summary-cell, .voter-row:not(.is-winner), .voter-conclusion-banner, .search-hit, .search-res-row, .pending-item, .recent-change-row, .home-edit-row, .app-picker-item, .wizard-probe, .wizard-concl, .wizard-opt:not(.on), .log-pre, .diag-bundle-result:not(.err)),
   html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"]:not([data-theme="dark"]):not(.has-wallpaper):not(.has-hero-bg) .hero-card > .charge-limit-bar.level-info {
-    background: linear-gradient(135deg, rgba(255, 255, 255, 0.15) 0%, rgba(16, 192, 174, 0.06) 100%);
+    background: linear-gradient(135deg, rgba(255, 255, 255, 0.16) 0%, rgba(16, 192, 174, 0.07) 100%);
     border: 1px solid rgba(15, 168, 164, 0.36);
     border-radius: 15px;
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.46);
   }
   html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"]:not([data-theme="dark"]):not(.has-wallpaper):not(.has-hero-bg) .hero-card .soc-track,
   html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"]:not([data-theme="dark"]):not(.has-wallpaper):not(.has-hero-bg) .hero-card .chip:not(.accent),
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"]:not([data-theme="dark"]):not(.has-wallpaper) .about-pill-btn:not(.about-pill-btn--accent) {
-    background: linear-gradient(135deg, rgba(255, 255, 255, 0.18) 0%, rgba(16, 192, 174, 0.07) 100%);
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"]:not([data-theme="dark"]):not(.has-wallpaper) .about-pill-btn:not(.about-pill-btn--accent),
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"]:not([data-theme="dark"]):not(.has-wallpaper) .accordion-chev,
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"]:not([data-theme="dark"]):not(.has-wallpaper) .conflict-domain-badge,
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"]:not([data-theme="dark"]):not(.has-wallpaper) :where(.theme-sec-pill:not(.active), .chip-btn:not(.active), .miuix-btn.neutral, .mx-btn:not(:last-child), .mx-sheet__actions .mx-btn:only-child, .field input, .accent-hex, .app-picker-search input, .tcs-input) {
+    background: linear-gradient(135deg, rgba(255, 255, 255, 0.20) 0%, rgba(16, 192, 174, 0.08) 100%);
     border: 1px solid rgba(15, 168, 164, 0.36);
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.48);
   }
@@ -6385,18 +6469,24 @@ html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:
     box-shadow: 0 6px 18px rgba(16, 172, 158, 0.16), inset 0 1.5px 0 rgba(255, 255, 255, 0.96);
   }
 }
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"][data-theme="light"]:not(.has-wallpaper) .miuix-card :where(.tele-item, .ov-tile:not(.ok), .mx-row, .dir-row, .preset-card, .zram-metric, .kv-cell, .node-item, .csv-stat-cell, .csv-chart-wrap, .csv-detail-btn, .app-rule-row, .touch-rule-main, .conflict-item, .bd-hero-box, .bd-ref-item, .bd-summary-box, .bd-trend-chart-wrap, .shell-entry-box, .wp-adjust, .wizard-concl, .log-pre, .diag-bundle-result:not(.err)),
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"][data-theme="light"]:not(.has-wallpaper) .mx-sheet :where(.voter-summary-cell, .voter-conclusion-banner, .search-hit, .pending-item),
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"][data-theme="light"]:not(.has-wallpaper) {
+  --mx-surface-2: rgba(255, 255, 255, 0.20);
+  --mx-surface-3: rgba(255, 255, 255, 0.34);
+}
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"][data-theme="light"]:not(.has-wallpaper) :is(.miuix-card, .mx-sheet, .miuix-dialog, .csv-modal-sheet, .wizard-card) :where(.tele-item, .ov-tile:not(.ok), .mx-row, .dir-row, .preset-card, .zram-metric, .kv-cell, .node-item, .csv-stat-cell, .csv-chart-wrap, .csv-detail-btn, .app-rule-row, .touch-rule-main, .conflict-item, .bd-hero-box, .bd-ref-item, .bd-summary-box, .bd-trend-chart-wrap, .shell-entry-box, .wp-adjust, .sub-fold, .guide-row, .algo-guide-item, .night-window-bar, .inline-notice:not(.inline-notice--danger):not(.inline-notice--warn):not(.inline-notice--ok), .health-explain, .voter-summary-cell, .voter-row:not(.is-winner), .voter-conclusion-banner, .search-hit, .search-res-row, .pending-item, .recent-change-row, .home-edit-row, .app-picker-item, .wizard-probe, .wizard-concl, .wizard-opt:not(.on), .log-pre, .diag-bundle-result:not(.err)),
 html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"][data-theme="light"]:not(.has-wallpaper):not(.has-hero-bg) .hero-card > .charge-limit-bar.level-info {
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.15) 0%, rgba(16, 192, 174, 0.06) 100%);
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.16) 0%, rgba(16, 192, 174, 0.07) 100%);
   border: 1px solid rgba(15, 168, 164, 0.36);
   border-radius: 15px;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.46);
 }
 html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"][data-theme="light"]:not(.has-wallpaper):not(.has-hero-bg) .hero-card .soc-track,
 html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"][data-theme="light"]:not(.has-wallpaper):not(.has-hero-bg) .hero-card .chip:not(.accent),
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"][data-theme="light"]:not(.has-wallpaper) .about-pill-btn:not(.about-pill-btn--accent) {
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.18) 0%, rgba(16, 192, 174, 0.07) 100%);
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"][data-theme="light"]:not(.has-wallpaper) .about-pill-btn:not(.about-pill-btn--accent),
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"][data-theme="light"]:not(.has-wallpaper) .accordion-chev,
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"][data-theme="light"]:not(.has-wallpaper) .conflict-domain-badge,
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"][data-theme="light"]:not(.has-wallpaper) :where(.theme-sec-pill:not(.active), .chip-btn:not(.active), .miuix-btn.neutral, .mx-btn:not(:last-child), .mx-sheet__actions .mx-btn:only-child, .field input, .accent-hex, .app-picker-search input, .tcs-input) {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.20) 0%, rgba(16, 192, 174, 0.08) 100%);
   border: 1px solid rgba(15, 168, 164, 0.36);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.48);
 }
@@ -6434,16 +6524,12 @@ html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="
       radial-gradient(100% 380px at 90% 2%, rgba(68, 224, 255, 0.20), transparent 68%);
     background-attachment: fixed;
   }
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper) .miuix-card,
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper) .mx-sheet,
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper) .miuix-dialog,
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper) .csv-modal-sheet {
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper) :is(.miuix-card, .mx-sheet, .miuix-dialog, .csv-modal-sheet, .wizard-card) {
     background: linear-gradient(155deg, #131f45 0%, #0f1836 100%);
     border: 1px solid rgba(88, 162, 252, 0.32);
     box-shadow: 0 10px 28px rgba(4, 9, 24, 0.42), inset 0 1px 0 rgba(146, 204, 255, 0.16);
   }
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper) .miuix-card :where(.live-chart-wrap, .tele-item, .ov-tile, .mx-row, .dir-row, .preset-card, .zram-metric, .kv-cell, .node-item, .csv-stat-cell, .csv-chart-wrap, .csv-detail-btn, .app-rule-row, .touch-rule-main, .conflict-item, .bd-hero-box, .bd-ref-item, .bd-summary-box, .bd-trend-chart-wrap, .shell-entry-box, .wp-adjust, .wizard-concl, .log-pre, .diag-bundle-result:not(.err)),
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper) .mx-sheet :where(.voter-summary-cell, .voter-conclusion-banner, .search-hit, .pending-item),
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper) :is(.miuix-card, .mx-sheet, .miuix-dialog, .csv-modal-sheet, .wizard-card) :where(.live-chart-wrap, .tele-item, .ov-tile, .mx-row, .dir-row, .preset-card, .zram-metric, .kv-cell, .node-item, .csv-stat-cell, .csv-chart-wrap, .csv-detail-btn, .app-rule-row, .touch-rule-main, .conflict-item, .bd-hero-box, .bd-ref-item, .bd-summary-box, .bd-trend-chart-wrap, .shell-entry-box, .wp-adjust, .sub-fold, .guide-row, .algo-guide-item, .night-window-bar, .voter-summary-cell, .voter-row:not(.is-winner), .voter-conclusion-banner, .search-hit, .search-res-row, .pending-item, .recent-change-row, .home-edit-row, .app-picker-item, .wizard-probe, .wizard-concl, .wizard-opt:not(.on), .log-pre, .diag-bundle-result:not(.err)),
   html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper):not(.has-hero-bg) .hero-card > .charge-limit-bar.level-info {
     background:
       radial-gradient(130px 90px at 92% 14%, rgba(74, 228, 255, 0.24), transparent 76%),
@@ -6497,16 +6583,12 @@ html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:n
     radial-gradient(100% 380px at 90% 2%, rgba(68, 224, 255, 0.20), transparent 68%);
   background-attachment: fixed;
 }
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper) .miuix-card,
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper) .mx-sheet,
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper) .miuix-dialog,
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper) .csv-modal-sheet {
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper) :is(.miuix-card, .mx-sheet, .miuix-dialog, .csv-modal-sheet, .wizard-card) {
   background: linear-gradient(155deg, #131f45 0%, #0f1836 100%);
   border: 1px solid rgba(88, 162, 252, 0.32);
   box-shadow: 0 10px 28px rgba(4, 9, 24, 0.42), inset 0 1px 0 rgba(146, 204, 255, 0.16);
 }
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper) .miuix-card :where(.live-chart-wrap, .tele-item, .ov-tile, .mx-row, .dir-row, .preset-card, .zram-metric, .kv-cell, .node-item, .csv-stat-cell, .csv-chart-wrap, .csv-detail-btn, .app-rule-row, .touch-rule-main, .conflict-item, .bd-hero-box, .bd-ref-item, .bd-summary-box, .bd-trend-chart-wrap, .shell-entry-box, .wp-adjust, .wizard-concl, .log-pre, .diag-bundle-result:not(.err)),
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper) .mx-sheet :where(.voter-summary-cell, .voter-conclusion-banner, .search-hit, .pending-item),
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper) :is(.miuix-card, .mx-sheet, .miuix-dialog, .csv-modal-sheet, .wizard-card) :where(.live-chart-wrap, .tele-item, .ov-tile, .mx-row, .dir-row, .preset-card, .zram-metric, .kv-cell, .node-item, .csv-stat-cell, .csv-chart-wrap, .csv-detail-btn, .app-rule-row, .touch-rule-main, .conflict-item, .bd-hero-box, .bd-ref-item, .bd-summary-box, .bd-trend-chart-wrap, .shell-entry-box, .wp-adjust, .sub-fold, .guide-row, .algo-guide-item, .night-window-bar, .voter-summary-cell, .voter-row:not(.is-winner), .voter-conclusion-banner, .search-hit, .search-res-row, .pending-item, .recent-change-row, .home-edit-row, .app-picker-item, .wizard-probe, .wizard-concl, .wizard-opt:not(.on), .log-pre, .diag-bundle-result:not(.err)),
 html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper):not(.has-hero-bg) .hero-card > .charge-limit-bar.level-info {
   background:
     radial-gradient(130px 90px at 92% 14%, rgba(74, 228, 255, 0.24), transparent 76%),
@@ -6549,8 +6631,20 @@ html[data-ui-style="miuix"][data-theme-preset="tempo_mint"] .touch-rate-group .c
   box-shadow: 0 3px 11px color-mix(in srgb, var(--mx-primary) 28%, transparent);
 }
 html[data-theme-preset="tempo_mint"] .title-wrap .subtitle {
+  color: color-mix(in srgb, var(--mx-primary-text) 76%, transparent);
+  font-weight: 500;
+  letter-spacing: 0.03em;
+}
+html[data-theme-preset="tempo_mint"][data-theme="dark"] .title-wrap .subtitle {
+  color: color-mix(in srgb, var(--mx-primary-text) 84%, transparent);
+}
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme="light"])[data-theme-preset="tempo_mint"] .title-wrap .subtitle {
+    color: color-mix(in srgb, var(--mx-primary-text) 84%, transparent);
+  }
+}
+html.has-wallpaper[data-theme-preset="tempo_mint"] .title-wrap .subtitle {
   color: var(--mx-primary-text);
-  font-weight: 600;
 }
 /* 3.1 顶栏主标题流光渐变字 + 圆形玻璃图标钮 / 二级页返回胶囊 / 回顶悬浮圆钮 */
 html[data-theme-preset="tempo_mint"]:not(.has-wallpaper) .title-wrap h1 {
@@ -6562,6 +6656,7 @@ html[data-theme-preset="tempo_mint"]:not(.has-wallpaper) .title-wrap h1 {
 }
 html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not(.has-wallpaper):not(.amoled-dark) .icon-btn,
 html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not(.has-wallpaper):not(.amoled-dark) .subpage-back-btn,
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not(.has-wallpaper):not(.amoled-dark) .subpage-fav-btn:not(.is-fav),
 html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not(.has-wallpaper):not(.amoled-dark) .back-top {
   background: var(--tempo-bar-pill-bg);
   border-color: var(--tempo-bar-pill-bd);

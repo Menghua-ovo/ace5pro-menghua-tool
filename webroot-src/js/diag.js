@@ -3,7 +3,7 @@ import { UI_CONFLICT_LAST_SCAN_KEY, UPDATE_ERR, UPDATE_HOSTS, UPDATE_URLS } from
 import { $, execAsync, formatCmdError, getShellFeatures, hasKsu, isCmdOk, moduleDir, onEl, openExternal, parseKV, sh, shQuote, shareShellLocalFile } from "./bridge.js";
 import { detectDeviceTier } from "./registry.js";
 import { hooks, readUiPref, setBusy, state, writeUiPref } from "./state.js";
-import { openModal, layerBackPush, layerBackRequestClose, popModalFocus, pushModalFocus, syncScrollLock, toast } from "./ui-core.js";
+import { applySubcardStyle, applyThemeMode, applyThemePreset, applyUiDensity, applyUiStyle, openModal, layerBackPush, layerBackRequestClose, popModalFocus, pushModalFocus, syncScrollLock, toast } from "./ui-core.js";
 import { loadCsvData, renderCsvSelectFromLines } from "./sessions.js";
 import { PRESET_FIELDS, presetById } from "./presets.js";
 import { VOTABLE_QUICK_NODES, formatClockHm, formatVoterConclusion, formatVotersSnapshot, isVotableNodeName, parseNodeVotersKv, summarizeWriteOutcome } from "./strategy.js";
@@ -1250,17 +1250,25 @@ export async function exportDiagBundle() {
   }
 }
 
-/* ================= V3.2.0 3D：全新 5 步首次设置向导（取消 15 秒倒计时） ================= */
+/* ================= V3.5.0 焕新版 5 步设置向导（全量对齐多机型 5-KMI、性能调校、萤律桌面套件与萤律青双态沉浸主题） ================= */
 var wizard = {
   probe: null,
   page: 0,
   total: 5,
   values: {
     chargePreset: "daily",
-    zramChoice: "off",
+    pps55wKoOptIn: false,
+    pdBoostOptIn: false,
+    zramChoice: "keep",
+    touchChoice: "keep",
+    volumeChoice: "keep",
+    uvChoice: "keep",
     apk: "0",
+    themePreset: "tempo_mint",
+    subcardStyle: "pearl",
     uiStyle: "miuix",
-    themeMode: "auto"
+    themeMode: "auto",
+    uiDensity: "expert"
   }
 };
 
@@ -1274,23 +1282,45 @@ function wizApkAction(p) {
 
 function wizDefaults(p) {
   var action = wizApkAction(p);
-  var curStyle = document.documentElement.getAttribute("data-ui-style") === "material" ? "material" : "miuix";
-  var curTheme = document.documentElement.getAttribute("data-theme") || "auto";
+  var root = document.documentElement;
+  var curStyle = root.getAttribute("data-ui-style") === "material" ? "material" : "miuix";
+  var curTheme = root.getAttribute("data-theme") || "auto";
+  var curPreset = root.getAttribute("data-theme-preset") === "default" ? "default" : "tempo_mint";
+  var curSubcard = root.getAttribute("data-subcard-style") === "immersive" ? "immersive" : "pearl";
+  var curDensity = root.getAttribute("data-density") === "simple" ? "simple" : "expert";
+  var isFirstRun = !p || p.PROBE_FIRST_RUN_DONE !== "1";
+  var st = state.status || {};
+  var zDefault = "keep";
+  if (isFirstRun && st.CFG_ZRAM_ENABLE !== "1") {
+    zDefault = "off";
+  }
   wizard.values = {
     chargePreset: "daily",
-    zramChoice: "off",
+    pps55wKoOptIn: false,
+    pdBoostOptIn: false,
+    zramChoice: zDefault,
+    touchChoice: "keep",
+    volumeChoice: "keep",
+    uvChoice: "keep",
     apk: (action === "install" || action === "update") ? "1" : "0",
+    themePreset: curPreset,
+    subcardStyle: curSubcard,
     uiStyle: curStyle,
-    themeMode: (curTheme === "light" || curTheme === "dark") ? curTheme : "auto"
+    themeMode: (curTheme === "light" || curTheme === "dark") ? curTheme : "auto",
+    uiDensity: curDensity
   };
 }
 
-function wizConclusion(p) {
-  var tier = detectDeviceTier(p || {});
+function wizConclusion(p, st) {
+  st = st || {};
+  var tier = detectDeviceTier((p && p.PROBE_MODEL) ? p : st);
   var tierLabel = tier === "flagship_pkr110" ? "一加 Ace 5 Pro 深度定制" : "欧加通用适配（内置 LZ4KDS 仅限 PKR110）";
-  if (p.PROBE_KO_KMI_OK !== "1") return tierLabel + " · 用户态安全降级（未匹配内置 KMI，KO 不加载）";
-  if (p.PROBE_KO_LOADED === "1" && p.PROBE_HOOK_OK !== "1") return tierLabel + " · 用户态降级（KO 探针异常）";
-  if (p.PROBE_KO_LOADED === "1") return tierLabel + " · 全功能就绪（cvchg.ko 已加载，钩子正常）";
+  var kmiOk = p.PROBE_KO_KMI_OK === "1" || (!p.PROBE_KO_KMI_OK && (st.RUN_MODE === "ko_ready" || st.HOOK_LOADED === "1"));
+  var koLoaded = p.PROBE_KO_LOADED === "1" || (!p.PROBE_KO_LOADED && st.HOOK_LOADED === "1");
+  var hookOk = p.PROBE_HOOK_OK === "1" || (!p.PROBE_HOOK_OK && st.HOOK_LOADED === "1" && st.KO_FALLBACK !== "1");
+  if (!kmiOk) return tierLabel + " · 用户态安全降级（未匹配内置 KMI，KO 不加载）";
+  if (koLoaded && !hookOk) return tierLabel + " · 用户态降级（KO 探针异常）";
+  if (koLoaded) return tierLabel + " · 全功能就绪（cvchg.ko 已加载，钩子正常）";
   return tierLabel + " · 全功能就绪（cvchg.ko 可加载，重启后生效）";
 }
 
@@ -1351,11 +1381,11 @@ function wizRender() {
   var st = state.status || {};
   var page = wizard.page;
   var titles = [
-    "本机环境自检",
+    "欢迎使用梦华萤律 · 环境自检",
     "风险与安全红线告知",
-    "充电体系导览",
-    "系统增强导览",
-    "外观起步与社区"
+    "充电与护电体系导览",
+    "性能调校与「萤律」桌面套件",
+    "招牌主题、外观风格与社区"
   ];
   if ($("wizardTitle")) $("wizardTitle").textContent = titles[page] || "首次设置";
   if ($("wizardStep")) $("wizardStep").textContent = (page + 1) + " / " + wizard.total;
@@ -1364,20 +1394,50 @@ function wizRender() {
   if ($("wizardSkip")) $("wizardSkip").hidden = page >= wizard.total - 1;
 
   if (page === 0) {
+    var tier = detectDeviceTier((p && p.PROBE_MODEL) ? p : st);
+    var tierShort = tier === "flagship_pkr110" ? "PKR110 旗舰深度定制" : "欧加通用设备树自动标定";
     var lzSupported = st.ZRAM_LZ4KDS_BUILTIN_SUPPORTED === "1";
     var lzConflict = st.ZRAM_LZ4KDS_CONFLICT === "1";
-    var lzTxt = lzConflict ? ("已检测到外挂模块 " + (st.ZRAM_LZ4KDS_EXT_ID || "lz4kds") + "（自动让渡）")
-      : (lzSupported ? "支持内置侧载（6 项软门禁通过）" : "未满足软门禁，可用原厂算法");
+    var lzActive = st.ZRAM_ACTIVE === "1" && /^lz4kd/i.test(String(st.ZRAM_ALGO_ACTIVE || ""));
+    var lzTxt = lzActive
+      ? ("运行中 · " + (Math.round((parseInt(st.ZRAM_SIZE_ACTIVE_MB, 10) || 16384) / 1024)) + "G " + (st.ZRAM_ALGO_ACTIVE || "lz4kds"))
+      : (lzConflict ? ("检测到外部 " + (st.ZRAM_LZ4KDS_EXT_ID || "lz4kds") + "（自动让渡）")
+      : (tier !== "flagship_pkr110" ? "仅限 PKR110（当前可用原厂算法）"
+      : (lzSupported ? "支持双变体侧载（含跨 OTA 自愈）" : "未满足软门禁，可用原厂算法")));
     var p55Ok = p.PROBE_DTBO_5A === "1" || (st.POLICY_PPS_55W_UNLOCKABLE === "1" && st.KO_FALLBACK !== "1");
+    var sohUi = p.PROBE_SOH ? (p.PROBE_SOH + "%") : (st.HEALTH_SOH ? (st.HEALTH_SOH + "%") : (st.BATT_SOH ? (st.BATT_SOH + "%") : "—"));
+    var rawSoh = (st.BATT_TERM_COEFF_OK === "1" && st.BATT_RAW_SOH) ? (" · 真健康反推 " + st.BATT_RAW_SOH + "%") : (st.BATT_QMAX_MAH ? (" · Qmax " + st.BATT_QMAX_MAH + "mAh") : "");
+    var hostApkVer = "";
+    try {
+      if (window.ksu && typeof window.ksu.appVersionCode === "function" && Number(window.ksu.appVersionCode()) > 0) {
+        hostApkVer = (typeof window.ksu.appVersionName === "function" && window.ksu.appVersionName()) ? String(window.ksu.appVersionName()) : ("(" + window.ksu.appVersionCode() + ")");
+      }
+    } catch (e) {}
+    var apkStatusTxt = p.PROBE_APK_INSTALLED === "1"
+      ? ("已安装「萤律」" + (p.PROBE_APK_NAME || ("v" + (p.PROBE_APK_VERSION || ""))))
+      : (hostApkVer ? ("当前运行「萤律」" + hostApkVer)
+      : (p.PROBE_BUNDLED_APK === "1" ? "未安装（支持一键安装桌面入口）" : "管理器 WebUI 模式"));
+    var dispHz = st.DISPLAY_MAX_HZ ? ("最高 " + st.DISPLAY_MAX_HZ + "Hz") : "标准自适应";
+    var touchCh = st.TOUCH_AVAILABLE === "1" ? ("就绪（当前 " + (st.CFG_TOUCH_RATE || "240") + "Hz）") : "按需探测";
+    var kmiOk = p.PROBE_KO_KMI_OK === "1" || (!p.PROBE_KO_KMI_OK && (st.RUN_MODE === "ko_ready" || st.HOOK_LOADED === "1"));
+    var koLoaded = p.PROBE_KO_LOADED === "1" || (!p.PROBE_KO_LOADED && st.HOOK_LOADED === "1");
+    var hookOk = p.PROBE_HOOK_OK === "1" || (!p.PROBE_HOOK_OK && st.HOOK_LOADED === "1" && st.KO_FALLBACK !== "1");
+
+    var intro = document.createElement("div");
+    intro.className = "wizard-concl wizard-intro-banner";
+    intro.textContent = "原「梦华 Ace 5 Pro 工具箱」已全面升级为「梦华萤律 · Menghua Tempo」：内置 5-KMI 内核矩阵、真健康透视、选票归因抽屉与萤律青双态主题。";
+    body.appendChild(intro);
+
     var rows = [
-      ["机型", (p.PROBE_MODEL || st.DEVICE_MODEL || "—") + " / " + (p.PROBE_DEVICE || "—")],
-      ["系统", (p.PROBE_BUILD || "—") + "（Android " + (p.PROBE_ANDROID || "—") + "）"],
-      ["内核 / KMI", (p.PROBE_KERNEL || "—") + " · " + (p.PROBE_KMI || st.KMI_KEY || "未识别")],
-      ["Root 方案", p.PROBE_ROOT || "未知"],
-      ["cvchg.ko 钩子", (p.PROBE_KO_KMI_OK === "1" ? "KMI 匹配" : "KMI 不匹配") + " · " + (p.PROBE_KO_LOADED === "1" ? "已加载" : "未加载") + " · 探针 " + (p.PROBE_HOOK_OK === "1" ? "正常" : "待就绪")],
-      ["55W PPS", p55Ok ? "可以激活" : "暂不可用（自动回落 33W）"],
+      ["机型与适配", (p.PROBE_MODEL || st.DEVICE_MODEL || "—") + " · " + tierShort],
+      ["系统与 Root", (p.PROBE_BUILD || (p.PROBE_ANDROID ? ("Android " + p.PROBE_ANDROID) : "Android Root")) + " · " + (p.PROBE_ROOT || "KernelSU")],
+      ["内核 / KMI", (p.PROBE_KMI || st.KMI_KEY || "未识别") + (st.KO_ABI ? (" (ko_abi=" + st.KO_ABI + ")") : "")],
+      ["cvchg.ko 七钩子", (kmiOk ? "KMI 匹配" : "用户态包络") + " · " + (koLoaded ? "已加载" : "待加载") + " · 探针" + (hookOk ? "正常" : "待就绪")],
+      ["55W PPS 路线", p.PROBE_DTBO_5A === "1" ? "修改版 5A DTBO 原生解锁" : (p55Ok ? "免改 DTBO Hook G 可激活" : "暂不可用（回落 33W）")],
+      ["电池健康透视", "表显 " + sohUi + rawSoh],
       ["内置 LZ4KDS", lzTxt],
-      ["电池 SOH", p.PROBE_SOH ? (p.PROBE_SOH + "%") : (st.BATT_SOH ? (st.BATT_SOH + "%") : "—")]
+      ["高刷与触控", dispHz + " · 触控 " + touchCh],
+      ["「萤律」桌面壳", apkStatusTxt]
     ];
     var box = document.createElement("div");
     box.className = "wizard-probe";
@@ -1390,14 +1450,14 @@ function wizRender() {
     body.appendChild(box);
     var c = document.createElement("div");
     c.className = "wizard-concl";
-    c.textContent = "结论：" + wizConclusion(p);
+    c.textContent = "自检结论：" + wizConclusion(p, st);
     body.appendChild(c);
   } else if (page === 1) {
     var warns = [
-      ["修改版 DTBO 严禁回锁 BL", "如配合刷入过修改版 DTBO，切勿回锁 Bootloader，否则 AVB 哈希校验失败会直接变砖。"],
-      ["切勿随意抬高专家模式高压与温度红线", "默认安全包络支持一加 Ace 5 Pro 深度定制及其他欧加机型运行时标定；无可用 cvchg.ko 时运行期会自动降级到纯用户态安全包络，保留 50°C 高温退回与 FAILSAFE 锁存。"],
-      ["绝不修改系统分区，卸载即还原", "本工具全部功能均通过运行期节点、overlay 与模块目录生效，关闭开关或卸载模块后即可恢复原厂行为。"],
-      ["内置 LZ4KDS 零侵入且自动熔断", "仅在启用 ZRAM 并选择 lz4kds/lz4kd 时按需写入 KSU preinit，异常启动连续 3 次自动熔断回退原厂，切换原厂算法或关闭即自动清理。"]
+      ["修改版 DTBO 严禁回锁 BL", "如配合「萤律 DTBO」刷入过修改版 DTBO，切勿回锁 Bootloader，否则 AVB 哈希校验失败会直接变砖。"],
+      ["切勿随意抬高专家模式高压与温度红线", "默认安全包络支持一加 Ace 5 Pro 深度定制及其他欧加机型运行时标定；无可用 cvchg.ko 时自动降级纯用户态安全包络，严格保留 50°C 高温退回与 FAILSAFE 锁存。"],
+      ["零改系统分区，关充控 100% 免打扰", "全部功能仅在运行期生效，卸载即还原；若关闭「充电接管总开关」，主页所有充电与 KO 告警将 100% 静默免打扰，其余独立功能各管各的。"],
+      ["内置 LZ4KDS 跨 OTA 自愈与三重熔断", "PKR110 启用内置 lz4kds 时按 CRC 自动选包并在跨 ColorOS 大版本升级后开机自动替换自愈；异常连续 3 次自动熔断回退原厂。"]
     ];
     var list = document.createElement("div");
     list.className = "wizard-risk-list";
@@ -1411,7 +1471,7 @@ function wizRender() {
     });
     body.appendChild(list);
   } else if (page === 2) {
-    var itChg = wizItem(body, "选择起步充电温控档位", "直接复用场景预设单一参数源，与底栏「充电 → 一键场景预设」和 APK 磁贴完全同参，默认「日常均衡」（50.0°C 温控 + 亮屏 8A 快充）：");
+    var itChg = wizItem(body, "选择起步充电温控场景", "与底栏「充电 → 场景预设」、桌面长按快捷方式及下拉「萤律充电」磁贴完全同源，默认「日常均衡」（50.0°C 温控 + 亮屏 8A 快充）：");
     var summaryEl = document.createElement("div");
     summaryEl.className = "wizard-concl";
     var updatePresetPreview = function () {
@@ -1422,7 +1482,8 @@ function wizRender() {
       summaryEl.textContent = "将写入「" + pr.name + "」参数：温控目标 " + (pv.THERMAL_TARGET / 10).toFixed(1) +
         "°C · 亮屏上限 " + (pv.BRIGHT_SCREEN_CAP_ENABLE ? (pv.BRIGHT_SCREEN_CAP_MAX + " mA") : "原厂") +
         " · 息屏上限 " + pv.SCREEN_OFF_CAP_MAX + " mA · UFCS " + pv.UFCS_CAP_MAX + " / PPS " + pv.PPS_CAP_MAX + " / SVOOC " + pv.SVOOC_CAP_MAX + " mA" +
-        (wizard.values.pps55wKoOptIn === true ? " · 并额外开启免 DTBO 55W PPS" : "") + "。";
+        (wizard.values.pps55wKoOptIn === true ? " · 开启免 DTBO 55W PPS" : "") +
+        (wizard.values.pdBoostOptIn === true ? " · 开启 9V PD 有线提速" : "") + "。";
     };
     wizOpts(itChg, [
       { label: "日常均衡（默认 · 50°C / 亮屏 8A）", value: "daily" },
@@ -1430,66 +1491,127 @@ function wizRender() {
       { label: "低温护电池（41°C / 亮屏 4.5A）", value: "gentle" },
       { label: "边玩边充（39°C / 亮屏 3.5A）", value: "gaming" }
     ], "chargePreset", updatePresetPreview);
-    var itPps = wizItem(body, "免 DTBO 55W PPS 补丁（独立选项）", "仅当显式勾选开启时才会写入 PPS_55W_KO_ENABLE=1；默认保持当前设置，不改动预设字段。");
+    var itPps = wizItem(body, "免改 DTBO 55W PPS（Hook G 独立选项）", "原厂 3A DTBO 下运行期安全对齐电芯 OCP 解锁 5A PPS；默认保持当前设置，仅显式选择开启时写入。");
     wizOpts(itPps, [
       { label: "保持当前设置（默认）", value: false },
-      { label: "同时开启免 DTBO 55W PPS", value: true }
+      { label: "开启免 DTBO 55W PPS", value: true }
     ], "pps55wKoOptIn", updatePresetPreview);
+    var itPd = wizItem(body, "固定档 9V PD 有线充电提速（独立选项）", "针对充电宝与普通 9V PD 充电器适度抬升输入/电池电流（≥8V 施密特门控，5V 电脑口绝不介入）：");
+    wizOpts(itPd, [
+      { label: "保持当前设置（默认）", value: false },
+      { label: "开启 9V PD 提速（2200 mA）", value: true }
+    ], "pdBoostOptIn", updatePresetPreview);
     updatePresetPreview();
     body.appendChild(summaryEl);
     var tipChg = document.createElement("div");
     tipChg.className = "wizard-concl";
-    tipChg.textContent = "提示：自定义停充、夜间慢充、前台应用联动、本次协议互斥预设、55W PPS 与专家参数均整理在底栏「充电」页，可随时按需探索，每页顶部都有「💡 如何设置」指引。";
+    tipChg.textContent = "导览：自定义停充与旁路、跨午夜夜间慢充、前台应用联动均位于「充电」页；首页点击限流条右侧「选票 ›」可透视实时 Votable 胜出选票，点击电量环可进入独立「电池全部数据」真健康体检页。";
     body.appendChild(tipChg);
   } else if (page === 3) {
     var lzOk = st.ZRAM_LZ4KDS_BUILTIN_SUPPORTED === "1" && st.ZRAM_LZ4KDS_CONFLICT !== "1";
-    var itZ = wizItem(body, "ZRAM 内存压缩起步建议", "默认不接管以保持系统原厂状态；若希望大幅提升后台留存可直接开启 16G ZRAM。");
-    var zOpts = [
-      { label: "暂不接管（保持默认）", value: "off" },
-      { label: "开启 16G · 原厂算法", value: "stock" }
-    ];
-    if (lzOk) zOpts.push({ label: "开启 16G · 内置 LZ4KDS（推荐 · 需重启）", value: "lz4kds" });
+    var curZramDesc = st.ZRAM_ACTIVE === "1"
+      ? ("当前生效：" + (Math.round((parseInt(st.ZRAM_SIZE_ACTIVE_MB, 10) || 16384) / 1024)) + "G · " + (st.ZRAM_ALGO_ACTIVE || "原厂"))
+      : "当前未接管（保持系统原厂 ZRAM）";
+    var itZ = wizItem(body, "ZRAM 与 LZ4KDS 内存压缩", curZramDesc + "；如需显著提升后台留存可一键开启 16G 压缩：");
+    var zOpts = st.CFG_ZRAM_ENABLE === "1"
+      ? [{ label: "保持当前 ZRAM 配置（默认）", value: "keep" }, { label: "关闭 ZRAM 接管", value: "off" }]
+      : [{ label: "暂不接管（保持默认）", value: "off" }];
+    zOpts.push({ label: "开启 16G · 原厂算法", value: "stock" });
+    if (lzOk) zOpts.push({ label: "开启 16G · 内置 LZ4KDS（PKR110 推荐）", value: "lz4kds" });
     wizOpts(itZ, zOpts, "zramChoice");
+
+    var curTouchHz = st.CFG_TOUCH_ENABLE === "0" ? "未开启" : ((st.CFG_TOUCH_RATE || "240") + "Hz");
+    var itTouch = wizItem(body, "全局触控采样率优化", "当前配置：" + curTouchHz + "（后续还可在「功能 → 触控采样率」按应用单独绑定采样率）：");
+    wizOpts(itTouch, [
+      { label: "保持当前（" + curTouchHz + "）", value: "keep" },
+      { label: "360Hz（电竞跟手）", value: "360" },
+      { label: "240Hz（日常均衡）", value: "240" },
+      { label: "120Hz（原厂省电）", value: "120" }
+    ], "touchChoice");
+
+    var curVol = st.CFG_MEDIA_VOLUME_STEPS && st.CFG_MEDIA_VOLUME_STEPS !== "0" ? (st.CFG_MEDIA_VOLUME_STEPS + " 阶") : "原厂阶数";
+    var itVol = wizItem(body, "媒体音量细腻度（重启生效）", "当前配置：" + curVol + "；增加阶数可让夜间低音量调节更平滑：");
+    wizOpts(itVol, [
+      { label: "保持当前（" + curVol + "）", value: "keep" },
+      { label: "30 阶（适中推荐）", value: "30" },
+      { label: "50 阶（精细微调）", value: "50" },
+      { label: "原厂默认", value: "0" }
+    ], "volumeChoice");
+
+    var curUv = st.CFG_SHUTDOWN_ENABLE === "0" ? "已关闭" : ((st.CFG_GAUGE_SHUTDOWN_VOLTAGE || "2800") + "mV");
+    var itUv = wizItem(body, "硅碳电池底压解容", "当前配置：" + curUv + "；适度下探软件关机电压可释放硅碳负极低电量余量：");
+    wizOpts(itUv, [
+      { label: "保持当前（" + curUv + "）", value: "keep" },
+      { label: "开启 2800mV（推荐）", value: "2800" },
+      { label: "关闭解容（恢复原厂）", value: "off" }
+    ], "uvChoice");
 
     var action = wizApkAction(p);
     if (action === "install" || action === "update") {
       var itApk = wizItem(
         body,
-        action === "update" ? "更新内置 APK 壳" : "安装内置 APK 壳",
+        action === "update" ? "升级「萤律」App 桌面入口" : "安装「萤律」App 桌面入口",
         action === "update"
-          ? ("当前已装 v" + (p.PROBE_APK_NAME || p.PROBE_APK_VERSION || "?") + "，模块内置新版 v" + (p.PROBE_BUNDLED_VER || "?") + "。")
-          : "可将 WebUI 封装为独立桌面应用，并支持下拉快捷磁贴与充电实时通知；不安装也可继续从管理器使用。"
+          ? ("当前已装 " + (p.PROBE_APK_NAME || p.PROBE_APK_VERSION || "?") + "，内置新版 V2.5.3（" + (p.PROBE_BUNDLED_VER || "20503") + "）支持桌面 2×2 零耗电小组件、长按快捷菜单、插电双按钮通知、拔线小结与预测性返回。")
+          : "一键安装桌面「萤律」App（解锁 2×2 状态小组件、长按图标切档、「萤律充电」磁贴、插电进度通知、拔线战报与诊断包系统分享）；纯管理器用户也可暂不安装。"
       );
-      wizOpts(itApk, [{ label: action === "update" ? "更新" : "安装", value: "1" }, { label: "暂不", value: "0" }], "apk");
+      wizOpts(itApk, [{ label: action === "update" ? "一并升级（推荐）" : "一并安装（推荐）", value: "1" }, { label: "暂不安装", value: "0" }], "apk");
+    } else if (action === "current") {
+      var apkOk = document.createElement("div");
+      apkOk.className = "wizard-concl";
+      apkOk.textContent = "✓ 「萤律」App 桌面入口（" + (p.PROBE_APK_NAME || "V2.5.3") + "）已就绪：桌面 2×2 小组件、快捷磁贴与实时通知可在「设置 → 『萤律』App 桌面入口」细调。";
+      body.appendChild(apkOk);
     }
 
     var tipFeat = document.createElement("div");
     tipFeat.className = "wizard-concl";
-    tipFeat.textContent = "提示：触控采样率（默认 360Hz）、媒体音量（默认 30 阶）、亮屏恢复超频高刷、电池解容与防超级省电均在底栏「功能」页随时调整。";
+    tipFeat.textContent = "更多性能项：「亮屏/解锁恢复超频高刷」（支持外部超频守护自动让渡与屏下指纹 LHBM 避让）及「1% 防超级省电」均可在底栏「功能」页按需开启。";
     body.appendChild(tipFeat);
   } else {
-    var itStyle = wizItem(body, "选择界面设计语言", "仅维护 MIUIX 与 Material 3 两套风格，点击即可实时预览切换：");
-    wizOpts(itStyle, [
-      { label: "MIUIX（悬浮毛玻璃）", value: "miuix" },
-      { label: "Material 3（高对比色阶）", value: "material" }
-    ], "uiStyle", function (v) {
-      var btn = document.querySelector('.style-seg-btn[data-ui-style="' + v + '"]');
-      if (btn) btn.click();
+    var itPreset = wizItem(body, "招牌配色方案（实时预览）", "出厂默认启用专属「萤律青」（亮色流萤晴空翡翠金 × 深色琉璃宝蓝蝶翼），也可切换经典科技蓝：");
+    wizOpts(itPreset, [
+      { label: "萤律青（默认招牌）", value: "tempo_mint" },
+      { label: "默认蓝（经典高对比）", value: "default" }
+    ], "themePreset", function (v) {
+      applyThemePreset(v, false);
     });
 
-    var itTheme = wizItem(body, "选择明暗主题", "默认跟随系统外观，也可固定为亮色或暗色：");
+    var itSubcard = wizItem(body, "亮色小卡片底色风格（实时预览）", "白底描边层次清爽分明；沉浸融合让全站小卡、弹层与提醒框晶透融入大卡渐变：");
+    wizOpts(itSubcard, [
+      { label: "白底描边（默认）", value: "pearl" },
+      { label: "沉浸融合（全站通透）", value: "immersive" }
+    ], "subcardStyle", function (v) {
+      applySubcardStyle(v, false);
+    });
+
+    var itStyle = wizItem(body, "界面设计语言", "支持 MIUIX（悬浮毛玻璃）与 Material 3（高对比色阶）实时互切：");
+    wizOpts(itStyle, [
+      { label: "MIUIX（默认毛玻璃）", value: "miuix" },
+      { label: "Material 3", value: "material" }
+    ], "uiStyle", function (v) {
+      applyUiStyle(v, false);
+    });
+
+    var itTheme = wizItem(body, "明暗主题模式", "默认跟随系统日夜切换，也可固定为亮色或暗色：");
     wizOpts(itTheme, [
       { label: "跟随系统", value: "auto" },
-      { label: "亮色", value: "light" },
-      { label: "暗色", value: "dark" }
+      { label: "固定亮色", value: "light" },
+      { label: "固定暗色", value: "dark" }
     ], "themeMode", function (v) {
-      var btn = document.querySelector('.theme-seg-btn[data-theme-mode="' + v + '"]');
-      if (btn) btn.click();
+      applyThemeMode(v, false);
+    });
+
+    var itDensity = wizItem(body, "信息显示密度", "老玩家推荐默认「专家模式」呈现完整四宫格遥测；偏爱极简可选「简洁模式」（保护告警恒可见）：");
+    wizOpts(itDensity, [
+      { label: "专家完整仪表（默认）", value: "expert" },
+      { label: "简洁清爽模式", value: "simple" }
+    ], "uiDensity", function (v) {
+      applyUiDensity(v, false);
     });
 
     var comm = document.createElement("div");
     comm.className = "wizard-concl";
-    comm.textContent = "遇到问题可在底栏「诊断」页一键检测冲突模块并导出脱敏诊断包，欢迎前往 GitHub Issues 或加入 Project MHT QQ 群（1139289736）交流反馈。";
+    comm.textContent = "更多个性化：全局壁纸裁剪、首页状态卡背景图、预测性/横移返回手势、75%–125% 全局界面缩放与无视主页警告，均已归入「设置 → 外观与主题」六宫格中心。";
     body.appendChild(comm);
 
     var qqBtn = document.createElement("button");
@@ -1536,12 +1658,28 @@ function wizBuildPairs() {
   if (v.pps55wKoOptIn === true) {
     pairs.push("PPS_55W_KO_ENABLE=1");
   }
+  if (v.pdBoostOptIn === true) {
+    pairs.push("PD_WIRED_BOOST_ENABLE=1");
+  }
   if (v.zramChoice === "lz4kds") {
     pairs.push("ZRAM_ENABLE=1", "ZRAM_SIZE_MB=16384", "ZRAM_ALGO=lz4kds");
   } else if (v.zramChoice === "stock") {
     var algos = String(p.PROBE_ZRAM_ALGOS || "").split(/\s+/).filter(Boolean);
     var defAlgo = String(p.PROBE_ZRAM_DEFAULT_ALGO || "").trim() || (algos.indexOf("zstd") >= 0 ? "zstd" : (algos[0] || "lz4"));
     pairs.push("ZRAM_ENABLE=1", "ZRAM_SIZE_MB=16384", "ZRAM_ALGO=" + defAlgo);
+  } else if (v.zramChoice === "off") {
+    pairs.push("ZRAM_ENABLE=0");
+  }
+  if (v.touchChoice === "120" || v.touchChoice === "240" || v.touchChoice === "360") {
+    pairs.push("TOUCH_ENABLE=1", "TOUCH_RATE=" + v.touchChoice);
+  }
+  if (v.volumeChoice === "0" || v.volumeChoice === "30" || v.volumeChoice === "50") {
+    pairs.push("MEDIA_VOLUME_STEPS=" + v.volumeChoice);
+  }
+  if (v.uvChoice === "2800") {
+    pairs.push("SHUTDOWN_ENABLE=1", "GAUGE_SHUTDOWN_VOLTAGE=2800");
+  } else if (v.uvChoice === "off") {
+    pairs.push("SHUTDOWN_ENABLE=0");
   }
   return pairs;
 }
