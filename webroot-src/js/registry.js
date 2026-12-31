@@ -338,8 +338,16 @@ export var FUTURE_SLOTS = [
   "bundle-preview"
 ];
 
-/* 主题配色方案预设（含决策 2A 候选招牌主题「萤律青」） */
+/* 主题配色方案预设（出厂默认启用招牌主题「萤律青」，保留经典「默认蓝」随时一键切换） */
 export var THEME_PRESETS = [
+  {
+    id: "tempo_mint",
+    name: "萤律青",
+    accentLight: "#0ea8a6",
+    accentDark: "#4ae6ff",
+    accentBase: "#0ea8a6",
+    desc: "流萤晴空翡翠金（亮色）× 琉璃宝蓝蝶翼（深色）招牌主题（默认）"
+  },
   {
     id: "default",
     name: "默认蓝",
@@ -347,14 +355,6 @@ export var THEME_PRESETS = [
     accentDark: "#91b5ff",
     accentBase: "#3482ff",
     desc: "经典高对比科技蓝"
-  },
-  {
-    id: "tempo_mint",
-    name: "萤律青",
-    accentLight: "#0b6b68",
-    accentDark: "#5ce6cc",
-    accentBase: "#0b6b68",
-    desc: "呼应「萤翼」深靛青 + 清透薄荷青招牌配色（候选）"
   }
 ];
 

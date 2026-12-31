@@ -126,7 +126,19 @@ public final class MainActivity extends Activity {
     }
 
     private int bgColor() {
-        return isNightMode() ? Color.BLACK : Color.parseColor("#F7F7FA");
+        return isNightMode() ? Color.parseColor("#0E152B") : Color.parseColor("#EBF4FA");
+    }
+
+    /** 供 KsuBridge.syncSystemBars 同步宿主容器底色（兼容前端手动亮/暗切换与 AMOLED 纯黑模式）。 */
+    void applyHostBackdrop(boolean isDark, boolean isAmoled) {
+        int c = isDark ? (isAmoled ? Color.BLACK : Color.parseColor("#0E152B"))
+                : Color.parseColor("#EBF4FA");
+        if (root != null) {
+            root.setBackgroundColor(c);
+        }
+        if (webView != null) {
+            webView.setBackgroundColor(c);
+        }
     }
 
     /**
@@ -694,7 +706,7 @@ public final class MainActivity extends Activity {
 
         TextView tv = new TextView(this);
         tv.setText("正在启动「萤律」…");
-        tv.setTextColor(isNightMode() ? Color.parseColor("#B0B3B8") : Color.parseColor("#6B6B70"));
+        tv.setTextColor(isNightMode() ? Color.parseColor("#B8CDF0") : Color.parseColor("#3E5D70"));
         tv.setTextSize(14f);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -737,7 +749,7 @@ public final class MainActivity extends Activity {
         btn.setTextSize(15f);
         btn.setTextColor(Color.WHITE);
         btn.setGravity(Gravity.CENTER);
-        btn.setBackgroundColor(Color.parseColor("#15A89E"));
+        btn.setBackgroundColor(Color.parseColor("#0EA8A6"));
         btn.setPadding(dp(28), dp(12), dp(28), dp(12));
         btn.setOnClickListener(new View.OnClickListener() {
             @Override

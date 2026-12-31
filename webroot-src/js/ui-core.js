@@ -1,5 +1,5 @@
 /* 梦华萤律（Menghua Tempo）WebUI —— ui-core 模块（由 webroot-src 构建为 webroot/app.js） */
-import { ACCENT_DEFAULT, ACCENT_KEY, TEMPO_MINT_DARK, TEMPO_MINT_LIGHT, UI_DENSITY_KEY, UI_FAVORITES_KEY, UI_FONT_SCALE_KEY, UI_HOME_CONFIG_KEY, UI_PREFS_MIGRATED_KEY, UI_STYLE_KEY, UI_STYLE_LABELS, UI_STYLE_ORDER, UI_THEME_COMBOS_KEY, UI_THEME_KEY, UI_THEME_PRESET_KEY } from "./constants.js";
+import { ACCENT_DEFAULT, ACCENT_KEY, TEMPO_MINT_DARK, TEMPO_MINT_LIGHT, UI_DENSITY_KEY, UI_FAVORITES_KEY, UI_FONT_SCALE_KEY, UI_HOME_CONFIG_KEY, UI_PREFS_MIGRATED_KEY, UI_STYLE_KEY, UI_STYLE_LABELS, UI_STYLE_ORDER, UI_THEME_COMBOS_KEY, UI_THEME_KEY, UI_THEME_PRESET_DEFAULT, UI_THEME_PRESET_KEY } from "./constants.js";
 import { $, getShellFeatures, hasKsu, onEl, readModuleUiPrefs, setBridgeToast, writeModuleUiPrefs } from "./bridge.js";
 import { readUiPref, runtime, state, writeUiPref } from "./state.js";
 import { computeEffectiveFontScale, rectsIntersect } from "./strategy.js";
@@ -839,12 +839,12 @@ function isResolvedDarkTheme() {
 var uiPrefsSyncTimer = 0;
 export function collectUiPrefsSnapshot() {
   var out = {
-    v: 2,
+    v: 3,
     uiStyle: readUiPref(UI_STYLE_KEY, "miuix"),
     themeMode: readUiPref(UI_THEME_KEY, "auto"),
     amoledDark: readUiPref("mht_amoled_dark", "0"),
-    accent: readUiPref(ACCENT_KEY, ACCENT_DEFAULT),
-    themePreset: readUiPref(UI_THEME_PRESET_KEY, "default"),
+    accent: readUiPref(ACCENT_KEY, TEMPO_MINT_LIGHT),
+    themePreset: readUiPref(UI_THEME_PRESET_KEY, UI_THEME_PRESET_DEFAULT),
     fontScaleMode: readUiPref(UI_FONT_SCALE_KEY, "system"),
     uiDensity: readUiPref(UI_DENSITY_KEY, "expert")
   };
@@ -1007,8 +1007,26 @@ function syncPresetButtons(presetId) {
   }
 }
 
+function isTempoMintHex(hex) {
+  var h = String(hex || "").toLowerCase();
+  return h === TEMPO_MINT_LIGHT || h === TEMPO_MINT_DARK || h === "#0b6b68" || h === "#5ce6cc";
+}
+
+function resolveSavedThemePreset() {
+  var rawPreset = "";
+  try { rawPreset = localStorage.getItem(UI_THEME_PRESET_KEY) || ""; } catch (e) {}
+  if (rawPreset === "tempo_mint") return "tempo_mint";
+  if (rawPreset === "default") return "default";
+  var rawAccent = "";
+  try { rawAccent = (localStorage.getItem(ACCENT_KEY) || "").toLowerCase(); } catch (e) {}
+  if (rawAccent && isHexColor(rawAccent) && !isTempoMintHex(rawAccent)) {
+    return "default";
+  }
+  return UI_THEME_PRESET_DEFAULT;
+}
+
 function refreshAccentForTheme() {
-  var preset = readUiPref(UI_THEME_PRESET_KEY, "default");
+  var preset = resolveSavedThemePreset();
   if (preset === "tempo_mint") {
     applyThemePreset("tempo_mint", false, true);
   } else {
@@ -1017,7 +1035,7 @@ function refreshAccentForTheme() {
 }
 
 export function applyThemePreset(presetId, notify, skipSync) {
-  var pid = presetId === "tempo_mint" ? "tempo_mint" : "default";
+  var pid = presetId === "default" ? "default" : "tempo_mint";
   state.themePreset = pid;
   writeUiPref(UI_THEME_PRESET_KEY, pid);
   var root = document.documentElement;
@@ -1029,13 +1047,13 @@ export function applyThemePreset(presetId, notify, skipSync) {
     root.style.setProperty("--accent-base", effHex);
     root.style.setProperty("--accent-rgb", c.r + "," + c.g + "," + c.b);
     root.style.setProperty("--md-primary", effHex);
-    root.style.setProperty("--md-on-primary", dark ? "#072524" : "#ffffff");
-    root.style.setProperty("--mx-on-primary", dark ? "#072524" : "#ffffff");
+    root.style.setProperty("--md-on-primary", dark ? "#061830" : "#ffffff");
+    root.style.setProperty("--mx-on-primary", dark ? "#061830" : "#ffffff");
     writeUiPref(ACCENT_KEY, TEMPO_MINT_LIGHT);
     syncPresetButtons("tempo_mint");
     var sws = document.querySelectorAll(".accent-swatch[data-accent]");
     for (var i = 0; i < sws.length; i++) {
-      var isMint = String(sws[i].getAttribute("data-accent")).toLowerCase() === TEMPO_MINT_LIGHT;
+      var isMint = isTempoMintHex(sws[i].getAttribute("data-accent"));
       sws[i].classList.toggle("active", isMint);
       sws[i].setAttribute("aria-pressed", isMint ? "true" : "false");
     }
@@ -1045,7 +1063,7 @@ export function applyThemePreset(presetId, notify, skipSync) {
     if (hexIn && document.activeElement !== hexIn) hexIn.value = effHex.toUpperCase();
     var tip = $("accentTip");
     if (tip) {
-      tip.textContent = "已启用「萤律青（Tempo Mint）」候选主题：亮色深青 #0B6B68 / 深色薄荷青 #5CE6CC（对比度 ≥5.4:1，不覆盖保护语义色）。";
+      tip.textContent = "已启用默认招牌主题「萤律青」：亮色流萤晴空翡翠金（#0EA8A6）/ 深色琉璃宝蓝蝶翼（#4AE6FF），不覆盖保护语义色。";
     }
     if (notify) toast("已切换主题方案：萤律青");
     if (!skipSync) scheduleUiPrefsSync();
@@ -1059,7 +1077,7 @@ export function applyThemePreset(presetId, notify, skipSync) {
 
 export function applyAccent(hex, notify, skipSync) {
   var next = isHexColor(hex) ? hex.toLowerCase() : ACCENT_DEFAULT;
-  var isMintHex = next === TEMPO_MINT_LIGHT || next === TEMPO_MINT_DARK;
+  var isMintHex = isTempoMintHex(next);
   if (isMintHex && !skipSync) {
     applyThemePreset("tempo_mint", notify, skipSync);
     return;
@@ -1117,7 +1135,7 @@ export function initAccent() {
   for (var i = 0; i < sws.length; i++) {
     sws[i].addEventListener("click", function () {
       var val = this.getAttribute("data-accent");
-      if (String(val || "").toLowerCase() === TEMPO_MINT_LIGHT) {
+      if (isTempoMintHex(val)) {
         applyThemePreset("tempo_mint", true);
       } else {
         applyAccent(val, true);
@@ -1144,7 +1162,7 @@ export function initAccent() {
     applyAccent(raw, true);
   });
 
-  onEl("accentResetBtn", "click", function () { applyThemePreset("default", true); });
+  onEl("accentResetBtn", "click", function () { applyThemePreset("tempo_mint", true); });
 
   onEl("accentColor", "input", function () { applyAccent(this.value, false); });
 
@@ -1155,7 +1173,7 @@ export function initAccent() {
     });
   }
 
-  var savedPreset = readUiPref(UI_THEME_PRESET_KEY, "default");
+  var savedPreset = resolveSavedThemePreset();
   if (savedPreset === "tempo_mint") {
     applyThemePreset("tempo_mint", false, true);
   } else {
@@ -1277,7 +1295,8 @@ export async function syncUiPrefsFromModule() {
     writeUiPref("mht_amoled_dark", p.amoledDark);
     if (document.documentElement) document.documentElement.classList.toggle("amoled-dark", p.amoledDark === "1");
   }
-  if (p.themePreset === "tempo_mint") {
+  var isLegacyDefaultOnly = (!p.v || Number(p.v) < 3) && p.themePreset === "default" && String(p.accent || "").toLowerCase() === ACCENT_DEFAULT;
+  if (p.themePreset === "tempo_mint" || isLegacyDefaultOnly || isTempoMintHex(p.accent)) {
     applyThemePreset("tempo_mint", false, true);
   } else if (typeof p.accent === "string" && isHexColor(p.accent)) {
     applyAccent(p.accent, false, true);

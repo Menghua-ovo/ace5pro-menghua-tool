@@ -18,8 +18,9 @@ export var UI_STYLE_LABELS = { miuix: "MIUIX", material: "Material 3" };
 export var UI_STYLE_ORDER = ["miuix", "material"];
 export var ACCENT_KEY = "mht_accent";
 export var ACCENT_DEFAULT = "#3482ff";
-export var TEMPO_MINT_LIGHT = "#0b6b68";
-export var TEMPO_MINT_DARK = "#5ce6cc";
+export var UI_THEME_PRESET_DEFAULT = "tempo_mint";
+export var TEMPO_MINT_LIGHT = "#0ea8a6";
+export var TEMPO_MINT_DARK = "#4ae6ff";
 export var DTBO_TOOL_PKG = "com.menghuaovo.ace5pro.dtbotweaker";
 export var DTBO_REPO_URL = "https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker";
 

@@ -37,7 +37,7 @@ export var state = {
   fontScaleMode: "system",
   hostFontScale: 1.0,
   uiDensity: "expert",
-  themePreset: "default",
+  themePreset: "tempo_mint",
   touchSelectedName: "",
   touchDelErrors: {},
   favorites: [],

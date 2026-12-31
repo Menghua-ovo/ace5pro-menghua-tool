@@ -125,6 +125,7 @@ public final class KsuBridge {
                     if (window == null) {
                         return;
                     }
+                    activity.applyHostBackdrop(isDark, isAmoled);
                     window.setStatusBarColor(Color.TRANSPARENT);
                     window.setNavigationBarColor(Color.TRANSPARENT);
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

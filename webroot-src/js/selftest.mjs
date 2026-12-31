@@ -1402,9 +1402,9 @@ check("5A writeOutcome saved_apply_failed unknown rollback", woRbUnk.hasPartialF
 var woWf = summarizeWriteOutcome({ APPLY_STAGE: "write_failed", DETAIL: "disk_full" }, {}, {});
 check("5A writeOutcome write_failed keeps draft msg", woWf.stage === "write_failed" && woWf.hasPartialFail && woWf.message.indexOf("修改仍保留") >= 0);
 
-// 12.5) 2A 萤律青与七类语义色令牌 & 动态留白
-checkEq("5A 2A TEMPO_MINT light/dark constants", TEMPO_MINT_LIGHT + "/" + TEMPO_MINT_DARK, "#0b6b68/#5ce6cc");
-check("5A THEME_PRESETS includes tempo_mint", THEME_PRESETS.some(function (t) { return t.id === "tempo_mint" && t.accentLight === "#0b6b68" && t.accentDark === "#5ce6cc"; }));
+// 12.5) 2A 萤律青定调版（默认开启 + B亮色流萤晴空翡翠金 / A暗色琉璃宝蓝蝶翼 + 方案三双矢量徽标）与七类语义色令牌
+checkEq("5A 2A TEMPO_MINT light/dark constants", TEMPO_MINT_LIGHT + "/" + TEMPO_MINT_DARK, "#0ea8a6/#4ae6ff");
+check("5A THEME_PRESETS includes tempo_mint first as default", THEME_PRESETS[0] && THEME_PRESETS[0].id === "tempo_mint" && THEME_PRESETS[0].accentLight === "#0ea8a6" && THEME_PRESETS[0].accentDark === "#4ae6ff");
 check("5A style.css & material.css define tempo_mint and semantic tokens",
   styleCss.indexOf('data-theme-preset="tempo_mint"') >= 0 &&
   styleCss.indexOf("--mx-green-text: #126f47;") >= 0 &&
@@ -1413,9 +1413,16 @@ check("5A style.css & material.css define tempo_mint and semantic tokens",
   styleCss.indexOf("--mx-danger-text: #b62d36;") >= 0 &&
   styleCss.indexOf("--save-bar-h") >= 0 &&
   styleCss.indexOf("--kb-inset") >= 0 &&
+  styleCss.indexOf("url(#tempoRingGrad)") >= 0 &&
   materialCss.indexOf('data-theme-preset="tempo_mint"') >= 0 &&
-  materialCss.indexOf("--md-primary: #0b6b68;") >= 0 &&
-  materialCss.indexOf("--md-on-primary: #072524;") >= 0);
+  materialCss.indexOf("--md-primary: #0ea8a6;") >= 0 &&
+  materialCss.indexOf("--md-on-primary: #061830;") >= 0);
+check("5A index.html embeds brand-app-logo, sub-mono-wing, hero-wing-emblem and default tempo_mint",
+  htmlText.indexOf('data-theme-preset="tempo_mint"') >= 0 &&
+  htmlText.indexOf('class="brand-app-logo"') >= 0 &&
+  htmlText.indexOf('class="sub-mono-wing"') >= 0 &&
+  htmlText.indexOf('class="hero-wing-emblem"') >= 0 &&
+  htmlText.indexOf('id="tempoRingGrad"') >= 0);
 check("5A style.css has wallpaper badge backdrop and prefers-reduced-motion",
   styleCss.indexOf("html.has-wallpaper #ovSvcPill") >= 0 &&
   styleCss.indexOf("prefers-reduced-motion: reduce") >= 0);
@@ -1484,7 +1491,7 @@ check("5C.5 renderNotices gates hookReason/KMI/tfg/shell_inject/bypass_buck/isHt
 
 // 13) V3.4.0 Wave 2 (W2-WEBUI-5BCD)：去单机型死绑、外机 LZ4KDS 门控、第 20 页电池详情、8 大情境、待处理 5C.5 免打扰、全局搜索与个性化套件
 // 13.1) 去单机型死绑与多 KMI 文案同步
-check("W2 index.html topbar subtitle removes Ace 5 Pro suffix", htmlText.indexOf('<p class="subtitle">Menghua Tempo</p>') >= 0 && htmlText.indexOf("Menghua Tempo · Ace 5 Pro") < 0);
+check("W2 index.html topbar subtitle removes Ace 5 Pro suffix", htmlText.indexOf("<span>Menghua Tempo</span>") >= 0 && htmlText.indexOf("Menghua Tempo · Ace 5 Pro") < 0);
 check("W2 overview.js removes Ace 5 Pro from fallback notice and uses multi-KMI copy",
   ovText.indexOf("Ace 5 Pro 已进入用户态安全降级") < 0 &&
   ovText.indexOf("已进入用户态安全降级（内核钩子不可用）") >= 0 &&

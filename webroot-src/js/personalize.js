@@ -541,8 +541,8 @@ function captureCurrentThemeCombo(name) {
     uiStyle: readUiPref("mht_ui_style", "miuix"),
     themeMode: readUiPref("mht_theme", "auto"),
     amoledDark: readUiPref("mht_amoled_dark", "0"),
-    themePreset: readUiPref("mht_theme_preset", "default"),
-    accent: readUiPref("mht_accent", "#3482ff"),
+    themePreset: readUiPref("mht_theme_preset", "tempo_mint"),
+    accent: readUiPref("mht_accent", "#0ea8a6"),
     fontScaleMode: readUiPref("mht_font_scale", "system"),
     uiDensity: readUiPref("mht_density", "expert")
   };
@@ -696,8 +696,8 @@ export function initPersonalize() {
       uiStyle: "miuix",
       themeMode: "auto",
       amoledDark: "0",
-      themePreset: "default",
-      accent: "#3482ff",
+      themePreset: "tempo_mint",
+      accent: "#0ea8a6",
       fontScaleMode: "system",
       uiDensity: "expert"
     });

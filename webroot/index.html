@@ -1,15 +1,20 @@
 <!doctype html>
-<html lang="zh-CN" data-ui-style="miuix">
+<html lang="zh-CN" data-ui-style="miuix" data-theme-preset="tempo_mint">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <title>梦华萤律（Menghua Tempo）</title>
-  <!-- 首帧底色防白闪：早于外部样式表声明亮/暗背景 -->
+  <!-- 首帧底色防白闪：早于外部样式表声明亮/暗背景（含默认萤律青与经典灰白双态） -->
   <style>
     html { height: 100%; background: #f5f6f8; }
+    html[data-theme-preset="tempo_mint"] { background: #ebf4fa; }
     html[data-theme="dark"] { background: #101114; }
-    @media (prefers-color-scheme: dark) { html:not([data-theme="light"]) { background: #101114; } }
+    html[data-theme="dark"][data-theme-preset="tempo_mint"] { background: #0e152b; }
+    @media (prefers-color-scheme: dark) {
+      html:not([data-theme="light"]) { background: #101114; }
+      html:not([data-theme="light"])[data-theme-preset="tempo_mint"] { background: #0e152b; }
+    }
     body { margin: 0; height: 100%; overflow: hidden; }
   </style>
   <script>
@@ -24,7 +29,10 @@
         var d = localStorage.getItem("mht_density");
         root.setAttribute("data-density", d === "simple" ? "simple" : "expert");
         var p = localStorage.getItem("mht_theme_preset");
-        if (p === "tempo_mint") root.setAttribute("data-theme-preset", "tempo_mint");
+        var ac = (localStorage.getItem("mht_accent") || "").toLowerCase();
+        var isMintAc = !ac || ac === "#0ea8a6" || ac === "#4ae6ff" || ac === "#0b6b68" || ac === "#5ce6cc";
+        if (p === "default" || (!p && !isMintAc)) root.removeAttribute("data-theme-preset");
+        else root.setAttribute("data-theme-preset", "tempo_mint");
         var fs = localStorage.getItem("mht_font_scale");
         if (fs === "100" || fs === "115" || fs === "130") {
           var v = Number(fs) / 100;
@@ -36,8 +44,8 @@
     })();
   </script>
   <link rel="stylesheet" href="https://mui.kernelsu.org/internal/insets.css">
-  <link rel="stylesheet" href="style.css?v=32008">
-  <link rel="stylesheet" href="material.css?v=32008">
+  <link rel="stylesheet" href="style.css?v=32009">
+  <link rel="stylesheet" href="material.css?v=32009">
 </head>
 <body>
   <div class="wp-layer" id="wpLayer" aria-hidden="true" hidden>
@@ -50,9 +58,48 @@
     <header class="topbar">
       <div class="topbar-inner" id="topbarMain">
         <div class="topbar-left">
+          <span class="brand-app-logo" aria-hidden="true">
+            <svg viewBox="0 0 512 512" aria-hidden="true">
+              <defs>
+                <radialGradient id="mhtAppLogo_ink" gradientUnits="userSpaceOnUse" cx="239" cy="200" r="331"><stop stop-color="#204554"/><stop offset=".58" stop-color="#0d2639"/><stop offset="1" stop-color="#071328"/></radialGradient>
+                <radialGradient id="mhtAppLogo_wash"><stop stop-color="#25edd7" stop-opacity=".29"/><stop offset="1" stop-color="#18aea9" stop-opacity="0"/></radialGradient>
+                <radialGradient id="mhtAppLogo_goldwash"><stop stop-color="#ffbb56" stop-opacity=".53"/><stop offset="1" stop-color="#ef912f" stop-opacity="0"/></radialGradient>
+                <linearGradient id="mhtAppLogo_pearl" gradientUnits="userSpaceOnUse" x1="134" y1="147" x2="198" y2="267"><stop stop-color="#fffdf1"/><stop offset=".54" stop-color="#e9f5f9"/><stop offset="1" stop-color="#98bcdb"/></linearGradient>
+                <linearGradient id="mhtAppLogo_edge" gradientUnits="userSpaceOnUse" x1="96" y1="166" x2="202" y2="261"><stop stop-color="#dde9f5"/><stop offset=".63" stop-color="#a6b6d2"/><stop offset="1" stop-color="#687f9b"/></linearGradient>
+                <linearGradient id="mhtAppLogo_jade" gradientUnits="userSpaceOnUse" x1="225" y1="257" x2="108" y2="360"><stop stop-color="#ebffe3"/><stop offset=".4" stop-color="#79f6d0"/><stop offset="1" stop-color="#15c4ba"/></linearGradient>
+                <linearGradient id="mhtAppLogo_wake" gradientUnits="userSpaceOnUse" x1="230" y1="271" x2="166" y2="392"><stop stop-color="#16b8ae"/><stop offset="1" stop-color="#066874"/></linearGradient>
+                <linearGradient id="mhtAppLogo_gold" gradientUnits="userSpaceOnUse" x1="231" y1="196" x2="274" y2="303"><stop stop-color="#ffffdd"/><stop offset=".54" stop-color="#ffdf8f"/><stop offset="1" stop-color="#f3a54a"/></linearGradient>
+                <g id="mhtAppLogo_wing">
+                  <path fill="url(#mhtAppLogo_wake)" d="M225 274C182 281 145 331 143 384L177 365Q215 343 225 274Z"/>
+                  <path fill="url(#mhtAppLogo_jade)" d="M219 268C162 263 119 292 101 364Q119 349 153 336C183 324 206 303 219 268Z"/>
+                  <path fill="#c9ffdf" d="M219 268C179 266 143 277 123 313Q159 281 208 281Z"/>
+                  <path fill="#28d9b9" d="M221 291Q209 332 170 356L143 384L177 365Q211 344 221 291Z"/>
+                  <path fill="url(#mhtAppLogo_edge)" d="M77 128Q101 193 121 225C137 250 167 258 207 255L170 187Z"/>
+                  <path fill="url(#mhtAppLogo_pearl)" d="M77 128C110 147 155 139 196 174L236 219L213 252C197 221 157 217 130 200C101 181 88 156 77 128Z"/>
+                  <path fill="#fffef7" d="M77 128C110 147 155 139 196 174L219 200C178 163 126 167 77 128Z"/>
+                  <path fill="#114856" d="M105 176Q123 204 163 217L178 227Q139 225 119 202Z"/>
+                  <path fill="#71fbd7" d="M109 182Q128 203 163 217Q132 211 119 200Z"/>
+                  <path fill="url(#mhtAppLogo_gold)" d="M189 121Q222 138 243 187L223 167Q209 143 189 121Z"/>
+                </g>
+              </defs>
+              <path fill="url(#mhtAppLogo_ink)" d="M0 0h512v512H0z"/>
+              <ellipse fill="url(#mhtAppLogo_wash)" cx="256" cy="292" rx="237" ry="181"/>
+              <use href="#mhtAppLogo_wing"/><use href="#mhtAppLogo_wing" transform="translate(512 0) scale(-1 1)"/>
+              <ellipse fill="url(#mhtAppLogo_goldwash)" cx="256" cy="250" rx="64" ry="92"/>
+              <path fill="url(#mhtAppLogo_gold)" d="M256 190C263 221 269 238 295 250C272 261 264 280 256 321C248 280 240 261 217 250C243 238 249 221 256 190Z"/>
+              <path fill="#fffde6" d="M256 210Q262 241 279 250Q263 259 256 287Q249 259 233 250Q250 241 256 210Z"/>
+              <path fill="#9dffe3" d="M243 328L256 342L269 328L256 373Z"/>
+            </svg>
+          </span>
           <div class="title-wrap">
             <h1>梦华萤律</h1>
-            <p class="subtitle">Menghua Tempo</p>
+            <p class="subtitle">
+              <svg class="sub-mono-wing" viewBox="0 0 416 416" aria-hidden="true">
+                <path class="wing-sil-body" d="M 29,83.5 C 62,102.5 107,94.5 148,129.5 L 188,174.5 L 165,207.5 C 149,176.5 109,172.5 82,155.5 C 53,136.5 40,111.5 29,83.5 Z M 48,129.5 Q 61,161.5 73,180.5 C 89,205.5 119,213.5 159,210.5 L 142,180.5 L 130,183.5 Q 91,180.5 71,157.5 Q 58,144.5 48,129.5 Z M 141,76.5 Q 174,93.5 195,142.5 L 175,122.5 Q 161,98.5 141,76.5 Z M 171,223.5 C 114,218.5 71,247.5 53,319.5 Q 71,304.5 105,291.5 C 135,279.5 158,258.5 171,223.5 Z M 173,251.5 Q 159,289.5 122,311.5 L 95,339.5 L 129,320.5 Q 163,299.5 173,251.5 Z M 387,83.5 C 354,102.5 309,94.5 268,129.5 L 228,174.5 L 251,207.5 C 267,176.5 307,172.5 334,155.5 C 363,136.5 376,111.5 387,83.5 Z M 368,129.5 Q 355,161.5 343,180.5 C 327,205.5 297,213.5 257,210.5 L 274,180.5 L 286,183.5 Q 325,180.5 345,157.5 Q 358,144.5 368,129.5 Z M 275,76.5 Q 242,93.5 221,142.5 L 241,122.5 Q 255,98.5 275,76.5 Z M 245,223.5 C 302,218.5 345,247.5 363,319.5 Q 345,304.5 311,291.5 C 281,279.5 258,258.5 245,223.5 Z M 243,251.5 Q 257,289.5 294,311.5 L 321,339.5 L 287,320.5 Q 253,299.5 243,251.5 Z M 195,283.5 L 208,297.5 L 221,283.5 L 208,328.5 Z"/>
+                <path class="wing-sil-core" d="M 208,145.5 C 215,176.5 221,193.5 247,205.5 C 224,216.5 216,235.5 208,276.5 C 200,235.5 192,216.5 169,205.5 C 195,193.5 201,176.5 208,145.5 Z"/>
+              </svg>
+              <span>Menghua Tempo</span>
+            </p>
           </div>
         </div>
         <div class="topbar-actions">
@@ -128,6 +175,10 @@
           <div class="hero-bg-layer__img" id="heroBgImg"></div>
           <div class="hero-bg-layer__scrim"></div>
         </div>
+        <svg class="hero-wing-emblem" viewBox="0 0 416 416" aria-hidden="true">
+          <path class="wing-sil-body" d="M 29,83.5 C 62,102.5 107,94.5 148,129.5 L 188,174.5 L 165,207.5 C 149,176.5 109,172.5 82,155.5 C 53,136.5 40,111.5 29,83.5 Z M 48,129.5 Q 61,161.5 73,180.5 C 89,205.5 119,213.5 159,210.5 L 142,180.5 L 130,183.5 Q 91,180.5 71,157.5 Q 58,144.5 48,129.5 Z M 141,76.5 Q 174,93.5 195,142.5 L 175,122.5 Q 161,98.5 141,76.5 Z M 171,223.5 C 114,218.5 71,247.5 53,319.5 Q 71,304.5 105,291.5 C 135,279.5 158,258.5 171,223.5 Z M 173,251.5 Q 159,289.5 122,311.5 L 95,339.5 L 129,320.5 Q 163,299.5 173,251.5 Z M 387,83.5 C 354,102.5 309,94.5 268,129.5 L 228,174.5 L 251,207.5 C 267,176.5 307,172.5 334,155.5 C 363,136.5 376,111.5 387,83.5 Z M 368,129.5 Q 355,161.5 343,180.5 C 327,205.5 297,213.5 257,210.5 L 274,180.5 L 286,183.5 Q 325,180.5 345,157.5 Q 358,144.5 368,129.5 Z M 275,76.5 Q 242,93.5 221,142.5 L 241,122.5 Q 255,98.5 275,76.5 Z M 245,223.5 C 302,218.5 345,247.5 363,319.5 Q 345,304.5 311,291.5 C 281,279.5 258,258.5 245,223.5 Z M 243,251.5 Q 257,289.5 294,311.5 L 321,339.5 L 287,320.5 Q 253,299.5 243,251.5 Z M 195,283.5 L 208,297.5 L 221,283.5 L 208,328.5 Z"/>
+          <path class="wing-sil-core" d="M 208,145.5 C 215,176.5 221,193.5 247,205.5 C 224,216.5 216,235.5 208,276.5 C 200,235.5 192,216.5 169,205.5 C 195,193.5 201,176.5 208,145.5 Z"/>
+        </svg>
         <div class="hero-top">
           <div class="hero-metric" id="heroPowerBox" role="button" tabindex="0" aria-label="点击查看功率口径与采样时刻">
             <span class="hero-kicker" id="heroKicker">2S 实时包功率</span>
@@ -139,6 +190,13 @@
           <div class="hero-ring-wrap">
             <div class="soc-track" id="socRing" style="--soc:0" aria-label="电量与当前运行状态">
               <svg class="soc-track-svg" viewBox="0 0 144 68" aria-hidden="true">
+                <defs>
+                  <linearGradient id="tempoRingGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" style="stop-color:var(--tempo-ring-1, #339dff)"></stop>
+                    <stop offset="58%" style="stop-color:var(--tempo-ring-2, #14e0ae)"></stop>
+                    <stop offset="100%" style="stop-color:var(--tempo-ring-3, #ffb830)"></stop>
+                  </linearGradient>
+                </defs>
                 <rect class="soc-track-bg" x="3.5" y="3.5" width="137" height="61" rx="30.5" ry="30.5"></rect>
                 <rect class="soc-track-fg" x="3.5" y="3.5" width="137" height="61" rx="30.5" ry="30.5" pathLength="100"></rect>
               </svg>
@@ -2647,11 +2705,11 @@
             <div class="setting-block">
               <div class="setting-label">
                 <b>招牌配色方案</b>
-                <small>一键切换默认蓝或「萤律青（Tempo Mint）」候选主题（不覆盖保护语义色）</small>
+                <small>默认启用「萤律青」（亮色流萤晴空翡翠金 / 深色琉璃宝蓝蝶翼，不覆盖保护语义色）</small>
               </div>
               <div class="style-segmented" id="themePresetGroup" role="group" aria-label="招牌配色方案">
-                <button type="button" class="style-seg-btn theme-preset-btn active" data-theme-preset="default" aria-pressed="true">默认蓝</button>
-                <button type="button" class="style-seg-btn theme-preset-btn" data-theme-preset="tempo_mint" aria-pressed="false">萤律青</button>
+                <button type="button" class="style-seg-btn theme-preset-btn active" data-theme-preset="tempo_mint" aria-pressed="true">萤律青</button>
+                <button type="button" class="style-seg-btn theme-preset-btn" data-theme-preset="default" aria-pressed="false">默认蓝</button>
               </div>
             </div>
             <div class="setting-block">
@@ -2660,8 +2718,8 @@
                 <small>双风格同时生效，偏好同步保存至模块目录</small>
               </div>
               <div class="accent-swatches" id="accentPresets" role="group" aria-label="强调色预设">
-                <button type="button" class="accent-swatch" data-accent="#3482ff" style="--sw:#3482ff" title="默认蓝" aria-label="默认蓝"></button>
-                <button type="button" class="accent-swatch" data-accent="#0b6b68" style="--sw:#0b6b68" title="萤律青" aria-label="萤律青"></button>
+                <button type="button" class="accent-swatch active" data-accent="#0ea8a6" style="--sw:#0ea8a6" title="萤律青（默认）" aria-label="萤律青（默认）" aria-pressed="true"></button>
+                <button type="button" class="accent-swatch" data-accent="#3482ff" style="--sw:#3482ff" title="默认蓝" aria-label="默认蓝" aria-pressed="false"></button>
                 <button type="button" class="accent-swatch" data-accent="#00a6a6" style="--sw:#00a6a6" title="青色" aria-label="青色"></button>
                 <button type="button" class="accent-swatch" data-accent="#22b368" style="--sw:#22b368" title="绿色" aria-label="绿色"></button>
                 <button type="button" class="accent-swatch" data-accent="#8b5cf6" style="--sw:#8b5cf6" title="紫色" aria-label="紫色"></button>
@@ -2669,14 +2727,14 @@
                 <button type="button" class="accent-swatch" data-accent="#e0457b" style="--sw:#e0457b" title="玫红" aria-label="玫红"></button>
               </div>
               <div class="accent-custom-row">
-                <input type="color" id="accentColor" class="accent-picker" value="#3482ff" aria-label="自定义强调色">
-                <input type="text" id="accentHex" class="accent-hex" maxlength="7" placeholder="#3482ff" spellcheck="false" autocomplete="off" autocapitalize="off" inputmode="text" aria-label="强调色十六进制值">
+                <input type="color" id="accentColor" class="accent-picker" value="#0ea8a6" aria-label="自定义强调色">
+                <input type="text" id="accentHex" class="accent-hex" maxlength="7" placeholder="#0EA8A6" spellcheck="false" autocomplete="off" autocapitalize="off" inputmode="text" aria-label="强调色十六进制值">
                 <div class="accent-btn-pair">
                   <button class="miuix-btn primary small" id="accentApplyBtn" type="button">应用</button>
                   <button class="miuix-btn neutral small" id="accentResetBtn" type="button">默认</button>
                 </div>
               </div>
-              <p class="touch-tip" id="accentTip">点击色块快速切换，也可用取色器或输入 #RRGGBB 自定义；当前使用默认蓝。</p>
+              <p class="touch-tip" id="accentTip">已启用默认招牌主题「萤律青」：亮色流萤晴空翡翠金（#0EA8A6）/ 深色琉璃宝蓝蝶翼（#4AE6FF），不覆盖保护语义色。</p>
             </div>
             <div class="setting-block" id="themeCombosBlock">
               <div class="setting-label">
@@ -2684,7 +2742,7 @@
                 <small>保存当前风格、明暗、配色与字号组合，切换与恢复默认均不触碰业务配置</small>
               </div>
               <div class="accent-custom-row">
-                <input type="text" id="themeComboNameInput" class="accent-hex" maxlength="20" placeholder="方案名（如 夜间护眼）" autocomplete="off" aria-label="主题方案名称">
+                <input type="text" id="themeComboNameInput" class="accent-hex" maxlength="20" placeholder="方案名（如 夜间）" autocomplete="off" aria-label="主题方案名称">
                 <div class="accent-btn-pair">
                   <button class="miuix-btn primary small" id="themeComboSaveBtn" type="button">保存组合</button>
                   <button class="miuix-btn neutral small" id="themeDefaultResetBtn" type="button">恢复默认外观</button>

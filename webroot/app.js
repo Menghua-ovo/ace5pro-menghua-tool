@@ -20,8 +20,9 @@
   var UI_STYLE_ORDER = ["miuix", "material"];
   var ACCENT_KEY = "mht_accent";
   var ACCENT_DEFAULT = "#3482ff";
-  var TEMPO_MINT_LIGHT = "#0b6b68";
-  var TEMPO_MINT_DARK = "#5ce6cc";
+  var UI_THEME_PRESET_DEFAULT = "tempo_mint";
+  var TEMPO_MINT_LIGHT = "#0ea8a6";
+  var TEMPO_MINT_DARK = "#4ae6ff";
   var DTBO_TOOL_PKG = "com.menghuaovo.ace5pro.dtbotweaker";
   var DTBO_REPO_URL = "https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker";
   var PROTO_MAP = {
@@ -1464,7 +1465,7 @@
     fontScaleMode: "system",
     hostFontScale: 1,
     uiDensity: "expert",
-    themePreset: "default",
+    themePreset: "tempo_mint",
     touchSelectedName: "",
     touchDelErrors: {},
     favorites: [],
@@ -4082,12 +4083,12 @@
   var uiPrefsSyncTimer = 0;
   function collectUiPrefsSnapshot() {
     var out = {
-      v: 2,
+      v: 3,
       uiStyle: readUiPref(UI_STYLE_KEY, "miuix"),
       themeMode: readUiPref(UI_THEME_KEY, "auto"),
       amoledDark: readUiPref("mht_amoled_dark", "0"),
-      accent: readUiPref(ACCENT_KEY, ACCENT_DEFAULT),
-      themePreset: readUiPref(UI_THEME_PRESET_KEY, "default"),
+      accent: readUiPref(ACCENT_KEY, TEMPO_MINT_LIGHT),
+      themePreset: readUiPref(UI_THEME_PRESET_KEY, UI_THEME_PRESET_DEFAULT),
       fontScaleMode: readUiPref(UI_FONT_SCALE_KEY, "system"),
       uiDensity: readUiPref(UI_DENSITY_KEY, "expert")
     };
@@ -4250,8 +4251,30 @@
       pBtns[i].setAttribute("aria-pressed", on ? "true" : "false");
     }
   }
+  function isTempoMintHex(hex) {
+    var h = String(hex || "").toLowerCase();
+    return h === TEMPO_MINT_LIGHT || h === TEMPO_MINT_DARK || h === "#0b6b68" || h === "#5ce6cc";
+  }
+  function resolveSavedThemePreset() {
+    var rawPreset = "";
+    try {
+      rawPreset = localStorage.getItem(UI_THEME_PRESET_KEY) || "";
+    } catch (e) {}
+    if (rawPreset === "tempo_mint")
+      return "tempo_mint";
+    if (rawPreset === "default")
+      return "default";
+    var rawAccent = "";
+    try {
+      rawAccent = (localStorage.getItem(ACCENT_KEY) || "").toLowerCase();
+    } catch (e) {}
+    if (rawAccent && isHexColor(rawAccent) && !isTempoMintHex(rawAccent)) {
+      return "default";
+    }
+    return UI_THEME_PRESET_DEFAULT;
+  }
   function refreshAccentForTheme() {
-    var preset = readUiPref(UI_THEME_PRESET_KEY, "default");
+    var preset = resolveSavedThemePreset();
     if (preset === "tempo_mint") {
       applyThemePreset("tempo_mint", false, true);
     } else {
@@ -4259,7 +4282,7 @@
     }
   }
   function applyThemePreset(presetId, notify, skipSync) {
-    var pid = presetId === "tempo_mint" ? "tempo_mint" : "default";
+    var pid = presetId === "default" ? "default" : "tempo_mint";
     state.themePreset = pid;
     writeUiPref(UI_THEME_PRESET_KEY, pid);
     var root = document.documentElement;
@@ -4271,13 +4294,13 @@
       root.style.setProperty("--accent-base", effHex);
       root.style.setProperty("--accent-rgb", c.r + "," + c.g + "," + c.b);
       root.style.setProperty("--md-primary", effHex);
-      root.style.setProperty("--md-on-primary", dark ? "#072524" : "#ffffff");
-      root.style.setProperty("--mx-on-primary", dark ? "#072524" : "#ffffff");
+      root.style.setProperty("--md-on-primary", dark ? "#061830" : "#ffffff");
+      root.style.setProperty("--mx-on-primary", dark ? "#061830" : "#ffffff");
       writeUiPref(ACCENT_KEY, TEMPO_MINT_LIGHT);
       syncPresetButtons("tempo_mint");
       var sws = document.querySelectorAll(".accent-swatch[data-accent]");
       for (var i = 0;i < sws.length; i++) {
-        var isMint = String(sws[i].getAttribute("data-accent")).toLowerCase() === TEMPO_MINT_LIGHT;
+        var isMint = isTempoMintHex(sws[i].getAttribute("data-accent"));
         sws[i].classList.toggle("active", isMint);
         sws[i].setAttribute("aria-pressed", isMint ? "true" : "false");
       }
@@ -4289,7 +4312,7 @@
         hexIn.value = effHex.toUpperCase();
       var tip = $("accentTip");
       if (tip) {
-        tip.textContent = "已启用「萤律青（Tempo Mint）」候选主题：亮色深青 #0B6B68 / 深色薄荷青 #5CE6CC（对比度 ≥5.4:1，不覆盖保护语义色）。";
+        tip.textContent = "已启用默认招牌主题「萤律青」：亮色流萤晴空翡翠金（#0EA8A6）/ 深色琉璃宝蓝蝶翼（#4AE6FF），不覆盖保护语义色。";
       }
       if (notify)
         toast("已切换主题方案：萤律青");
@@ -4306,7 +4329,7 @@
   }
   function applyAccent(hex, notify, skipSync) {
     var next = isHexColor(hex) ? hex.toLowerCase() : ACCENT_DEFAULT;
-    var isMintHex = next === TEMPO_MINT_LIGHT || next === TEMPO_MINT_DARK;
+    var isMintHex = isTempoMintHex(next);
     if (isMintHex && !skipSync) {
       applyThemePreset("tempo_mint", notify, skipSync);
       return;
@@ -4362,7 +4385,7 @@
     for (var i = 0;i < sws.length; i++) {
       sws[i].addEventListener("click", function() {
         var val = this.getAttribute("data-accent");
-        if (String(val || "").toLowerCase() === TEMPO_MINT_LIGHT) {
+        if (isTempoMintHex(val)) {
           applyThemePreset("tempo_mint", true);
         } else {
           applyAccent(val, true);
@@ -4389,7 +4412,7 @@
       applyAccent(raw, true);
     });
     onEl("accentResetBtn", "click", function() {
-      applyThemePreset("default", true);
+      applyThemePreset("tempo_mint", true);
     });
     onEl("accentColor", "input", function() {
       applyAccent(this.value, false);
@@ -4404,7 +4427,7 @@
         }
       });
     }
-    var savedPreset = readUiPref(UI_THEME_PRESET_KEY, "default");
+    var savedPreset = resolveSavedThemePreset();
     if (savedPreset === "tempo_mint") {
       applyThemePreset("tempo_mint", false, true);
     } else {
@@ -4523,7 +4546,8 @@
       if (document.documentElement)
         document.documentElement.classList.toggle("amoled-dark", p.amoledDark === "1");
     }
-    if (p.themePreset === "tempo_mint") {
+    var isLegacyDefaultOnly = (!p.v || Number(p.v) < 3) && p.themePreset === "default" && String(p.accent || "").toLowerCase() === ACCENT_DEFAULT;
+    if (p.themePreset === "tempo_mint" || isLegacyDefaultOnly || isTempoMintHex(p.accent)) {
       applyThemePreset("tempo_mint", false, true);
     } else if (typeof p.accent === "string" && isHexColor(p.accent)) {
       applyAccent(p.accent, false, true);
@@ -11336,8 +11360,8 @@
       uiStyle: readUiPref("mht_ui_style", "miuix"),
       themeMode: readUiPref("mht_theme", "auto"),
       amoledDark: readUiPref("mht_amoled_dark", "0"),
-      themePreset: readUiPref("mht_theme_preset", "default"),
-      accent: readUiPref("mht_accent", "#3482ff"),
+      themePreset: readUiPref("mht_theme_preset", "tempo_mint"),
+      accent: readUiPref("mht_accent", "#0ea8a6"),
       fontScaleMode: readUiPref("mht_font_scale", "system"),
       uiDensity: readUiPref("mht_density", "expert")
     };
@@ -11490,8 +11514,8 @@
         uiStyle: "miuix",
         themeMode: "auto",
         amoledDark: "0",
-        themePreset: "default",
-        accent: "#3482ff",
+        themePreset: "tempo_mint",
+        accent: "#0ea8a6",
         fontScaleMode: "system",
         uiDensity: "expert"
       });
