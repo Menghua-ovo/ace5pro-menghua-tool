@@ -21418,3 +21418,514 @@ fn test_v340_webui_apk_install_uninstall_and_probe_pkg() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+// ===========================================================================
+// V3.5.0（5C.7 & 5C.6）：跨大版本 OTA preinit 开机自愈与诊断包全子系统兼容采证单测
+// ===========================================================================
+
+fn make_v350_preinit_gate(variant: Option<crate::zram_lz4kds::KoVariant>) -> crate::zram_lz4kds::PreinitGateContext {
+    crate::zram_lz4kds::PreinitGateContext {
+        device_model: "PKR110".to_string(),
+        ksu_dir_exists: true,
+        ksud_executable: true,
+        late_load: false,
+        arch: "aarch64".to_string(),
+        page_size: 4096,
+        kernel_release: "6.6.118-android15-8-g123456-ab123-4k".to_string(),
+        vendor_zsmalloc_exists: true,
+        ko_variant: variant,
+        ko_asset_exists: true,
+        metadata_avail_kb: Some(65536),
+        external_module_id: None,
+    }
+}
+
+fn write_mock_ksud_script(dir: &Path) -> (PathBuf, PathBuf) {
+    let log_file = dir.join("mock_ksud.log");
+    let bin = dir.join("mock_ksud.sh");
+    let script = format!(
+        "#!/bin/sh\necho \"$*\" >> '{}'\nexit 0\n",
+        log_file.display()
+    );
+    fs::write(&bin, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut p = fs::metadata(&bin).unwrap().permissions();
+        p.set_mode(0o755);
+        fs::set_permissions(&bin, p).unwrap();
+    }
+    (bin, log_file)
+}
+
+#[test]
+fn test_v350_reconcile_preinit_auto_repairs_stale_c16_on_c17() {
+    use crate::zram::Lz4kdsStatus;
+    use crate::zram_lz4kds::{
+        check_preinit_ko_match, reconcile_builtin_preinit_on_boot_paths, refresh_pending_path,
+        render_preinit_conf, KoVariant, PreinitBootReconcileOutcome, KO_ASSET_C16_REL,
+        KO_ASSET_C17_REL, PREINIT_CONF, PREINIT_DIR, PREINIT_KO,
+    };
+
+    let (base, env) = make_temp_env("v350_reconcile_c16_to_c17");
+    let zram_lib = env.mod_dir.join("lib/zram");
+    fs::create_dir_all(&zram_lib).unwrap();
+    fs::write(env.mod_dir.join(KO_ASSET_C16_REL), b"STALE_C16_KO_PAYLOAD").unwrap();
+    fs::write(env.mod_dir.join(KO_ASSET_C17_REL), b"FRESH_C17_KO_PAYLOAD_V118").unwrap();
+
+    // 模拟 ColorOS 16 时期已启用内置 preinit（写入了 c16.ko），随后 OTA 升至 ColorOS 17
+    let preinit_dir = env.mod_dir.join(PREINIT_DIR);
+    fs::create_dir_all(&preinit_dir).unwrap();
+    fs::write(
+        preinit_dir.join(PREINIT_CONF),
+        render_preinit_conf(16384, "lz4kds").unwrap(),
+    )
+    .unwrap();
+    fs::write(preinit_dir.join(PREINIT_KO), b"STALE_C16_KO_PAYLOAD").unwrap();
+
+    // 构造模拟 C17 vendor_dlkm 模块目录，修复前 check_preinit_ko_match 应报 stale_variant
+    let vendor_c17 = base.join("vendor_c17");
+    fs::create_dir_all(&vendor_c17).unwrap();
+    fs::write(
+        vendor_c17.join("oplus_bsp_fg_protect.ko"),
+        fake_ko_elf(&v320_memcg_versions(true), &[]),
+    )
+    .unwrap();
+    assert_eq!(check_preinit_ko_match(&env, &vendor_c17), "stale_variant");
+
+    let (mock_ksud, ksud_log) = write_mock_ksud_script(&base);
+    let cfg = Config {
+        zram_enable: 1,
+        zram_size_mb: 16384,
+        zram_algo: "lz4kds".to_string(),
+        ..Default::default()
+    };
+
+    let status = Lz4kdsStatus {
+        external_module_id: None,
+        module_active: false,
+        builtin_preinit_enabled: true,
+        sddc_present: false,
+        algo_present: false,
+        detected: true,
+    };
+    let gate = make_v350_preinit_gate(Some(KoVariant::C17));
+
+    let outcome = reconcile_builtin_preinit_on_boot_paths(
+        &env,
+        &cfg,
+        &status,
+        &gate,
+        &[],
+        &mock_ksud,
+        true,
+    );
+    assert_eq!(
+        outcome,
+        PreinitBootReconcileOutcome::Repaired { variant: "c17" }
+    );
+    assert_eq!(
+        fs::read(preinit_dir.join(PREINIT_KO)).unwrap(),
+        b"FRESH_C17_KO_PAYLOAD_V118"
+    );
+    assert_eq!(check_preinit_ko_match(&env, &vendor_c17), "ok");
+    assert!(!refresh_pending_path(&env).exists());
+    let logged = fs::read_to_string(&ksud_log).unwrap_or_default();
+    assert_eq!(logged.trim(), "initrc refresh");
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v350_reconcile_preinit_noop_when_variant_matches_or_active() {
+    use crate::zram::Lz4kdsStatus;
+    use crate::zram_lz4kds::{
+        reconcile_builtin_preinit_on_boot_paths, render_preinit_conf, KoVariant,
+        PreinitBootReconcileOutcome, KO_ASSET_C17_REL, PREINIT_CONF, PREINIT_DIR, PREINIT_KO,
+    };
+
+    let (base, env) = make_temp_env("v350_reconcile_noop");
+    fs::create_dir_all(env.mod_dir.join("lib/zram")).unwrap();
+    fs::write(env.mod_dir.join(KO_ASSET_C17_REL), b"MATCHED_C17_KO").unwrap();
+
+    let preinit_dir = env.mod_dir.join(PREINIT_DIR);
+    fs::create_dir_all(&preinit_dir).unwrap();
+    fs::write(
+        preinit_dir.join(PREINIT_CONF),
+        render_preinit_conf(16384, "lz4kds").unwrap(),
+    )
+    .unwrap();
+    fs::write(preinit_dir.join(PREINIT_KO), b"MATCHED_C17_KO").unwrap();
+
+    let (mock_ksud, ksud_log) = write_mock_ksud_script(&base);
+    let cfg = Config {
+        zram_enable: 1,
+        zram_algo: "lz4kds".to_string(),
+        ..Default::default()
+    };
+    let gate = make_v350_preinit_gate(Some(KoVariant::C17));
+
+    // 1) 未激活但 KO 字节已完全一致且无挂起刷新 -> Noop，不写盘不调 ksud
+    let st_inactive = Lz4kdsStatus {
+        builtin_preinit_enabled: true,
+        detected: true,
+        ..Lz4kdsStatus::default()
+    };
+    assert_eq!(
+        reconcile_builtin_preinit_on_boot_paths(
+            &env,
+            &cfg,
+            &st_inactive,
+            &gate,
+            &[],
+            &mock_ksud,
+            true,
+        ),
+        PreinitBootReconcileOutcome::Noop
+    );
+    assert!(!ksud_log.exists());
+
+    // 2) 即使字节不同，但本机当前已激活 lz4kds（sddc_present 或 algo_present）或有外部冲突 -> Noop
+    fs::write(preinit_dir.join(PREINIT_KO), b"DIFFERENT_BYTES").unwrap();
+    let mut st_active = st_inactive.clone();
+    st_active.sddc_present = true;
+    assert_eq!(
+        reconcile_builtin_preinit_on_boot_paths(
+            &env,
+            &cfg,
+            &st_active,
+            &gate,
+            &[],
+            &mock_ksud,
+            true,
+        ),
+        PreinitBootReconcileOutcome::Noop
+    );
+    let mut st_ext = st_inactive;
+    st_ext.module_active = true;
+    st_ext.external_module_id = Some("ace5pro_lz4kds".to_string());
+    assert_eq!(
+        reconcile_builtin_preinit_on_boot_paths(
+            &env,
+            &cfg,
+            &st_ext,
+            &gate,
+            &[],
+            &mock_ksud,
+            true,
+        ),
+        PreinitBootReconcileOutcome::Noop
+    );
+    assert!(!ksud_log.exists());
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v350_reconcile_preinit_fail_closed_cleanup_on_gate_reject() {
+    use crate::zram::Lz4kdsStatus;
+    use crate::zram_lz4kds::{
+        reconcile_builtin_preinit_on_boot_paths, refresh_pending_path, render_preinit_conf,
+        KoVariant, PreinitBootReconcileOutcome, KO_ASSET_C17_REL, PREINIT_CONF, PREINIT_DIR,
+        PREINIT_KO,
+    };
+
+    let (base, env) = make_temp_env("v350_reconcile_gate_reject");
+    fs::create_dir_all(env.mod_dir.join("lib/zram")).unwrap();
+    fs::write(env.mod_dir.join(KO_ASSET_C17_REL), b"C17_KO_ASSET").unwrap();
+
+    let preinit_dir = env.mod_dir.join(PREINIT_DIR);
+    fs::create_dir_all(&preinit_dir).unwrap();
+    fs::write(
+        preinit_dir.join(PREINIT_CONF),
+        render_preinit_conf(16384, "lz4kds").unwrap(),
+    )
+    .unwrap();
+    fs::write(preinit_dir.join(PREINIT_KO), b"OLD_KO").unwrap();
+    fs::write(refresh_pending_path(&env), "stale_pending\n").unwrap();
+
+    let meta_new = base.join("metadata_tempo");
+    let meta_old = base.join("metadata_ace5pro");
+    fs::create_dir_all(&meta_new).unwrap();
+    fs::create_dir_all(&meta_old).unwrap();
+    fs::write(meta_new.join(PREINIT_CONF), "x").unwrap();
+    fs::write(meta_old.join(PREINIT_CONF), "y").unwrap();
+
+    let (mock_ksud, ksud_log) = write_mock_ksud_script(&base);
+    let cfg = Config {
+        zram_enable: 1,
+        zram_algo: "lz4kds".to_string(),
+        ..Default::default()
+    };
+    let status = Lz4kdsStatus {
+        builtin_preinit_enabled: true,
+        detected: true,
+        ..Lz4kdsStatus::default()
+    };
+    let mut gate = make_v350_preinit_gate(Some(KoVariant::C17));
+    gate.kernel_release = "6.12.23-android16-6-g999-4k".to_string();
+
+    let outcome = reconcile_builtin_preinit_on_boot_paths(
+        &env,
+        &cfg,
+        &status,
+        &gate,
+        &[meta_new.clone(), meta_old.clone()],
+        &mock_ksud,
+        true,
+    );
+    assert_eq!(
+        outcome,
+        PreinitBootReconcileOutcome::Cleaned {
+            reason: "kmi_mismatch".to_string()
+        }
+    );
+    assert!(!preinit_dir.exists(), "preinit/ must be removed");
+    assert!(!meta_new.exists(), "new metadata root must be removed");
+    assert!(!meta_old.exists(), "legacy metadata root must be removed");
+    assert!(!refresh_pending_path(&env).exists());
+    assert!(
+        env.mod_dir.join(KO_ASSET_C17_REL).is_file(),
+        "lib/zram asset must remain intact"
+    );
+    assert_eq!(
+        fs::read_to_string(&ksud_log).unwrap_or_default().trim(),
+        "initrc refresh"
+    );
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v350_dmesg_boot_compat_head_cap_and_redaction() {
+    use crate::bundle::{filter_dmesg_boot_compat_lines, redact_text};
+
+    let mut raw = String::new();
+    raw.push_str("[    0.000000] Kernel command line: console=ttyMSM0 ksu_preinit=1 zram=1\n");
+    raw.push_str("[    0.001000] bootconfig: androidboot.serialno=SECRET998877 zram_algo=lz4\n");
+    raw.push_str("[    0.002000] socinfo: serialno=deadbeef1234 hybridswap=1\n");
+    raw.push_str("[    0.850000] ksu_preinit: loading /metadata/vold/ksu/preinit/menghua_tempo/oplus_bsp_hybridswap_zram.ko\n");
+    raw.push_str("[    0.854120] oplus_bsp_hybridswap_zram: Unknown symbol zs_lookup_class_index (err -2)\n");
+    raw.push_str("[    1.200000] type=1400 audit(0.0:12): avc: denied { read } for comm=\"com.tencent.mm\" name=\"secret\" scontext=u:r:untrusted_app:s0\n");
+    raw.push_str("[    1.210000] type=1400 audit(0.0:13): avc: denied { open } for comm=\"ksud\" path=\"/metadata/vold/ksu/preinit/menghua_tempo\" mac=aa:bb:cc:dd:ee:ff imei=861234567890123\n");
+    for i in 0..450 {
+        raw.push_str(&format!("[  120.{:06}] cvchg: charging tick #{}\n", i, i));
+    }
+
+    let (filtered, count) = filter_dmesg_boot_compat_lines(&raw, 200);
+    assert_eq!(count, 200, "must cap at head 200 lines");
+    assert!(
+        filtered.contains("ksu_preinit: loading"),
+        "early boot ksu_preinit line must be preserved at head"
+    );
+    assert!(
+        filtered.contains("Unknown symbol zs_lookup_class_index (err -2)"),
+        "early boot Unknown symbol error must not be evicted by 450 trailing cvchg lines"
+    );
+    assert!(
+        filtered.contains("comm=\"ksud\""),
+        "module-related SELinux avc must be kept"
+    );
+    assert!(
+        !filtered.contains("com.tencent.mm"),
+        "unrelated third-party app avc must be excluded"
+    );
+    assert!(!filtered.contains("command line:"));
+    assert!(!filtered.contains("androidboot."));
+    assert!(!filtered.contains("serialno="));
+    assert!(
+        !filtered.contains("charging tick #449"),
+        "tail overflow lines past 200 must be dropped instead of head"
+    );
+
+    let redacted = redact_text(&filtered);
+    assert!(!redacted.contains("aa:bb:cc:dd:ee:ff"), "{}", redacted);
+    assert!(!redacted.contains("861234567890123"), "{}", redacted);
+    assert!(redacted.contains("[REDACTED]"), "{}", redacted);
+}
+
+#[test]
+fn test_v350_bundle_compat_probe_and_summary_rebrand() {
+    use crate::bundle::{
+        build_compat_probe_report_at, build_zram_lz4kds_report_at, export_diag_bundle,
+        CompatProbePaths,
+    };
+    use crate::zram_lz4kds::{
+        check_preinit_ko_match, KO_ASSET_C17_REL, PREINIT_CONF, PREINIT_DIR, PREINIT_KO,
+    };
+
+    let (base, mut env) = make_temp_env("v350_bundle_compat");
+    fs::write(
+        &env.proc_version_file,
+        "Linux version 6.6.118-android15-8-g123-4k (kleaf@build) mac=11:22:33:44:55:66\n",
+    )
+    .unwrap();
+    fs::write(&env.dec_cv_cc_file, "15\n").unwrap();
+    fs::write(&env.bcc_parms_file, "4250,4248\n").unwrap();
+    let tc_file = base.join("term_coeff.bin");
+    fs::write(&tc_file, [0u8, 0, 0x0c, 0x1c, 0, 0, 0, 200, 0, 0, 0, 4]).unwrap();
+    env.dt_term_coeff_file = Some(tc_file);
+
+    // 1) 上游 zsmalloc 导出 CRC + metadata preinit 巡检 + preinit_ko_match
+    let vendor_dir = base.join("vendor_modules");
+    fs::create_dir_all(&vendor_dir).unwrap();
+    fs::write(
+        vendor_dir.join("oplus_bsp_fg_protect.ko"),
+        fake_ko_elf(&v320_memcg_versions(true), &[]),
+    )
+    .unwrap();
+    fs::write(
+        vendor_dir.join("oplus_bsp_zsmalloc.ko"),
+        fake_ko_elf(
+            &[],
+            &[
+                ("zs_create_pool_oplus", 0x5566_7788),
+                ("zs_lookup_class_index_oplus", 0x1122_3344),
+            ],
+        ),
+    )
+    .unwrap();
+    fs::create_dir_all(env.mod_dir.join("lib/zram")).unwrap();
+    fs::write(env.mod_dir.join(KO_ASSET_C17_REL), b"C17_ASSET").unwrap();
+    let preinit_dir = env.mod_dir.join(PREINIT_DIR);
+    fs::create_dir_all(&preinit_dir).unwrap();
+    fs::write(preinit_dir.join(PREINIT_CONF), "insmod oplus_bsp_hybridswap_zram.ko zram_algo=lz4kds\n").unwrap();
+    fs::write(preinit_dir.join(PREINIT_KO), b"OLD_C16_ASSET").unwrap();
+    assert_eq!(check_preinit_ko_match(&env, &vendor_dir), "stale_variant");
+
+    let meta_tempo = base.join("meta/vold/ksu/preinit/menghua_tempo");
+    let meta_legacy = base.join("meta/vold/ksu/preinit/menghua_ace5pro");
+    fs::create_dir_all(&meta_tempo).unwrap();
+    fs::write(meta_tempo.join(PREINIT_CONF), "conf").unwrap();
+    let zram_rep = build_zram_lz4kds_report_at(
+        &env,
+        &base.join("zram0"),
+        &base.join("mod_sys"),
+        &vendor_dir,
+        &[meta_tempo.clone(), meta_legacy.clone()],
+    );
+    assert!(zram_rep.contains("preinit_ko_match=stale_variant\n"), "{}", zram_rep);
+    assert!(zram_rep.contains("=== upstream zsmalloc exports ==="), "{}", zram_rep);
+    assert!(
+        zram_rep.contains("zs_lookup_class_index_oplus=present (0x11223344)"),
+        "{}",
+        zram_rep
+    );
+    assert!(zram_rep.contains("zs_lookup_class_index=absent"), "{}", zram_rep);
+    assert!(zram_rep.contains("=== metadata preinit inspection ==="), "{}", zram_rep);
+    assert!(zram_rep.contains("present=1"), "{}", zram_rep);
+    assert!(zram_rep.contains("present=0"), "{}", zram_rep);
+
+    // 2) compat_probe 四大分区与前台隐私零泄露
+    let odm_bin = base.join("odm_bin");
+    let tp_fw = base.join("tp_fw");
+    let proc_tp = base.join("proc_tp");
+    fs::create_dir_all(&odm_bin).unwrap();
+    fs::create_dir_all(tp_fw.join("24811")).unwrap();
+    fs::create_dir_all(&proc_tp).unwrap();
+    fs::write(odm_bin.join("touchHidlTest"), b"#!/bin/sh\n").unwrap();
+    fs::write(odm_bin.join("unrelated_tool"), b"x").unwrap();
+    fs::write(proc_tp.join("game_switch_enable"), "0\n").unwrap();
+    let policy_xml = base.join("oplus_devicepolicy.xml");
+    fs::write(&policy_xml, "<root/>").unwrap();
+
+    let bin_slice: [&Path; 1] = [&odm_bin];
+    let cp_paths = CompatProbePaths {
+        bin_dirs: &bin_slice,
+        tp_fw_dir: &tp_fw,
+        proc_tp_dir: &proc_tp,
+        policy_xml: &policy_xml,
+        media_vol_ro: Some("29"),
+        media_vol_persist: Some(""),
+        service_list_raw: Some(
+            "1\thttp_proxy: [android.net.IProxy]\n2\tvendor.oplus.hardware.touch-V2: [ITouch]\n",
+        ),
+        dumpsys_display_raw: Some(
+            "  mBaseDisplayInfo=DisplayInfo{\"内置屏幕\", 1264 x 2780}\n  activeModeId=1\n  supportedModes=[{id=1, fps=120.0}, {id=2, fps=60.0}]\n  unrelatedNoise=123\n",
+        ),
+        fg_window_raw: Some(
+            "  topResumedActivity=ActivityRecord{12ab u0 com.private.banking.app/.SecretActivity t99}\n",
+        ),
+    };
+    let cp_txt = build_compat_probe_report_at(&env, &cp_paths);
+    assert!(cp_txt.contains("[CHARGING_AND_BATTERY_NODES]"), "{}", cp_txt);
+    assert!(cp_txt.contains("deep_spec,term_coeff: present=1"), "{}", cp_txt);
+    assert!(cp_txt.contains("dec_cv_cc: present=1"), "{}", cp_txt);
+    assert!(cp_txt.contains("bcc_parms: present=1"), "{}", cp_txt);
+    assert!(cp_txt.contains("[TOUCH_COMPAT]"), "{}", cp_txt);
+    assert!(cp_txt.contains("touchHidlTest"), "{}", cp_txt);
+    assert!(!cp_txt.contains("unrelated_tool"), "{}", cp_txt);
+    assert!(cp_txt.contains("odm_firmware_tp=24811"), "{}", cp_txt);
+    assert!(cp_txt.contains("proc_touchpanel=game_switch_enable"), "{}", cp_txt);
+    assert!(cp_txt.contains("vendor.oplus.hardware.touch-V2"), "{}", cp_txt);
+    assert!(!cp_txt.contains("http_proxy"), "tp token must not match http_proxy: {}", cp_txt);
+    assert!(cp_txt.contains("[DISPLAY_COMPAT]"), "{}", cp_txt);
+    assert!(cp_txt.contains("activeModeId=1"), "{}", cp_txt);
+    assert!(!cp_txt.contains("unrelatedNoise"), "{}", cp_txt);
+    assert!(cp_txt.contains("[SYSTEM_ENHANCE_COMPAT]"), "{}", cp_txt);
+    assert!(cp_txt.contains("fg_probe=ok\n"), "{}", cp_txt);
+    assert!(
+        !cp_txt.contains("com.private.banking.app") && !cp_txt.contains("SecretActivity"),
+        "must NEVER leak third-party app package names: {}",
+        cp_txt
+    );
+
+    // 3) 完整打包验证：01_summary.txt 品牌去 ace5pro + compat_probe.txt + 6 个新增隐藏/状态文件收集且脱敏
+    fs::write(env.log_dir.join(".touch_overlay"), "mounted=24811 imei=869988776655443\n").unwrap();
+    fs::write(env.log_dir.join(".zram_managed"), "algo=zstd\n").unwrap();
+    fs::write(env.log_dir.join(".lz4kds_refresh_pending"), "boot_repair\n").unwrap();
+    fs::write(env.log_dir.join(".ko_last_err"), "insmod err=-2\n").unwrap();
+    fs::write(env.mod_dir.join("install_yields.conf"), "YIELD_ZRAM=0\n").unwrap();
+    fs::write(
+        env.log_dir.join("conflict_decisions.conf"),
+        "some_mod=keep mac=aa:bb:cc:dd:ee:ff\n",
+    )
+    .unwrap();
+
+    let rep = export_diag_bundle(&env, None, false).expect("export bundle");
+    let ex = base.join("extracted");
+    fs::create_dir_all(&ex).unwrap();
+    assert!(Command::new("tar")
+        .args(["-xzf", rep.path.to_str().unwrap(), "-C", ex.to_str().unwrap()])
+        .status()
+        .unwrap()
+        .success());
+
+    let summary = fs::read_to_string(ex.join("01_summary.txt")).unwrap();
+    assert!(
+        summary.starts_with("=== 梦华萤律 (Menghua Tempo) 脱敏诊断包摘要 ===\n"),
+        "{}",
+        summary
+    );
+    assert!(!summary.contains("梦华 Ace 5 Pro 脱敏诊断包摘要"), "{}", summary);
+    for key in [
+        "PRJNAME=",
+        "SOC_PLATFORM=",
+        "ANDROID_RELEASE=",
+        "PROC_VERSION=",
+        "ROOT_VERSION=",
+        "SELINUX=",
+        "UPTIME_S=",
+    ] {
+        assert!(summary.contains(key), "missing {} in:\n{}", key, summary);
+    }
+    assert!(!summary.contains("11:22:33:44:55:66"), "summary must redact MAC: {}", summary);
+
+    assert!(ex.join("02_state/compat_probe.txt").is_file());
+    for expected in [
+        "02_state/touch_overlay",
+        "02_state/zram_managed",
+        "02_state/lz4kds_refresh_pending",
+        "02_state/ko_last_err",
+        "02_state/install_yields.conf",
+        "02_state/conflict_decisions.conf",
+    ] {
+        assert!(ex.join(expected).is_file(), "missing {}", expected);
+    }
+    let ov_txt = fs::read_to_string(ex.join("02_state/touch_overlay")).unwrap();
+    assert!(!ov_txt.contains("869988776655443") && ov_txt.contains("[REDACTED]"), "{}", ov_txt);
+    let cd_txt = fs::read_to_string(ex.join("02_state/conflict_decisions.conf")).unwrap();
+    assert!(!cd_txt.contains("aa:bb:cc:dd:ee:ff") && cd_txt.contains("[REDACTED]"), "{}", cd_txt);
+
+    let _ = fs::remove_dir_all(&base);
+}

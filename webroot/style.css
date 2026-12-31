@@ -1,6 +1,7 @@
 :root {
   color-scheme: light dark;
   --ui-font-scale: 1;
+  --ui-zoom: 1;
   --save-bar-h: 0px;
   --kb-inset: 0px;
   --mx-bg: #f5f6f8;
@@ -40,8 +41,8 @@
   --radius-card: 22px;
   --radius-inner: 14px;
   --radius-btn: 14px;
-  --top-inset: max(env(safe-area-inset-top, 0px), var(--window-inset-top, 0px));
-  --bottom-inset: max(env(safe-area-inset-bottom, 0px), var(--window-inset-bottom, 0px));
+  --top-inset: calc(max(env(safe-area-inset-top, 0px), var(--window-inset-top, 0px)) / var(--ui-zoom, 1));
+  --bottom-inset: calc(max(env(safe-area-inset-bottom, 0px), var(--window-inset-bottom, 0px)) / var(--ui-zoom, 1));
   --panel-bottom-pad: calc(96px + var(--bottom-inset) + var(--kb-inset, 0px));
   --mx-spring-sheet: linear(0,.0253,.0878,.1718,.2658,.362,.455,.5416,.6198,.6889,
     .7488,.7999,.8427,.8781,.907,.9303,.9489,.9634,.9746,.9832,.9896,.9942,
@@ -121,7 +122,7 @@ html {
   --mx-shadow-float: 0 14px 34px rgba(0, 0, 0, 0.55);
 }
 
-/* 决策 2A 定调版：「萤律青（Tempo Mint）」默认招牌主题基础令牌（亮色流萤晴空翡翠金 / 深色琉璃宝蓝蝶翼，绝不覆盖保护语义色） */
+/* 决策 2A 定调版：「萤律青（Tempo Mint）」默认招牌主题基础与全站渐变令牌（亮色流萤晴空翡翠金 / 深色琉璃宝蓝蝶翼，绝不覆盖保护语义色） */
 :root[data-theme-preset="tempo_mint"] {
   --mx-primary: #0ea8a6;
   --mx-on-primary: #ffffff;
@@ -132,6 +133,39 @@ html {
   --tempo-ring-1: #339dff;
   --tempo-ring-2: #14e0ae;
   --tempo-ring-3: #ffb830;
+  --tempo-title-grad: linear-gradient(125deg, #0b2e46 0%, #096e7a 52%, #0d9c84 100%);
+  --tempo-bar-pill-bg: linear-gradient(145deg, rgba(255, 255, 255, 0.96) 0%, rgba(212, 248, 242, 0.88) 100%);
+  --tempo-bar-pill-bd: rgba(18, 178, 174, 0.36);
+  --tempo-bar-pill-fg: #0c5664;
+  --tempo-nav-grad: linear-gradient(112deg, rgba(232, 246, 255, 0.88) 0%, rgba(224, 252, 244, 0.88) 54%, rgba(252, 248, 232, 0.88) 100%);
+  --tempo-nav-shine: linear-gradient(90deg, transparent 5%, rgba(45, 152, 255, 0.42) 28%, rgba(18, 207, 168, 0.54) 54%, rgba(246, 184, 58, 0.48) 80%, transparent 95%);
+  --tempo-nav-active-grad: radial-gradient(64px 36px at 88% 14%, rgba(255, 202, 76, 0.38), transparent 76%), linear-gradient(135deg, rgba(43, 149, 255, 0.20) 0%, rgba(18, 207, 168, 0.28) 60%, rgba(255, 212, 98, 0.22) 100%);
+  --tempo-nav-active-ring: rgba(14, 182, 166, 0.46);
+  --tempo-group-bar: linear-gradient(180deg, #2b95ff 0%, #10cfa6 58%, #f4b234 100%);
+  --tempo-seg-track: linear-gradient(135deg, rgba(214, 238, 252, 0.68) 0%, rgba(206, 246, 235, 0.64) 100%);
+  --tempo-seg-active-grad: radial-gradient(90px 44px at 92% 16%, rgba(255, 206, 86, 0.28), transparent 78%), linear-gradient(135deg, #ffffff 0%, #e9fbf6 100%);
+  --tempo-seg-active-bd: rgba(16, 182, 168, 0.44);
+  --tempo-tinted-grad: linear-gradient(135deg, rgba(43, 149, 255, 0.14) 0%, rgba(16, 207, 166, 0.20) 68%, rgba(250, 194, 72, 0.16) 100%);
+  --tempo-tinted-bd: rgba(14, 180, 166, 0.38);
+  --tempo-slider-grad: linear-gradient(90deg, #2b95ff 0%, #10cfa6 62%, #f6b638 100%);
+  --tempo-ico-primary-bg: linear-gradient(135deg, rgba(43, 149, 255, 0.20) 0%, rgba(16, 210, 168, 0.26) 100%);
+  --tempo-ico-primary-fg: #08787a;
+  --tempo-ico-primary-bd: rgba(16, 184, 172, 0.34);
+  --tempo-ico-curr-bg: linear-gradient(135deg, rgba(36, 168, 255, 0.22) 0%, rgba(14, 198, 212, 0.24) 100%);
+  --tempo-ico-curr-fg: #077694;
+  --tempo-ico-curr-bd: rgba(18, 172, 206, 0.34);
+  --tempo-ico-green-bg: linear-gradient(135deg, rgba(24, 202, 136, 0.20) 0%, rgba(182, 232, 92, 0.22) 100%);
+  --tempo-ico-green-fg: #0e7a4d;
+  --tempo-ico-green-bd: rgba(24, 184, 118, 0.34);
+  --tempo-ico-amber-bg: linear-gradient(135deg, rgba(255, 196, 56, 0.26) 0%, rgba(255, 134, 48, 0.20) 100%);
+  --tempo-ico-amber-fg: #a85506;
+  --tempo-ico-amber-bd: rgba(242, 156, 38, 0.38);
+  --tempo-ico-purple-bg: linear-gradient(135deg, rgba(138, 102, 255, 0.20) 0%, rgba(56, 172, 255, 0.20) 100%);
+  --tempo-ico-purple-fg: #5e3ec8;
+  --tempo-ico-purple-bd: rgba(132, 108, 246, 0.34);
+  --tempo-ico-danger-bg: linear-gradient(135deg, rgba(255, 94, 126, 0.20) 0%, rgba(255, 146, 98, 0.18) 100%);
+  --tempo-ico-danger-fg: #b62842;
+  --tempo-ico-danger-bd: rgba(236, 86, 112, 0.32);
 }
 :root[data-theme-preset="tempo_mint"][data-theme="dark"] {
   --mx-primary: #4ae6ff;
@@ -143,6 +177,39 @@ html {
   --tempo-ring-1: #5080ff;
   --tempo-ring-2: #34c6ff;
   --tempo-ring-3: #98f8ff;
+  --tempo-title-grad: linear-gradient(125deg, #ffffff 0%, #bceeff 52%, #72f6e6 100%);
+  --tempo-bar-pill-bg: linear-gradient(145deg, rgba(38, 72, 162, 0.88) 0%, rgba(20, 38, 92, 0.90) 100%);
+  --tempo-bar-pill-bd: rgba(104, 188, 255, 0.40);
+  --tempo-bar-pill-fg: #bfeaff;
+  --tempo-nav-grad: linear-gradient(112deg, rgba(19, 34, 78, 0.88) 0%, rgba(16, 29, 68, 0.90) 56%, rgba(22, 48, 98, 0.88) 100%);
+  --tempo-nav-shine: linear-gradient(90deg, transparent 6%, rgba(72, 134, 255, 0.48) 32%, rgba(64, 230, 255, 0.62) 64%, transparent 94%);
+  --tempo-nav-active-grad: radial-gradient(60px 36px at 86% 16%, rgba(84, 236, 255, 0.34), transparent 76%), linear-gradient(135deg, rgba(56, 110, 242, 0.46) 0%, rgba(36, 198, 255, 0.34) 100%);
+  --tempo-nav-active-ring: rgba(104, 222, 255, 0.56);
+  --tempo-group-bar: linear-gradient(180deg, #5686ff 0%, #34dcff 62%, #8efce8 100%);
+  --tempo-seg-track: linear-gradient(135deg, rgba(16, 28, 66, 0.78) 0%, rgba(13, 23, 54, 0.82) 100%);
+  --tempo-seg-active-grad: radial-gradient(90px 44px at 90% 16%, rgba(78, 232, 255, 0.28), transparent 78%), linear-gradient(135deg, #2b54b8 0%, #1e3c8c 100%);
+  --tempo-seg-active-bd: rgba(102, 212, 255, 0.56);
+  --tempo-tinted-grad: linear-gradient(135deg, rgba(58, 112, 242, 0.34) 0%, rgba(38, 204, 255, 0.26) 100%);
+  --tempo-tinted-bd: rgba(98, 206, 255, 0.42);
+  --tempo-slider-grad: linear-gradient(90deg, #3b6ef0 0%, #2ac6ff 64%, #7ef8e8 100%);
+  --tempo-ico-primary-bg: linear-gradient(135deg, rgba(64, 122, 252, 0.38) 0%, rgba(46, 224, 255, 0.28) 100%);
+  --tempo-ico-primary-fg: #7ef2ff;
+  --tempo-ico-primary-bd: rgba(104, 212, 255, 0.40);
+  --tempo-ico-curr-bg: linear-gradient(135deg, rgba(46, 142, 255, 0.36) 0%, rgba(42, 222, 240, 0.28) 100%);
+  --tempo-ico-curr-fg: #74ecff;
+  --tempo-ico-curr-bd: rgba(88, 208, 246, 0.40);
+  --tempo-ico-green-bg: linear-gradient(135deg, rgba(32, 188, 134, 0.34) 0%, rgba(84, 236, 176, 0.24) 100%);
+  --tempo-ico-green-fg: #74f2b8;
+  --tempo-ico-green-bd: rgba(86, 226, 164, 0.38);
+  --tempo-ico-amber-bg: linear-gradient(135deg, rgba(246, 164, 42, 0.34) 0%, rgba(255, 116, 62, 0.24) 100%);
+  --tempo-ico-amber-fg: #ffd278;
+  --tempo-ico-amber-bd: rgba(255, 188, 84, 0.40);
+  --tempo-ico-purple-bg: linear-gradient(135deg, rgba(132, 96, 255, 0.36) 0%, rgba(72, 178, 255, 0.26) 100%);
+  --tempo-ico-purple-fg: #c2b4ff;
+  --tempo-ico-purple-bd: rgba(156, 136, 255, 0.42);
+  --tempo-ico-danger-bg: linear-gradient(135deg, rgba(244, 68, 108, 0.34) 0%, rgba(255, 122, 92, 0.24) 100%);
+  --tempo-ico-danger-fg: #ffa4b6;
+  --tempo-ico-danger-bd: rgba(255, 126, 148, 0.40);
 }
 @media (prefers-color-scheme: dark) {
   :root[data-theme-preset="tempo_mint"]:not([data-theme="light"]) {
@@ -155,6 +222,39 @@ html {
     --tempo-ring-1: #5080ff;
     --tempo-ring-2: #34c6ff;
     --tempo-ring-3: #98f8ff;
+    --tempo-title-grad: linear-gradient(125deg, #ffffff 0%, #bceeff 52%, #72f6e6 100%);
+    --tempo-bar-pill-bg: linear-gradient(145deg, rgba(38, 72, 162, 0.88) 0%, rgba(20, 38, 92, 0.90) 100%);
+    --tempo-bar-pill-bd: rgba(104, 188, 255, 0.40);
+    --tempo-bar-pill-fg: #bfeaff;
+    --tempo-nav-grad: linear-gradient(112deg, rgba(19, 34, 78, 0.88) 0%, rgba(16, 29, 68, 0.90) 56%, rgba(22, 48, 98, 0.88) 100%);
+    --tempo-nav-shine: linear-gradient(90deg, transparent 6%, rgba(72, 134, 255, 0.48) 32%, rgba(64, 230, 255, 0.62) 64%, transparent 94%);
+    --tempo-nav-active-grad: radial-gradient(60px 36px at 86% 16%, rgba(84, 236, 255, 0.34), transparent 76%), linear-gradient(135deg, rgba(56, 110, 242, 0.46) 0%, rgba(36, 198, 255, 0.34) 100%);
+    --tempo-nav-active-ring: rgba(104, 222, 255, 0.56);
+    --tempo-group-bar: linear-gradient(180deg, #5686ff 0%, #34dcff 62%, #8efce8 100%);
+    --tempo-seg-track: linear-gradient(135deg, rgba(16, 28, 66, 0.78) 0%, rgba(13, 23, 54, 0.82) 100%);
+    --tempo-seg-active-grad: radial-gradient(90px 44px at 90% 16%, rgba(78, 232, 255, 0.28), transparent 78%), linear-gradient(135deg, #2b54b8 0%, #1e3c8c 100%);
+    --tempo-seg-active-bd: rgba(102, 212, 255, 0.56);
+    --tempo-tinted-grad: linear-gradient(135deg, rgba(58, 112, 242, 0.34) 0%, rgba(38, 204, 255, 0.26) 100%);
+    --tempo-tinted-bd: rgba(98, 206, 255, 0.42);
+    --tempo-slider-grad: linear-gradient(90deg, #3b6ef0 0%, #2ac6ff 64%, #7ef8e8 100%);
+    --tempo-ico-primary-bg: linear-gradient(135deg, rgba(64, 122, 252, 0.38) 0%, rgba(46, 224, 255, 0.28) 100%);
+    --tempo-ico-primary-fg: #7ef2ff;
+    --tempo-ico-primary-bd: rgba(104, 212, 255, 0.40);
+    --tempo-ico-curr-bg: linear-gradient(135deg, rgba(46, 142, 255, 0.36) 0%, rgba(42, 222, 240, 0.28) 100%);
+    --tempo-ico-curr-fg: #74ecff;
+    --tempo-ico-curr-bd: rgba(88, 208, 246, 0.40);
+    --tempo-ico-green-bg: linear-gradient(135deg, rgba(32, 188, 134, 0.34) 0%, rgba(84, 236, 176, 0.24) 100%);
+    --tempo-ico-green-fg: #74f2b8;
+    --tempo-ico-green-bd: rgba(86, 226, 164, 0.38);
+    --tempo-ico-amber-bg: linear-gradient(135deg, rgba(246, 164, 42, 0.34) 0%, rgba(255, 116, 62, 0.24) 100%);
+    --tempo-ico-amber-fg: #ffd278;
+    --tempo-ico-amber-bd: rgba(255, 188, 84, 0.40);
+    --tempo-ico-purple-bg: linear-gradient(135deg, rgba(132, 96, 255, 0.36) 0%, rgba(72, 178, 255, 0.26) 100%);
+    --tempo-ico-purple-fg: #c2b4ff;
+    --tempo-ico-purple-bd: rgba(156, 136, 255, 0.42);
+    --tempo-ico-danger-bg: linear-gradient(135deg, rgba(244, 68, 108, 0.34) 0%, rgba(255, 122, 92, 0.24) 100%);
+    --tempo-ico-danger-fg: #ffa4b6;
+    --tempo-ico-danger-bd: rgba(255, 126, 148, 0.40);
   }
 }
 
@@ -202,7 +302,7 @@ html, body {
 
 .app {
   width: 100%;
-  max-width: 520px;
+  max-width: calc(520px / var(--ui-zoom, 1));
   margin: 0 auto;
   height: 100%;
   display: flex;
@@ -442,10 +542,16 @@ html, body {
 }
 .status-pill.ok { background: var(--mx-green-tint); color: var(--mx-green); }
 .status-pill.ok .pulse { background: var(--mx-green); box-shadow: 0 0 0 3px var(--mx-green-tint); }
-.status-pill.warn { background: var(--mx-amber-tint); color: var(--mx-amber); }
-.status-pill.warn .pulse { background: var(--mx-amber); }
-.status-pill.danger { background: var(--mx-red-tint); color: var(--mx-red); }
-.status-pill.danger .pulse { background: var(--mx-red); }
+.status-pill.warn { background: rgba(255, 162, 42, 0.16); color: #9c5206; border: 1px solid rgba(255, 152, 36, 0.30); }
+.status-pill.warn .pulse { background: #ff8a24; box-shadow: 0 0 0 3px rgba(255, 152, 36, 0.22); }
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme="light"]) .status-pill.warn { background: rgba(255, 164, 52, 0.20); color: #ffd47a; border-color: rgba(255, 184, 77, 0.34); }
+  html:not([data-theme="light"]) .status-pill.warn .pulse { background: #ffb238; }
+}
+html[data-theme="dark"] .status-pill.warn { background: rgba(255, 164, 52, 0.20); color: #ffd47a; border-color: rgba(255, 184, 77, 0.34); }
+html[data-theme="dark"] .status-pill.warn .pulse { background: #ffb238; }
+.status-pill.danger { background: var(--mx-red-tint); color: var(--mx-red); border: 1px solid rgba(244, 63, 94, 0.26); }
+.status-pill.danger .pulse { background: #ff476e; box-shadow: 0 0 0 3px rgba(244, 63, 94, 0.20); }
 .status-pill.offline { background: var(--mx-surface-2); color: var(--mx-text-sec); }
 .status-pill.offline .pulse { background: var(--mx-text-muted); }
 
@@ -772,15 +878,26 @@ code {
 }
 .soc-track-fg {
   fill: none;
-  stroke: var(--mx-primary);
+  stroke: url(#tempoRingGrad);
   stroke-width: 6;
   stroke-linecap: round;
   stroke-dasharray: 100;
   stroke-dashoffset: calc(100 - var(--soc, 0));
-  transition: stroke-dashoffset 0.36s cubic-bezier(.22, 1, .36, 1), stroke 0.24s ease;
+  transition: stroke-dashoffset 0.36s cubic-bezier(.22, 1, .36, 1), filter 0.24s ease;
+  filter: drop-shadow(0 1px 3px rgba(20, 218, 170, 0.28));
 }
-.soc-track:has(.status-pill.warn) .soc-track-fg { stroke: var(--mx-amber); }
-.soc-track:has(.status-pill.danger) .soc-track-fg { stroke: var(--mx-red); }
+.soc-track:has(.status-pill.ok) .soc-track-fg {
+  stroke: url(#tempoRingOkGrad);
+  filter: drop-shadow(0 1px 4px rgba(12, 232, 168, 0.38));
+}
+.soc-track:has(.status-pill.warn) .soc-track-fg {
+  stroke: url(#tempoRingWarnGrad);
+  filter: drop-shadow(0 1px 4px rgba(255, 136, 56, 0.36));
+}
+.soc-track:has(.status-pill.danger) .soc-track-fg {
+  stroke: url(#tempoRingDangerGrad);
+  filter: drop-shadow(0 1px 5px rgba(255, 56, 104, 0.42));
+}
 .soc-track-inner {
   position: relative;
   z-index: 1;
@@ -2265,6 +2382,8 @@ body.modal-open {
   border-radius: 50%;
   border: 2px solid transparent;
   background: var(--sw);
+  background-origin: border-box;
+  background-clip: border-box;
   cursor: pointer;
   position: relative;
   transition: transform .14s ease, box-shadow .14s ease;
@@ -3331,6 +3450,8 @@ html.has-hero-bg .hero-card > .charge-limit-bar .charge-limit-label {
   min-height: 58px;
   padding: 10px 12px;
   gap: 11px;
+  border-radius: 16px;
+  border: 1px solid var(--mx-border);
 }
 .dir-row .mx-row__title {
   font-size: 14.5px;
@@ -4252,6 +4373,7 @@ html.has-wallpaper.wp-high-contrast.has-hero-bg .hero-card :is(h2, h3, p, b, spa
 }
 /* 粗轨道 MIUIX 饱满胶囊滑条：外层轨道 + 动态圆角进度层与 24px 圆球 0%–100% 全程同心圆对齐 */
 .wp-range-wrap {
+  display: block;
   position: relative;
   width: 100%;
   height: 30px;
@@ -4267,7 +4389,7 @@ html.has-wallpaper.wp-high-contrast.has-hero-bg .hero-card :is(h2, h3, p, b, spa
   background: var(--mx-primary);
   pointer-events: none;
 }
-.wp-slider-row input[type="range"] {
+.wp-range-wrap input[type="range"] {
   position: relative;
   z-index: 2;
   -webkit-appearance: none;
@@ -4283,12 +4405,12 @@ html.has-wallpaper.wp-high-contrast.has-hero-bg .hero-card :is(h2, h3, p, b, spa
   touch-action: pan-x;
   cursor: pointer;
 }
-.wp-slider-row input[type="range"]::-webkit-slider-runnable-track {
+.wp-range-wrap input[type="range"]::-webkit-slider-runnable-track {
   height: 30px;
   border-radius: 999px;
   background: transparent;
 }
-.wp-slider-row input[type="range"]::-webkit-slider-thumb {
+.wp-range-wrap input[type="range"]::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
   width: 24px;
@@ -4518,34 +4640,111 @@ html.has-wallpaper .mini-phone__nav {
   color: var(--mx-text-muted);
 }
 
-/* 主题中心 3 分类胶囊 */
+/* 主题中心 SukiSU 风格 6 分类图标宫格 */
 .theme-sec-tabs {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
   margin-bottom: 12px;
 }
 .theme-sec-pill {
   appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 56px;
   border: 1px solid var(--mx-border);
-  border-radius: 14px;
+  border-radius: 15px;
   background: var(--mx-surface);
   color: var(--mx-text-sec);
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
-  padding: 11px 8px;
+  line-height: 1.2;
+  padding: 8px 4px;
   text-align: center;
+  white-space: nowrap;
   cursor: pointer;
-  transition: background .18s ease, color .18s ease, border-color .18s ease;
+  transition: background .18s ease, color .18s ease, border-color .18s ease, box-shadow .18s ease, transform .12s ease;
+}
+.theme-sec-pill:active {
+  transform: scale(0.97);
+}
+.theme-sec-ico {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  opacity: 0.86;
 }
 html.has-wallpaper .theme-sec-pill {
-  background: color-mix(in srgb, var(--mx-surface) max(var(--wp-card-pct, 62%), 60%), transparent);
+  background: color-mix(in srgb, var(--mx-surface) max(var(--wp-card-pct, 62%), 52%), transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
 }
 .theme-sec-pill.active,
 html.has-wallpaper .theme-sec-pill.active {
-  background: var(--mx-primary);
-  border-color: var(--mx-primary);
-  color: var(--mx-on-primary, #ffffff);
+  background: color-mix(in srgb, var(--mx-primary) 18%, var(--mx-surface));
+  border: 1.5px solid color-mix(in srgb, var(--mx-primary) 62%, transparent);
+  color: var(--mx-primary-text);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--mx-primary) 14%, transparent);
+}
+.theme-sec-pill.active .theme-sec-ico {
+  opacity: 1;
+}
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .theme-sec-pill {
+  background: rgba(255, 255, 255, 0.82);
+  border-color: rgba(18, 176, 170, 0.28);
+}
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .theme-sec-pill.active {
+  background:
+    radial-gradient(70px 44px at 90% 14%, rgba(255, 202, 76, 0.38), transparent 78%),
+    linear-gradient(135deg, #cde7ff 0%, #baf6e4 100%);
+  border: 1.5px solid rgba(14, 186, 162, 0.68);
+  color: #096f6d;
+  box-shadow: 0 5px 14px rgba(18, 168, 162, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+}
+@media (prefers-color-scheme: light) {
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .theme-sec-pill {
+    background: rgba(255, 255, 255, 0.82);
+    border-color: rgba(18, 176, 170, 0.28);
+  }
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .theme-sec-pill.active {
+    background:
+      radial-gradient(70px 44px at 90% 14%, rgba(255, 202, 76, 0.38), transparent 78%),
+      linear-gradient(135deg, #cde7ff 0%, #baf6e4 100%);
+    border: 1.5px solid rgba(14, 186, 162, 0.68);
+    color: #096f6d;
+    box-shadow: 0 5px 14px rgba(18, 168, 162, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  }
+}
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper) .theme-sec-pill {
+  background: linear-gradient(145deg, rgba(26, 48, 114, 0.78), rgba(16, 32, 82, 0.84));
+  border-color: rgba(102, 182, 255, 0.28);
+  color: rgba(214, 236, 255, 0.82);
+}
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper) .theme-sec-pill.active {
+  background:
+    radial-gradient(75px 46px at 88% 15%, rgba(74, 230, 255, 0.32), transparent 78%),
+    linear-gradient(135deg, #2b54bc 0%, #193688 100%);
+  border: 1.5px solid rgba(104, 232, 255, 0.68);
+  color: #8af3ff;
+  box-shadow: 0 6px 16px rgba(10, 24, 68, 0.42), inset 0 1px 0 rgba(168, 238, 255, 0.25);
+}
+@media (prefers-color-scheme: dark) {
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper) .theme-sec-pill {
+    background: linear-gradient(145deg, rgba(26, 48, 114, 0.78), rgba(16, 32, 82, 0.84));
+    border-color: rgba(102, 182, 255, 0.28);
+    color: rgba(214, 236, 255, 0.82);
+  }
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper) .theme-sec-pill.active {
+    background:
+      radial-gradient(75px 46px at 88% 15%, rgba(74, 230, 255, 0.32), transparent 78%),
+      linear-gradient(135deg, #2b54bc 0%, #193688 100%);
+    border: 1.5px solid rgba(104, 232, 255, 0.68);
+    color: #8af3ff;
+    box-shadow: 0 6px 16px rgba(10, 24, 68, 0.42), inset 0 1px 0 rgba(168, 238, 255, 0.25);
+  }
 }
 
 /* 首页 Hero 主卡独立背景图 + 经典/沉浸样式 */
@@ -5806,36 +6005,201 @@ html.has-hero-bg .hero-wing-emblem { display: none; }
   .hero-wing-emblem { right: 108px; width: 92px; height: 92px; }
 }
 
-/* 外观页萤律青渐变色球与正常态三色发光电量环（警告/危险态仍由 .status-pill.warn/.danger 规则优先接管） */
+/* 外观页萤律青渐变色球与全状态四套动态流光渐变电量环 */
 .accent-swatch[data-accent="#0ea8a6"] {
-  background: linear-gradient(135deg, #2b95ff 0%, #12cfa8 100%);
+  background: linear-gradient(135deg, #2b95ff 0%, #12cfa8 100%) border-box;
 }
-html[data-theme-preset="tempo_mint"] .soc-track:not(:has(.status-pill.warn)):not(:has(.status-pill.danger)) .soc-track-fg {
-  stroke: url(#tempoRingGrad);
-  filter: drop-shadow(0 1px 3px rgba(20, 222, 170, 0.28));
+
+/* ================= 交互与手势卡片 & 主页警告免打扰 ================= */
+html[data-ignore-home-warn="1"] #notices,
+html[data-ignore-home-warn="1"] #btnPendingCenter,
+html[data-ignore-home-warn="1"] #otaCard {
+  display: none !important;
 }
-html[data-theme-preset="tempo_mint"][data-theme="dark"] .soc-track:not(:has(.status-pill.warn)):not(:has(.status-pill.danger)) .soc-track-fg {
+.gesture-card {
+  padding: 15px 16px 14px;
+}
+.gesture-card-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--mx-divider);
+}
+.gesture-head-ico {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--mx-text);
+}
+.gesture-head-ico svg {
+  width: 23px;
+  height: 23px;
+}
+.gesture-head-text {
+  min-width: 0;
+  flex: 1;
+}
+.gesture-head-text h2 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--mx-text);
+}
+.gesture-head-text p {
+  margin: 2px 0 0;
+  font-size: 0.78rem;
+  line-height: 1.4;
+  color: var(--mx-text-sec);
+}
+.gesture-list {
+  display: flex;
+  flex-direction: column;
+  padding-top: 4px;
+}
+.gesture-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 11px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--mx-text);
+  font: inherit;
+  text-align: left;
+}
+.gesture-row--btn {
+  cursor: pointer;
+  border-radius: 12px;
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+.gesture-row--btn:active {
+  opacity: 0.76;
+  transform: scale(0.99);
+}
+.gesture-row--zoom-head {
+  padding-bottom: 7px;
+}
+.gesture-ico {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--mx-text);
+  opacity: 0.88;
+}
+.gesture-ico svg {
+  width: 20px;
+  height: 20px;
+}
+html[data-theme-preset="tempo_mint"] .gesture-head-ico,
+html[data-theme-preset="tempo_mint"] .gesture-ico {
+  color: var(--mx-primary-text);
+  opacity: 1;
+}
+.gesture-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.gesture-main b {
+  display: block;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  line-height: 1.32;
+  color: var(--mx-text);
+}
+.gesture-main small {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.76rem;
+  line-height: 1.38;
+  color: var(--mx-text-sec);
+}
+.gesture-val-wrap {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--mx-text-sec);
+  font-variant-numeric: tabular-nums;
+}
+.gesture-updown-ico {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  opacity: 0.78;
+}
+.gesture-zoom-block {
+  padding-bottom: 8px;
+}
+.gesture-zoom-slider {
+  padding: 2px 2px 4px;
+}
+.gesture-range-wrap {
+  position: relative;
+}
+.gesture-range-end-dot {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  margin-top: -2.5px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.25;
+  pointer-events: none;
+}
+.subpage-view.is-edge-swiping {
+  will-change: transform, opacity;
+  transition: none !important;
+}
+.subpage-view.is-edge-rebound {
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease !important;
+}
+html[data-theme="dark"] .soc-track:not(:has(.status-pill.warn)):not(:has(.status-pill.danger)) .soc-track-fg {
   filter: drop-shadow(0 0 5px rgba(74, 230, 255, 0.42));
 }
+html[data-theme="dark"] .soc-track:has(.status-pill.warn) .soc-track-fg {
+  filter: drop-shadow(0 0 5px rgba(255, 148, 66, 0.45));
+}
+html[data-theme="dark"] .soc-track:has(.status-pill.danger) .soc-track-fg {
+  filter: drop-shadow(0 0 6px rgba(255, 66, 114, 0.48));
+}
 @media (prefers-color-scheme: dark) {
-  html[data-theme-preset="tempo_mint"]:not([data-theme="light"]) .soc-track:not(:has(.status-pill.warn)):not(:has(.status-pill.danger)) .soc-track-fg {
+  html:not([data-theme="light"]) .soc-track:not(:has(.status-pill.warn)):not(:has(.status-pill.danger)) .soc-track-fg {
     filter: drop-shadow(0 0 5px rgba(74, 230, 255, 0.42));
+  }
+  html:not([data-theme="light"]) .soc-track:has(.status-pill.warn) .soc-track-fg {
+    filter: drop-shadow(0 0 5px rgba(255, 148, 66, 0.45));
+  }
+  html:not([data-theme="light"]) .soc-track:has(.status-pill.danger) .soc-track-fg {
+    filter: drop-shadow(0 0 6px rgba(255, 66, 114, 0.48));
   }
 }
 
-/* ---- 1) B 亮色模式（MIUIX）：晴空冰蓝 × 流萤翡翠金外卡 + 仅生效/活跃小卡片点亮饱满渐变 ---- */
+/* ---- 1) B 亮色模式（MIUIX）：晴空冰蓝 × 流萤翡翠金外卡 + 全站圆角小卡流萤青色描边 + 生效小卡点亮饱满渐变 ---- */
 html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not(.has-wallpaper):not([data-theme="dark"]) {
   --mx-bg: #ebf4fa;
   --mx-surface: rgba(255, 255, 255, 0.86);
-  --mx-surface-2: rgba(255, 255, 255, 0.85);
-  --mx-surface-3: rgba(255, 255, 255, 0.95);
+  --mx-surface-2: rgba(255, 255, 255, 0.84);
+  --mx-surface-3: rgba(255, 255, 255, 0.94);
   --mx-text: #0f2330;
   --mx-text-sec: #3e5d70;
   --mx-text-muted: #5a778a;
-  --mx-divider: rgba(18, 168, 178, 0.13);
-  --mx-border: rgba(255, 255, 255, 0.92);
-  --mx-nav-bg: rgba(242, 251, 254, 0.84);
-  --mx-nav-border: rgba(22, 182, 188, 0.28);
+  --mx-divider: rgba(18, 168, 178, 0.15);
+  --mx-border: rgba(18, 176, 170, 0.30);
+  --mx-nav-bg: rgba(242, 251, 254, 0.86);
+  --mx-nav-border: rgba(22, 182, 188, 0.32);
   --mx-shadow-card: 0 10px 26px rgba(18, 122, 146, 0.10);
   --mx-shadow-float: 0 12px 30px rgba(16, 94, 120, 0.15);
 }
@@ -5865,7 +6229,7 @@ html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:
     radial-gradient(240px 175px at 92% 12%, rgba(255, 202, 84, 0.30), transparent 74%),
     radial-gradient(185px 130px at 42% 0%, rgba(198, 160, 255, 0.13), transparent 72%),
     linear-gradient(133deg, #d5ecff 0%, #c8f6eb 52%, #e6fcf5 100%);
-  border: 1px solid rgba(20, 184, 184, 0.32);
+  border: 1px solid rgba(18, 178, 174, 0.36);
   box-shadow: 0 10px 26px rgba(18, 122, 148, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.96);
 }
 @media (prefers-color-scheme: light) {
@@ -5877,30 +6241,39 @@ html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:
       radial-gradient(240px 175px at 92% 12%, rgba(255, 202, 84, 0.30), transparent 74%),
       radial-gradient(185px 130px at 42% 0%, rgba(198, 160, 255, 0.13), transparent 72%),
       linear-gradient(133deg, #d5ecff 0%, #c8f6eb 52%, #e6fcf5 100%);
-    border: 1px solid rgba(20, 184, 184, 0.32);
+    border: 1px solid rgba(18, 178, 174, 0.36);
     box-shadow: 0 10px 26px rgba(18, 122, 148, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.96);
   }
 }
+
+/* 彻底禁止 .dir-rows 包裹容器绘制直角底块，统一由每一枚圆角 .mx-row / .dir-row 独立成卡并附流萤青描边 */
+.dir-card .dir-rows {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+
 @media (prefers-color-scheme: light) {
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .miuix-card .tele-item,
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .miuix-card .ov-tile:not(.ok),
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .miuix-card .preset-card,
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .miuix-card .zram-metric,
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .miuix-card .app-rule-row,
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .miuix-card .bd-summary-box,
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .miuix-card.dir-card .dir-rows {
-    background: rgba(255, 255, 255, 0.86);
-    border: 1px solid rgba(255, 255, 255, 0.95);
-    box-shadow: 0 3px 10px rgba(16, 108, 126, 0.05);
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .miuix-card :where(.tele-item, .ov-tile:not(.ok), .mx-row, .dir-row, .preset-card, .zram-metric, .kv-cell, .node-item, .csv-stat-cell, .csv-chart-wrap, .csv-detail-btn, .app-rule-row, .touch-rule-main, .conflict-item, .bd-hero-box, .bd-ref-item, .bd-summary-box, .bd-trend-chart-wrap, .shell-entry-box, .wp-adjust, .wizard-concl, .log-pre, .diag-bundle-result:not(.err)),
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .mx-sheet :where(.voter-summary-cell, .voter-conclusion-banner, .search-hit, .pending-item),
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper):not(.has-hero-bg) .hero-card > .charge-limit-bar.level-info {
+    background: rgba(255, 255, 255, 0.84);
+    border: 1px solid rgba(18, 176, 170, 0.34);
+    border-radius: 15px;
+    box-shadow: 0 3px 10px rgba(16, 114, 134, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.96);
   }
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .miuix-card .ov-tile.ok,
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .miuix-card .live-chart-wrap,
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .miuix-card .preset-card.is-active,
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .miuix-card .preset-card[aria-pressed="true"] {
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .miuix-card .dir-row:has(.dir-val.is-ok) {
+    background:
+      radial-gradient(120px 80px at 95% 18%, rgba(255, 204, 82, 0.28), transparent 76%),
+      linear-gradient(132deg, rgba(220, 242, 255, 0.92) 0%, rgba(206, 250, 236, 0.92) 56%, rgba(235, 254, 248, 0.94) 100%);
+    border: 1.25px solid rgba(14, 186, 162, 0.54);
+  }
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .miuix-card :where(.ov-tile.ok, .live-chart-wrap, .preset-card.active, .preset-card.is-active, .preset-card[aria-pressed="true"]) {
     background:
       radial-gradient(140px 95px at 94% 12%, rgba(255, 198, 72, 0.42), transparent 76%),
       linear-gradient(132deg, #cde7ff 0%, #baf6e4 55%, #dffcf3 100%);
-    border: 1.5px solid rgba(16, 192, 166, 0.62);
+    border: 1.5px solid rgba(14, 188, 162, 0.65);
+    border-radius: 16px;
     box-shadow: 0 6px 16px rgba(18, 172, 162, 0.15), inset 0 1px 0 rgba(255, 255, 255, 0.92);
   }
   html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .ov-tile.ok .status-dot {
@@ -5908,40 +6281,51 @@ html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:
     box-shadow: 0 0 0 3px rgba(246, 190, 62, 0.32);
   }
   html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .card-head .badge,
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .hero-card .chip.accent {
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper):not(.has-hero-bg) .hero-card .chip.accent {
     background: var(--tempo-grad);
     color: #ffffff;
     font-weight: 600;
     border: 1px solid rgba(255, 230, 148, 0.52);
     box-shadow: 0 2px 9px rgba(22, 174, 184, 0.25);
   }
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .hero-card .soc-track {
-    background: rgba(255, 255, 255, 0.85);
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper):not(.has-hero-bg) .hero-card .soc-track {
+    background: rgba(255, 255, 255, 0.86);
+    border: 1px solid rgba(18, 176, 170, 0.32);
+    box-shadow: 0 3px 10px rgba(16, 114, 134, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.95);
   }
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .hero-card .chip:not(.accent) {
-    background: rgba(255, 255, 255, 0.82);
-    color: #1f4656;
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper):not(.has-hero-bg) .hero-card .chip:not(.accent),
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .about-pill-btn:not(.about-pill-btn--accent) {
+    background: rgba(255, 255, 255, 0.84);
+    border: 1px solid rgba(18, 176, 170, 0.30);
+    color: #1c4454;
+  }
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .about-pill-btn--accent,
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper):not(.has-hero-bg) .charge-limit-voters-btn {
+    background: rgba(16, 188, 168, 0.13);
+    border: 1px solid rgba(14, 182, 166, 0.42);
+    color: var(--mx-primary-text);
   }
 }
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .miuix-card .tele-item,
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .miuix-card .ov-tile:not(.ok),
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .miuix-card .preset-card,
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .miuix-card .zram-metric,
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .miuix-card .app-rule-row,
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .miuix-card .bd-summary-box,
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .miuix-card.dir-card .dir-rows {
-  background: rgba(255, 255, 255, 0.86);
-  border: 1px solid rgba(255, 255, 255, 0.95);
-  box-shadow: 0 3px 10px rgba(16, 108, 126, 0.05);
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .miuix-card :where(.tele-item, .ov-tile:not(.ok), .mx-row, .dir-row, .preset-card, .zram-metric, .kv-cell, .node-item, .csv-stat-cell, .csv-chart-wrap, .csv-detail-btn, .app-rule-row, .touch-rule-main, .conflict-item, .bd-hero-box, .bd-ref-item, .bd-summary-box, .bd-trend-chart-wrap, .shell-entry-box, .wp-adjust, .wizard-concl, .log-pre, .diag-bundle-result:not(.err)),
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .mx-sheet :where(.voter-summary-cell, .voter-conclusion-banner, .search-hit, .pending-item),
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper):not(.has-hero-bg) .hero-card > .charge-limit-bar.level-info {
+  background: rgba(255, 255, 255, 0.84);
+  border: 1px solid rgba(18, 176, 170, 0.34);
+  border-radius: 15px;
+  box-shadow: 0 3px 10px rgba(16, 114, 134, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.96);
 }
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .miuix-card .ov-tile.ok,
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .miuix-card .live-chart-wrap,
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .miuix-card .preset-card.is-active,
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .miuix-card .preset-card[aria-pressed="true"] {
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .miuix-card .dir-row:has(.dir-val.is-ok) {
+  background:
+    radial-gradient(120px 80px at 95% 18%, rgba(255, 204, 82, 0.28), transparent 76%),
+    linear-gradient(132deg, rgba(220, 242, 255, 0.92) 0%, rgba(206, 250, 236, 0.92) 56%, rgba(235, 254, 248, 0.94) 100%);
+  border: 1.25px solid rgba(14, 186, 162, 0.54);
+}
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .miuix-card :where(.ov-tile.ok, .live-chart-wrap, .preset-card.active, .preset-card.is-active, .preset-card[aria-pressed="true"]) {
   background:
     radial-gradient(140px 95px at 94% 12%, rgba(255, 198, 72, 0.42), transparent 76%),
     linear-gradient(132deg, #cde7ff 0%, #baf6e4 55%, #dffcf3 100%);
-  border: 1.5px solid rgba(16, 192, 166, 0.62);
+  border: 1.5px solid rgba(14, 188, 162, 0.65);
+  border-radius: 16px;
   box-shadow: 0 6px 16px rgba(18, 172, 162, 0.15), inset 0 1px 0 rgba(255, 255, 255, 0.92);
 }
 html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .ov-tile.ok .status-dot {
@@ -5949,22 +6333,84 @@ html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:
   box-shadow: 0 0 0 3px rgba(246, 190, 62, 0.32);
 }
 html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .card-head .badge,
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .hero-card .chip.accent {
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper):not(.has-hero-bg) .hero-card .chip.accent {
   background: var(--tempo-grad);
   color: #ffffff;
   font-weight: 600;
   border: 1px solid rgba(255, 230, 148, 0.52);
   box-shadow: 0 2px 9px rgba(22, 174, 184, 0.25);
 }
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .hero-card .soc-track {
-  background: rgba(255, 255, 255, 0.85);
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper):not(.has-hero-bg) .hero-card .soc-track {
+  background: rgba(255, 255, 255, 0.86);
+  border: 1px solid rgba(18, 176, 170, 0.32);
+  box-shadow: 0 3px 10px rgba(16, 114, 134, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.95);
 }
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .hero-card .chip:not(.accent) {
-  background: rgba(255, 255, 255, 0.82);
-  color: #1f4656;
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper):not(.has-hero-bg) .hero-card .chip:not(.accent),
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .about-pill-btn:not(.about-pill-btn--accent) {
+  background: rgba(255, 255, 255, 0.84);
+  border: 1px solid rgba(18, 176, 170, 0.30);
+  color: #1c4454;
+}
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .about-pill-btn--accent,
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper):not(.has-hero-bg) .charge-limit-voters-btn {
+  background: rgba(16, 188, 168, 0.13);
+  border: 1px solid rgba(14, 182, 166, 0.42);
+  color: var(--mx-primary-text);
 }
 
-/* ---- 2) A 深色模式（MIUIX）：午夜靛宝蓝托盘 + 全小卡琉璃钴宝蓝×电光冰青蝶斑切面 ---- */
+/* ---- 1B) B 亮色模式候选方案二（data-subcard-style="immersive"）：未生效小卡去白底完全沉浸于大卡渐变 + 保留青色边框，生效小卡点亮晶透高光 ---- */
+@media (prefers-color-scheme: light) {
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"]:not([data-theme="dark"]):not(.has-wallpaper) .miuix-card :where(.tele-item, .ov-tile:not(.ok), .mx-row, .dir-row, .preset-card, .zram-metric, .kv-cell, .node-item, .csv-stat-cell, .csv-chart-wrap, .csv-detail-btn, .app-rule-row, .touch-rule-main, .conflict-item, .bd-hero-box, .bd-ref-item, .bd-summary-box, .bd-trend-chart-wrap, .shell-entry-box, .wp-adjust, .wizard-concl, .log-pre, .diag-bundle-result:not(.err)),
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"]:not([data-theme="dark"]):not(.has-wallpaper) .mx-sheet :where(.voter-summary-cell, .voter-conclusion-banner, .search-hit, .pending-item),
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"]:not([data-theme="dark"]):not(.has-wallpaper):not(.has-hero-bg) .hero-card > .charge-limit-bar.level-info {
+    background: linear-gradient(135deg, rgba(255, 255, 255, 0.15) 0%, rgba(16, 192, 174, 0.06) 100%);
+    border: 1px solid rgba(15, 168, 164, 0.36);
+    border-radius: 15px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.46);
+  }
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"]:not([data-theme="dark"]):not(.has-wallpaper):not(.has-hero-bg) .hero-card .soc-track,
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"]:not([data-theme="dark"]):not(.has-wallpaper):not(.has-hero-bg) .hero-card .chip:not(.accent),
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"]:not([data-theme="dark"]):not(.has-wallpaper) .about-pill-btn:not(.about-pill-btn--accent) {
+    background: linear-gradient(135deg, rgba(255, 255, 255, 0.18) 0%, rgba(16, 192, 174, 0.07) 100%);
+    border: 1px solid rgba(15, 168, 164, 0.36);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.48);
+  }
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"]:not([data-theme="dark"]):not(.has-wallpaper) .miuix-card :where(.ov-tile.ok, .live-chart-wrap, .preset-card.active, .preset-card.is-active, .preset-card[aria-pressed="true"]),
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"]:not([data-theme="dark"]):not(.has-wallpaper) .miuix-card .dir-row:has(.dir-val.is-ok) {
+    background:
+      radial-gradient(145px 95px at 93% 12%, rgba(255, 208, 78, 0.50), transparent 75%),
+      radial-gradient(140px 95px at 10% 90%, rgba(20, 226, 180, 0.26), transparent 76%),
+      linear-gradient(135deg, rgba(255, 255, 255, 0.68) 0%, rgba(196, 250, 234, 0.74) 54%, rgba(232, 255, 246, 0.84) 100%);
+    border: 1.5px solid rgba(12, 186, 158, 0.72);
+    box-shadow: 0 6px 18px rgba(16, 172, 158, 0.16), inset 0 1.5px 0 rgba(255, 255, 255, 0.96);
+  }
+}
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"][data-theme="light"]:not(.has-wallpaper) .miuix-card :where(.tele-item, .ov-tile:not(.ok), .mx-row, .dir-row, .preset-card, .zram-metric, .kv-cell, .node-item, .csv-stat-cell, .csv-chart-wrap, .csv-detail-btn, .app-rule-row, .touch-rule-main, .conflict-item, .bd-hero-box, .bd-ref-item, .bd-summary-box, .bd-trend-chart-wrap, .shell-entry-box, .wp-adjust, .wizard-concl, .log-pre, .diag-bundle-result:not(.err)),
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"][data-theme="light"]:not(.has-wallpaper) .mx-sheet :where(.voter-summary-cell, .voter-conclusion-banner, .search-hit, .pending-item),
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"][data-theme="light"]:not(.has-wallpaper):not(.has-hero-bg) .hero-card > .charge-limit-bar.level-info {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.15) 0%, rgba(16, 192, 174, 0.06) 100%);
+  border: 1px solid rgba(15, 168, 164, 0.36);
+  border-radius: 15px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.46);
+}
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"][data-theme="light"]:not(.has-wallpaper):not(.has-hero-bg) .hero-card .soc-track,
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"][data-theme="light"]:not(.has-wallpaper):not(.has-hero-bg) .hero-card .chip:not(.accent),
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"][data-theme="light"]:not(.has-wallpaper) .about-pill-btn:not(.about-pill-btn--accent) {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.18) 0%, rgba(16, 192, 174, 0.07) 100%);
+  border: 1px solid rgba(15, 168, 164, 0.36);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.48);
+}
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"][data-theme="light"]:not(.has-wallpaper) .miuix-card :where(.ov-tile.ok, .live-chart-wrap, .preset-card.active, .preset-card.is-active, .preset-card[aria-pressed="true"]),
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"][data-theme="light"]:not(.has-wallpaper) .miuix-card .dir-row:has(.dir-val.is-ok) {
+  background:
+    radial-gradient(145px 95px at 93% 12%, rgba(255, 208, 78, 0.50), transparent 75%),
+    radial-gradient(140px 95px at 10% 90%, rgba(20, 226, 180, 0.26), transparent 76%),
+    linear-gradient(135deg, rgba(255, 255, 255, 0.68) 0%, rgba(196, 250, 234, 0.74) 54%, rgba(232, 255, 246, 0.84) 100%);
+  border: 1.5px solid rgba(12, 186, 158, 0.72);
+  box-shadow: 0 6px 18px rgba(16, 172, 158, 0.16), inset 0 1.5px 0 rgba(255, 255, 255, 0.96);
+}
+
+/* ---- 2) A 深色模式（MIUIX）：午夜靛宝蓝托盘 + 全站圆角小卡琉璃钴宝蓝×电光冰青蝶斑切面 ---- */
 @media (prefers-color-scheme: dark) {
   html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper) {
     --mx-bg: #0e152b;
@@ -5974,10 +6420,10 @@ html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:
     --mx-text: #f3f7ff;
     --mx-text-sec: #b8cdf0;
     --mx-text-muted: rgba(198, 220, 252, 0.62);
-    --mx-divider: rgba(96, 158, 250, 0.14);
-    --mx-border: rgba(102, 178, 255, 0.32);
+    --mx-divider: rgba(96, 158, 250, 0.16);
+    --mx-border: rgba(98, 182, 255, 0.36);
     --mx-nav-bg: rgba(17, 28, 60, 0.84);
-    --mx-nav-border: rgba(96, 172, 255, 0.32);
+    --mx-nav-border: rgba(96, 172, 255, 0.34);
     --mx-shadow-card: 0 10px 28px rgba(4, 8, 22, 0.42);
     --mx-shadow-float: 0 14px 36px rgba(3, 7, 20, 0.62);
   }
@@ -5993,25 +6439,20 @@ html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:
   html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper) .miuix-dialog,
   html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper) .csv-modal-sheet {
     background: linear-gradient(155deg, #131f45 0%, #0f1836 100%);
-    border: 1px solid rgba(88, 158, 250, 0.28);
+    border: 1px solid rgba(88, 162, 252, 0.32);
     box-shadow: 0 10px 28px rgba(4, 9, 24, 0.42), inset 0 1px 0 rgba(146, 204, 255, 0.16);
   }
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper) .miuix-card .live-chart-wrap,
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper) .miuix-card .tele-item,
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper) .miuix-card .ov-tile,
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper) .miuix-card .preset-card,
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper) .miuix-card .zram-metric,
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper) .miuix-card .app-rule-row,
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper) .miuix-card .bd-summary-box {
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper) .miuix-card :where(.live-chart-wrap, .tele-item, .ov-tile, .mx-row, .dir-row, .preset-card, .zram-metric, .kv-cell, .node-item, .csv-stat-cell, .csv-chart-wrap, .csv-detail-btn, .app-rule-row, .touch-rule-main, .conflict-item, .bd-hero-box, .bd-ref-item, .bd-summary-box, .bd-trend-chart-wrap, .shell-entry-box, .wp-adjust, .wizard-concl, .log-pre, .diag-bundle-result:not(.err)),
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper) .mx-sheet :where(.voter-summary-cell, .voter-conclusion-banner, .search-hit, .pending-item),
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper):not(.has-hero-bg) .hero-card > .charge-limit-bar.level-info {
     background:
       radial-gradient(130px 90px at 92% 14%, rgba(74, 228, 255, 0.24), transparent 76%),
       linear-gradient(135deg, #2648a0 0%, #1a3276 52%, #142458 100%);
-    border: 1px solid rgba(102, 178, 255, 0.34);
+    border: 1px solid rgba(102, 182, 255, 0.38);
+    border-radius: 15px;
     box-shadow: 0 4px 14px rgba(3, 8, 22, 0.34), inset 0 1px 0 rgba(160, 216, 255, 0.20);
   }
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper) .miuix-card .ov-tile.ok,
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper) .miuix-card .preset-card.is-active,
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper) .miuix-card .preset-card[aria-pressed="true"] {
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper) .miuix-card :where(.ov-tile.ok, .preset-card.active, .preset-card.is-active, .preset-card[aria-pressed="true"], .dir-row:has(.dir-val.is-ok)) {
     border: 1.5px solid rgba(84, 234, 255, 0.76);
     box-shadow: 0 4px 16px rgba(64, 200, 255, 0.24), inset 0 1px 0 rgba(186, 246, 255, 0.34);
   }
@@ -6019,14 +6460,15 @@ html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:
     background: #4ef0ff;
     box-shadow: 0 0 0 3px rgba(78, 240, 255, 0.28);
   }
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper) .hero-card .soc-track,
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper) .hero-card .chip:not(.accent) {
-    background: linear-gradient(135deg, rgba(34, 66, 150, 0.72), rgba(20, 38, 92, 0.72));
-    border: 1px solid rgba(108, 178, 255, 0.28);
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper):not(.has-hero-bg) .hero-card .soc-track,
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper):not(.has-hero-bg) .hero-card .chip:not(.accent),
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper) .about-pill-btn:not(.about-pill-btn--accent) {
+    background: linear-gradient(135deg, rgba(34, 66, 150, 0.76), rgba(20, 38, 92, 0.76));
+    border: 1px solid rgba(108, 182, 255, 0.34);
     color: #dceaff;
   }
   html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper) .card-head .badge,
-  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper) .hero-card .chip.accent {
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper):not(.has-hero-bg) .hero-card .chip.accent {
     background: linear-gradient(135deg, #3568e8 0%, #24c2fa 100%);
     color: #ffffff;
     font-weight: 600;
@@ -6041,10 +6483,10 @@ html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:n
   --mx-text: #f3f7ff;
   --mx-text-sec: #b8cdf0;
   --mx-text-muted: rgba(198, 220, 252, 0.62);
-  --mx-divider: rgba(96, 158, 250, 0.14);
-  --mx-border: rgba(102, 178, 255, 0.32);
+  --mx-divider: rgba(96, 158, 250, 0.16);
+  --mx-border: rgba(98, 182, 255, 0.36);
   --mx-nav-bg: rgba(17, 28, 60, 0.84);
-  --mx-nav-border: rgba(96, 172, 255, 0.32);
+  --mx-nav-border: rgba(96, 172, 255, 0.34);
   --mx-shadow-card: 0 10px 28px rgba(4, 8, 22, 0.42);
   --mx-shadow-float: 0 14px 36px rgba(3, 7, 20, 0.62);
 }
@@ -6060,25 +6502,20 @@ html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:n
 html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper) .miuix-dialog,
 html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper) .csv-modal-sheet {
   background: linear-gradient(155deg, #131f45 0%, #0f1836 100%);
-  border: 1px solid rgba(88, 158, 250, 0.28);
+  border: 1px solid rgba(88, 162, 252, 0.32);
   box-shadow: 0 10px 28px rgba(4, 9, 24, 0.42), inset 0 1px 0 rgba(146, 204, 255, 0.16);
 }
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper) .miuix-card .live-chart-wrap,
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper) .miuix-card .tele-item,
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper) .miuix-card .ov-tile,
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper) .miuix-card .preset-card,
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper) .miuix-card .zram-metric,
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper) .miuix-card .app-rule-row,
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper) .miuix-card .bd-summary-box {
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper) .miuix-card :where(.live-chart-wrap, .tele-item, .ov-tile, .mx-row, .dir-row, .preset-card, .zram-metric, .kv-cell, .node-item, .csv-stat-cell, .csv-chart-wrap, .csv-detail-btn, .app-rule-row, .touch-rule-main, .conflict-item, .bd-hero-box, .bd-ref-item, .bd-summary-box, .bd-trend-chart-wrap, .shell-entry-box, .wp-adjust, .wizard-concl, .log-pre, .diag-bundle-result:not(.err)),
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper) .mx-sheet :where(.voter-summary-cell, .voter-conclusion-banner, .search-hit, .pending-item),
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper):not(.has-hero-bg) .hero-card > .charge-limit-bar.level-info {
   background:
     radial-gradient(130px 90px at 92% 14%, rgba(74, 228, 255, 0.24), transparent 76%),
     linear-gradient(135deg, #2648a0 0%, #1a3276 52%, #142458 100%);
-  border: 1px solid rgba(102, 178, 255, 0.34);
+  border: 1px solid rgba(102, 182, 255, 0.38);
+  border-radius: 15px;
   box-shadow: 0 4px 14px rgba(3, 8, 22, 0.34), inset 0 1px 0 rgba(160, 216, 255, 0.20);
 }
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper) .miuix-card .ov-tile.ok,
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper) .miuix-card .preset-card.is-active,
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper) .miuix-card .preset-card[aria-pressed="true"] {
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper) .miuix-card :where(.ov-tile.ok, .preset-card.active, .preset-card.is-active, .preset-card[aria-pressed="true"], .dir-row:has(.dir-val.is-ok)) {
   border: 1.5px solid rgba(84, 234, 255, 0.76);
   box-shadow: 0 4px 16px rgba(64, 200, 255, 0.24), inset 0 1px 0 rgba(186, 246, 255, 0.34);
 }
@@ -6086,31 +6523,322 @@ html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:n
   background: #4ef0ff;
   box-shadow: 0 0 0 3px rgba(78, 240, 255, 0.28);
 }
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper) .hero-card .soc-track,
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper) .hero-card .chip:not(.accent) {
-  background: linear-gradient(135deg, rgba(34, 66, 150, 0.72), rgba(20, 38, 92, 0.72));
-  border: 1px solid rgba(108, 178, 255, 0.28);
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper):not(.has-hero-bg) .hero-card .soc-track,
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper):not(.has-hero-bg) .hero-card .chip:not(.accent),
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper) .about-pill-btn:not(.about-pill-btn--accent) {
+  background: linear-gradient(135deg, rgba(34, 66, 150, 0.76), rgba(20, 38, 92, 0.76));
+  border: 1px solid rgba(108, 182, 255, 0.34);
   color: #dceaff;
 }
 html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper) .card-head .badge,
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper) .hero-card .chip.accent {
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper):not(.has-hero-bg) .hero-card .chip.accent {
   background: linear-gradient(135deg, #3568e8 0%, #24c2fa 100%);
   color: #ffffff;
   font-weight: 600;
   border: 1px solid rgba(146, 236, 255, 0.45);
 }
 
-/* ---- 3) 双模式共用高光组件（开关、主按钮、副标题与底栏选中胶囊） ---- */
+/* ---- 3) 双模式共用高光组件与全站「萤律青」成套定制渐变体系 ---- */
 html[data-ui-style="miuix"][data-theme-preset="tempo_mint"] .miuix-btn.primary,
-html[data-ui-style="miuix"][data-theme-preset="tempo_mint"] .miuix-switch.on {
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"] .miuix-switch.on,
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"] .theme-sec-pill.active,
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"] .touch-rate-group .chip-btn.active {
   background: var(--tempo-grad);
+  border-color: transparent;
   color: #ffffff;
+  box-shadow: 0 3px 11px color-mix(in srgb, var(--mx-primary) 28%, transparent);
 }
 html[data-theme-preset="tempo_mint"] .title-wrap .subtitle {
   color: var(--mx-primary-text);
   font-weight: 600;
 }
+/* 3.1 顶栏主标题流光渐变字 + 圆形玻璃图标钮 / 二级页返回胶囊 / 回顶悬浮圆钮 */
+html[data-theme-preset="tempo_mint"]:not(.has-wallpaper) .title-wrap h1 {
+  background: var(--tempo-title-grad);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not(.has-wallpaper):not(.amoled-dark) .icon-btn,
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not(.has-wallpaper):not(.amoled-dark) .subpage-back-btn,
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not(.has-wallpaper):not(.amoled-dark) .back-top {
+  background: var(--tempo-bar-pill-bg);
+  border-color: var(--tempo-bar-pill-bd);
+  color: var(--tempo-bar-pill-fg);
+  box-shadow: 0 3px 10px rgba(14, 96, 128, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.36);
+}
+/* 3.2 底部悬浮五页导航栏极光毛玻璃底托 + 镜面彩带受光缘 + 选中页签流萤胶囊 */
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not(.has-wallpaper):not(.amoled-dark) .floating-nav {
+  background: var(--tempo-nav-grad);
+}
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not(.has-wallpaper) .floating-nav::after {
+  height: 1.5px;
+  background: var(--tempo-nav-shine);
+}
 html[data-ui-style="miuix"][data-theme-preset="tempo_mint"] .nav-item.active::before {
-  background: linear-gradient(135deg, color-mix(in srgb, var(--mx-primary) 24%, transparent), color-mix(in srgb, var(--mx-primary) 16%, transparent));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mx-primary) 34%, transparent);
+  background: var(--tempo-nav-active-grad);
+  box-shadow: inset 0 0 0 1px var(--tempo-nav-active-ring), 0 3px 10px color-mix(in srgb, var(--mx-primary) 18%, transparent);
+}
+/* 3.3 全站目录页六大色系彩色图标底座（135° 双色晶透渐变 + 同系描边 + 内顶高光） */
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"] .dir-ico,
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"] .dir-ico--primary {
+  background: var(--tempo-ico-primary-bg);
+  color: var(--tempo-ico-primary-fg);
+  border: 1px solid var(--tempo-ico-primary-bd);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.38);
+}
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"] .dir-ico--curr {
+  background: var(--tempo-ico-curr-bg);
+  color: var(--tempo-ico-curr-fg);
+  border: 1px solid var(--tempo-ico-curr-bd);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.36);
+}
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"] .dir-ico--green {
+  background: var(--tempo-ico-green-bg);
+  color: var(--tempo-ico-green-fg);
+  border: 1px solid var(--tempo-ico-green-bd);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.36);
+}
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"] .dir-ico--amber {
+  background: var(--tempo-ico-amber-bg);
+  color: var(--tempo-ico-amber-fg);
+  border: 1px solid var(--tempo-ico-amber-bd);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.36);
+}
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"] .dir-ico--soc,
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"] .dir-ico--purple {
+  background: var(--tempo-ico-purple-bg);
+  color: var(--tempo-ico-purple-fg);
+  border: 1px solid var(--tempo-ico-purple-bd);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.36);
+}
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"] .dir-ico--danger {
+  background: var(--tempo-ico-danger-bg);
+  color: var(--tempo-ico-danger-fg);
+  border: 1px solid var(--tempo-ico-danger-bd);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.34);
+}
+/* 3.4 全站分组小标题左侧「流萤能量竖条徽记」 */
+html[data-theme-preset="tempo_mint"] .settings-group-label,
+html[data-theme-preset="tempo_mint"] .stat-group-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+html[data-theme-preset="tempo_mint"] .settings-group-label::before,
+html[data-theme-preset="tempo_mint"] .stat-group-label::before {
+  content: "";
+  width: 3.5px;
+  height: 12px;
+  flex: none;
+  border-radius: 99px;
+  background: var(--tempo-group-bar);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--mx-primary) 34%, transparent);
+}
+/* 3.5 分段选择器渐变滑块、次级强调胶囊、三色能量滑条、顶部忙碌彗星条与悬浮保存栏 */
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not(.has-wallpaper):not(.amoled-dark) .style-segmented {
+  background: var(--tempo-seg-track);
+  border: 1px solid var(--tempo-bar-pill-bd);
+}
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not(.has-wallpaper):not(.amoled-dark) .style-seg-btn.active {
+  background: var(--tempo-seg-active-grad);
+  box-shadow: inset 0 0 0 1px var(--tempo-seg-active-bd), 0 2px 8px rgba(14, 108, 134, 0.12);
+}
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not(.has-wallpaper) .miuix-btn.tinted,
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not(.has-wallpaper) .subpage-guide-btn,
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not(.has-wallpaper) .chip-btn.active:not(.touch-rate-group .chip-btn),
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not(.has-wallpaper) .voter-quick-chip.is-active,
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not(.has-wallpaper) .guide-badge {
+  background: var(--tempo-tinted-grad);
+  border: 1px solid var(--tempo-tinted-bd);
+}
+html[data-theme-preset="tempo_mint"] .wp-range-fill {
+  background: var(--tempo-slider-grad);
+}
+html[data-theme-preset="tempo_mint"] .busybar span {
+  background: linear-gradient(90deg, transparent 0%, var(--tempo-ring-1) 36%, var(--tempo-ring-2) 66%, var(--tempo-ring-3) 86%, transparent 100%);
+}
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not(.has-wallpaper):not(.amoled-dark) .save-bar {
+  background: var(--tempo-nav-grad);
+  border: 1px solid var(--tempo-bar-pill-bd);
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+}
+/* 3.6 外观页顶部迷你手机实时联动预览（同步展示萤律青渐变大卡、底栏胶囊与白底/沉浸双模式小卡） */
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not(.has-wallpaper):not(.amoled-dark) .mini-phone__top i,
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not(.has-wallpaper):not(.amoled-dark) .mini-phone__nav b,
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"] .tp-dot--primary {
+  background: var(--tempo-grad);
+}
+@media (prefers-color-scheme: light) {
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .mini-phone {
+    background: linear-gradient(155deg, #dff0ff 0%, #ebf9f4 58%, #f8f8ea 100%);
+  }
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper):not(.has-hero-bg) .mini-phone__hero {
+    background: radial-gradient(50px 38px at 90% 15%, rgba(255, 204, 82, 0.36), transparent 76%), linear-gradient(135deg, #cde8ff 0%, #c0f6e8 100%);
+    border: 1px solid rgba(18, 178, 174, 0.40);
+  }
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .mini-phone__grid span {
+    background: rgba(255, 255, 255, 0.88);
+    border: 1px solid rgba(18, 176, 170, 0.36);
+  }
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="dark"]):not(.has-wallpaper) .mini-phone__grid span:first-child {
+    background: radial-gradient(40px 28px at 88% 18%, rgba(255, 202, 76, 0.45), transparent 78%), linear-gradient(135deg, #cae6ff 0%, #b8f6e4 100%);
+    border-color: rgba(14, 186, 162, 0.65);
+  }
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"]:not([data-theme="dark"]):not(.has-wallpaper) .mini-phone__grid span:nth-child(n+2) {
+    background: linear-gradient(135deg, rgba(255, 255, 255, 0.16), rgba(16, 192, 174, 0.08));
+    border-color: rgba(15, 168, 164, 0.40);
+  }
+}
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .mini-phone {
+  background: linear-gradient(155deg, #dff0ff 0%, #ebf9f4 58%, #f8f8ea 100%);
+}
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper):not(.has-hero-bg) .mini-phone__hero {
+  background: radial-gradient(50px 38px at 90% 15%, rgba(255, 204, 82, 0.36), transparent 76%), linear-gradient(135deg, #cde8ff 0%, #c0f6e8 100%);
+  border: 1px solid rgba(18, 178, 174, 0.40);
+}
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .mini-phone__grid span {
+  background: rgba(255, 255, 255, 0.88);
+  border: 1px solid rgba(18, 176, 170, 0.36);
+}
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="light"]:not(.has-wallpaper) .mini-phone__grid span:first-child {
+  background: radial-gradient(40px 28px at 88% 18%, rgba(255, 202, 76, 0.45), transparent 78%), linear-gradient(135deg, #cae6ff 0%, #b8f6e4 100%);
+  border-color: rgba(14, 186, 162, 0.65);
+}
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-subcard-style="immersive"][data-theme="light"]:not(.has-wallpaper) .mini-phone__grid span:nth-child(n+2) {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.16), rgba(16, 192, 174, 0.08));
+  border-color: rgba(15, 168, 164, 0.40);
+}
+@media (prefers-color-scheme: dark) {
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper):not(.has-hero-bg) .mini-phone__hero,
+  html[data-ui-style="miuix"][data-theme-preset="tempo_mint"]:not([data-theme="light"]):not(.amoled-dark):not(.has-wallpaper) .mini-phone__grid span {
+    background: radial-gradient(40px 30px at 88% 18%, rgba(74, 228, 255, 0.28), transparent 78%), linear-gradient(135deg, #2648a0 0%, #162a68 100%);
+    border: 1px solid rgba(102, 182, 255, 0.40);
+  }
+}
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper):not(.has-hero-bg) .mini-phone__hero,
+html[data-ui-style="miuix"][data-theme-preset="tempo_mint"][data-theme="dark"]:not(.amoled-dark):not(.has-wallpaper) .mini-phone__grid span {
+  background: radial-gradient(40px 30px at 88% 18%, rgba(74, 228, 255, 0.28), transparent 78%), linear-gradient(135deg, #2648a0 0%, #162a68 100%);
+  border: 1px solid rgba(102, 182, 255, 0.40);
+}
+
+/* ---- 4) 首页状态卡独立背景图（has-hero-bg）终极接管层：优先于一切亮/暗预设，彻底根治白字撞白底并拉开「经典 vs 沉浸」显著差异 ---- */
+html.has-hero-bg[data-ui-style] .miuix-card.hero-card {
+  border: 1px solid rgba(112, 214, 255, 0.36);
+  box-shadow: 0 12px 28px rgba(8, 20, 44, 0.24);
+}
+/* 4.1 经典模式（Classic）：深海琉璃 12px 毛玻璃分层卡 —— 卡片边界清晰，彻底柔化复杂插画线条，下半部四宫格高对比度 */
+html.has-hero-bg:not(.hero-immersive)[data-ui-style] .miuix-card.hero-card .hero-bg-layer__scrim {
+  background: linear-gradient(180deg,
+    rgba(6, 12, 26, calc(var(--hero-scrim, 0.42) * 0.62)) 0%,
+    rgba(6, 12, 26, calc(var(--hero-scrim, 0.42) * 0.85)) 52%,
+    rgba(6, 12, 26, min(0.84, calc(var(--hero-scrim, 0.42) + 0.24))) 100%);
+}
+html.has-hero-bg:not(.hero-immersive)[data-ui-style] .miuix-card.hero-card :is(.live-chart-wrap, .tele-item, .charge-limit-bar) {
+  background: rgba(10, 19, 38, 0.58);
+  backdrop-filter: blur(12px) saturate(135%);
+  -webkit-backdrop-filter: blur(12px) saturate(135%);
+  border: 1px solid rgba(126, 224, 255, 0.34);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+html.has-hero-bg:not(.hero-immersive)[data-ui-style] .miuix-card.hero-card .soc-track {
+  background: rgba(10, 19, 38, 0.60);
+  backdrop-filter: blur(12px) saturate(135%);
+  -webkit-backdrop-filter: blur(12px) saturate(135%);
+  border: 1px solid rgba(126, 224, 255, 0.34);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.24);
+}
+
+/* 4.2 沉浸模式（Immersive）：中间画幅零遮挡无模糊完整透出插画主体 + 顶部/底部电影海报暗角护字 */
+html.has-hero-bg.hero-immersive[data-ui-style] .miuix-card.hero-card .hero-bg-layer__scrim {
+  background: linear-gradient(180deg,
+    rgba(5, 11, 24, min(0.76, calc(var(--hero-scrim, 0.42) + 0.14))) 0%,
+    rgba(5, 11, 24, calc(var(--hero-scrim, 0.42) * 0.20)) 30%,
+    rgba(5, 11, 24, calc(var(--hero-scrim, 0.42) * 0.30)) 54%,
+    rgba(5, 11, 24, min(0.92, calc(var(--hero-scrim, 0.42) + 0.40))) 100%);
+}
+html.has-hero-bg.hero-immersive[data-ui-style] .miuix-card.hero-card .live-chart-wrap {
+  background: linear-gradient(180deg, rgba(6, 14, 28, 0.08), rgba(6, 14, 28, 0.22));
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid rgba(160, 234, 255, 0.20);
+  box-shadow: none;
+}
+html.has-hero-bg.hero-immersive[data-ui-style] .miuix-card.hero-card :is(.tele-item, .charge-limit-bar) {
+  background: rgba(8, 15, 30, 0.38);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  border: 1px solid rgba(132, 226, 255, 0.28);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.20);
+}
+html.has-hero-bg.hero-immersive[data-ui-style] .miuix-card.hero-card .soc-track {
+  background: rgba(8, 15, 30, 0.42);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+  border: 1px solid rgba(132, 226, 255, 0.28);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.20);
+}
+
+/* 4.3 状态卡壁纸双模式共用高可读白字、胶囊与深色选票按钮 */
+html.has-hero-bg[data-ui-style] .miuix-card.hero-card :is(.hero-kicker, .hero-num, .hero-unit, .live-chart-title, .live-chart-now, .soc-track-soc b, .soc-track-soc small, .tele-item b, .tele-item b small, .charge-limit-bar, .charge-limit-bar > b) {
+  color: #ffffff;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.88), 0 2px 8px rgba(0, 0, 0, 0.58);
+}
+html.has-hero-bg[data-ui-style] .miuix-card.hero-card :is(.tele-item > span, .live-chart-foot, .charge-limit-label) {
+  color: rgba(226, 243, 255, 0.94);
+  opacity: 1;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.88);
+}
+html.has-hero-bg[data-ui-style] .miuix-card.hero-card .chip:not(.accent) {
+  background: rgba(10, 20, 40, 0.54);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(140, 226, 255, 0.32);
+  color: #eef8ff;
+}
+html.has-hero-bg[data-ui-style] .miuix-card.hero-card .chip.accent {
+  background: var(--tempo-grad);
+  border: 1px solid rgba(255, 232, 152, 0.55);
+  color: #ffffff;
+}
+html.has-hero-bg[data-ui-style] .miuix-card.hero-card .charge-limit-voters-btn {
+  background: rgba(26, 198, 220, 0.24);
+  border: 1px solid rgba(132, 234, 255, 0.45);
+  color: #ffffff;
+}
+html.has-hero-bg[data-ui-style] .miuix-card.hero-card .status-pill {
+  background: rgba(24, 198, 224, 0.20);
+  border: 1px solid rgba(124, 230, 255, 0.36);
+  color: #ccf6ff;
+}
+html.has-hero-bg[data-ui-style] .miuix-card.hero-card .status-pill .pulse {
+  background: #4ae8ff;
+}
+html.has-hero-bg[data-ui-style] .miuix-card.hero-card .status-pill.warn {
+  background: rgba(255, 146, 36, 0.28);
+  border: 1px solid rgba(255, 184, 77, 0.48);
+  color: #ffe28c;
+}
+html.has-hero-bg[data-ui-style] .miuix-card.hero-card .status-pill.warn .pulse {
+  background: #ffb238;
+}
+html.has-hero-bg[data-ui-style] .miuix-card.hero-card .status-pill.ok {
+  background: rgba(16, 224, 168, 0.24);
+  border: 1px solid rgba(92, 250, 210, 0.42);
+  color: #8cfce2;
+}
+html.has-hero-bg[data-ui-style] .miuix-card.hero-card .status-pill.ok .pulse {
+  background: #2ef5bc;
+}
+html.has-hero-bg[data-ui-style] .miuix-card.hero-card .status-pill.danger {
+  background: rgba(244, 63, 94, 0.30);
+  border: 1px solid rgba(255, 128, 152, 0.50);
+  color: #ffc2ce;
+}
+html.has-hero-bg[data-ui-style] .miuix-card.hero-card .status-pill.offline {
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  color: #e6f2ff;
 }

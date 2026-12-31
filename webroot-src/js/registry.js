@@ -245,9 +245,9 @@ export var PAGE_REGISTRY = [
     tab: "settings",
     groupSlot: "settings_core",
     title: "外观与主题",
-    techName: "theme / fontScale / density / wallpaper",
-    shortHint: "定制界面风格、明暗主题、萤律青配色、字号缩放、信息密度与壁纸。",
-    keywords: ["外观", "主题", "壁纸", "字号", "大字", "缩放", "简洁", "专家", "萤律青", "深色", "AMOLED"],
+    techName: "theme / gesture / zoom / density / wallpaper",
+    shortHint: "定制配色风格、全局壁纸、首页状态卡、交互手势、界面缩放、显示密度与无视主页警告。",
+    keywords: ["外观", "主题", "壁纸", "字号", "大字", "缩放", "界面缩放", "80%", "手势", "预测性返回", "横移返回", "跨轴拦截", "无视警告", "隐藏警告", "简洁", "专家", "萤律青", "深色", "AMOLED", "主题方案"],
     applyTiming: "instant",
     density: "both",
     deviceScope: "universal",
@@ -326,7 +326,12 @@ export var SETTING_REGISTRY = [
   { id: "shutdown_volt",        confKey: "GAUGE_SHUTDOWN_VOLTAGE",    pageId: "features:jierong",   targetElId: "inShutdownVolt",     groupSlot: "features_sysbatt",title: "软件关机电压",         techName: "GAUGE_SHUTDOWN_VOLTAGE",    unit: "mV",  applyTiming: "instant", density: "both",   deviceScope: "probe_gated", keywords: ["解容", "关机电压", "2800"] },
   { id: "term_volt",            confKey: "GAUGE_TERM_VOLTAGE",        pageId: "features:jierong",   targetElId: "inTermVolt",         groupSlot: "features_sysbatt",title: "电量计截止电压",       techName: "GAUGE_TERM_VOLTAGE",        unit: "mV",  applyTiming: "instant", density: "expert", deviceScope: "probe_gated", keywords: ["解容", "截止电压", "电量计"] },
   { id: "engage_max_temp",      confKey: "ENGAGE_MAX_TEMP",           pageId: "charging:expert",    targetElId: "inEngageMaxTemp",    groupSlot: "charging_expert", title: "高温退回阈值",         techName: "ENGAGE_MAX_TEMP",           unit: "°C",  applyTiming: "instant", density: "expert", deviceScope: "universal",   keywords: ["高温", "退回", "49.5"] },
-  { id: "failsafe",             confKey: "FAILSAFE",                  pageId: "charging:expert",    targetElId: "inFailsafe",         groupSlot: "charging_expert", title: "过压保护线",           techName: "FAILSAFE",                  unit: "mV",  applyTiming: "instant", density: "expert", deviceScope: "universal",   keywords: ["过压", "锁存", "FAILSAFE"] }
+  { id: "failsafe",             confKey: "FAILSAFE",                  pageId: "charging:expert",    targetElId: "inFailsafe",         groupSlot: "charging_expert", title: "过压保护线",           techName: "FAILSAFE",                  unit: "mV",  applyTiming: "instant", density: "expert", deviceScope: "universal",   keywords: ["过压", "锁存", "FAILSAFE"] },
+  { id: "ui_pred_back",         confKey: "UI_PRED_BACK",              pageId: "settings:appearance", targetElId: "predBackRow",        groupSlot: "settings_core",   title: "预测性返回手势",       techName: "OnBackAnimationCallback",   unit: "",    applyTiming: "instant", density: "both",   deviceScope: "universal",   keywords: ["预测性返回", "返回", "手势", "交互", "侧滑"] },
+  { id: "ui_edge_back",         confKey: "UI_EDGE_BACK",              pageId: "settings:appearance", targetElId: "edgeBackRow",        groupSlot: "settings_core",   title: "横移返回手势",         techName: "Edge Back Swipe",           unit: "",    applyTiming: "instant", density: "both",   deviceScope: "universal",   keywords: ["横移返回", "边缘", "滑动关闭", "手势", "上一页"] },
+  { id: "ui_page_swipe",        confKey: "UI_PAGE_SWIPE",             pageId: "settings:appearance", targetElId: "pageSwipeModeBtn",   groupSlot: "settings_core",   title: "页面切换手势",         techName: "Cross-Axis Swipe",          unit: "",    applyTiming: "instant", density: "both",   deviceScope: "universal",   keywords: ["页面切换", "翻页手势", "跨轴拦截", "横滑"] },
+  { id: "ui_global_zoom",       confKey: "UI_ZOOM",                   pageId: "settings:appearance", targetElId: "uiZoomBlock",        groupSlot: "settings_core",   title: "界面缩放",             techName: "Global UI Zoom (75%-125%)", unit: "%",   applyTiming: "instant", density: "both",   deviceScope: "universal",   keywords: ["界面缩放", "显示比例", "80%", "全局缩放", "DPI"] },
+  { id: "ui_ignore_home_warn",  confKey: "UI_IGNORE_HOME_WARN",       pageId: "settings:appearance", targetElId: "ignoreHomeWarnRow",  groupSlot: "settings_core",   title: "无视主页警告",         techName: "Suppress Home Warnings",    unit: "",    applyTiming: "instant", density: "both",   deviceScope: "universal",   keywords: ["无视警告", "隐藏警告", "主页警告", "横幅", "免打扰"] }
 ];
 
 /* 未来 V3.5.0+ 预留零占高扩展插槽清单（无数据时 0px 隐藏，绝不露空废卡） */

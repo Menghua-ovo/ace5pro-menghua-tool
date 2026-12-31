@@ -33,6 +33,18 @@
         var isMintAc = !ac || ac === "#0ea8a6" || ac === "#4ae6ff" || ac === "#0b6b68" || ac === "#5ce6cc";
         if (p === "default" || (!p && !isMintAc)) root.removeAttribute("data-theme-preset");
         else root.setAttribute("data-theme-preset", "tempo_mint");
+        var sc = localStorage.getItem("mht_subcard_style");
+        if (sc === "immersive") root.setAttribute("data-subcard-style", "immersive");
+        else root.removeAttribute("data-subcard-style");
+        var uz = parseInt(localStorage.getItem("mht_ui_zoom") || "100", 10);
+        if (uz >= 75 && uz <= 125) {
+          var zv = String(uz / 100);
+          root.style.setProperty("--ui-zoom", zv);
+          root.style.zoom = uz === 100 ? "" : zv;
+        }
+        if (localStorage.getItem("mht_ignore_home_warn") === "1") {
+          root.setAttribute("data-ignore-home-warn", "1");
+        }
         var fs = localStorage.getItem("mht_font_scale");
         if (fs === "100" || fs === "115" || fs === "130") {
           var v = Number(fs) / 100;
@@ -191,10 +203,33 @@
             <div class="soc-track" id="socRing" style="--soc:0" aria-label="电量与当前运行状态">
               <svg class="soc-track-svg" viewBox="0 0 144 68" aria-hidden="true">
                 <defs>
-                  <linearGradient id="tempoRingGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                    <stop offset="0%" style="stop-color:var(--tempo-ring-1, #339dff)"></stop>
-                    <stop offset="58%" style="stop-color:var(--tempo-ring-2, #14e0ae)"></stop>
-                    <stop offset="100%" style="stop-color:var(--tempo-ring-3, #ffb830)"></stop>
+                  <!-- 1) 默认 / 待机 / 未接管：流萤晴空冰蓝 -> 翡翠薄荷青 -> 香槟暖金 流光 -->
+                  <linearGradient id="tempoRingGrad" gradientUnits="objectBoundingBox" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" style="stop-color:var(--tempo-ring-1, #36a3ff)"></stop>
+                    <stop offset="56%" style="stop-color:var(--tempo-ring-2, #12dfa8)"></stop>
+                    <stop offset="100%" style="stop-color:var(--tempo-ring-3, #ffc442)"></stop>
+                    <animateTransform attributeName="gradientTransform" type="rotate" from="0 0.5 0.5" to="360 0.5 0.5" dur="7s" repeatCount="indefinite"></animateTransform>
+                  </linearGradient>
+                  <!-- 2) 快充接管 / 活跃运行 (.ok)：萨姆完全燃烧·高能天青 -> 霓虹流萤翠 -> 炽白星芒金 流光 -->
+                  <linearGradient id="tempoRingOkGrad" gradientUnits="objectBoundingBox" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stop-color="#00d8ff"></stop>
+                    <stop offset="52%" stop-color="#0ceba8"></stop>
+                    <stop offset="100%" stop-color="#ffe259"></stop>
+                    <animateTransform attributeName="gradientTransform" type="rotate" from="0 0.5 0.5" to="360 0.5 0.5" dur="3.6s" repeatCount="indefinite"></animateTransform>
+                  </linearGradient>
+                  <!-- 3) 净放电 / 缓降 / 提醒 (.warn)：告别土棕色，改用璀璨暖阳金 -> 蜜柑炽橙 -> 星霞珊瑚粉 流光 -->
+                  <linearGradient id="tempoRingWarnGrad" gradientUnits="objectBoundingBox" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stop-color="#ffd246"></stop>
+                    <stop offset="54%" stop-color="#ff8838"></stop>
+                    <stop offset="100%" stop-color="#ff5c8d"></stop>
+                    <animateTransform attributeName="gradientTransform" type="rotate" from="0 0.5 0.5" to="360 0.5 0.5" dur="4.6s" repeatCount="indefinite"></animateTransform>
+                  </linearGradient>
+                  <!-- 4) 高温退回 / 过压锁存 (.danger)：星核炽焰橙红 -> 晶透绯红 -> 电光玫紫 流光 -->
+                  <linearGradient id="tempoRingDangerGrad" gradientUnits="objectBoundingBox" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stop-color="#ff7a48"></stop>
+                    <stop offset="52%" stop-color="#ff3868"></stop>
+                    <stop offset="100%" stop-color="#df42fb"></stop>
+                    <animateTransform attributeName="gradientTransform" type="rotate" from="0 0.5 0.5" to="360 0.5 0.5" dur="2.8s" repeatCount="indefinite"></animateTransform>
                   </linearGradient>
                 </defs>
                 <rect class="soc-track-bg" x="3.5" y="3.5" width="137" height="61" rx="30.5" ry="30.5"></rect>
@@ -2293,7 +2328,7 @@
               </span>
               <span class="mx-row__center">
                 <span class="mx-row__title">外观与主题</span>
-                <span class="mx-row__summary">皮肤风格、纯黑深色、强调色、壁纸与状态卡背景</span>
+                <span class="mx-row__summary">配色、全局壁纸、状态卡、交互手势、界面细节与主题方案</span>
               </span>
               <span class="mx-row__end">
                 <span class="mx-row__value dir-val" id="dirSettingsAppearanceVal">MIUIX · 跟随系统</span>
@@ -2661,19 +2696,78 @@
             </div>
           </section>
 
-          <!-- 3 分类胶囊切换 -->
+          <!-- SukiSU 风格 6 分类图标宫格切换（颜色 / 背景 / 首页卡片 / 交互手势 / 界面细节 / 主题方案） -->
           <div class="theme-sec-tabs" role="tablist" aria-label="主题分类">
-            <button type="button" class="theme-sec-pill active" data-theme-sec="color" role="tab" aria-selected="true">颜色与风格</button>
-            <button type="button" class="theme-sec-pill" data-theme-sec="bg" role="tab" aria-selected="false">全局壁纸</button>
-            <button type="button" class="theme-sec-pill" data-theme-sec="hero" role="tab" aria-selected="false">首页状态卡</button>
+            <button type="button" class="theme-sec-pill active" data-theme-sec="color" role="tab" aria-selected="true">
+              <svg class="theme-sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m2 22 1-1h3l9-9"></path>
+                <path d="M3 21v-3l9-9"></path>
+                <path d="m15 6 3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a2.1 2.1 0 1 1-3 3l-3.8-3.8a2.1 2.1 0 1 1 3-3l.4.4Z"></path>
+              </svg>
+              <span>颜色</span>
+            </button>
+            <button type="button" class="theme-sec-pill" data-theme-sec="bg" role="tab" aria-selected="false">
+              <svg class="theme-sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4 8V6a2 2 0 0 1 2-2h2"></path>
+                <path d="M4 16v2a2 2 0 0 0 2 2h2"></path>
+                <path d="M16 4h2a2 2 0 0 1 2 2v2"></path>
+                <path d="M16 20h2a2 2 0 0 0 2-2v-2"></path>
+                <circle cx="9" cy="9" r="1.5"></circle>
+                <path d="m20 15-3.5-3.5L8 20"></path>
+              </svg>
+              <span>背景</span>
+            </button>
+            <button type="button" class="theme-sec-pill" data-theme-sec="hero" role="tab" aria-selected="false">
+              <svg class="theme-sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m3 10 9-7 9 7v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
+                <polyline points="9 22 9 13 15 13 15 22"></polyline>
+              </svg>
+              <span>首页卡片</span>
+            </button>
+            <button type="button" class="theme-sec-pill" data-theme-sec="gesture" role="tab" aria-selected="false">
+              <svg class="theme-sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M5 7c4-3 10-3 14 0"></path>
+                <polyline points="7.5 4.5 5 7 7.8 9.2"></polyline>
+                <polyline points="16.5 4.5 19 7 16.2 9.2"></polyline>
+                <path d="M12 10v6"></path>
+                <path d="M9.5 14.5V19a2.5 2.5 0 0 0 5 0v-3.5a1.5 1.5 0 0 0-3 0"></path>
+              </svg>
+              <span>交互手势</span>
+            </button>
+            <button type="button" class="theme-sec-pill" data-theme-sec="detail" role="tab" aria-selected="false">
+              <svg class="theme-sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                <polyline points="14 2 14 8 20 8"></polyline>
+                <line x1="8" y1="13" x2="16" y2="13"></line>
+                <line x1="8" y1="17" x2="13" y2="17"></line>
+              </svg>
+              <span>界面细节</span>
+            </button>
+            <button type="button" class="theme-sec-pill" data-theme-sec="combo" role="tab" aria-selected="false">
+              <svg class="theme-sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="13.5" cy="6.5" r=".5"></circle>
+                <circle cx="17.5" cy="10.5" r=".5"></circle>
+                <circle cx="8.5" cy="7.5" r=".5"></circle>
+                <circle cx="6.5" cy="12.5" r=".5"></circle>
+                <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"></path>
+              </svg>
+              <span>主题方案</span>
+            </button>
           </div>
 
-          <!-- 分类 1：颜色与风格 -->
+          <!-- 分类 1：颜色与界面风格 -->
           <section class="miuix-card" id="appearanceCard" data-theme-pane="color">
-            <div class="card-head">
-              <div>
+            <div class="gesture-card-head">
+              <span class="gesture-head-ico" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="m2 22 1-1h3l9-9"></path>
+                  <path d="M3 21v-3l9-9"></path>
+                  <path d="m15 6 3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a2.1 2.1 0 1 1-3 3l-3.8-3.8a2.1 2.1 0 1 1 3-3l.4.4Z"></path>
+                </svg>
+              </span>
+              <div class="gesture-head-text">
                 <h2>颜色与界面风格</h2>
-                <p>MIUIX 与 Material 3 双设计语言实时切换</p>
+                <p>主题模式、双设计语言、招牌萤律青与强调色</p>
               </div>
             </div>
             <div class="setting-block">
@@ -2708,36 +2802,22 @@
             </div>
             <div class="setting-block">
               <div class="setting-label">
-                <b>字号缩放</b>
-                <small>跟随系统字号或固定 100% / 115% / 130%，窄屏大字自动单列防破版</small>
-              </div>
-              <div class="style-segmented" id="fontScaleGroup" role="group" aria-label="字号缩放">
-                <button type="button" class="style-seg-btn font-scale-btn active" data-font-scale="system" aria-pressed="true">跟随系统</button>
-                <button type="button" class="style-seg-btn font-scale-btn" data-font-scale="100" aria-pressed="false">100%</button>
-                <button type="button" class="style-seg-btn font-scale-btn" data-font-scale="115" aria-pressed="false">115%</button>
-                <button type="button" class="style-seg-btn font-scale-btn" data-font-scale="130" aria-pressed="false">130%</button>
-              </div>
-              <p class="touch-tip" id="fontScaleTip">当前跟随系统字号（已防止 WebView 二次叠加放大）。</p>
-            </div>
-            <div class="setting-block">
-              <div class="setting-label">
-                <b>信息密度</b>
-                <small>默认保持专家完整仪表盘；简洁模式收敛技术细节，但保护与失败提醒恒可见</small>
-              </div>
-              <div class="style-segmented" id="densityGroup" role="group" aria-label="信息密度">
-                <button type="button" class="style-seg-btn density-seg-btn active" data-density="expert" aria-pressed="true">专家模式</button>
-                <button type="button" class="style-seg-btn density-seg-btn" data-density="simple" aria-pressed="false">简洁模式</button>
-              </div>
-              <p class="touch-tip" id="densityTip">专家模式（默认）：完整呈现首页四宫格遥测、功能落地总览与详细技术参数。</p>
-            </div>
-            <div class="setting-block">
-              <div class="setting-label">
                 <b>招牌配色方案</b>
                 <small>默认启用「萤律青」（亮色流萤晴空翡翠金 / 深色琉璃宝蓝蝶翼，不覆盖保护语义色）</small>
               </div>
               <div class="style-segmented" id="themePresetGroup" role="group" aria-label="招牌配色方案">
                 <button type="button" class="style-seg-btn theme-preset-btn active" data-theme-preset="tempo_mint" aria-pressed="true">萤律青</button>
                 <button type="button" class="style-seg-btn theme-preset-btn" data-theme-preset="default" aria-pressed="false">默认蓝</button>
+              </div>
+            </div>
+            <div class="setting-block" id="subcardStyleBlock">
+              <div class="setting-label">
+                <b>小卡片底色风格</b>
+                <small>白底描边清爽分明（默认）；沉浸融合让未生效小卡透明融入大卡渐变底并保留边框</small>
+              </div>
+              <div class="style-segmented" id="subcardStyleGroup" role="group" aria-label="小卡片底色风格">
+                <button type="button" class="style-seg-btn subcard-style-btn active" data-subcard-style="pearl" aria-pressed="true">白底描边</button>
+                <button type="button" class="style-seg-btn subcard-style-btn" data-subcard-style="immersive" aria-pressed="false">沉浸融合</button>
               </div>
             </div>
             <div class="setting-block">
@@ -2764,32 +2844,28 @@
               </div>
               <p class="touch-tip" id="accentTip">已启用默认招牌主题「萤律青」：亮色流萤晴空翡翠金（#0EA8A6）/ 深色琉璃宝蓝蝶翼（#4AE6FF），不覆盖保护语义色。</p>
             </div>
-            <div class="setting-block" id="themeCombosBlock">
-              <div class="setting-label">
-                <b>本地主题组合方案</b>
-                <small>保存当前风格、明暗、配色与字号组合，切换与恢复默认均不触碰业务配置</small>
-              </div>
-              <div class="accent-custom-row">
-                <input type="text" id="themeComboNameInput" class="accent-hex" maxlength="20" placeholder="方案名（如 夜间）" autocomplete="off" aria-label="主题方案名称">
-                <div class="accent-btn-pair">
-                  <button class="miuix-btn primary small" id="themeComboSaveBtn" type="button">保存组合</button>
-                  <button class="miuix-btn neutral small" id="themeDefaultResetBtn" type="button">恢复默认外观</button>
-                </div>
-              </div>
-              <div class="theme-combo-list" id="themeComboList"></div>
-            </div>
           </section>
 
           <!-- 分类 2：全局背景壁纸与透明玻璃 -->
           <section class="miuix-card" id="wallpaperBlock" data-theme-pane="bg" hidden>
-            <div class="card-head">
-              <div>
+            <div class="gesture-card-head">
+              <span class="gesture-head-ico" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M4 8V6a2 2 0 0 1 2-2h2"></path>
+                  <path d="M4 16v2a2 2 0 0 0 2 2h2"></path>
+                  <path d="M16 4h2a2 2 0 0 1 2 2v2"></path>
+                  <path d="M16 20h2a2 2 0 0 0 2-2v-2"></path>
+                  <circle cx="9" cy="9" r="1.5"></circle>
+                  <path d="m20 15-3.5-3.5L8 20"></path>
+                </svg>
+              </span>
+              <div class="gesture-head-text">
                 <h2>全局背景壁纸</h2>
-                <p>选图后按手机屏幕真实比例交互式裁剪，覆盖升级自动保留</p>
+                <p>选图按屏幕比例裁剪、磨砂玻璃与遮罩外观</p>
               </div>
             </div>
             <input type="file" id="wpFileInput" accept="image/*" hidden>
-            <div class="wp-actions">
+            <div class="wp-actions" style="margin-top:12px">
               <button class="miuix-btn primary small" id="wpPickBtn" type="button">选择并裁剪壁纸</button>
               <button class="miuix-btn tinted small" id="wpUseSysBtn" type="button">使用系统桌面壁纸</button>
               <button class="miuix-btn neutral small" id="wpClearBtn" type="button" disabled>清除壁纸</button>
@@ -2834,14 +2910,20 @@
 
           <!-- 分类 3：首页状态卡独立背景图 -->
           <section class="miuix-card" id="heroBgCard" data-theme-pane="hero" hidden>
-            <div class="card-head">
-              <div>
-                <h2>首页状态卡背景图</h2>
-                <p>单独给首页 2S 实时功率主卡配图并按卡片比例裁剪</p>
+            <div class="gesture-card-head">
+              <span class="gesture-head-ico" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="m3 10 9-7 9 7v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
+                  <polyline points="9 22 9 13 15 13 15 22"></polyline>
+                </svg>
+              </span>
+              <div class="gesture-head-text">
+                <h2>首页状态卡</h2>
+                <p>背景图裁剪、经典毛玻璃与沉浸海报显示选项</p>
               </div>
             </div>
             <input type="file" id="heroBgFileInput" accept="image/*" hidden>
-            <div class="wp-actions">
+            <div class="wp-actions" style="margin-top:12px">
               <button class="miuix-btn primary small" id="heroBgPickBtn" type="button">选择并裁剪状态卡背景</button>
               <button class="miuix-btn tinted small" id="heroBgUseSysBtn" type="button">使用系统桌面壁纸</button>
               <button class="miuix-btn neutral small" id="heroBgClearBtn" type="button" disabled>移除背景图</button>
@@ -2850,7 +2932,7 @@
               <div class="setting-block" style="margin:0;padding:0;border:0">
                 <div class="setting-label">
                   <b>状态卡呈现风格</b>
-                  <small>经典保留原卡片清晰层级；沉浸突出背景图并增强白字高对比护底</small>
+                  <small>经典保留分层毛玻璃清晰可读；沉浸突出背景画幅并配上下暗角护字</small>
                 </div>
                 <div class="style-segmented" id="heroStyleGroup" role="group" aria-label="状态卡风格">
                   <button type="button" class="style-seg-btn active" data-hero-style="classic" aria-pressed="true">经典</button>
@@ -2863,6 +2945,196 @@
               </label>
             </div>
             <p class="touch-tip" id="heroBgStatusTip" style="margin-top:10px">未设置首页状态卡背景图；可单独选图裁剪装点充放电主卡片。</p>
+          </section>
+
+          <!-- 分类 4：交互与手势（对齐 SukiSU「交互手势」分类） -->
+          <section class="miuix-card gesture-card" id="interactionGestureCard" data-theme-pane="gesture" hidden>
+            <div class="gesture-card-head">
+              <span class="gesture-head-ico" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M5 7c4-3 10-3 14 0"></path>
+                  <polyline points="7.5 4.5 5 7 7.8 9.2"></polyline>
+                  <polyline points="16.5 4.5 19 7 16.2 9.2"></polyline>
+                  <path d="M12 10v6"></path>
+                  <path d="M9.5 14.5V19a2.5 2.5 0 0 0 5 0v-3.5a1.5 1.5 0 0 0-3 0"></path>
+                </svg>
+              </span>
+              <div class="gesture-head-text">
+                <h2>交互与手势</h2>
+                <p>预测性返回、滑动关闭、翻页手势和页面缩放</p>
+              </div>
+            </div>
+
+            <div class="gesture-list">
+              <div class="gesture-row" id="predBackRow">
+                <span class="gesture-ico" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <line x1="4" y1="8" x2="11" y2="8"></line>
+                    <line x1="4" y1="12" x2="9" y2="12"></line>
+                    <line x1="4" y1="16" x2="11" y2="16"></line>
+                    <polyline points="18 8 13 12 18 16"></polyline>
+                  </svg>
+                </span>
+                <div class="gesture-main">
+                  <b>预测性返回手势</b>
+                  <small>启用对预测性返回手势的支持</small>
+                </div>
+                <button class="miuix-switch on" id="predBackSwitch" type="button" role="switch" aria-checked="true" aria-label="预测性返回手势"><span></span></button>
+              </div>
+
+              <div class="gesture-row" id="edgeBackRow">
+                <span class="gesture-ico" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M5 7c4-3 10-3 14 0"></path>
+                    <polyline points="7.5 4.5 5 7 7.8 9.2"></polyline>
+                    <polyline points="16.5 4.5 19 7 16.2 9.2"></polyline>
+                    <path d="M12 10v8"></path>
+                    <circle cx="12" cy="19" r="1.5"></circle>
+                  </svg>
+                </span>
+                <div class="gesture-main">
+                  <b>横移返回手势</b>
+                  <small>从屏幕边缘横移返回上一页</small>
+                </div>
+                <button class="miuix-switch on" id="edgeBackSwitch" type="button" role="switch" aria-checked="true" aria-label="横移返回手势"><span></span></button>
+              </div>
+
+              <button class="gesture-row gesture-row--btn" id="pageSwipeModeBtn" type="button" aria-haspopup="dialog" aria-label="页面切换手势">
+                <span class="gesture-ico" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="8" y="5" width="8" height="14" rx="2"></rect>
+                    <line x1="4" y1="7" x2="4" y2="17"></line>
+                    <line x1="20" y1="7" x2="20" y2="17"></line>
+                  </svg>
+                </span>
+                <div class="gesture-main">
+                  <b>页面切换手势</b>
+                </div>
+                <span class="gesture-val-wrap">
+                  <span id="pageSwipeModeVal">跨轴拦截</span>
+                  <svg class="gesture-updown-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="5 6 8 3 11 6"></polyline>
+                    <polyline points="5 10 8 13 11 10"></polyline>
+                  </svg>
+                </span>
+              </button>
+
+              <div class="gesture-zoom-block" id="uiZoomBlock">
+                <button class="gesture-row gesture-row--btn gesture-row--zoom-head" id="uiZoomQuickBtn" type="button" aria-haspopup="dialog" aria-label="选择界面缩放比例">
+                  <span class="gesture-ico" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <rect x="3" y="5" width="18" height="14" rx="2.5"></rect>
+                      <polyline points="7 10 7 8 9 8"></polyline>
+                      <polyline points="17 14 17 16 15 16"></polyline>
+                    </svg>
+                  </span>
+                  <div class="gesture-main">
+                    <b>界面缩放</b>
+                    <small>调整全局显示比例</small>
+                  </div>
+                  <span class="gesture-val-wrap">
+                    <span id="uiZoomVal">100%</span>
+                    <svg class="mx-chevron" width="9" height="14" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true">
+                      <path fill-rule="evenodd" clip-rule="evenodd" d="M1.65 1.469C1.929 1.19 2.381 1.19 2.66 1.469L8.721 7.53C9 7.809 9 8.261 8.721 8.54L2.66 14.601C2.381 14.88 1.929 14.88 1.65 14.601C1.371 14.322 1.371 13.87 1.65 13.591L7.205 8.035L1.65 2.479C1.371 2.2 1.371 1.748 1.65 1.469Z"/>
+                    </svg>
+                  </span>
+                </button>
+                <div class="gesture-zoom-slider" data-no-swipe="1">
+                  <span class="wp-range-wrap gesture-range-wrap">
+                    <span class="wp-range-fill" id="uiZoomRangeFill"></span>
+                    <span class="gesture-range-end-dot" aria-hidden="true"></span>
+                    <input type="range" id="uiZoomRange" min="75" max="125" step="5" value="100" aria-label="界面缩放比例滑条" data-no-swipe="1">
+                  </span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 分类 5：界面细节（信息密度 / 字号缩放 / 无视主页警告） -->
+          <section class="miuix-card" id="themeDetailCard" data-theme-pane="detail" hidden>
+            <div class="gesture-card-head">
+              <span class="gesture-head-ico" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                  <polyline points="14 2 14 8 20 8"></polyline>
+                  <line x1="8" y1="13" x2="16" y2="13"></line>
+                  <line x1="8" y1="17" x2="13" y2="17"></line>
+                </svg>
+              </span>
+              <div class="gesture-head-text">
+                <h2>界面细节</h2>
+                <p>信息显示密度、字号缩放与主页警告显示</p>
+              </div>
+            </div>
+            <div class="setting-block">
+              <div class="setting-label">
+                <b>信息密度</b>
+                <small>默认保持专家完整仪表盘；简洁模式收敛技术细节，但保护与失败提醒恒可见</small>
+              </div>
+              <div class="style-segmented" id="densityGroup" role="group" aria-label="信息密度">
+                <button type="button" class="style-seg-btn density-seg-btn active" data-density="expert" aria-pressed="true">专家模式</button>
+                <button type="button" class="style-seg-btn density-seg-btn" data-density="simple" aria-pressed="false">简洁模式</button>
+              </div>
+              <p class="touch-tip" id="densityTip">专家模式（默认）：完整呈现首页四宫格遥测、功能落地总览与详细技术参数。</p>
+            </div>
+            <div class="setting-block">
+              <div class="setting-label">
+                <b>字号缩放</b>
+                <small>跟随系统字号或固定 100% / 115% / 130%，窄屏大字自动单列防破版</small>
+              </div>
+              <div class="style-segmented" id="fontScaleGroup" role="group" aria-label="字号缩放">
+                <button type="button" class="style-seg-btn font-scale-btn active" data-font-scale="system" aria-pressed="true">跟随系统</button>
+                <button type="button" class="style-seg-btn font-scale-btn" data-font-scale="100" aria-pressed="false">100%</button>
+                <button type="button" class="style-seg-btn font-scale-btn" data-font-scale="115" aria-pressed="false">115%</button>
+                <button type="button" class="style-seg-btn font-scale-btn" data-font-scale="130" aria-pressed="false">130%</button>
+              </div>
+              <p class="touch-tip" id="fontScaleTip">当前跟随系统字号（已防止 WebView 二次叠加放大）。</p>
+            </div>
+            <div class="setting-block">
+              <div class="gesture-row" id="ignoreHomeWarnRow" style="padding:2px 0">
+                <span class="gesture-ico" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                    <line x1="12" y1="9" x2="12" y2="13"></line>
+                    <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                  </svg>
+                </span>
+                <div class="gesture-main">
+                  <b>无视主页警告</b>
+                  <small>隐藏主页顶部的警告卡片、环境提示与待处理横幅（诊断页仍可查看）</small>
+                </div>
+                <button class="miuix-switch" id="ignoreHomeWarnSwitch" type="button" role="switch" aria-checked="false" aria-label="无视主页警告"><span></span></button>
+              </div>
+            </div>
+          </section>
+
+          <!-- 分类 6：本地主题组合方案 -->
+          <section class="miuix-card" id="themeComboCard" data-theme-pane="combo" hidden>
+            <div class="gesture-card-head">
+              <span class="gesture-head-ico" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="13.5" cy="6.5" r=".5"></circle>
+                  <circle cx="17.5" cy="10.5" r=".5"></circle>
+                  <circle cx="8.5" cy="7.5" r=".5"></circle>
+                  <circle cx="6.5" cy="12.5" r=".5"></circle>
+                  <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"></path>
+                </svg>
+              </span>
+              <div class="gesture-head-text">
+                <h2>本地主题组合方案</h2>
+                <p>一键保存当前风格、明暗、配色、字号与界面缩放，不触碰业务配置</p>
+              </div>
+            </div>
+            <div class="setting-block" id="themeCombosBlock">
+              <div class="accent-custom-row">
+                <input type="text" id="themeComboNameInput" class="accent-hex" maxlength="20" placeholder="方案名（如 夜间紧凑）" autocomplete="off" aria-label="主题方案名称">
+                <div class="accent-btn-pair">
+                  <button class="miuix-btn primary small" id="themeComboSaveBtn" type="button">保存组合</button>
+                  <button class="miuix-btn neutral small" id="themeDefaultResetBtn" type="button">恢复默认外观</button>
+                </div>
+              </div>
+              <div class="theme-combo-list" id="themeComboList"></div>
+            </div>
           </section>
         </div>
       </div>

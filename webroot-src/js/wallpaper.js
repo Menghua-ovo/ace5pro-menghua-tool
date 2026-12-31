@@ -204,8 +204,10 @@ function applyVisualVars() {
   syncAppearanceSummary();
 }
 
-function setThemeSection(sec) {
-  wpState.section = (sec === "bg" || sec === "hero") ? sec : "color";
+var THEME_SECTIONS = ["color", "bg", "hero", "gesture", "detail", "combo"];
+
+export function setThemeSection(sec) {
+  wpState.section = THEME_SECTIONS.indexOf(sec) >= 0 ? sec : "color";
   var pills = document.querySelectorAll("[data-theme-sec]");
   for (var i = 0; i < pills.length; i++) {
     var on = pills[i].getAttribute("data-theme-sec") === wpState.section;

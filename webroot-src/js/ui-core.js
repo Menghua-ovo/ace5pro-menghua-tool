@@ -1,7 +1,7 @@
 /* 梦华萤律（Menghua Tempo）WebUI —— ui-core 模块（由 webroot-src 构建为 webroot/app.js） */
-import { ACCENT_DEFAULT, ACCENT_KEY, TEMPO_MINT_DARK, TEMPO_MINT_LIGHT, UI_DENSITY_KEY, UI_FAVORITES_KEY, UI_FONT_SCALE_KEY, UI_HOME_CONFIG_KEY, UI_PREFS_MIGRATED_KEY, UI_STYLE_KEY, UI_STYLE_LABELS, UI_STYLE_ORDER, UI_THEME_COMBOS_KEY, UI_THEME_KEY, UI_THEME_PRESET_DEFAULT, UI_THEME_PRESET_KEY } from "./constants.js";
+import { ACCENT_DEFAULT, ACCENT_KEY, PAGE_SWIPE_LABELS, TEMPO_MINT_DARK, TEMPO_MINT_LIGHT, UI_DENSITY_KEY, UI_EDGE_BACK_KEY, UI_FAVORITES_KEY, UI_FONT_SCALE_KEY, UI_HOME_CONFIG_KEY, UI_IGNORE_WARN_KEY, UI_PAGE_SWIPE_KEY, UI_PRED_BACK_KEY, UI_PREFS_MIGRATED_KEY, UI_STYLE_KEY, UI_STYLE_LABELS, UI_STYLE_ORDER, UI_SUBCARD_STYLE_KEY, UI_THEME_COMBOS_KEY, UI_THEME_KEY, UI_THEME_PRESET_DEFAULT, UI_THEME_PRESET_KEY, UI_ZOOM_KEY } from "./constants.js";
 import { $, getShellFeatures, hasKsu, onEl, readModuleUiPrefs, setBridgeToast, writeModuleUiPrefs } from "./bridge.js";
-import { readUiPref, runtime, state, writeUiPref } from "./state.js";
+import { hooks, readUiPref, runtime, state, writeUiPref } from "./state.js";
 import { computeEffectiveFontScale, rectsIntersect } from "./strategy.js";
 
 var toastTimer = null;
@@ -31,6 +31,7 @@ export function layerBackPush(id) {
     hasHistory = false;
   }
   layerBackStack.push({ id: id, hasHistory: hasHistory });
+  syncNativeBackIntercept();
 }
 
 export function layerBackRequestClose(id) {
@@ -40,6 +41,7 @@ export function layerBackRequestClose(id) {
   // 若该层未压入真实浏览器历史（如 file:// 或离线 DOM 替身），直接同步弹栈交给调用方关闭 DOM
   if (!top.hasHistory) {
     layerBackStack.pop();
+    syncNativeBackIntercept();
     return false;
   }
   // 同一层上一次 history.back() 尚未触发 popstate 时忽略重复点击
@@ -76,6 +78,7 @@ export function layerBackDropQuiet(id) {
       layerBackQuietSkip++;
       try { history.back(); } catch (e) { layerBackQuietSkip = Math.max(0, layerBackQuietSkip - 1); }
     }
+    syncNativeBackIntercept();
     return;
   }
   for (var i = layerBackStack.length - 1; i >= 0; i--) {
@@ -84,6 +87,7 @@ export function layerBackDropQuiet(id) {
       break;
     }
   }
+  syncNativeBackIntercept();
 }
 
 export function bindLayerBack(closers) {
@@ -92,12 +96,15 @@ export function bindLayerBack(closers) {
     clearLayerBackPending();
     if (layerBackQuietSkip > 0) {
       layerBackQuietSkip--;
+      syncNativeBackIntercept();
       return;
     }
     var item = layerBackStack.pop();
+    syncNativeBackIntercept();
     if (!item || !item.id) return;
     var fn = layerBackClosers && layerBackClosers[item.id];
     if (typeof fn === "function") fn();
+    setTimeout(syncNativeBackIntercept, 40);
   });
   /* V3.2.0 / V3.3.0 4G：供 APK 壳返回手势同步查询并消费当前弹层/二级页/非首页 Tab；按顶层优先顺序兜底可见弹层 */
   window.__menghuaHandleBack = function () {
@@ -174,9 +181,25 @@ var OVERLAY_SHEETS = {
   wizardLayer: ".wizard-card",
   shareSheet: ".mx-sheet",
   presetSheet: ".mx-sheet",
+  searchSheet: ".mx-sheet",
+  pendingSheet: ".mx-sheet",
+  homeEditSheet: ".mx-sheet",
   optionSheet: ".mx-sheet",
   cropModal: ".crop-dialog"
 };
+
+/* 同步 APK 原生预测性返回拦截状态（首页顶层无弹层时释放拦截，交由系统展示缩小回桌面动画） */
+export function syncNativeBackIntercept() {
+  try {
+    var ksu = typeof window !== "undefined" ? window.ksu : null;
+    if (!ksu || typeof ksu.syncBackIntercept !== "function") return;
+    var intercept = layerBackStack.length > 0
+      || !!state.subpage
+      || !!(state.tab && state.tab !== "overview")
+      || overlayAnyOpen();
+    ksu.syncBackIntercept(!!intercept, state.predBack !== false);
+  } catch (e) {}
+}
 
 function overlayIsOpen(id) {
   var el = $(id);
@@ -707,14 +730,18 @@ export function afterSlide(fn) {
 var diagActivate = null;
 export function setDiagActivate(fn) { diagActivate = fn; }
 
+function trackBasePct(idx) {
+  return -(idx * (100 / TAB_NAMES.length));
+}
+
 function applyTab(i) {
   i = Math.max(0, Math.min(TAB_NAMES.length - 1, i));
   curIdx = i;
   var tab = TAB_NAMES[i];
-  var track = $("mxTrack"), wrapEl = $("mxSwipe");
+  var track = $("mxTrack");
   if (track) {
-    baseX = -(i * (wrapEl ? wrapEl.clientWidth : 0));
-    track.style.transform = "translate3d(" + baseX + "px,0,0)";
+    baseX = trackBasePct(i);
+    track.style.transform = "translate3d(" + baseX + "%,0,0)";
   }
   var panels = document.querySelectorAll(".tab-panel");
   for (var k = 0; k < panels.length; k++) {
@@ -729,6 +756,7 @@ function applyTab(i) {
   }
   state.tab = tab;
   if (typeof state.syncBackTop === "function") state.syncBackTop();
+  syncNativeBackIntercept();
   clearSlideWait();
   if (tab === "diag") {
     afterSlide(function () {
@@ -747,10 +775,10 @@ export function switchTab(tab) {
 }
 
 function recalcBase() {
-  var track = $("mxTrack"), wrapEl = $("mxSwipe");
-  if (!track || !wrapEl) return;
-  baseX = -(curIdx * wrapEl.clientWidth);
-  track.style.transform = "translate3d(" + baseX + "px,0,0)";
+  var track = $("mxTrack");
+  if (!track) return;
+  baseX = trackBasePct(curIdx);
+  track.style.transform = "translate3d(" + baseX + "%,0,0)";
 }
 window.addEventListener("resize", recalcBase);
 
@@ -758,27 +786,36 @@ export function bindSwipe() {
   var wrap = $("mxSwipe"), track = $("mxTrack");
   if (!wrap || !track) return;
   var N = TAB_NAMES.length, sx = 0, sy = 0, dx = 0, axis = null, dragging = false, raf2 = 0;
-  function paint() { raf2 = 0; track.style.transform = "translate3d(" + (baseX + dx) + "px,0,0)"; }
+  function paint() {
+    raf2 = 0;
+    track.style.transform = "translate3d(calc(" + trackBasePct(curIdx) + "% + " + dx.toFixed(1) + "px),0,0)";
+  }
   function sched() { if (!raf2) raf2 = requestAnimationFrame(paint); }
   wrap.addEventListener("touchstart", function (e) {
     if (state.subpage) return;
+    if (state.pageSwipeMode === "off") return;
     if (e.touches.length !== 1) return;
     if (e.target && e.target.closest && e.target.closest('input[type="range"], [data-no-swipe]')) return;
     sx = e.touches[0].clientX; sy = e.touches[0].clientY;
     dx = 0; axis = null; dragging = true;
     track.classList.add("is-dragging");
-    baseX = -(curIdx * (wrap.clientWidth || 0));
+    baseX = trackBasePct(curIdx);
     if (raf2) { cancelAnimationFrame(raf2); raf2 = 0; }
-    track.style.transform = "translate3d(" + baseX + "px,0,0)";
+    track.style.transform = "translate3d(" + baseX + "%,0,0)";
   }, { passive: true });
   wrap.addEventListener("touchmove", function (e) {
     if (!dragging || e.touches.length !== 1) return;
+    if (state.pageSwipeMode === "off") { dragging = false; return; }
     if (axis === "v") return;
-    var mx = e.touches[0].clientX - sx, my = e.touches[0].clientY - sy;
+    var z = (isFinite(state.uiZoom) && state.uiZoom > 0) ? state.uiZoom : 1;
+    var mx = (e.touches[0].clientX - sx) / z, my = (e.touches[0].clientY - sy) / z;
     if (axis === null) {
       var amx = Math.abs(mx), amy = Math.abs(my);
-      if (amy > 6 && amy > amx) { axis = "v"; return; }
-      if (amx <= 6 || amx <= amy) return;
+      var crossLock = state.pageSwipeMode !== "normal";
+      var minH = crossLock ? 11 : 6;
+      var ratio = crossLock ? 1.32 : 1.0;
+      if (amy > 6 && amy * ratio >= amx) { axis = "v"; return; }
+      if (amx <= minH || amx < amy * ratio) return;
       axis = "h";
     }
     if (e.cancelable) e.preventDefault();
@@ -791,17 +828,117 @@ export function bindSwipe() {
     dragging = false; axis = null;
     if (raf2) { cancelAnimationFrame(raf2); raf2 = 0; }
     track.classList.remove("is-dragging");
-    var w = wrap.clientWidth || 0;
-    var th = w ? Math.min(w * 0.22, 96) : 64;
+    var activePanel = $("tab-" + TAB_NAMES[curIdx]);
+    var w = (activePanel && activePanel.offsetWidth) || wrap.clientWidth || 360;
+    var ratioTh = state.pageSwipeMode === "normal" ? 0.15 : 0.22;
+    var capTh = state.pageSwipeMode === "normal" ? 68 : 96;
+    var th = w ? Math.min(w * ratioTh, capTh) : 64;
     var next = curIdx;
     if (dx < -th && curIdx < N - 1) next = curIdx + 1;
     else if (dx > th && curIdx > 0) next = curIdx - 1;
     dx = 0;
-    track.style.transform = "translate3d(" + baseX + "px,0,0)";
+    track.style.transform = "translate3d(" + trackBasePct(curIdx) + "%,0,0)";
     if (next !== curIdx) applyTab(next);
   }
   wrap.addEventListener("touchend", end, { passive: true });
   wrap.addEventListener("touchcancel", end, { passive: true });
+}
+
+/* 二级详情页屏幕边缘横移返回手势 + Android 14+ 原生预测性返回跟手微缩预览 */
+function findActiveSubpageView() {
+  if (!state.subpage) return null;
+  return document.querySelector('.subpage-view[data-subpage="' + state.subpage + '"]:not([hidden])');
+}
+
+function clearSubpageInlineTransform(el) {
+  if (!el) return;
+  el.classList.remove("is-edge-swiping", "is-edge-rebound");
+  el.style.transform = "";
+  el.style.opacity = "";
+}
+
+export function bindEdgeBackSwipe() {
+  var appEl = $("app");
+  if (!appEl) return;
+  var sx = 0, sy = 0, dx = 0, edgeSide = 0, axis = null, activeView = null;
+
+  appEl.addEventListener("touchstart", function (e) {
+    if (state.edgeBack === false || !state.subpage || overlayAnyOpen()) return;
+    if (e.touches.length !== 1) return;
+    if (e.target && e.target.closest && e.target.closest('input[type="range"], [data-no-swipe], .crop-canvas, #csvDetailSvg')) return;
+    var x = e.touches[0].clientX;
+    var vw = window.innerWidth || document.documentElement.clientWidth || 393;
+    var z = (isFinite(state.uiZoom) && state.uiZoom > 0) ? state.uiZoom : 1;
+    var leftZone = 44 * z;
+    var rightZone = 34 * z;
+    if (x <= leftZone) edgeSide = 1;
+    else if (x >= vw - rightZone) edgeSide = -1;
+    else return;
+    var view = findActiveSubpageView();
+    if (!view) { edgeSide = 0; return; }
+    sx = x;
+    sy = e.touches[0].clientY;
+    dx = 0;
+    axis = null;
+    activeView = view;
+  }, { passive: true });
+
+  appEl.addEventListener("touchmove", function (e) {
+    if (!activeView || !edgeSide || e.touches.length !== 1) return;
+    if (axis === "v") return;
+    var z = (isFinite(state.uiZoom) && state.uiZoom > 0) ? state.uiZoom : 1;
+    var mx = (e.touches[0].clientX - sx) / z;
+    var my = (e.touches[0].clientY - sy) / z;
+    if (axis === null) {
+      var amx = Math.abs(mx), amy = Math.abs(my);
+      if (amy > 7 && amy >= amx) { axis = "v"; activeView = null; edgeSide = 0; return; }
+      if (amx < 9 || amx < amy * 1.15) return;
+      if ((edgeSide === 1 && mx < 0) || (edgeSide === -1 && mx > 0)) {
+        axis = "v"; activeView = null; edgeSide = 0; return;
+      }
+      axis = "h";
+      activeView.classList.remove("is-entering", "is-edge-rebound");
+      activeView.classList.add("is-edge-swiping");
+    }
+    if (e.cancelable) e.preventDefault();
+    var travel = edgeSide === 1 ? Math.max(0, mx) : Math.max(0, -mx);
+    dx = travel;
+    var w = activeView.clientWidth || 360;
+    var prog = Math.min(1, travel / w);
+    var shift = edgeSide === 1 ? travel : (travel * 0.55);
+    var sc = state.predBack !== false ? (1 - prog * 0.05) : 1;
+    activeView.style.transform = "translate3d(" + shift.toFixed(1) + "px, 0, 0) scale(" + sc.toFixed(4) + ")";
+    activeView.style.opacity = String(Math.max(0.52, 1 - prog * 0.42));
+  }, { passive: false });
+
+  function finishEdgeSwipe() {
+    if (!activeView) { edgeSide = 0; axis = null; return; }
+    var view = activeView;
+    var moved = dx;
+    var wasHoriz = axis === "h";
+    activeView = null;
+    edgeSide = 0;
+    axis = null;
+    dx = 0;
+    if (!wasHoriz) return;
+    var w = view.clientWidth || 360;
+    var th = Math.min(w * 0.21, 82);
+    if (moved >= th) {
+      clearSubpageInlineTransform(view);
+      if (typeof hooks.requestSubpageBack === "function") {
+        hooks.requestSubpageBack();
+      }
+    } else {
+      view.classList.remove("is-edge-swiping");
+      view.classList.add("is-edge-rebound");
+      view.style.transform = "translate3d(0, 0, 0) scale(1)";
+      view.style.opacity = "1";
+      setTimeout(function () { clearSubpageInlineTransform(view); }, 230);
+    }
+  }
+
+  appEl.addEventListener("touchend", finishEdgeSwipe, { passive: true });
+  appEl.addEventListener("touchcancel", finishEdgeSwipe, { passive: true });
 }
 
 // Android WebView 对非 <a> 元素的 :active 不即时生效，补 is-pressed
@@ -845,6 +982,12 @@ export function collectUiPrefsSnapshot() {
     amoledDark: readUiPref("mht_amoled_dark", "0"),
     accent: readUiPref(ACCENT_KEY, TEMPO_MINT_LIGHT),
     themePreset: readUiPref(UI_THEME_PRESET_KEY, UI_THEME_PRESET_DEFAULT),
+    subcardStyle: readUiPref(UI_SUBCARD_STYLE_KEY, "pearl"),
+    predBack: readUiPref(UI_PRED_BACK_KEY, "1"),
+    edgeBack: readUiPref(UI_EDGE_BACK_KEY, "1"),
+    pageSwipeMode: readUiPref(UI_PAGE_SWIPE_KEY, "cross_lock"),
+    uiZoom: readUiPref(UI_ZOOM_KEY, "100"),
+    ignoreHomeWarn: readUiPref(UI_IGNORE_WARN_KEY, "0"),
     fontScaleMode: readUiPref(UI_FONT_SCALE_KEY, "system"),
     uiDensity: readUiPref(UI_DENSITY_KEY, "expert")
   };
@@ -1277,6 +1420,211 @@ export function initDensity() {
   }
 }
 
+export function applySubcardStyle(mode, notify, skipSync) {
+  var next = mode === "immersive" ? "immersive" : "pearl";
+  state.subcardStyle = next;
+  writeUiPref(UI_SUBCARD_STYLE_KEY, next);
+  var root = document.documentElement;
+  if (root) {
+    if (next === "immersive") root.setAttribute("data-subcard-style", "immersive");
+    else root.removeAttribute("data-subcard-style");
+  }
+  var btns = document.querySelectorAll(".subcard-style-btn[data-subcard-style]");
+  for (var i = 0; i < btns.length; i++) {
+    var on = btns[i].getAttribute("data-subcard-style") === next;
+    btns[i].classList.toggle("active", on);
+    btns[i].setAttribute("aria-pressed", on ? "true" : "false");
+  }
+  if (notify) {
+    toast(next === "immersive" ? "小卡风格：沉浸融合（融入大卡渐变）" : "小卡风格：白底描边（默认）");
+  }
+  if (!skipSync) scheduleUiPrefsSync();
+  try { window.dispatchEvent(new CustomEvent("mht:appearance-change")); } catch (e) {}
+}
+
+export function initSubcardStyle() {
+  var saved = readUiPref(UI_SUBCARD_STYLE_KEY, "pearl");
+  applySubcardStyle(saved, false, true);
+  var btns = document.querySelectorAll(".subcard-style-btn[data-subcard-style]");
+  for (var i = 0; i < btns.length; i++) {
+    btns[i].addEventListener("click", function () {
+      applySubcardStyle(this.getAttribute("data-subcard-style"), true);
+    });
+  }
+}
+
+/* ================= 交互与手势 + 全局界面缩放 + 无视主页警告 ================= */
+function syncZoomSliderRatio(pct) {
+  var inp = $("uiZoomRange");
+  if (!inp) return;
+  if (String(inp.value) !== String(pct)) inp.value = String(pct);
+  var ratio = Math.max(0, Math.min(1, (pct - 75) / 50)).toFixed(4);
+  inp.style.setProperty("--range-ratio", ratio);
+  if (inp.parentElement && inp.parentElement.style) {
+    inp.parentElement.style.setProperty("--range-ratio", ratio);
+  }
+}
+
+export function applyPredBack(on, notify, skipSync) {
+  var flag = on !== false && on !== "0" && on !== 0;
+  state.predBack = flag;
+  writeUiPref(UI_PRED_BACK_KEY, flag ? "1" : "0");
+  setSwitch("predBackSwitch", flag);
+  syncNativeBackIntercept();
+  if (notify) toast(flag ? "已开启预测性返回手势" : "已关闭预测性返回手势");
+  if (!skipSync) scheduleUiPrefsSync();
+}
+
+export function applyEdgeBack(on, notify, skipSync) {
+  var flag = on !== false && on !== "0" && on !== 0;
+  state.edgeBack = flag;
+  writeUiPref(UI_EDGE_BACK_KEY, flag ? "1" : "0");
+  setSwitch("edgeBackSwitch", flag);
+  if (notify) toast(flag ? "已开启边缘横移返回手势" : "已关闭边缘横移返回手势");
+  if (!skipSync) scheduleUiPrefsSync();
+}
+
+export function applyPageSwipeMode(mode, notify, skipSync) {
+  var next = (mode === "normal" || mode === "off") ? mode : "cross_lock";
+  state.pageSwipeMode = next;
+  writeUiPref(UI_PAGE_SWIPE_KEY, next);
+  var labelEl = $("pageSwipeModeVal");
+  if (labelEl) labelEl.textContent = PAGE_SWIPE_LABELS[next] || "跨轴拦截";
+  if (notify) toast("页面切换手势：" + (PAGE_SWIPE_LABELS[next] || "跨轴拦截"));
+  if (!skipSync) scheduleUiPrefsSync();
+}
+
+export function applyUiZoom(pctRaw, notify, skipSync) {
+  var n = Math.round(Number(pctRaw) / 5) * 5;
+  if (!isFinite(n) || n < 75 || n > 125) n = 100;
+  var z = n / 100;
+  state.uiZoom = z;
+  writeUiPref(UI_ZOOM_KEY, String(n));
+  var root = document.documentElement;
+  if (root && root.style) {
+    root.style.setProperty("--ui-zoom", String(z));
+    root.style.zoom = n === 100 ? "" : String(z);
+  }
+  var valEl = $("uiZoomVal");
+  if (valEl) valEl.textContent = n + "%";
+  syncZoomSliderRatio(n);
+  recalcBase();
+  syncBottomSafePad();
+  if (notify) toast("界面缩放已设为 " + n + "%");
+  if (!skipSync) scheduleUiPrefsSync();
+}
+
+export function applyIgnoreHomeWarn(on, notify, skipSync) {
+  var flag = on === true || on === "1" || on === 1;
+  state.ignoreHomeWarn = flag;
+  writeUiPref(UI_IGNORE_WARN_KEY, flag ? "1" : "0");
+  var root = document.documentElement;
+  if (root) {
+    if (flag) root.setAttribute("data-ignore-home-warn", "1");
+    else root.removeAttribute("data-ignore-home-warn");
+  }
+  setSwitch("ignoreHomeWarnSwitch", flag);
+  if (notify) {
+    toast(flag ? "已隐藏主页警告横幅（诊断页仍可查看）" : "已恢复显示主页警告提示");
+  }
+  if (!skipSync) scheduleUiPrefsSync();
+  try { window.dispatchEvent(new CustomEvent("mht:home-warn-change", { detail: { ignore: flag } })); } catch (e) {}
+}
+
+export function initInteractionGestures() {
+  applyPredBack(readUiPref(UI_PRED_BACK_KEY, "1") !== "0", false, true);
+  applyEdgeBack(readUiPref(UI_EDGE_BACK_KEY, "1") !== "0", false, true);
+  applyPageSwipeMode(readUiPref(UI_PAGE_SWIPE_KEY, "cross_lock"), false, true);
+  applyUiZoom(readUiPref(UI_ZOOM_KEY, "100"), false, true);
+  applyIgnoreHomeWarn(readUiPref(UI_IGNORE_WARN_KEY, "0") === "1", false, true);
+
+  onEl("predBackSwitch", "click", function () {
+    applyPredBack(!state.predBack, true);
+  });
+  onEl("edgeBackSwitch", "click", function () {
+    applyEdgeBack(!state.edgeBack, true);
+  });
+  onEl("ignoreHomeWarnSwitch", "click", function () {
+    applyIgnoreHomeWarn(!state.ignoreHomeWarn, true);
+  });
+  onEl("pageSwipeModeBtn", "click", function () {
+    openOptionSheet({
+      title: "页面切换手势",
+      subtitle: "设置底部 5 个主页之间的左右滑动翻页方式",
+      triggerId: "pageSwipeModeBtn",
+      current: state.pageSwipeMode || "cross_lock",
+      options: [
+        { value: "cross_lock", label: "跨轴拦截", badge: "推荐", desc: "严格区分上下滚动与左右滑页，刷列表不误切页" },
+        { value: "normal", label: "灵敏滑动", desc: "降低触发阈值与横向角度限制，单手轻拨即可翻页" },
+        { value: "off", label: "关闭手势", desc: "禁用左右滑动翻页，仅点击底部导航栏切换" }
+      ],
+      onSelect: function (val) { applyPageSwipeMode(val, true); }
+    });
+  });
+  onEl("uiZoomQuickBtn", "click", function () {
+    openOptionSheet({
+      title: "界面缩放",
+      subtitle: "调整全局显示比例（卡片、图标与排版同步等比缩放）",
+      triggerId: "uiZoomQuickBtn",
+      current: String(Math.round((state.uiZoom || 1) * 100)),
+      options: [
+        { value: "80", label: "80%", desc: "紧凑高密度视野，一屏呈现更多卡片" },
+        { value: "85", label: "85%", desc: "偏紧凑显示比例" },
+        { value: "90", label: "90%", desc: "适度微缩显示比例" },
+        { value: "95", label: "95%", desc: "轻微紧凑比例" },
+        { value: "100", label: "100%", badge: "默认", desc: "标准原始界面比例" },
+        { value: "110", label: "110%", desc: "适度放大全局界面与控件" },
+        { value: "120", label: "120%", desc: "大尺寸全局界面与触控热区" }
+      ],
+      onSelect: function (val) { applyUiZoom(val, true); }
+    });
+  });
+  var zoomRange = $("uiZoomRange");
+  if (zoomRange) {
+    zoomRange.addEventListener("input", function () {
+      applyUiZoom(this.value, false, true);
+    });
+    zoomRange.addEventListener("change", function () {
+      applyUiZoom(this.value, true, false);
+    });
+  }
+
+  /* Android 14+ 原生 OnBackAnimationCallback 侧滑跟手预览回调 */
+  function findPredictiveTarget() {
+    var openSheet = document.querySelector(".mx-sheet-layer.is-open .mx-sheet.is-in");
+    if (openSheet) return openSheet;
+    var openDlg = document.querySelector(".modal-backdrop:not([hidden]) .miuix-dialog, .modal-backdrop:not([hidden]) .csv-modal-sheet");
+    if (openDlg) return openDlg;
+    return findActiveSubpageView();
+  }
+  window.__menghuaSyncBackState = syncNativeBackIntercept;
+  window.__onPredictiveBackProgress = function (progress, edge) {
+    if (state.predBack === false) return;
+    var el = findPredictiveTarget();
+    if (!el) return;
+    var p = Math.max(0, Math.min(1, Number(progress) || 0));
+    var sign = Number(edge) === 1 ? -1 : 1;
+    var tx = sign * p * 26;
+    var sc = 1 - p * 0.055;
+    el.classList.add("is-edge-swiping");
+    el.style.transform = "translate3d(" + tx.toFixed(1) + "px, 0, 0) scale(" + sc.toFixed(4) + ")";
+  };
+  window.__onPredictiveBackCancel = function () {
+    var el = findPredictiveTarget();
+    if (!el) return;
+    el.classList.remove("is-edge-swiping");
+    el.classList.add("is-edge-rebound");
+    el.style.transform = "";
+    el.style.opacity = "";
+    setTimeout(function () { el.classList.remove("is-edge-rebound"); }, 220);
+  };
+  window.__onPredictiveBackReset = function () {
+    var el = findPredictiveTarget();
+    if (!el) return;
+    clearSubpageInlineTransform(el);
+  };
+}
+
 /* 跨 APK 包名（com.menghua.ace5pro -> com.menghua.tempo）首次启动自动从模块 logs/.ui_prefs.json 回填偏好 */
 export async function syncUiPrefsFromModule() {
   if (!hasKsu()) return false;
@@ -1306,6 +1654,24 @@ export async function syncUiPrefsFromModule() {
   }
   if (p.uiDensity === "simple" || p.uiDensity === "expert") {
     applyUiDensity(p.uiDensity, false, true);
+  }
+  if (p.subcardStyle === "pearl" || p.subcardStyle === "immersive") {
+    applySubcardStyle(p.subcardStyle, false, true);
+  }
+  if (p.predBack === "1" || p.predBack === "0") {
+    applyPredBack(p.predBack === "1", false, true);
+  }
+  if (p.edgeBack === "1" || p.edgeBack === "0") {
+    applyEdgeBack(p.edgeBack === "1", false, true);
+  }
+  if (p.pageSwipeMode === "cross_lock" || p.pageSwipeMode === "normal" || p.pageSwipeMode === "off") {
+    applyPageSwipeMode(p.pageSwipeMode, false, true);
+  }
+  if (p.uiZoom) {
+    applyUiZoom(p.uiZoom, false, true);
+  }
+  if (p.ignoreHomeWarn === "1" || p.ignoreHomeWarn === "0") {
+    applyIgnoreHomeWarn(p.ignoreHomeWarn === "1", false, true);
   }
   if (Array.isArray(p.favorites)) {
     writeUiPref(UI_FAVORITES_KEY, JSON.stringify(p.favorites));

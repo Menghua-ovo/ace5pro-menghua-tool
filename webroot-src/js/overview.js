@@ -478,13 +478,17 @@ function renderNotices(d) {
     d.CFG_CHARGE_ENABLE || "",
     d.CONFLICT_PENDING_COUNT || "",
     d.CFG_SHELL_TEMP_INJECT || "",
-    d.CFG_BYPASS_FORCE_BUCK || ""
+    d.CFG_BYPASS_FORCE_BUCK || "",
+    state.ignoreHomeWarn ? "1" : "0"
   ].join("|");
   if (key === lastNoticeKey) return;
   lastNoticeKey = key;
 
   var host = $("notices");
   host.textContent = "";
+  if (state.ignoreHomeWarn) {
+    return;
+  }
   if (!hasK) {
     addNotice("warn", "当前处于浏览器预览或非 KernelSU 环境，无法执行 root 读取与控制操作。");
     return;

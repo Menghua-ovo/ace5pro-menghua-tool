@@ -201,6 +201,20 @@ public final class KsuBridge {
         return activity.getHostFontScale();
     }
 
+    /**
+     * 同步当前前端是否处于需拦截返回的层级（二级页/弹层）以及用户是否启用预测性返回手势。
+     * 当处于顶层首页且启用预测性返回时，注销 Activity 拦截回调以交还 Android 14+ 原生桌面缩小预览动画。
+     */
+    @JavascriptInterface
+    public void syncBackIntercept(final boolean intercept, final boolean predictive) {
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                activity.updateBackInterceptState(intercept, predictive);
+            }
+        });
+    }
+
     // ==================== 壳能力探测与偏好桥接 ====================
 
     /** 壳能力探测（前端启动及回前台时调用）。 */
@@ -216,6 +230,7 @@ public final class KsuBridge {
             o.put("appIcons", true);
             o.put("shortcuts", true);
             o.put("widget", true);
+            o.put("predictiveBack", Build.VERSION.SDK_INT >= 33);
             o.put("tileBinding", ShellState.getTileBinding(activity));
             o.put("liveNotifyEnabled", ShellState.isLiveNotifyEnabled(activity));
             o.put("liveNotifyMode", ShellState.getLiveNotifyMode(activity));

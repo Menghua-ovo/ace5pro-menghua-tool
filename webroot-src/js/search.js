@@ -4,8 +4,9 @@
 import { $, onEl } from "./bridge.js";
 import { getPageMeta, searchRegistry, suggestSearchTerms } from "./registry.js";
 import { state } from "./state.js";
-import { openSubpage } from "./subpages.js";
-import { layerBackPush, layerBackRequestClose, popModalFocus, pushModalFocus, syncScrollLock } from "./ui-core.js";
+import { exitSubpageQuiet, isSubpageOpen, openSubpage } from "./subpages.js";
+import { setThemeSection } from "./wallpaper.js";
+import { layerBackPush, layerBackRequestClose, popModalFocus, pushModalFocus, switchTab, syncScrollLock } from "./ui-core.js";
 
 var TAB_LABELS = {
   overview: "状态",
@@ -23,7 +24,11 @@ function highlightTargetElement(elId) {
   setTimeout(function () {
     var el = $(elId);
     if (!el) return;
-    var row = (el.closest && (el.closest(".miuix-row") || el.closest(".field") || el.closest(".setting-block") || el.closest(".miuix-card"))) || el;
+    var themePane = el.closest && el.closest("[data-theme-pane]");
+    if (themePane) {
+      setThemeSection(themePane.getAttribute("data-theme-pane"));
+    }
+    var row = (el.closest && (el.closest(".gesture-row") || el.closest(".gesture-zoom-block") || el.closest(".miuix-row") || el.closest(".field") || el.closest(".setting-block") || el.closest(".miuix-card"))) || el;
     try { row.scrollIntoView({ block: "center", behavior: "smooth" }); } catch (e) {}
     row.classList.remove("search-hit-pulse");
     void row.offsetWidth;
@@ -35,7 +40,10 @@ function highlightTargetElement(elId) {
 function jumpToSearchResult(item) {
   closeSearchSheet();
   if (!item || !item.pageId) return;
-  openSubpage(item.pageId);
+  if (!openSubpage(item.pageId)) {
+    if (isSubpageOpen()) exitSubpageQuiet();
+    switchTab(item.pageId);
+  }
   if (item.targetElId) {
     highlightTargetElement(item.targetElId);
   }

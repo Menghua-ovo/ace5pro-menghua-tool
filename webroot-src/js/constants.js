@@ -9,6 +9,17 @@ export var UI_THEME_KEY = "mht_theme";
 export var UI_FONT_SCALE_KEY = "mht_font_scale";
 export var UI_DENSITY_KEY = "mht_density";
 export var UI_THEME_PRESET_KEY = "mht_theme_preset";
+export var UI_SUBCARD_STYLE_KEY = "mht_subcard_style";
+export var UI_PRED_BACK_KEY = "mht_pred_back";
+export var UI_EDGE_BACK_KEY = "mht_edge_back";
+export var UI_PAGE_SWIPE_KEY = "mht_page_swipe";
+export var UI_ZOOM_KEY = "mht_ui_zoom";
+export var UI_IGNORE_WARN_KEY = "mht_ignore_home_warn";
+export var PAGE_SWIPE_LABELS = {
+  cross_lock: "跨轴拦截",
+  normal: "灵敏滑动",
+  off: "关闭手势"
+};
 export var UI_PREFS_MIGRATED_KEY = "mht_prefs_migrated_v340";
 export var UI_FAVORITES_KEY = "mht_favorites";
 export var UI_HOME_CONFIG_KEY = "mht_home_config";

@@ -1030,6 +1030,235 @@ pub fn cleanup_preinit_and_metadata(env: &SysEnv) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
+// V3.5.0（5C.7 & 5C.6）：跨大版本 OTA preinit 变体开机自愈与只读诊断巡检
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PreinitBootReconcileOutcome {
+    Noop,
+    Repaired { variant: &'static str },
+    Cleaned { reason: String },
+    Error { reason: String },
+}
+
+/// 跨大版本 OTA 后内置 LZ4KDS `preinit` 变体开机自愈（全路径可注入，离线可单测）。
+/// - 仅当 `cfg.zram_enable == 1 && is_lz4kds_algo(&cfg.zram_algo)` 且 `$MODDIR/preinit/preinit.conf` 存在、
+///   本机当前未激活 `lz4kds`（`!status.sddc_present && !status.algo_present`）且无外部冲突模块（`!status.module_active`）时触发；
+/// - 门禁通过：调用 `ensure_preinit_ko` 核对 `preinit/oplus_bsp_hybridswap_zram.ko` 与当前选定变体资产字节是否一致；
+///   若发生替换（如 C16 升 C17 残留 `c16.ko`）或存在 `.lz4kds_refresh_pending`，立刻执行 `ksud initrc refresh` 并返回 `Repaired`；
+///   若已字节一致且无挂起刷新则返回 `Noop`；
+/// - 门禁拒绝（如换了不兼容内核或非 PKR110）：Fail-Closed 清理失效 `preinit/` 与自身 metadata 副本并返回 `Cleaned`。
+pub fn reconcile_builtin_preinit_on_boot_paths(
+    env: &SysEnv,
+    cfg: &crate::config::Config,
+    status: &Lz4kdsStatus,
+    gate: &PreinitGateContext,
+    metadata_roots: &[PathBuf],
+    ksud: &Path,
+    run_external: bool,
+) -> PreinitBootReconcileOutcome {
+    if cfg.zram_enable != 1 || !is_lz4kds_algo(&cfg.zram_algo) {
+        return PreinitBootReconcileOutcome::Noop;
+    }
+    let preinit_conf = env.mod_dir.join(PREINIT_DIR).join(PREINIT_CONF);
+    if !preinit_conf.is_file() {
+        return PreinitBootReconcileOutcome::Noop;
+    }
+    if status.sddc_present || status.algo_present || status.module_active {
+        return PreinitBootReconcileOutcome::Noop;
+    }
+
+    match check_preinit_gate(gate) {
+        Ok(()) => {
+            let ko_copied = match ensure_preinit_ko(env, gate) {
+                Ok(copied) => copied,
+                Err(reason) => return PreinitBootReconcileOutcome::Error { reason },
+            };
+            let pending = refresh_pending_path(env).is_file();
+            if !ko_copied && !pending {
+                return PreinitBootReconcileOutcome::Noop;
+            }
+            if run_external {
+                let _ = crate::sys::write_atomic(
+                    &refresh_pending_path(env),
+                    "boot_repair\n",
+                    0o644,
+                    false,
+                );
+                if !run_ksud_refresh_at(ksud) {
+                    return PreinitBootReconcileOutcome::Error {
+                        reason: "ksud_refresh_failed".to_string(),
+                    };
+                }
+                let _ = fs::remove_file(refresh_pending_path(env));
+            }
+            let variant = gate.ko_variant.map_or("unknown", KoVariant::label);
+            PreinitBootReconcileOutcome::Repaired { variant }
+        }
+        Err(reason) => {
+            match cleanup_at(
+                &env.mod_dir.join(PREINIT_DIR),
+                metadata_roots,
+                ksud,
+                run_external,
+            ) {
+                Ok(()) => {
+                    let _ = fs::remove_file(refresh_pending_path(env));
+                    PreinitBootReconcileOutcome::Cleaned { reason }
+                }
+                Err(err_code) => PreinitBootReconcileOutcome::Error { reason: err_code },
+            }
+        }
+    }
+}
+
+/// 实机开机自愈入口（供 `service.rs` 在 `ZRAM_DEFER rc=7 source=builtin` 分支调用）。
+pub fn reconcile_builtin_preinit_on_boot(
+    env: &SysEnv,
+    cfg: &crate::config::Config,
+) -> PreinitBootReconcileOutcome {
+    if cfg.zram_enable != 1 || !is_lz4kds_algo(&cfg.zram_algo) {
+        return PreinitBootReconcileOutcome::Noop;
+    }
+    if !env.mod_dir.join(PREINIT_DIR).join(PREINIT_CONF).is_file() {
+        return PreinitBootReconcileOutcome::Noop;
+    }
+    let status = crate::zram::detect_lz4kds(env);
+    if status.sddc_present || status.algo_present || status.module_active {
+        return PreinitBootReconcileOutcome::Noop;
+    }
+    let gate = collect_gate_context(env, &status);
+    let live = !cfg!(test) && !env.dry_run;
+    let roots: Vec<PathBuf> = if live {
+        METADATA_PREINIT_ROOTS
+            .iter()
+            .chain(LEGACY_METADATA_PREINIT_ROOTS.iter())
+            .map(PathBuf::from)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    reconcile_builtin_preinit_on_boot_paths(
+        env,
+        cfg,
+        &status,
+        &gate,
+        &roots,
+        Path::new(KSUD_PATH),
+        live,
+    )
+}
+
+/// 只读核对 `$MODDIR/preinit/oplus_bsp_hybridswap_zram.ko` 与本机当前应选变体资产字节是否一致。
+/// 返回 `"ok" | "stale_variant" | "missing" | "variant_unknown"`。
+pub fn check_preinit_ko_match(env: &SysEnv, vendor_modules_dir: &Path) -> &'static str {
+    let preinit_ko = env.mod_dir.join(PREINIT_DIR).join(PREINIT_KO);
+    if !preinit_ko.is_file() {
+        return "missing";
+    }
+    let Ok(variant) = select_ko_variant_at(vendor_modules_dir) else {
+        return "variant_unknown";
+    };
+    let Some(asset_path) = resolve_ko_asset(&env.mod_dir, variant) else {
+        return "variant_unknown";
+    };
+    let (Ok(cur), Ok(want)) = (fs::read(&preinit_ko), fs::read(&asset_path)) else {
+        return "variant_unknown";
+    };
+    if cur == want {
+        "ok"
+    } else {
+        "stale_variant"
+    }
+}
+
+/// 只读解析上游 `/vendor_dlkm/lib/modules/oplus_bsp_zsmalloc.ko` 的导出符号与 CRC（`__kcrctab_gpl` 等）。
+pub fn describe_zsmalloc_exports_at(zsmalloc_ko: &Path) -> String {
+    const KEY_SYMS: &[&str] = &[
+        "zs_lookup_class_index",
+        "zs_lookup_class_index_oplus",
+        "zs_create_pool",
+        "zs_create_pool_oplus",
+        "zs_malloc",
+        "zs_map_object",
+    ];
+    if !zsmalloc_ko.is_file() {
+        return format!("path={}\nstatus=absent\n", zsmalloc_ko.display());
+    }
+    let Ok(data) = fs::read(zsmalloc_ko) else {
+        return format!("path={}\nstatus=read_failed\n", zsmalloc_ko.display());
+    };
+    let Ok(elf) = crate::ko_elf::Elf64::parse(&data) else {
+        return format!("path={}\nstatus=invalid_elf\n", zsmalloc_ko.display());
+    };
+    let exports = elf.export_crcs();
+    let mut out = format!(
+        "path={}\nstatus=ok\ntotal_exports={}\n",
+        zsmalloc_ko.display(),
+        exports.len()
+    );
+    for sym in KEY_SYMS {
+        match exports.iter().find(|(s, _)| s == sym) {
+            Some((_, crc)) => out.push_str(&format!("{}=present ({:#010x})\n", sym, crc)),
+            None => out.push_str(&format!("{}=absent\n", sym)),
+        }
+    }
+    out
+}
+
+fn format_meta_entry(label: &str, path: &Path) -> String {
+    match fs::symlink_metadata(path) {
+        Ok(md) => {
+            let kind = if md.file_type().is_symlink() {
+                "symlink"
+            } else if md.is_dir() {
+                "dir"
+            } else {
+                "file"
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::{MetadataExt, PermissionsExt};
+                format!(
+                    "{}: present=1 type={} size={} mode={:04o} uid={} gid={}\n",
+                    label,
+                    kind,
+                    md.len(),
+                    md.permissions().mode() & 0o7777,
+                    md.uid(),
+                    md.gid()
+                )
+            }
+            #[cfg(not(unix))]
+            {
+                format!("{}: present=1 type={} size={}\n", label, kind, md.len())
+            }
+        }
+        Err(_) => format!("{}: present=0\n", label),
+    }
+}
+
+/// 只读巡检 `/metadata/{vold,watchdog,}/ksu/preinit/{menghua_tempo,menghua_ace5pro}` 存在性、大小、八进制权限与 UID/GID。
+pub fn inspect_metadata_preinit_roots(roots: &[PathBuf]) -> String {
+    let mut out = String::new();
+    for root in roots {
+        let root_label = root.to_string_lossy();
+        out.push_str(&format_meta_entry(&root_label, root));
+        if root.is_dir() {
+            if let Ok(rd) = fs::read_dir(root) {
+                let mut children: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+                children.sort();
+                for child in children.into_iter().take(16) {
+                    let child_label = child.to_string_lossy();
+                    out.push_str(&format_meta_entry(&child_label, &child));
+                }
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
 // 运行态只读遥测解析
 // ---------------------------------------------------------------------------
 

@@ -14,10 +14,12 @@ import { openSubpage } from "./subpages.js";
 import {
   applyAccent,
   applyFontScaleMode,
+  applySubcardStyle,
   applyThemeMode,
   applyThemePreset,
   applyUiDensity,
   applyUiStyle,
+  applyUiZoom,
   layerBackPush,
   layerBackRequestClose,
   popModalFocus,
@@ -119,7 +121,7 @@ export function refreshPendingBadge(d) {
   state.pendingItems = items;
   var btn = $("btnPendingCenter");
   if (btn) {
-    btn.hidden = items.length === 0;
+    btn.hidden = !!state.ignoreHomeWarn || items.length === 0;
     var txt = $("pendingCenterText");
     if (txt) txt.textContent = "待处理 " + items.length + " 项";
     var hasDanger = items.some(function (x) { return x.level === "danger"; });
@@ -542,9 +544,11 @@ function captureCurrentThemeCombo(name) {
     themeMode: readUiPref("mht_theme", "auto"),
     amoledDark: readUiPref("mht_amoled_dark", "0"),
     themePreset: readUiPref("mht_theme_preset", "tempo_mint"),
+    subcardStyle: readUiPref("mht_subcard_style", "pearl"),
     accent: readUiPref("mht_accent", "#0ea8a6"),
     fontScaleMode: readUiPref("mht_font_scale", "system"),
-    uiDensity: readUiPref("mht_density", "expert")
+    uiDensity: readUiPref("mht_density", "expert"),
+    uiZoom: readUiPref("mht_ui_zoom", "100")
   };
 }
 
@@ -567,8 +571,10 @@ function applyThemeCombo(combo) {
     applyThemePreset("default", false, true);
     if (combo.accent) applyAccent(combo.accent, false, true);
   }
+  applySubcardStyle(combo.subcardStyle || "pearl", false, true);
   applyFontScaleMode(combo.fontScaleMode || "system", false, true);
   applyUiDensity(combo.uiDensity || "expert", false, true);
+  applyUiZoom(combo.uiZoom || 100, false, true);
   scheduleUiPrefsSync();
   toast("已切换主题方案「" + combo.name + "」（业务配置不受影响）");
 }
@@ -597,8 +603,10 @@ function renderThemeCombos() {
     sm.style.display = "block";
     sm.style.color = "var(--mx-text-sub)";
     sm.textContent = (c.uiStyle === "material" ? "Material 3" : "MIUIX") + " · " +
-      (c.themePreset === "tempo_mint" ? "萤律青" : (c.accent || "默认蓝")) + " · " +
-      (c.fontScaleMode === "system" ? "跟随系统字号" : (c.fontScaleMode + "%"));
+      (c.themePreset === "tempo_mint" ? "萤律青" : (c.accent || "默认蓝")) +
+      (c.subcardStyle === "immersive" ? "（沉浸小卡）" : "") + " · " +
+      (c.fontScaleMode === "system" ? "跟随系统字号" : (c.fontScaleMode + "%")) +
+      (c.uiZoom && String(c.uiZoom) !== "100" ? (" · 缩放 " + c.uiZoom + "%") : "");
     info.appendChild(b);
     info.appendChild(sm);
 
@@ -697,9 +705,11 @@ export function initPersonalize() {
       themeMode: "auto",
       amoledDark: "0",
       themePreset: "tempo_mint",
+      subcardStyle: "pearl",
       accent: "#0ea8a6",
       fontScaleMode: "system",
-      uiDensity: "expert"
+      uiDensity: "expert",
+      uiZoom: 100
     });
   });
 }

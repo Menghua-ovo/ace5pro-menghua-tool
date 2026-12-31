@@ -15,6 +15,10 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.window.BackEvent;
+import android.window.OnBackAnimationCallback;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 import android.webkit.ConsoleMessage;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -67,6 +71,9 @@ public final class MainActivity extends Activity {
     private int lastTop = -1;
     private int lastBottom = -1;
     private volatile String pendingNavTarget = null;
+    private boolean backInterceptActive = false;
+    private boolean predictiveBackEnabled = true;
+    private Object registeredBackCallback = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -81,6 +88,7 @@ public final class MainActivity extends Activity {
         root.setBackgroundColor(bgColor());
         setContentView(root);
 
+        refreshNativeBackCallback();
         showLoading();
         prepareAsync();
     }
@@ -380,6 +388,7 @@ public final class MainActivity extends Activity {
                 }
                 applyInsets();
                 dispatchPendingNavTargetJs();
+                evalJs("window.__menghuaSyncBackState && window.__menghuaSyncBackState();");
             }
         });
 
@@ -902,7 +911,97 @@ public final class MainActivity extends Activity {
         }
     }
 
+    /**
+     * 更新 Android 13/14+ 原生预测性返回调度器注册状态（严格匿名内部类，零 Lambda）：
+     * - 顶层无弹层/二级页且开启预测性返回：不注册拦截回调，系统直接接管窗口缩小回桌面预测动画；
+     * - 处于二级页/弹层且开启预测性返回（API 34+）：通过 OnBackAnimationCallback 将侧滑进度实时推给 WebUI；
+     * - 关闭预测性返回或 API 33：注册普通 OnBackInvokedCallback 执行无预览瞬时返回。
+     */
+    void updateBackInterceptState(boolean intercept, boolean predictive) {
+        if (this.backInterceptActive == intercept && this.predictiveBackEnabled == predictive
+                && (registeredBackCallback != null || (!intercept && predictive))) {
+            return;
+        }
+        this.backInterceptActive = intercept;
+        this.predictiveBackEnabled = predictive;
+        refreshNativeBackCallback();
+    }
+
+    private void unregisterNativeBackCallback() {
+        if (Build.VERSION.SDK_INT >= 33 && registeredBackCallback != null) {
+            try {
+                getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
+                        (OnBackInvokedCallback) registeredBackCallback);
+            } catch (Throwable ignored) {
+            }
+            registeredBackCallback = null;
+        }
+    }
+
+    private void refreshNativeBackCallback() {
+        if (Build.VERSION.SDK_INT < 33) {
+            return;
+        }
+        unregisterNativeBackCallback();
+        // 顶层且启用预测性返回：完全交还系统以展示原生回桌面缩小预览动画
+        if (!backInterceptActive && predictiveBackEnabled) {
+            return;
+        }
+        try {
+            OnBackInvokedCallback cb;
+            if (Build.VERSION.SDK_INT >= 34 && predictiveBackEnabled && backInterceptActive) {
+                cb = new OnBackAnimationCallback() {
+                    @Override
+                    public void onBackStarted(BackEvent backEvent) {
+                        if (backEvent == null) {
+                            return;
+                        }
+                        String p = String.format(Locale.US, "%.4f", backEvent.getProgress());
+                        int edge = backEvent.getSwipeEdge();
+                        evalJs("window.__onPredictiveBackProgress&&window.__onPredictiveBackProgress("
+                                + p + "," + edge + ");");
+                    }
+
+                    @Override
+                    public void onBackProgressed(BackEvent backEvent) {
+                        if (backEvent == null) {
+                            return;
+                        }
+                        String p = String.format(Locale.US, "%.4f", backEvent.getProgress());
+                        int edge = backEvent.getSwipeEdge();
+                        evalJs("window.__onPredictiveBackProgress&&window.__onPredictiveBackProgress("
+                                + p + "," + edge + ");");
+                    }
+
+                    @Override
+                    public void onBackCancelled() {
+                        evalJs("window.__onPredictiveBackCancel&&window.__onPredictiveBackCancel();");
+                    }
+
+                    @Override
+                    public void onBackInvoked() {
+                        evalJs("window.__onPredictiveBackReset&&window.__onPredictiveBackReset();");
+                        onBackPressed();
+                    }
+                };
+            } else {
+                cb = new OnBackInvokedCallback() {
+                    @Override
+                    public void onBackInvoked() {
+                        evalJs("window.__onPredictiveBackReset&&window.__onPredictiveBackReset();");
+                        onBackPressed();
+                    }
+                };
+            }
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb);
+            registeredBackCallback = cb;
+        } catch (Throwable ignored) {
+        }
+    }
+
     @Override
+    @SuppressWarnings("deprecation")
     public void onBackPressed() {
         if (webView == null) {
             super.onBackPressed();
@@ -947,6 +1046,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        unregisterNativeBackCallback();
         if (filePathCallback != null) {
             try {
                 filePathCallback.onReceiveValue(null);

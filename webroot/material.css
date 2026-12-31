@@ -1554,10 +1554,10 @@ html[data-ui-style="material"] .wp-range-wrap {
 html[data-ui-style="material"] .wp-range-fill {
   background: var(--md-primary);
 }
-html[data-ui-style="material"] .wp-slider-row input[type="range"] {
+html[data-ui-style="material"] .wp-range-wrap input[type="range"] {
   background: transparent;
 }
-html[data-ui-style="material"] .wp-slider-row input[type="range"]::-webkit-slider-thumb {
+html[data-ui-style="material"] .wp-range-wrap input[type="range"]::-webkit-slider-thumb {
   background: #ffffff;
   border-color: color-mix(in srgb, var(--md-primary) 28%, #ffffff);
 }
@@ -1573,9 +1573,9 @@ html[data-ui-style="material"].has-wallpaper .theme-sec-pill {
 }
 html[data-ui-style="material"] .theme-sec-pill.active,
 html[data-ui-style="material"].has-wallpaper .theme-sec-pill.active {
-  background: var(--md-primary);
+  background: var(--md-primary-container);
   border-color: var(--md-primary);
-  color: var(--md-on-primary);
+  color: var(--md-on-primary-container);
 }
 html[data-ui-style="material"].has-wallpaper .miuix-btn.tinted {
   background: color-mix(in srgb, var(--md-secondary-container) 88%, transparent);

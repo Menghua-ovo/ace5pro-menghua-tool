@@ -5,7 +5,7 @@ import { $, num } from "./bridge.js";
 import { SUBPAGE_KEYS, SUBPAGE_META } from "./constants.js";
 import { getPageMeta, isPkr110Device } from "./registry.js";
 import { hooks, state } from "./state.js";
-import { layerBackDropQuiet, layerBackPush, layerBackRequestClose, openModal, switchTab } from "./ui-core.js";
+import { layerBackDropQuiet, layerBackPush, layerBackRequestClose, openModal, switchTab, syncNativeBackIntercept } from "./ui-core.js";
 import { matchPreset } from "./presets.js";
 import { pdWiredBoostViewState, pps55wViewState, protoPresetLabel, zramLz4kdsState } from "./strategy.js";
 
@@ -140,7 +140,9 @@ function hideAllStages(restoreTab) {
       var views = stageEl.querySelectorAll(".subpage-view");
       for (var j = 0; j < views.length; j++) {
         views[j].hidden = true;
-        views[j].classList.remove("is-entering");
+        views[j].classList.remove("is-entering", "is-edge-swiping", "is-edge-rebound");
+        views[j].style.transform = "";
+        views[j].style.opacity = "";
       }
     }
     if (restoreTab && restoreTab === t) {
@@ -211,6 +213,7 @@ export function closeSubpageDom() {
   state.subpage = null;
   hideAllStages(prevMeta ? prevMeta.tab : null);
   syncTopbar();
+  syncNativeBackIntercept();
   if (typeof state.syncBackTop === "function") state.syncBackTop();
   var retEl = state.subpageReturnEl;
   state.subpageReturnEl = null;
@@ -245,12 +248,16 @@ export function closeSubpage() {
   closeSubpageDom();
 }
 
-/* 用户显式点顶栏「返回」按钮时先做未保存草稿保护 */
-function handleSubpageBackClick() {
+/* 用户显式点顶栏「返回」按钮或触发边缘横移返回手势时先做未保存草稿保护 */
+export function requestSubpageBack() {
   if (!isSubpageOpen()) return;
   confirmLeaveIfDirty(function () {
     closeSubpage();
   });
+}
+
+function handleSubpageBackClick() {
+  requestSubpageBack();
 }
 
 /* 切 Tab 时静默退出当前二级页并清理返回栈，不产生历史栈错位 */

@@ -19,6 +19,10 @@ use crate::webui::{
 
 const MAX_RECENT_CSVS: usize = 3;
 const MAX_DMESG_LINES: usize = 400;
+const MAX_DMESG_BOOT_LINES: usize = 200;
+const MAX_TOUCH_DIR_ENTRIES: usize = 64;
+const MAX_SERVICE_LIST_LINES: usize = 30;
+const MAX_DISPLAY_SUMMARY_LINES: usize = 40;
 
 /// Standard IEEE 802.3 CRC-32 (`0xEDB88320` reflected polynomial).
 #[cfg(test)]
@@ -77,16 +81,65 @@ pub fn filter_dmesg_charging_lines(raw: &str, max_lines: usize) -> (String, usiz
     (out, kept.len())
 }
 
-fn read_dmesg_charging(max_lines: usize) -> (String, usize) {
-    let dmesg_cmd = find_cmd("dmesg");
-    let Ok(out) = Command::new(&dmesg_cmd).output() else {
-        return (String::new(), 0);
-    };
-    if !out.status.success() {
+/// V3.5.0（5C.6）：开机早启与跨机型模块侧载兼容白名单过滤（取匹配行**头部前 `max_lines` 行**，防止被尾部充电日志顶掉）。
+/// 严格剔除 `command line:` / `serialno=` / `androidboot.`，且仅保留与本模块相关的 `avc: denied` 拒载行。
+pub fn filter_dmesg_boot_compat_lines(raw: &str, max_lines: usize) -> (String, usize) {
+    const BOOT_KEYWORDS: &[&str] = &[
+        "ksu_preinit",
+        "hybridswap",
+        "zram",
+        "zsmalloc",
+        "lz4kd",
+        "sddc",
+        "disagrees about version",
+        "unknown symbol",
+        "vermagic",
+        "invalid module format",
+        "cvchg",
+    ];
+    const AVC_SCOPE_KEYWORDS: &[&str] = &[
+        "cvchg", "zram", "preinit", "touch", "menghua", "ksud",
+    ];
+    if max_lines == 0 {
         return (String::new(), 0);
     }
-    let raw = String::from_utf8_lossy(&out.stdout);
-    filter_dmesg_charging_lines(&raw, max_lines)
+    let mut matched: Vec<&str> = Vec::new();
+    for line in raw.lines() {
+        let low = line.to_ascii_lowercase();
+        if low.contains("command line:")
+            || low.contains("serialno=")
+            || low.contains("androidboot.")
+        {
+            continue;
+        }
+        let hit_boot = BOOT_KEYWORDS.iter().any(|kw| low.contains(kw));
+        let hit_avc = low.contains("avc: denied")
+            && AVC_SCOPE_KEYWORDS.iter().any(|kw| low.contains(kw));
+        if hit_boot || hit_avc {
+            matched.push(line);
+            if matched.len() >= max_lines {
+                break;
+            }
+        }
+    }
+    if matched.is_empty() {
+        return (String::new(), 0);
+    }
+    let mut out = String::with_capacity(matched.len() * 96);
+    for l in &matched {
+        out.push_str(l);
+        out.push('\n');
+    }
+    (out, matched.len())
+}
+
+fn read_raw_dmesg() -> Option<String> {
+    let dmesg_cmd = find_cmd("dmesg");
+    let out = Command::new(&dmesg_cmd).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 fn pick_non_empty_csvs(env: &SysEnv, selected_csv: Option<&str>) -> Vec<(String, PathBuf)> {
@@ -269,11 +322,19 @@ fn write_redacted(dir: &Path, name: &str, content: &str) -> bool {
     fs::write(&p, redact_text(content)).is_ok()
 }
 
-/// 内置 LZ4KDS 诊断采证（mm_stat / sddc_stat / 自检码 / 下游 holders / preinit.conf / ksud 状态）。
-fn build_zram_lz4kds_report(env: &SysEnv) -> String {
-    let zram_root = Path::new(crate::zram::ZRAM_ROOT);
-    let mod_sys = Path::new(crate::zram_lz4kds::MOD_SYS_DIR);
+/// 内置 LZ4KDS 诊断采证（mm_stat / sddc_stat / 自检码 / 下游 holders / KO 变体与字节核对 / 上游 zsmalloc CRC / metadata 巡检 / preinit.conf / ksud 状态）。
+pub fn build_zram_lz4kds_report_at(
+    env: &SysEnv,
+    zram_root: &Path,
+    mod_sys: &Path,
+    vendor_modules_dir: &Path,
+    metadata_roots: &[PathBuf],
+) -> String {
     let mut out = String::new();
+    out.push_str(&format!(
+        "preinit_ko_match={}\n\n",
+        crate::zram_lz4kds::check_preinit_ko_match(env, vendor_modules_dir)
+    ));
     out.push_str("=== mm_stat ===\n");
     out.push_str(
         &read_full(&zram_root.join("mm_stat")).unwrap_or_else(|| "(missing)\n".to_string()),
@@ -291,16 +352,24 @@ fn build_zram_lz4kds_report(env: &SysEnv) -> String {
         params.lz4kds_nodegrade.unwrap_or_default()
     ));
     out.push_str("\n=== downstream_holders ===\n");
-    let holders = crate::zram_lz4kds::read_downstream_holders(mod_sys);
+    let holders = crate::zram_lz4kds::read_downstream_holders_with(mod_sys, vendor_modules_dir);
     out.push_str(&format!(
         "downstream_ok={}\nholders={}\n",
         u8::from(holders.downstream_ok),
         holders.holders.join(",")
     ));
     out.push_str("\n=== ko_variant_probe ===\n");
-    out.push_str(&crate::zram_lz4kds::describe_ko_variant_probe(Path::new(
-        crate::zram_lz4kds::VENDOR_MODULES_DIR,
-    )));
+    out.push_str(&crate::zram_lz4kds::describe_ko_variant_probe(
+        vendor_modules_dir,
+    ));
+    out.push_str("\n=== upstream zsmalloc exports ===\n");
+    out.push_str(&crate::zram_lz4kds::describe_zsmalloc_exports_at(
+        &vendor_modules_dir.join("oplus_bsp_zsmalloc.ko"),
+    ));
+    out.push_str("\n=== metadata preinit inspection ===\n");
+    out.push_str(&crate::zram_lz4kds::inspect_metadata_preinit_roots(
+        metadata_roots,
+    ));
     out.push_str("\n=== preinit.conf ===\n");
     out.push_str(
         &read_full(
@@ -326,6 +395,484 @@ fn build_zram_lz4kds_report(env: &SysEnv) -> String {
         }
     }
     out
+}
+
+fn build_zram_lz4kds_report(env: &SysEnv) -> String {
+    let roots: Vec<PathBuf> = crate::zram_lz4kds::METADATA_PREINIT_ROOTS
+        .iter()
+        .chain(crate::zram_lz4kds::LEGACY_METADATA_PREINIT_ROOTS.iter())
+        .map(PathBuf::from)
+        .collect();
+    build_zram_lz4kds_report_at(
+        env,
+        Path::new(crate::zram::ZRAM_ROOT),
+        Path::new(crate::zram_lz4kds::MOD_SYS_DIR),
+        Path::new(crate::zram_lz4kds::VENDOR_MODULES_DIR),
+        &roots,
+    )
+}
+
+fn non_empty_or(val: String, fallback: &str) -> String {
+    let t = val.trim();
+    if t.is_empty() {
+        fallback.to_string()
+    } else {
+        t.to_string()
+    }
+}
+
+fn run_readonly_cmd_first_line(candidates: &[&str], args: &[&str]) -> Option<String> {
+    if cfg!(test) {
+        return None;
+    }
+    for &cand in candidates {
+        let bin = if cand.starts_with('/') {
+            let p = PathBuf::from(cand);
+            if !p.is_file() {
+                continue;
+            }
+            p
+        } else {
+            find_cmd(cand)
+        };
+        if let Ok(o) = Command::new(&bin).args(args).output() {
+            if o.status.success() {
+                let s = String::from_utf8_lossy(&o.stdout);
+                if let Some(first) = s.lines().map(str::trim).find(|l| !l.is_empty()) {
+                    return Some(first.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn run_readonly_cmd_full(bin_name: &str, args: &[&str]) -> Option<String> {
+    if cfg!(test) {
+        return None;
+    }
+    let out = Command::new(find_cmd(bin_name)).args(args).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn read_prjname() -> String {
+    if let Some(p) = read_trimmed(Path::new("/proc/oplusVersion/prjName")).filter(|s| !s.is_empty())
+    {
+        return p;
+    }
+    let sep = getprop_value("ro.separate.soft");
+    if !sep.trim().is_empty() {
+        return sep.trim().to_string();
+    }
+    non_empty_or(getprop_value("ro.boot.prjname"), "unknown")
+}
+
+fn read_root_version(root_solution: &str) -> String {
+    if cfg!(test) {
+        return "(skipped in test)".to_string();
+    }
+    let got = match root_solution {
+        "KernelSU" => run_readonly_cmd_first_line(&["/data/adb/ksu/bin/ksud", "ksud"], &["-V"]),
+        "APatch" => run_readonly_cmd_first_line(&["/data/adb/ap/bin/apd", "apd"], &["-V"]),
+        "Magisk" => run_readonly_cmd_first_line(&["/data/adb/magisk/magisk", "magisk"], &["-v"]),
+        _ => return "none".to_string(),
+    };
+    got.unwrap_or_else(|| "(unavailable)".to_string())
+}
+
+fn read_selinux_mode() -> String {
+    if cfg!(test) {
+        return "(skipped in test)".to_string();
+    }
+    if let Some(s) = run_readonly_cmd_first_line(&["getenforce"], &[]) {
+        return s;
+    }
+    match read_trimmed(Path::new("/sys/fs/selinux/enforce")).as_deref() {
+        Some("1") => "Enforcing".to_string(),
+        Some("0") => "Permissive".to_string(),
+        _ => "(unavailable)".to_string(),
+    }
+}
+
+fn read_uptime_secs(uptime_path: &Path) -> String {
+    read_trimmed(uptime_path)
+        .and_then(|s| s.split_whitespace().next().map(str::to_string))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+/// 纯只读探测 `shell_back` thermal_zone（不写 `.shell_back_tz` 缓存，零副作用）。
+fn probe_shell_back_readonly(thermal_root: &Path) -> Option<PathBuf> {
+    let entries = fs::read_dir(thermal_root).ok()?;
+    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    dirs.sort();
+    for path in dirs {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if !name.starts_with("thermal_zone") || !path.is_dir() {
+            continue;
+        }
+        if read_trimmed(&path.join("type")).as_deref() == Some("shell_back")
+            && path.join("emul_temp").exists()
+        {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// 过滤 `service list` 中与 `touch|tp` 相关的服务行（上限 `max_lines` 行）。
+pub fn filter_service_list_touch(raw: &str, max_lines: usize) -> String {
+    let mut out = String::new();
+    let mut count = 0usize;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let low = trimmed.to_ascii_lowercase();
+        if low.contains("touch") || crate::conflicts::has_word_token(&low, "tp") {
+            out.push_str(trimmed);
+            out.push('\n');
+            count += 1;
+            if count >= max_lines {
+                break;
+            }
+        }
+    }
+    if out.is_empty() {
+        "(none)\n".to_string()
+    } else {
+        out
+    }
+}
+
+/// 精简 `dumpsys display` 显示模式表（仅保留 `mBaseDisplayInfo` / `activeModeId` / `supportedModes` 相关行，上限 `max_lines` 行）。
+pub fn summarize_dumpsys_display_modes(raw: &str, max_lines: usize) -> String {
+    let mut out = String::new();
+    let mut count = 0usize;
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if t.contains("mBaseDisplayInfo")
+            || t.contains("activeModeId")
+            || t.contains("supportedModes")
+            || t.starts_with("DisplayMode{")
+            || t.starts_with("Mode{id=")
+        {
+            out.push_str(t);
+            out.push('\n');
+            count += 1;
+            if count >= max_lines {
+                break;
+            }
+        }
+    }
+    if out.is_empty() {
+        "(no matching mode lines)\n".to_string()
+    } else {
+        out
+    }
+}
+
+fn is_valid_pkg_token(pkg: &str) -> bool {
+    pkg.len() >= 3
+        && pkg.contains('.')
+        && pkg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+}
+
+/// 单次前台窗口解析可用性判定：仅返回 `"ok" | "empty" | "unavailable"`，严禁输出任何具体用户 App 包名。
+pub fn classify_fg_probe_output(raw: Option<&str>) -> &'static str {
+    let Some(text) = raw else {
+        return "unavailable";
+    };
+    for line in text.lines() {
+        if !(line.contains("ResumedActivity")
+            || line.contains("topResumedActivity")
+            || line.contains("mCurrentFocus"))
+        {
+            continue;
+        }
+        for tok in line.split_whitespace() {
+            let cleaned = tok.trim_matches(|c: char| matches!(c, '{' | '}' | '(' | ')' | ',' | ';'));
+            if let Some((pkg, act)) = cleaned.split_once('/') {
+                if !act.is_empty() && is_valid_pkg_token(pkg) {
+                    return "ok";
+                }
+            }
+        }
+    }
+    "empty"
+}
+
+pub struct CompatProbePaths<'a> {
+    pub bin_dirs: &'a [&'a Path],
+    pub tp_fw_dir: &'a Path,
+    pub proc_tp_dir: &'a Path,
+    pub policy_xml: &'a Path,
+    pub media_vol_ro: Option<&'a str>,
+    pub media_vol_persist: Option<&'a str>,
+    pub service_list_raw: Option<&'a str>,
+    pub dumpsys_display_raw: Option<&'a str>,
+    pub fg_window_raw: Option<&'a str>,
+}
+
+fn list_dir_names_capped(dir: &Path, cap: usize) -> String {
+    if !dir.is_dir() {
+        return "(missing)".to_string();
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        return "(unreadable)".to_string();
+    };
+    let mut names: Vec<String> = rd
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().map(str::to_string))
+        .collect();
+    names.sort();
+    let total = names.len();
+    names.truncate(cap);
+    if names.is_empty() {
+        "(empty)".to_string()
+    } else if total > cap {
+        format!("{} (+{} more)", names.join(","), total - cap)
+    } else {
+        names.join(",")
+    }
+}
+
+/// V3.5.0（5C.6）：构建 `02_state/compat_probe.txt` 多机型全子系统只读兼容快照（路径与外部命令输出全部可注入）。
+pub fn build_compat_probe_report_at(env: &SysEnv, paths: &CompatProbePaths<'_>) -> String {
+    let mut out = String::with_capacity(2048);
+
+    // 1. [CHARGING_AND_BATTERY_NODES]
+    out.push_str("[CHARGING_AND_BATTERY_NODES]\n");
+    let (tc_path, tc_match) = if let Some(ref p) = env.dt_term_coeff_file {
+        if p.is_file() {
+            (Some(p.clone()), "injected")
+        } else {
+            (None, "none")
+        }
+    } else {
+        let (p, m) = crate::batt_health::probe_term_coeff_path_kind(env);
+        (p, m.as_str())
+    };
+    out.push_str(&format!(
+        "deep_spec,term_coeff: present={} match={} path={}\n",
+        u8::from(tc_path.is_some()),
+        tc_match,
+        tc_path
+            .as_ref()
+            .map_or_else(|| "(none)".to_string(), |p| p.display().to_string())
+    ));
+    out.push_str(&format!(
+        "dec_cv_cc: present={} path={}\n",
+        u8::from(env.dec_cv_cc_file.is_file()),
+        env.dec_cv_cc_file.display()
+    ));
+    out.push_str(&format!(
+        "bcc_parms: present={} path={}\n",
+        u8::from(env.bcc_parms_file.is_file()),
+        env.bcc_parms_file.display()
+    ));
+    let qmax_node = env.batt_dir.join("batt_qmax");
+    let qmax_sysfs = qmax_node.is_file();
+    let qmax_col = read_full(&env.head_file)
+        .map(|h| h.to_ascii_lowercase().contains("qmax"))
+        .unwrap_or(false);
+    out.push_str(&format!(
+        "batt_qmax: present={} sysfs_node={} battery_log_col={} path={}\n",
+        u8::from(qmax_sysfs || qmax_col),
+        u8::from(qmax_sysfs),
+        u8::from(qmax_col),
+        qmax_node.display()
+    ));
+    let ddrc = crate::ddrc::probe_ddrc_summary(env);
+    out.push_str(&format!(
+        "ddrc_strategy: present={} rel={} orig_v0_mv={} orig_v1_mv={}\n",
+        u8::from(ddrc.has_ddrc),
+        if ddrc.ddrc_rel.is_empty() {
+            "(none)"
+        } else {
+            &ddrc.ddrc_rel
+        },
+        ddrc.orig_v0_mv
+            .map_or_else(|| "NA".to_string(), |v| v.to_string()),
+        ddrc.orig_v1_mv
+            .map_or_else(|| "NA".to_string(), |v| v.to_string())
+    ));
+    for vot in ["PLC_FORCE_BUCK", "WIRED_ICL", "WIRED_FCC"] {
+        let vdir = env.vot_dir.join(vot);
+        let present = vdir.join("status").is_file() || vdir.join("force_active").is_file();
+        out.push_str(&format!(
+            "{}: present={} path={}\n",
+            vot,
+            u8::from(present),
+            vdir.display()
+        ));
+    }
+    let sb = probe_shell_back_readonly(&env.thermal_root);
+    out.push_str(&format!(
+        "shell_back: present={} path={}\n",
+        u8::from(sb.is_some()),
+        sb.as_ref()
+            .map_or_else(|| "(none)".to_string(), |p| p.display().to_string())
+    ));
+
+    // 2. [TOUCH_COMPAT]
+    out.push_str("\n[TOUCH_COMPAT]\n");
+    let mut touch_bins: Vec<String> = Vec::new();
+    for dir in paths.bin_dirs {
+        let Ok(rd) = fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let low = name.to_ascii_lowercase();
+            if low.contains("touch")
+                && (low.contains("test") || low.contains("hidl") || low.contains("aidl"))
+            {
+                #[cfg(unix)]
+                let exec = {
+                    use std::os::unix::fs::PermissionsExt;
+                    fs::metadata(&p)
+                        .map(|m| (m.permissions().mode() & 0o111) != 0)
+                        .unwrap_or(false)
+                };
+                #[cfg(not(unix))]
+                let exec = true;
+                touch_bins.push(format!(
+                    "{}({})",
+                    p.display(),
+                    if exec { "exec" } else { "noexec" }
+                ));
+            }
+        }
+    }
+    touch_bins.sort();
+    touch_bins.dedup();
+    out.push_str(&format!(
+        "touch_executables={}\n",
+        if touch_bins.is_empty() {
+            "(none)".to_string()
+        } else {
+            touch_bins.join(",")
+        }
+    ));
+    out.push_str(&format!(
+        "odm_firmware_tp={}\n",
+        list_dir_names_capped(paths.tp_fw_dir, MAX_TOUCH_DIR_ENTRIES)
+    ));
+    out.push_str(&format!(
+        "proc_touchpanel={}\n",
+        list_dir_names_capped(paths.proc_tp_dir, MAX_TOUCH_DIR_ENTRIES)
+    ));
+    out.push_str("service_list_touch:\n");
+    match paths.service_list_raw {
+        Some(raw) => out.push_str(&filter_service_list_touch(raw, MAX_SERVICE_LIST_LINES)),
+        None if cfg!(test) => out.push_str("(skipped in test)\n"),
+        None => out.push_str("(unavailable)\n"),
+    }
+
+    // 3. [DISPLAY_COMPAT]
+    out.push_str("\n[DISPLAY_COMPAT]\n");
+    let doc_state = crate::display_oc::read_state(env);
+    out.push_str(&format!(
+        "cached_display_oc_state: max_hz={} active_hz={} supported_hz={}\n",
+        doc_state.max_hz,
+        doc_state.active_hz,
+        crate::display_oc::join_hz(&doc_state.supported_hz)
+    ));
+    out.push_str("dumpsys_display_modes:\n");
+    match paths.dumpsys_display_raw {
+        Some(raw) => out.push_str(&summarize_dumpsys_display_modes(
+            raw,
+            MAX_DISPLAY_SUMMARY_LINES,
+        )),
+        None if cfg!(test) => out.push_str("(skipped in test)\n"),
+        None => out.push_str("(unavailable)\n"),
+    }
+
+    // 4. [SYSTEM_ENHANCE_COMPAT]
+    out.push_str("\n[SYSTEM_ENHANCE_COMPAT]\n");
+    let ro_vol = paths
+        .media_vol_ro
+        .map(str::to_string)
+        .unwrap_or_else(|| getprop_value("ro.config.media_vol_steps"));
+    let persist_vol = paths
+        .media_vol_persist
+        .map(str::to_string)
+        .unwrap_or_else(|| getprop_value("persist.sys.oplus.media_vol_steps"));
+    out.push_str(&format!(
+        "ro.config.media_vol_steps={}\npersist.sys.oplus.media_vol_steps={}\nmod_system_prop_present={}\n",
+        non_empty_or(ro_vol, "(unset)"),
+        non_empty_or(persist_vol, "(unset)"),
+        u8::from(crate::volume::system_prop_path(env).is_file())
+    ));
+    let xml_meta = fs::metadata(paths.policy_xml).ok().filter(|m| m.is_file());
+    let bak_path = crate::low_batt::backup_file(env);
+    let bak_meta = fs::metadata(&bak_path).ok().filter(|m| m.is_file());
+    out.push_str(&format!(
+        "super_ps_target_xml: present={} size={} path={}\n",
+        u8::from(xml_meta.is_some()),
+        xml_meta.as_ref().map_or(0, |m| m.len()),
+        paths.policy_xml.display()
+    ));
+    out.push_str(&format!(
+        "super_ps_backup_xml: present={} size={} applied_marker={}\n",
+        u8::from(bak_meta.is_some()),
+        bak_meta.as_ref().map_or(0, |m| m.len()),
+        u8::from(crate::low_batt::applied(env))
+    ));
+    let fg_status = if paths.fg_window_raw.is_some() {
+        classify_fg_probe_output(paths.fg_window_raw)
+    } else if cfg!(test) {
+        "unavailable"
+    } else {
+        let raw = run_readonly_cmd_full("dumpsys", &["activity", "activities"]);
+        classify_fg_probe_output(raw.as_deref())
+    };
+    out.push_str(&format!("fg_probe={}\n", fg_status));
+
+    out
+}
+
+fn build_compat_probe_report(env: &SysEnv) -> String {
+    let bin_dirs: [&Path; 6] = [
+        Path::new("/odm/bin"),
+        Path::new("/vendor/bin"),
+        Path::new("/system/bin"),
+        Path::new("/system_ext/bin"),
+        Path::new("/odm/bin/hidl"),
+        Path::new("/vendor/bin/hidl"),
+    ];
+    let policy_xml = crate::low_batt::policy_xml();
+    let svc_raw = run_readonly_cmd_full("service", &["list"]);
+    let disp_raw = run_readonly_cmd_full("dumpsys", &["display"]);
+    let fg_raw = run_readonly_cmd_full("dumpsys", &["activity", "activities"]);
+    let paths = CompatProbePaths {
+        bin_dirs: &bin_dirs,
+        tp_fw_dir: Path::new("/odm/firmware/tp"),
+        proc_tp_dir: Path::new("/proc/touchpanel"),
+        policy_xml: &policy_xml,
+        media_vol_ro: None,
+        media_vol_persist: None,
+        service_list_raw: svc_raw.as_deref(),
+        dumpsys_display_raw: disp_raw.as_deref(),
+        fg_window_raw: fg_raw.as_deref(),
+    };
+    build_compat_probe_report_at(env, &paths)
 }
 
 /// Build and write a sanitized `.tar.gz` diagnostic bundle (`menghua-tempo-diag-*.tar.gz`).
@@ -371,17 +918,27 @@ pub fn export_diag_bundle(
     };
 
     let mut files = 0usize;
+    let proc_ver_line = read_trimmed(&env.proc_version_file)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".to_string());
     let summary = format!(
-        "=== 梦华 Ace 5 Pro 脱敏诊断包摘要 ===\nCOLLECTED_AT={}\nMODEL={}\nDEVICE={}\nBUILD_DISPLAY_ID={}\nKERNEL_RELEASE={}\nKMI={}\nMODULE_VERSION={}\nAPK_SHELL_VERSION={}\nROOT_SOLUTION={}\nNOTE=已排除设备序列号等唯一标识字段；全部文本经统一脱敏过滤\n",
+        "=== 梦华萤律 (Menghua Tempo) 脱敏诊断包摘要 ===\nCOLLECTED_AT={}\nMODEL={}\nDEVICE={}\nPRJNAME={}\nSOC_PLATFORM={}\nANDROID_RELEASE={}\nBUILD_DISPLAY_ID={}\nKERNEL_RELEASE={}\nPROC_VERSION={}\nKMI={}\nMODULE_VERSION={}\nAPK_SHELL_VERSION={}\nROOT_SOLUTION={}\nROOT_VERSION={}\nSELINUX={}\nUPTIME_S={}\nNOTE=已排除设备序列号等唯一标识字段；全部文本经统一脱敏过滤\n",
         format_ymd_hms(),
         getprop_value("ro.product.model"),
         getprop_value("ro.product.device"),
+        read_prjname(),
+        non_empty_or(getprop_value("ro.board.platform"), "unknown"),
+        non_empty_or(getprop_value("ro.build.version.release"), "unknown"),
         build,
         kernel,
+        proc_ver_line,
         if kmi.is_empty() { "unknown".to_string() } else { kmi },
         mod_ver,
         apk_ver,
         root,
+        read_root_version(root),
+        read_selinux_mode(),
+        read_uptime_secs(Path::new("/proc/uptime")),
     );
     if write_redacted(&tmp, "01_summary.txt", &summary) {
         files += 1;
@@ -427,6 +984,10 @@ pub fn export_diag_bundle(
     if write_redacted(&tmp, "02_state/conflicts.txt", &conflict_txt) {
         files += 1;
     }
+    let compat_txt = build_compat_probe_report(env);
+    if write_redacted(&tmp, "02_state/compat_probe.txt", &compat_txt) {
+        files += 1;
+    }
 
     for name in [
         ".state",
@@ -440,8 +1001,16 @@ pub fn export_diag_bundle(
         ".first_run_done",
         ".session_adv",
         ".ui_prefs.json",
+        ".touch_overlay",
+        ".zram_managed",
+        ".lz4kds_refresh_pending",
+        ".ko_last_err",
+        "install_yields.conf",
+        "conflict_decisions.conf",
     ] {
-        if let Some(txt) = read_full(&env.log_dir.join(name)) {
+        let content = read_full(&env.log_dir.join(name))
+            .or_else(|| read_full(&env.mod_dir.join(name)));
+        if let Some(txt) = content {
             let dst = format!("02_state/{}", name.trim_start_matches('.'));
             if write_redacted(&tmp, &dst, &txt) {
                 files += 1;
@@ -546,17 +1115,25 @@ pub fn export_diag_bundle(
     }
 
     let mut dmesg_lines = 0usize;
+    let mut dmesg_boot_lines = 0usize;
     if include_dmesg {
-        let (dm_txt, n) = read_dmesg_charging(MAX_DMESG_LINES);
-        if n > 0 && write_redacted(&tmp, "dmesg_chg.txt", &dm_txt) {
-            dmesg_lines = n;
-            files += 1;
+        if let Some(raw_dm) = read_raw_dmesg() {
+            let (dm_txt, n) = filter_dmesg_charging_lines(&raw_dm, MAX_DMESG_LINES);
+            if n > 0 && write_redacted(&tmp, "dmesg_chg.txt", &dm_txt) {
+                dmesg_lines = n;
+                files += 1;
+            }
+            let (boot_txt, bn) = filter_dmesg_boot_compat_lines(&raw_dm, MAX_DMESG_BOOT_LINES);
+            if bn > 0 && write_redacted(&tmp, "dmesg_boot_compat.txt", &boot_txt) {
+                dmesg_boot_lines = bn;
+                files += 1;
+            }
         }
     }
 
     let manifest = format!(
-        "# menghua_tempo diagnostic bundle (sanitized)\n[FILES]\nfiles={}\ncsv_count={}\ndmesg_lines={}\n",
-        files + 1, csv_count, dmesg_lines
+        "# menghua_tempo diagnostic bundle (sanitized)\n[FILES]\nfiles={}\ncsv_count={}\ndmesg_lines={}\ndmesg_boot_lines={}\n",
+        files + 1, csv_count, dmesg_lines, dmesg_boot_lines
     );
     if write_redacted(&tmp, "manifest.txt", &manifest) {
         files += 1;

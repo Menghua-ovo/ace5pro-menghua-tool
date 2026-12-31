@@ -3,9 +3,9 @@ import { CSV_SERIES_META, DISPLAY_OC_SKIP_TEXT, FORM_FIELDS, POLL_MS, ZRAM_ALGO_
 import { $, enqueueMutation, execAsync, formatCmdError, isCmdOk, isValidCsvName, num, onEl, openExternal, parseKV, sh } from "./bridge.js";
 import { isBuiltinLz4kdsAllowed, isPkr110Device } from "./registry.js";
 import { hooks, runtime, setBusy, state } from "./state.js";
-import { afterSlide, bindBackTop, bindBottomSafePadWatchers, bindLayerBack, bindSwipe, closeModal, closeOptionSheet, dSvgRect, initAccent, initDensity, initFontScale, initTabs, initTheme, initUiStyle, isOptionSheetOpen, openModal, openOptionSheet, setDiagActivate, setFieldError, setSwitch, switchTab, syncUiPrefsFromModule, toast, tryFullscreen } from "./ui-core.js";
+import { afterSlide, bindBackTop, bindBottomSafePadWatchers, bindEdgeBackSwipe, bindLayerBack, bindSwipe, closeModal, closeOptionSheet, dSvgRect, initAccent, initDensity, initFontScale, initInteractionGestures, initSubcardStyle, initTabs, initTheme, initUiStyle, isOptionSheetOpen, openModal, openOptionSheet, setDiagActivate, setFieldError, setSwitch, switchTab, syncUiPrefsFromModule, toast, tryFullscreen } from "./ui-core.js";
 import { applyConfPairs, closePresetSheet, closeShareSheet, confirmShareImport, copyShareCode, fmtZramSize, invalidateShareParse, isFormDirty, loadAppChargeRules, openPresetSheet, openShareSheet, parseShareInput, readNumInput, readShareFromClipboard, renderBrightCap, renderDisplayOc, renderPresets, renderVolumeControls, renderZramControls, requestApplyPreset, restoreAllFieldsFromBaseline, restoreHvFieldsFromBaseline, setDirty, syncFormDraftHints, syncFsRecoverMax } from "./tuning.js";
-import { closeSubpage, closeSubpageDom, confirmLeaveIfDirty, exitSubpageQuiet, initSubpages, isSubpageOpen, openSubpage, renderSubpageSummaries } from "./subpages.js";
+import { closeSubpage, closeSubpageDom, confirmLeaveIfDirty, exitSubpageQuiet, initSubpages, isSubpageOpen, openSubpage, renderSubpageSummaries, requestSubpageBack } from "./subpages.js";
 import { RULE_EDIT, clearTouchRuleDeleteError, closeAppPicker, closeRuleEdit, doAppSearch, loadAppNames, loadTouchRules, openAppPicker, renderTouchAuto, renderTouchRate, setTouchRuleDeleteError, updateTouchSelectedPreview } from "./touch.js";
 import { closeCsvModal, closeCsvSheet, loadCsvData, openCsvModal, openCsvSheet, renderCsvChart, renderCsvDetailChart, requestDeleteCsv, scrubCsvAtClientX, syncSeriesChipsUi, updateCsvScrubVisual } from "./sessions.js";
 import { ackOta, closeHealthSheet, loadStatus, openDtboToolbox, openHealthSheet, renderStatus } from "./overview.js";
@@ -2145,6 +2145,11 @@ hooks.syncSubpageFav = syncSubpageFavButton;
 hooks.recordRecentChange = recordRecentChange;
 hooks.openPresetSheet = openPresetSheet;
 hooks.openBatteryDetail = openBatteryDetail;
+hooks.requestSubpageBack = requestSubpageBack;
+window.addEventListener("mht:home-warn-change", function () {
+  if (state.status) renderStatus(state.status);
+  refreshPendingBadge(state.status || {});
+});
 hooks.discardDrafts = function () {
   restoreAllFieldsFromBaseline();
   setDirty(false);
@@ -2199,8 +2204,10 @@ setDiagActivate(function () {
 initUiStyle();
 initTheme();
 initAccent();
+initSubcardStyle();
 initFontScale();
 initDensity();
+initInteractionGestures();
 initWallpaper();
 initTabs();
 initSubpages();
@@ -2209,6 +2216,7 @@ bindBatteryDetail();
 bindGlobalSearch();
 bindEvents();
 bindSwipe();
+bindEdgeBackSwipe();
 bindBackTop();
 bindBottomSafePadWatchers();
 bindAboutLinks();

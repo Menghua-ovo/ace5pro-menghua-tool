@@ -1668,6 +1668,64 @@ check("WebUI & Rust wire one-click install/uninstall APK, plug summary, share bu
     t.indexOf("inner" + "HTML") < 0 && t.indexOf("outer" + "HTML") < 0 && t.indexOf("insertAdjacent" + "HTML") < 0);
 });
 
+// 13.8) WebUI 视觉精修硬门禁：四状态动态流光电量环、状态卡壁纸经典/沉浸重构、小卡白底/沉浸双模式开关与萤律青全站渐变体系
+check("WebUI #socRing embeds 4 animated linearGradients (idle/ok/warn/danger)",
+  htmlText.indexOf('id="tempoRingGrad"') >= 0 &&
+  htmlText.indexOf('id="tempoRingOkGrad"') >= 0 &&
+  htmlText.indexOf('id="tempoRingWarnGrad"') >= 0 &&
+  htmlText.indexOf('id="tempoRingDangerGrad"') >= 0);
+check("WebUI wires subcard style pearl/immersive switch (default pearl) across HTML, ui-core, personalize",
+  htmlText.indexOf('id="subcardStyleGroup"') >= 0 &&
+  htmlText.indexOf('data-subcard-style="pearl"') >= 0 &&
+  htmlText.indexOf('data-subcard-style="immersive"') >= 0 &&
+  uiCoreText.indexOf("applySubcardStyle") >= 0 &&
+  uiCoreText.indexOf("initSubcardStyle") >= 0 &&
+  readFileSync(join(jsDir, "personalize.js"), "utf8").indexOf('subcardStyle: "pearl"') >= 0);
+check("style.css defines hero-bg classic/immersive isolation, zero-weight :where subcards, and tempo_mint rich gradient tokens",
+  styleCss.indexOf("html.has-hero-bg:not(.hero-immersive)[data-ui-style] .miuix-card.hero-card") >= 0 &&
+  styleCss.indexOf("html.has-hero-bg.hero-immersive[data-ui-style] .miuix-card.hero-card") >= 0 &&
+  styleCss.indexOf('[data-subcard-style="immersive"]') >= 0 &&
+  styleCss.indexOf("--tempo-title-grad:") >= 0 &&
+  styleCss.indexOf("--tempo-nav-grad:") >= 0 &&
+  styleCss.indexOf("--tempo-group-bar:") >= 0 &&
+  styleCss.indexOf("--tempo-slider-grad:") >= 0 &&
+  styleCss.indexOf("--tempo-ico-primary-bg:") >= 0);
+
+// 13.9) 渐变色球 border-box 修复 + 「交互与手势」4 项设置 + 「无视主页警告」开关 + APK 预测性返回桥接门禁
+var manifestXmlLatest = readFileSync(join(rootDir, "apk", "AndroidManifest.xml"), "utf8");
+check("accent-swatch enforces border-box background-origin/clip to eliminate gradient border seam",
+  styleCss.indexOf("background-origin: border-box;") >= 0 &&
+  styleCss.indexOf("background-clip: border-box;") >= 0);
+check("Appearance subpage mounts SukiSU-style 6-category grid & Interaction/Gestures/Detail panes",
+  htmlText.indexOf('data-theme-sec="color"') >= 0 &&
+  htmlText.indexOf('data-theme-sec="bg"') >= 0 &&
+  htmlText.indexOf('data-theme-sec="hero"') >= 0 &&
+  htmlText.indexOf('data-theme-sec="gesture"') >= 0 &&
+  htmlText.indexOf('data-theme-sec="detail"') >= 0 &&
+  htmlText.indexOf('data-theme-sec="combo"') >= 0 &&
+  htmlText.indexOf('id="interactionGestureCard" data-theme-pane="gesture"') >= 0 &&
+  htmlText.indexOf('id="themeDetailCard" data-theme-pane="detail"') >= 0 &&
+  htmlText.indexOf('id="themeComboCard" data-theme-pane="combo"') >= 0 &&
+  htmlText.indexOf('id="predBackSwitch"') >= 0 &&
+  htmlText.indexOf('id="edgeBackSwitch"') >= 0 &&
+  htmlText.indexOf('id="pageSwipeModeBtn"') >= 0 &&
+  htmlText.indexOf('id="uiZoomRange"') >= 0 &&
+  htmlText.indexOf('id="ignoreHomeWarnSwitch"') >= 0 &&
+  uiCoreText.indexOf("initInteractionGestures") >= 0 &&
+  uiCoreText.indexOf("bindEdgeBackSwipe") >= 0 &&
+  uiCoreText.indexOf("applyUiZoom") >= 0 &&
+  uiCoreText.indexOf("applyIgnoreHomeWarn") >= 0 &&
+  styleCss.indexOf('html[data-ignore-home-warn="1"] #notices') >= 0);
+check("APK enables OnBackInvokedCallback & bridges syncBackIntercept without Java lambdas",
+  manifestXmlLatest.indexOf('android:enableOnBackInvokedCallback="true"') >= 0 &&
+  mainJava.indexOf("OnBackAnimationCallback") >= 0 &&
+  mainJava.indexOf("updateBackInterceptState") >= 0 &&
+  ksuJava.indexOf("syncBackIntercept") >= 0);
+check("searchRegistry indexes new gesture, zoom (80%), and ignore home warning entries",
+  searchRegistry("跨轴拦截").length > 0 &&
+  searchRegistry("80%").length > 0 &&
+  searchRegistry("无视警告").length > 0);
+
 if (failed > 0) {
   console.error("selftest: " + passed + " passed, " + failed + " failed");
   process.exit(1);

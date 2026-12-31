@@ -1644,6 +1644,35 @@ pub fn run_service(mut env: SysEnv) -> i32 {
                 src, reason
             ),
         );
+        if src == "builtin" {
+            match crate::zram_lz4kds::reconcile_builtin_preinit_on_boot(&env, &cfg0) {
+                crate::zram_lz4kds::PreinitBootReconcileOutcome::Noop => {}
+                crate::zram_lz4kds::PreinitBootReconcileOutcome::Repaired { variant } => {
+                    append_log(
+                        &log_path,
+                        &format!(
+                            "ZRAM_PREINIT_AUTO_REPAIR variant={} (replaced stale ko, reboot to take effect)",
+                            variant
+                        ),
+                    );
+                }
+                crate::zram_lz4kds::PreinitBootReconcileOutcome::Cleaned { reason } => {
+                    append_log(
+                        &log_path,
+                        &format!(
+                            "ZRAM_PREINIT_AUTO_CLEAN reason={} (gate rejected on boot)",
+                            reason
+                        ),
+                    );
+                }
+                crate::zram_lz4kds::PreinitBootReconcileOutcome::Error { reason } => {
+                    append_log(
+                        &log_path,
+                        &format!("ZRAM_PREINIT_AUTO_REPAIR_ERR reason={}", reason),
+                    );
+                }
+            }
+        }
     } else {
         if cfg0.zram_enable == 1 && lz4kds.sddc_present && !lz4kds.module_active {
             append_log(
