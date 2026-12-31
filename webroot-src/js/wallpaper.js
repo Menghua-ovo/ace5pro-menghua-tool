@@ -7,7 +7,7 @@
  */
 import { $, execAsync, formatCmdError, isCmdOk, onEl, parseKV, sh } from "./bridge.js";
 import { readUiPref, setBusy, writeUiPref } from "./state.js";
-import { layerBackPush, layerBackRequestClose, popModalFocus, pushModalFocus, setSwitch, syncNativeSystemBars, syncScrollLock, toast } from "./ui-core.js";
+import { layerBackPush, layerBackRequestClose, popModalFocus, pushModalFocus, scheduleUiPrefsSync, setSwitch, syncNativeSystemBars, syncScrollLock, toast } from "./ui-core.js";
 
 var WP_BLUR_KEY = "mht_wp_blur";
 var WP_SCRIM_KEY = "mht_wp_scrim";
@@ -784,6 +784,7 @@ export function initWallpaper() {
     wpState.amoled = !wpState.amoled;
     writeUiPref(WP_AMOLED_KEY, wpState.amoled ? "1" : "0");
     applyVisualVars();
+    scheduleUiPrefsSync();
   });
   onEl("progBlurSwitch", "click", function () {
     wpState.progBlur = !wpState.progBlur;

@@ -25,6 +25,7 @@ pub use ops::{
     cmd_clear_forces, cmd_diag_bundle, cmd_display_oc_kick, cmd_export, cmd_first_run_done,
     cmd_install_apk, cmd_logs, cmd_ota_ack, cmd_restart_service, cmd_stop_and_clear,
     cmd_super_ps_backup, cmd_super_ps_restore, cmd_touch_apps, cmd_touch_names, cmd_touch_rules,
+    cmd_ui_prefs,
 };
 pub use status::{
     cmd_diag, cmd_display_oc_probe, cmd_node_voters, cmd_nodes, cmd_probe, cmd_snapshot, cmd_status,
@@ -234,6 +235,7 @@ pub fn dispatch_webui(env: &SysEnv, args: &[String]) -> (i32, String) {
         "wallpaper" => crate::wallpaper::cmd_wallpaper(env, rest),
         "display_oc_kick" => cmd_display_oc_kick(env),
         "display_oc_probe" => cmd_display_oc_probe(env),
+        "ui_prefs" => cmd_ui_prefs(env, rest),
         _ => (1, err_out("unknown_cmd", Some(sub))),
     }
 }

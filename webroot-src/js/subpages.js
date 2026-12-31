@@ -3,8 +3,9 @@
  */
 import { $, num } from "./bridge.js";
 import { SUBPAGE_KEYS, SUBPAGE_META } from "./constants.js";
+import { getPageMeta } from "./registry.js";
 import { hooks, state } from "./state.js";
-import { layerBackDropQuiet, layerBackPush, layerBackRequestClose, switchTab } from "./ui-core.js";
+import { layerBackDropQuiet, layerBackPush, layerBackRequestClose, openModal, switchTab } from "./ui-core.js";
 import { matchPreset } from "./presets.js";
 import { pdWiredBoostViewState, pps55wViewState, protoPresetLabel, zramLz4kdsState } from "./strategy.js";
 
@@ -54,8 +55,10 @@ function buildGuideCard(key, meta) {
     titleRow.appendChild(pill);
   }
   left.appendChild(titleRow);
+  var reg = getPageMeta(key);
   var sub = document.createElement("small");
-  sub.textContent = "点击展开白话说明、推荐配置与生效机制";
+  sub.className = "guide-head-sub";
+  sub.textContent = (reg && reg.shortHint) ? reg.shortHint : "点击展开白话说明、推荐配置与生效机制";
   left.appendChild(sub);
 
   var chev = document.createElement("span");
@@ -200,11 +203,38 @@ export function closeSubpageDom() {
   if (typeof state.syncBackTop === "function") state.syncBackTop();
 }
 
+/* 检查当前二级页是否包含未提交草稿：若是则弹窗确认，允许留在当前页继续编辑 */
+export function confirmLeaveIfDirty(onProceed) {
+  if (!state.dirty) {
+    if (typeof onProceed === "function") onProceed();
+    return;
+  }
+  openModal(
+    "存在未应用的修改",
+    "当前页面有尚未点击「应用」的参数草稿。是否放弃草稿并离开？",
+    function () {
+      if (typeof hooks.discardDrafts === "function") {
+        try { hooks.discardDrafts(); } catch (e) {}
+      }
+      if (typeof onProceed === "function") onProceed();
+    },
+    { confirmText: "放弃并离开", cancelText: "留在此页" }
+  );
+}
+
 /* 用户点击返回按钮或按系统返回键退出二级页 */
 export function closeSubpage() {
   if (!isSubpageOpen()) return;
   if (layerBackRequestClose("subpage")) return;
   closeSubpageDom();
+}
+
+/* 用户显式点顶栏「返回」按钮时先做未保存草稿保护 */
+function handleSubpageBackClick() {
+  if (!isSubpageOpen()) return;
+  confirmLeaveIfDirty(function () {
+    closeSubpage();
+  });
 }
 
 /* 切 Tab 时静默退出当前二级页并清理返回栈，不产生历史栈错位 */
@@ -441,7 +471,7 @@ export function initSubpages() {
   }
 
   var backBtn = $("subpageBackBtn");
-  if (backBtn) backBtn.addEventListener("click", closeSubpage);
+  if (backBtn) backBtn.addEventListener("click", handleSubpageBackClick);
 
   var guideBtn = $("subpageGuideBtn");
   if (guideBtn) guideBtn.addEventListener("click", toggleSubpageGuide);

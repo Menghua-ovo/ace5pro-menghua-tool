@@ -779,7 +779,12 @@ fn try_rmmod_cvchg(env: &SysEnv, log_path: &Path) -> bool {
     !cvchg_loaded(env)
 }
 
-fn insmod_selected_ko(env: &SysEnv, log_path: &Path, osrel: &str, sel: KoSelection) -> &'static str {
+pub(crate) fn insmod_selected_ko(
+    env: &SysEnv,
+    log_path: &Path,
+    osrel: &str,
+    sel: KoSelection,
+) -> &'static str {
     let ko_guard = env.ko_guard_file();
     match sel {
         KoSelection::MatchedKmi { path, kmi } => {
@@ -887,7 +892,7 @@ fn insmod_selected_ko(env: &SysEnv, log_path: &Path, osrel: &str, sel: KoSelecti
                     kernel_ver
                 ),
             );
-            "nonstandard_kmi"
+            "ko_not_available"
         }
         KoSelection::NoneAvailable { kmi } => {
             let _ = fs::remove_file(&ko_guard);
@@ -899,7 +904,7 @@ fn insmod_selected_ko(env: &SysEnv, log_path: &Path, osrel: &str, sel: KoSelecti
                     osrel
                 ),
             );
-            "nonstandard_kmi"
+            "ko_not_available"
         }
     }
 }
@@ -1353,34 +1358,50 @@ fn ensure_ko_loaded(
 }
 
 /// 插拔电瞬间后台唤醒/停止 APK 实时充电通知服务（零常驻，Root `am` 特权跨进程拉起）。
+/// 优先探测新壳 `com.menghua.tempo`，未命中时回退旧壳 `com.menghua.ace5pro`；
 /// 仅当用户已开启 `live_notify_enabled` 时才执行；短线程 `status()` 完整回收子进程（无僵尸）。
 fn notify_charging_service(env: &SysEnv, start: bool) {
     if cfg!(test) || env.dry_run {
         return;
     }
-    const PREFS: &str = "/data/data/com.menghua.ace5pro/shared_prefs/menghua_shell_prefs.xml";
-    let Ok(txt) = fs::read_to_string(PREFS) else {
+    const CANDIDATES: &[(&str, &str)] = &[
+        (
+            "/data/data/com.menghua.tempo/shared_prefs/menghua_shell_prefs.xml",
+            "com.menghua.tempo/.ChargingNotifyService",
+        ),
+        (
+            "/data/user/0/com.menghua.tempo/shared_prefs/menghua_shell_prefs.xml",
+            "com.menghua.tempo/.ChargingNotifyService",
+        ),
+        (
+            "/data/data/com.menghua.ace5pro/shared_prefs/menghua_shell_prefs.xml",
+            "com.menghua.ace5pro/.ChargingNotifyService",
+        ),
+        (
+            "/data/user/0/com.menghua.ace5pro/shared_prefs/menghua_shell_prefs.xml",
+            "com.menghua.ace5pro/.ChargingNotifyService",
+        ),
+    ];
+    let mut target_cmp: Option<&'static str> = None;
+    for &(prefs_path, cmp) in CANDIDATES {
+        if let Ok(txt) = fs::read_to_string(prefs_path) {
+            let enabled = txt
+                .lines()
+                .any(|l| l.contains("live_notify_enabled") && l.contains("value=\"true\""));
+            if enabled {
+                target_cmp = Some(cmp);
+            }
+            break;
+        }
+    }
+    let Some(cmp) = target_cmp else {
         return;
     };
-    let enabled = txt
-        .lines()
-        .any(|l| l.contains("live_notify_enabled") && l.contains("value=\"true\""));
-    if !enabled {
-        return;
-    }
     let am = find_cmd("am");
     let args: Vec<&'static str> = if start {
-        vec![
-            "start-foreground-service",
-            "-n",
-            "com.menghua.ace5pro/.ChargingNotifyService",
-        ]
+        vec!["start-foreground-service", "-n", cmp]
     } else {
-        vec![
-            "stopservice",
-            "-n",
-            "com.menghua.ace5pro/.ChargingNotifyService",
-        ]
+        vec!["stopservice", "-n", cmp]
     };
     let _ = thread::spawn(move || {
         let _ = Command::new(am)
@@ -1555,7 +1576,7 @@ pub fn run_service(mut env: SysEnv) -> i32 {
     let (cfg0, policy0) = load_config_and_policy(&env);
     let osrel = read_trimmed(&env.osrelease_file).unwrap_or_default();
     // IDEA-05：uname -r 与 /proc/version 交叉核验；疑似 SuSFS 伪装/非标 KMI 时严禁盲插 .ko。
-    let proc_version = fs::read_to_string("/proc/version").unwrap_or_default();
+    let proc_version = fs::read_to_string(&env.proc_version_file).unwrap_or_default();
     let kmi_status = detect_kmi_status(&osrel, &proc_version);
     let mut hook_fail_reason: &'static str = "none";
     if cfg0.charge_enable == 1 {
@@ -1570,6 +1591,8 @@ pub fn run_service(mut env: SysEnv) -> i32 {
         env.write_kmi_gate(kmi_status, hook_fail_reason);
         service_clear_hooks(&env);
     } else {
+        // V3.4.0 5C.5：关闭总开关开机时同样落盘真实 KMI_STATUS 与 HOOK_FAIL_REASON=none，避免 status 误判 unknown。
+        env.write_kmi_gate(kmi_status, "none");
         append_log(
             &log_path,
             "CHARGE_ENABLE=0 -> skip cvchg.ko insmod & charging node takeover (independent features continue)",
@@ -1729,7 +1752,7 @@ pub fn run_service(mut env: SysEnv) -> i32 {
         let _ = display_oc::ensure_from_service(&env, std::process::id());
         // 配置指纹必须先于读取配置：保证「已生效的配置」与指纹同一时刻，
         // 读取之后发生的任何写入都必然触发 ConfigChanged（不会因指纹相等被丢弃）。
-        let conf_fp = crate::event_wait::conf_fingerprint(&env.conf_path);
+        let conf_fp = crate::event_wait::conf_fingerprint(&env.conf_read_path());
         // 每拍重读充电接管总开关：关闭时只维护独立子系统，不跑 wait/run 与任何充电节点写入。
         let (cfg_loop, _) = load_config_and_policy(&env);
         if cfg_loop.charge_enable == 0 {
@@ -1749,6 +1772,7 @@ pub fn run_service(mut env: SysEnv) -> i32 {
                 "cvchg unloaded while enabled"
             };
             let reason = ensure_ko_loaded(&env, &log_path, &osrel, kmi_status);
+            env.write_kmi_gate(kmi_status, reason);
             append_log(&log_path, &format!("{} -> hot ko load ({})", tag, reason));
             charge_disabled = false;
             ko_was_active = cvchg_loaded(&env);

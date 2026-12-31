@@ -129,7 +129,7 @@ pub fn cmd_export(env: &SysEnv, kind: &str, args: &[String]) -> (i32, String) {
             }
             let out = env
                 .export_dir
-                .join(format!("menghua_ace5pro-{}.log", format_compact_ts()));
+                .join(format!("menghua_tempo-{}.log", format_compact_ts()));
             if fs::copy(&src, &out).is_err() {
                 return (1, err_out("copy_failed", None));
             }
@@ -420,14 +420,22 @@ pub fn cmd_super_ps_restore(env: &SysEnv) -> (i32, String) {
     let src = Path::new(SUPER_PS_POLICY_XML);
     // V3.3.0 4G（A09）：走键值级安全还原；失败保留备份与 applied 标记并明确返回 err。
     if !crate::low_batt::native_restore(env, src) {
-        return (1, "RESULT=err\nCODE=restore_failed\nERR=restore_failed\n".into());
+        return (
+            1,
+            "RESULT=err\nCODE=restore_failed\nERR=restore_failed\nAPPLY_STAGE=saved_apply_failed\nNEED_REBOOT=0\nNEED_REPLUG=0\nROLLED_BACK=0\n"
+                .into(),
+        );
     }
     let _ = conf_update_keys(env, &["LOW_BATT_HOLD_ENABLE=0".to_string()], false);
     let _ = Command::new(find_cmd("dumpsys"))
         .args(["battery", "reset"])
         .output();
     let _ = fs::remove_file(crate::low_batt::faked_marker(env));
-    (0, "RESULT=ok\nCODE=ok\n".into())
+    (
+        0,
+        "RESULT=ok\nCODE=ok\nAPPLY_STAGE=saved_and_applied\nNEED_REBOOT=0\nNEED_REPLUG=0\nROLLED_BACK=0\n"
+            .into(),
+    )
 }
 
 
@@ -441,7 +449,13 @@ pub fn cmd_first_run_done(env: &SysEnv) -> (i32, String) {
 }
 
 pub fn cmd_install_apk(env: &SysEnv) -> (i32, String) {
-    let apk = env.mod_dir.join("apk/menghua_ace5pro_toolbox.apk");
+    // V3.4.0：新名优先，旧名兼容回退。
+    let new_apk = env.mod_dir.join("apk/menghua_tempo.apk");
+    let apk = if new_apk.is_file() {
+        new_apk
+    } else {
+        env.mod_dir.join("apk/menghua_ace5pro_toolbox.apk")
+    };
     let Ok(meta) = fs::metadata(&apk) else {
         return (1, "RESULT=err\nCODE=no_apk\nERR=no_apk\n".into());
     };
@@ -607,4 +621,50 @@ pub(super) fn cmd_app_charge_rules(env: &SysEnv, args: &[String]) -> (i32, Strin
         }
         _ => (1, "RESULT=err\nCODE=unknown_action\n".into()),
     }
+}
+
+/// V3.4.0（任务书 7.1）：WebUI 外观偏好镜像读写。
+/// - `get`：读 `<log_dir>/.ui_prefs.json`；不存在返回 `EXISTS=0` + `{}`（exit 0）；
+///   存在返回 `EXISTS=1` + 原文；存在但读取 I/O 异常返回 `read_failed`（exit 1）。
+/// - `set <raw_json>`：形状校验（非空 / <=16384 字节 / trim 后 `{` 开头 `}` 结尾 / 无 NUL）
+///   后原子写入 `<log_dir>/.ui_prefs.json`。
+pub fn cmd_ui_prefs(env: &SysEnv, args: &[String]) -> (i32, String) {
+    let act = args.first().map(|s| s.as_str()).unwrap_or("");
+    let path = env.log_dir.join(".ui_prefs.json");
+    match act {
+        "get" => match fs::read_to_string(&path) {
+            Ok(txt) => (0, format!("RESULT=ok\nEXISTS=1\n---BEGIN---\n{}\n", txt)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
+                0,
+                "RESULT=ok\nEXISTS=0\n---BEGIN---\n{}\n".to_string(),
+            ),
+            Err(_) => (1, err_out("read_failed", None)),
+        },
+        "set" => {
+            let raw = args.get(1).map(|s| s.as_str()).unwrap_or("");
+            if !valid_ui_prefs_json(raw) {
+                return (1, err_out("invalid_json", None));
+            }
+            if fs::create_dir_all(&env.log_dir).is_err() {
+                return (1, err_out("write_failed", None));
+            }
+            match write_atomic(&path, raw, 0o644, true) {
+                Ok(()) => (0, "RESULT=ok\nCODE=ok\n".to_string()),
+                Err(_) => (1, err_out("write_failed", None)),
+            }
+        }
+        _ => (1, err_out("unknown_action", Some(act))),
+    }
+}
+
+/// `ui_prefs set` 入参形状校验（不做 JSON 语义解析，只保证是 JSON 对象形状）。
+fn valid_ui_prefs_json(raw: &str) -> bool {
+    if raw.is_empty() || raw.len() > 16384 {
+        return false;
+    }
+    if raw.as_bytes().contains(&0) {
+        return false;
+    }
+    let t = raw.trim();
+    t.len() >= 2 && t.starts_with('{') && t.ends_with('}')
 }

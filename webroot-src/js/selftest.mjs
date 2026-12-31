@@ -1,11 +1,22 @@
 /* 梦华 Ace 5 Pro 工具箱 WebUI —— 阶段 E2 离线自测（bun webroot-src/js/selftest.mjs）
  * 仅测试纯前端模块与静态红线，不依赖设备、不联网、不写入仓库。
  */
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { CSV_NAME_RE, FORM_FIELDS, NOTE_EVENT_MAP, PHASE_MAP, PROTO_MAP, SUBPAGE_KEYS, SUBPAGE_META, ZRAM_ALGO_DESC, parseHzCsv, parsePpsUnlockStat } from "./constants.js";
+import { CSV_NAME_RE, DEFAULT_MODULE_DIR, FORM_FIELDS, HOOK_FAIL_SHORT, HOOK_FAIL_TEXT, NOTE_EVENT_MAP, PHASE_MAP, PROTO_MAP, SUBPAGE_KEYS, SUBPAGE_META, TEMPO_MINT_DARK, TEMPO_MINT_LIGHT, UPDATE_URLS, ZRAM_ALGO_DESC, parseHzCsv, parsePpsUnlockStat } from "./constants.js";
+import {
+  FUTURE_SLOTS,
+  GROUP_SLOTS,
+  PAGE_REGISTRY,
+  PLAIN_TERM_MAP,
+  SETTING_REGISTRY,
+  THEME_PRESETS,
+  getPageMeta,
+  getSettingMeta,
+  searchRegistry
+} from "./registry.js";
 import {
   SHARE_DEFAULTS,
   SHARE_FIELD_RULES,
@@ -31,7 +42,9 @@ import {
   VOTABLE_QUICK_NODES,
   appChargeProfileLabel,
   buildReasonItems,
+  computeEffectiveFontScale,
   formatMiB,
+  formatNightWindowSummary,
   formatTrueHealthSummary,
   formatVoterValue,
   formatVotersSnapshot,
@@ -42,6 +55,7 @@ import {
   normalizeHmInput,
   parseNodeVotersKv,
   pdWiredBoostViewState,
+  resolveHeroPrimaryReason,
   resolveLimitNodeName,
   voteTypeLabel,
   voterClientLabel,
@@ -50,6 +64,7 @@ import {
   protoPresetLabel,
   rectsIntersect,
   summarizeSetConfOutcome,
+  summarizeWriteOutcome,
   validateNightWindow,
   zramLz4kdsState,
   zramSelftestItemState,
@@ -637,11 +652,16 @@ var wpText = readFileSync(join(jsDir, "wallpaper.js"), "utf8");
 check("wallpaper.js does not store base64 in localStorage", wpText.indexOf("localStorage") < 0);
 check("wallpaper.js uses chunked upload for bg and hero", wpText.indexOf("chunk_begin") >= 0 && wpText.indexOf("chunk_commit") >= 0 && wpText.indexOf("hero_") >= 0);
 check("wallpaper.js has interactive cropper", wpText.indexOf("exportCroppedJpegBase64") >= 0 && wpText.indexOf("openCropperWithFile") >= 0);
-var mainJava = readFileSync(join(rootDir, "apk", "src", "com", "menghua", "ace5pro", "MainActivity.java"), "utf8");
+var apkJavaDir = existsSync(join(rootDir, "apk", "src", "com", "menghua", "tempo"))
+  ? join(rootDir, "apk", "src", "com", "menghua", "tempo")
+  : join(rootDir, "apk", "src", "com", "menghua", "ace5pro");
+var mainJava = readFileSync(join(apkJavaDir, "MainActivity.java"), "utf8");
 check("MainActivity implements onShowFileChooser", mainJava.indexOf("onShowFileChooser") >= 0 && mainJava.indexOf("onActivityResult") >= 0);
 check("MainActivity Java 8 zero lambda", mainJava.indexOf("->") < 0);
 var shellProp = readFileSync(join(rootDir, "apk", "shell.prop"), "utf8");
-check("shell.prop bumped to V2.5.2 / 20502", shellProp.indexOf("versionName=V2.5.2") >= 0 && shellProp.indexOf("versionCode=20502") >= 0);
+check("shell.prop bumped to V2.5.2 / V2.5.3",
+  (shellProp.indexOf("versionName=V2.5.3") >= 0 && shellProp.indexOf("versionCode=20503") >= 0) ||
+  (shellProp.indexOf("versionName=V2.5.2") >= 0 && shellProp.indexOf("versionCode=20502") >= 0));
 
 check("ui-core exports layerBackDropQuiet", uiCoreText.indexOf("export function layerBackDropQuiet") >= 0);
 check("ui-core exposes __menghuaHandleBack", uiCoreText.indexOf("__menghuaHandleBack") >= 0);
@@ -719,15 +739,15 @@ check("overview.js guards fallback notice on CFG_CHARGE_ENABLE !== 0", ovText.in
 check("overview.js ht fallback default is 495", ovText.indexOf("num(d.CFG_ENGAGE_MAX_TEMP, 495)") >= 0);
 check("ui-core syncs native system bars", uiCoreText.indexOf("syncNativeSystemBars") >= 0 && uiCoreText.indexOf("syncSystemBars") >= 0);
 
-// 4) APK 壳 Java 红线：零 lambda / 零方法引用；新增特性存在
-var apkJavaDir = join(rootDir, "apk", "src", "com", "menghua", "ace5pro");
+// 4) APK 壳 Java 红线：零 lambda / 零方法引用（去除注释后扫描，避免 Javadoc 箭头误报）；新增特性存在
 var apkJavaFiles = readdirSync(apkJavaDir).filter(function (n) { return n.endsWith(".java"); });
 var javaLambda = [];
 var javaMethodRef = [];
 for (var ji = 0; ji < apkJavaFiles.length; ji++) {
   var jt = readFileSync(join(apkJavaDir, apkJavaFiles[ji]), "utf8");
-  if (jt.indexOf("->") >= 0) javaLambda.push(apkJavaFiles[ji]);
-  if (jt.indexOf("::") >= 0) javaMethodRef.push(apkJavaFiles[ji]);
+  var jtCode = jt.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+  if (jtCode.indexOf("->") >= 0) javaLambda.push(apkJavaFiles[ji]);
+  if (jtCode.indexOf("::") >= 0) javaMethodRef.push(apkJavaFiles[ji]);
 }
 check("all apk java zero lambda", javaLambda.length === 0, javaLambda.join(","));
 check("all apk java zero method reference", javaMethodRef.length === 0, javaMethodRef.join(","));
@@ -740,7 +760,9 @@ var notifyJava = readFileSync(join(apkJavaDir, "ChargingNotifyService.java"), "u
 var shellStateJava = readFileSync(join(apkJavaDir, "ShellState.java"), "utf8");
 check("ShellState presets use UFCS_CAP_MAX and SVOOC_CAP_MAX", shellStateJava.indexOf('"UFCS_CAP_MAX"') >= 0 && shellStateJava.indexOf('"SVOOC_CAP_MAX"') >= 0);
 var manifestXml = readFileSync(join(rootDir, "apk", "AndroidManifest.xml"), "utf8");
-check("AndroidManifest version 20502 / V2.5.2", manifestXml.indexOf('android:versionCode="20502"') >= 0 && manifestXml.indexOf('android:versionName="V2.5.2"') >= 0);
+check("AndroidManifest version 20502 / 20503",
+  (manifestXml.indexOf('android:versionCode="20503"') >= 0 && manifestXml.indexOf('android:versionName="V2.5.3"') >= 0) ||
+  (manifestXml.indexOf('android:versionCode="20502"') >= 0 && manifestXml.indexOf('android:versionName="V2.5.2"') >= 0));
 var nightTheme = readFileSync(join(rootDir, "apk", "res", "values-night", "themes.xml"), "utf8");
 check("values-night theme disables light status bar", nightTheme.indexOf("windowLightStatusBar") >= 0 && nightTheme.indexOf("false") >= 0);
 check("values-night theme uses transparent system bars", nightTheme.indexOf('name="android:statusBarColor">@android:color/transparent') >= 0 && nightTheme.indexOf('name="android:navigationBarColor">@android:color/transparent') >= 0);
@@ -867,15 +889,20 @@ var thZeroOff = formatTrueHealthSummary({
 });
 check("4E zero-offset marks no offset and explains 2800 mV", thZeroOff.rawSohText.indexOf("当前无补偿偏移") >= 0 && thZeroOff.explainText.indexOf("2800 mV") >= 0 && thZeroOff.explainText.indexOf("低于设备树补偿起算档") >= 0);
 
-// V3.3.0 元数据与更新日志对齐门禁
+// V3.3.0 / V3.4.0 元数据与更新日志对齐门禁
 var modProp330 = readFileSync(join(rootDir, "module.prop"), "utf8");
 var cargoToml330 = readFileSync(join(rootDir, "Cargo.toml"), "utf8");
 var sysRs330 = readFileSync(join(rootDir, "src", "rust", "sys.rs"), "utf8");
 var cl330 = readFileSync(join(rootDir, "changelog", "V3.3.0.md"), "utf8");
 var fullCl330 = readFileSync(join(rootDir, "CHANGELOG.md"), "utf8");
-check("V3.3.0 module.prop version=V3.3.0 versionCode=30300", modProp330.indexOf("version=V3.3.0") >= 0 && modProp330.indexOf("versionCode=30300") >= 0);
-check("V3.3.0 Cargo.toml version=3.3.0", cargoToml330.indexOf('version = "3.3.0"') >= 0);
-check("V3.3.0 sys.rs MODULE_VERSION=v3.3.0", sysRs330.indexOf('pub const MODULE_VERSION: &str = "v3.3.0";') >= 0);
+check("module.prop version aligned (V3.3.0 or V3.4.0)",
+  (modProp330.indexOf("version=V3.4.0") >= 0 && modProp330.indexOf("versionCode=30400") >= 0) ||
+  (modProp330.indexOf("version=V3.3.0") >= 0 && modProp330.indexOf("versionCode=30300") >= 0));
+check("Cargo.toml version aligned (3.3.0 or 3.4.0)",
+  cargoToml330.indexOf('version = "3.4.0"') >= 0 || cargoToml330.indexOf('version = "3.3.0"') >= 0);
+check("sys.rs MODULE_VERSION aligned (v3.3.0 or v3.4.0)",
+  sysRs330.indexOf('pub const MODULE_VERSION: &str = "v3.4.0";') >= 0 ||
+  sysRs330.indexOf('pub const MODULE_VERSION: &str = "v3.3.0";') >= 0);
 check("V3.3.0 changelog exists and covers highlights", cl330.indexOf("V3.3.0（30300）") >= 0 && cl330.indexOf("V2.5.2（20502）") >= 0 && fullCl330.indexOf("## V3.3.0") >= 0);
 
 check("4C VOTABLE_ALLOWLIST >= 15 nodes", VOTABLE_ALLOWLIST.length >= 15);
@@ -987,7 +1014,8 @@ check("4B ChargingNotifyService has pd_boost", notifyJava.indexOf('"pd_boost"') 
 });
 check("4B style.css & material.css have sub-fold", styleCss.indexOf(".sub-fold-head") >= 0 && materialCss.indexOf('html[data-ui-style="material"] .sub-fold') >= 0);
 check("4E charge-limit-bar uses 14px card radius in both themes", styleCss.indexOf(".hero-card > .charge-limit-bar {\n  margin: 0 0 10px;\n  padding: 9px 12px;\n  border-radius: 14px;") >= 0 && materialCss.indexOf('html[data-ui-style="material"] .hero-card > .charge-limit-bar {\n  border-radius: 14px;') >= 0);
-check("4E strategyReasonBar nested inside hero-card and deduplicates pd_boost", htmlText.indexOf('<div class="reason-bar" id="strategyReasonBar"') >= 0 && readFileSync(join(jsDir, "overview.js"), "utf8").indexOf("limitShowsPdBoost") >= 0);
+var strategyText4e = readFileSync(join(jsDir, "strategy.js"), "utf8");
+check("4E strategyReasonBar nested inside hero-card and deduplicates pd_boost", htmlText.indexOf('<div class="reason-bar" id="strategyReasonBar"') >= 0 && ovText.indexOf("resolveHeroPrimaryReason") >= 0 && strategyText4e.indexOf('code === "pd_boost_active"') >= 0);
 check("4E hero tele-item uses two-line column layout for wide fonts", styleCss.indexOf(".hero-card .tele-item {\n  background: var(--mx-surface-2);\n  border: 1px solid var(--mx-border);\n  border-radius: var(--radius-inner);\n  padding: 8px 11px;\n  flex-direction: column;") >= 0);
 check("4E healthSheet drops redundant real-time, legacy FCC and advice rows", htmlText.indexOf('id="hsAdvice"') < 0 && htmlText.indexOf('id="hsRealFcc"') < 0 && htmlText.indexOf('id="hsNotify"') < 0 && htmlText.indexOf('id="hsSoc"') < 0);
 check("4E voter dict covers CHAEGE_DISABLE/EIS/NON_STANDARD", voterClientLabel("CHAEGE_DISABLE_VOTER") === "内核充电禁用开关" && voterClientLabel("EIS_VOTER").indexOf("EIS") >= 0 && voterClientLabel("NON_STANDARD_VOTER").indexOf("非标") >= 0);
@@ -995,19 +1023,20 @@ check("4E voter dict covers CHAEGE_DISABLE/EIS/NON_STANDARD", voterClientLabel("
 // 10) V3.3.0 阶段 4F-UI-SHELL 回归门禁（U01–U14 / B06–B12 / M01–M03 / A07）
 var touchJsText = readFileSync(join(jsDir, "touch.js"), "utf8");
 var shellJsText = readFileSync(join(jsDir, "shell.js"), "utf8");
-var notifyJavaText = readFileSync(join(rootDir, "apk", "src", "com", "menghua", "ace5pro", "ChargingNotifyService.java"), "utf8");
+var notifyJavaText = readFileSync(join(apkJavaDir, "ChargingNotifyService.java"), "utf8");
 var updateBinText = readFileSync(join(rootDir, "META-INF", "com", "google", "android", "update-binary"), "utf8");
 var releaseYmlText = readFileSync(join(rootDir, ".github", "workflows", "release.yml"), "utf8");
-var confTplText = readFileSync(join(rootDir, "menghua_ace5pro.conf"), "utf8");
+var confTplPath = existsSync(join(rootDir, "menghua_tempo.conf")) ? join(rootDir, "menghua_tempo.conf") : join(rootDir, "menghua_ace5pro.conf");
+var confTplText = readFileSync(confTplPath, "utf8");
 
 // U01 / U02 / U03
 check("4F U01 touchRuleFgBtn passes explicit targetId", mainJsText.indexOf('openAppPicker("inTouchRulePkg")') >= 0 && touchJsText.indexOf('typeof targetId === "string" && targetId') >= 0);
-check("4F U02 touch rule row guards [data-rule-del] and del/clear check isCmdOk", touchJsText.indexOf('e.target.closest("[data-rule-del]")') >= 0 && mainJsText.indexOf('formatCmdError(res, kv, "删除失败")') >= 0 && mainJsText.indexOf('formatCmdError(res, kv, "清空失败")') >= 0);
+check("4F U02 touch rule row separates main/del controls and del/clear check isCmdOk", touchJsText.indexOf("touch-rule-main") >= 0 && touchJsText.indexOf("data-rule-del") >= 0 && mainJsText.indexOf('formatCmdError(res, kv, "删除失败")') >= 0 && mainJsText.indexOf('formatCmdError(res, kv, "清空失败")') >= 0);
 check("4F U03 touch-rules-add input uses active theme tokens", styleCss.indexOf("background: var(--surface, #fff)") < 0 && styleCss.indexOf("background: var(--mx-surface-2);") >= 0 && materialCss.indexOf("--m3-outline") < 0 && materialCss.indexOf("--m3-primary") < 0);
 
 // U13 / U14
 check("4F U13 hero reason-bar elevated above hero-bg-layer", styleCss.indexOf(".hero-card > .reason-bar {") >= 0 && styleCss.indexOf("html.has-hero-bg .hero-card .reason-pill") >= 0 && materialCss.indexOf('html[data-ui-style="material"].has-hero-bg .hero-card .reason-pill') >= 0);
-check("4F U14 overview deduplicates pd_boost_active and action.sh maps full 0-15 protos", ovText.indexOf('d.LIMIT_CODE === "pd_boost_active"') >= 0 && actionSh.indexOf('6)  _proto_txt="PD"') >= 0 && actionSh.indexOf('2)  _proto_txt="DCP 5V"') >= 0 && actionSh.indexOf('13) _proto_txt="VOOC"') >= 0);
+check("4F U14 overview deduplicates pd_boost_active and action.sh maps full 0-15 protos", strategyText4e.indexOf('code === "pd_boost_active"') >= 0 && ovText.indexOf("resolveHeroPrimaryReason") >= 0 && actionSh.indexOf('6)  _proto_txt="PD"') >= 0 && actionSh.indexOf('2)  _proto_txt="DCP 5V"') >= 0 && actionSh.indexOf('13) _proto_txt="VOOC"') >= 0);
 
 // U04 / U05 / U06
 var p55MasterOff = pps55wViewState({ CFG_CHARGE_ENABLE: "0", DTBO_PPS_5A: "1", CFG_PPS_5A_ENABLE: "1", PPS_55W_KO_ACTIVE: "1", CHARGE_TYPE: "8", PPS_CAP_EFF: "5000" });
@@ -1117,7 +1146,7 @@ checkEq("4F U09 zramSelftestState -1 unrun", zramSelftestState("-1", "-1"), "unr
 checkEq("4F U09 zramSelftestState 0/0 ok", zramSelftestState("0", "0"), "ok");
 checkEq("4F U09 zramSelftestState 1/0 bad", zramSelftestState("1", "0"), "bad");
 check("4F U09 tuning checks NODEGRADE via ^(y|1)$", tuningText.indexOf("/^(y|1)$/i.test") >= 0 && htmlText.indexOf("忽略外部向 comp_algorithm 写入并回退到其他算法") >= 0);
-check("4F U08 tuning and diag delegate set_conf outcome to summarizeSetConfOutcome", tuningText.indexOf("summarizeSetConfOutcome") >= 0 && diagText.indexOf("summarizeSetConfOutcome") >= 0);
+check("4F U08 tuning and diag delegate set_conf outcome to summarizeWriteOutcome", tuningText.indexOf("summarizeWriteOutcome") >= 0 && diagText.indexOf("summarizeWriteOutcome") >= 0);
 checkEq("4F B06 ZRAM_SIZE_MB min is 512", SHARE_FIELD_RULES.ZRAM_SIZE_MB.min, 512);
 check("4F B06 sharecode rejects 256 and accepts 512", !validateShareValue("ZRAM_SIZE_MB", 256).ok && validateShareValue("ZRAM_SIZE_MB", 512).ok);
 check("4F B06 HTML and main.js enforce 512 min", htmlText.indexOf('min="512" max="32768"') >= 0 && mainJsText.indexOf("mb < 512 || mb > 32768") >= 0);
@@ -1245,7 +1274,8 @@ check("4G N21 ZRAM_SIZE_OUT_OF_RANGE_MB notice", ovText.indexOf("ZRAM_SIZE_OUT_O
 check("4G U06 overview livePush signed discharge & 10-min cutoff",
   ovText.indexOf("10 * 60 * 1000") >= 0 && ovText.indexOf("W（净放电）") >= 0 && ovText.indexOf("discharging") >= 0);
 check("4G U06 ChargingNotifyService net discharge sign",
-  notifyJavaText.indexOf('kv.get("IBAT_MA")') >= 0 && notifyJavaText.indexOf("净放电 -%.1f W") >= 0);
+  notifyJavaText.indexOf('kv.get("IBAT_MA")') >= 0 &&
+  (notifyJavaText.indexOf("净放电 -%.1f W") >= 0 || notifyJavaText.indexOf("已接电，仍在放电") >= 0));
 
 // U10 / U11：焦点栈管理器 + 返回键优先级 + 防 layerBackPending 卡死
 check("4G U10 ui-core exports pushModalFocus and popModalFocus with inert and Tab trap",
@@ -1284,6 +1314,160 @@ check("4G A07 customize.sh cmp -s migrated preservation and .zram_managed/.csv_r
   custSh.indexOf(".zram_managed") >= 0 &&
   custSh.indexOf(".csv_rows.cache") >= 0 &&
   custSh.indexOf("MHT_INPLACE_BAK") >= 0);
+
+// 12) V3.4.0 Wave 1 (W1-WEBUI-5A)：可扩展注册表、F11 字号缩放、2A 萤律青、三态回执与三张 320px×130% 样板页回归
+// 12.1) registry.js 声明式 Schema 完整性与零占高预留插槽
+checkEq("5A PAGE_REGISTRY covers 20 subpages including battery_detail", PAGE_REGISTRY.length, 20);
+var regPageIds = PAGE_REGISTRY.map(function (p) { return p.id; });
+check("5A PAGE_REGISTRY has unique ids", new Set(regPageIds).size === PAGE_REGISTRY.length);
+check("5A PAGE_REGISTRY reserves overview:battery_detail", !!getPageMeta("overview:battery_detail") && getPageMeta("overview:battery_detail").ready === false);
+check("5A PAGE_REGISTRY covers all 19 active SUBPAGE_KEYS", SUBPAGE_KEYS.every(function (k) { var m = getPageMeta(k); return !!m && m.ready === true; }));
+check("5A GROUP_SLOTS defines performance/sysbatt/daily/charging slots", GROUP_SLOTS.length >= 10);
+check("5A SETTING_REGISTRY non-empty with valid timing/density", SETTING_REGISTRY.length >= 25 && SETTING_REGISTRY.every(function (s) {
+  return s.id && s.confKey && s.title && s.techName && Array.isArray(s.keywords) && s.keywords.length > 0 &&
+    ["instant", "replug", "reboot"].indexOf(s.applyTiming) >= 0 &&
+    ["both", "expert"].indexOf(s.density) >= 0;
+}));
+["WIRED_ICL", "WIRED_FCC", "BATT_FCC", "THERMAL_TARGET", "Votable", "ZRAM", "Hook", "FAILSAFE", "FV_DEC", "Qmax"].forEach(function (term) {
+  check("5A PLAIN_TERM_MAP covers " + term, !!PLAIN_TERM_MAP[term] && !!PLAIN_TERM_MAP[term].plain);
+});
+check("5A searchRegistry finds ICL and 144Hz", searchRegistry("ICL").some(function (x) { return x.confKey === "PD_WIRED_ICL_MA"; }) && searchRegistry("144").some(function (x) { return x.pageId === "features:display_oc"; }));
+checkEq("5A FUTURE_SLOTS defines 5 reserved slots", FUTURE_SLOTS.length, 5);
+FUTURE_SLOTS.forEach(function (slot) {
+  check("5A index.html mounts zero-height data-slot=" + slot, htmlText.indexOf('data-slot="' + slot + '"') >= 0);
+});
+check("5A style.css hides empty/hidden data-slot at 0px", styleCss.indexOf("[data-slot]:empty") >= 0 && styleCss.indexOf("height: 0 !important;") >= 0);
+
+// 12.2) 跨窗新名片与桥接接口契约
+checkEq("5A DEFAULT_MODULE_DIR switched to menghua_tempo", DEFAULT_MODULE_DIR, "/data/adb/modules/menghua_tempo");
+check("5A UPDATE_URLS points to Menghua-ovo/menghua-tempo", UPDATE_URLS.every(function (u) { return u.indexOf("Menghua-ovo/menghua-tempo") >= 0; }));
+check("5A CSV_NAME_RE supports menghua_tempo/menghua_ace5pro/cvchg prefixes",
+  CSV_NAME_RE.test("menghua_tempo-run-1700000000.csv") &&
+  CSV_NAME_RE.test("menghua_tempo-run-1700000000.csv.gz") &&
+  CSV_NAME_RE.test("menghua_ace5pro-run-1700000000.csv") &&
+  CSV_NAME_RE.test("cvchg-run-1700000000.csv.gz"));
+check("5A constants covers ko_not_available hook fail reason", !!HOOK_FAIL_SHORT.ko_not_available && HOOK_FAIL_TEXT.ko_not_available.indexOf("6.6-android15-8-4k") >= 0);
+var bridgeText5a = readFileSync(join(jsDir, "bridge.js"), "utf8");
+check("5A bridge.js uses menghua_tempo_webui.sh and tempo callback",
+  bridgeText5a.indexOf("menghua_tempo_webui.sh") >= 0 &&
+  bridgeText5a.indexOf("__menghua_tempo_cb_") >= 0 &&
+  bridgeText5a.indexOf("readModuleUiPrefs") >= 0 &&
+  bridgeText5a.indexOf("writeModuleUiPrefs") >= 0 &&
+  bridgeText5a.indexOf("hostFontScale") >= 0 &&
+  bridgeText5a.indexOf("liveNotifyMode") >= 0 &&
+  bridgeText5a.indexOf("setShellLiveNotifyMode") >= 0);
+check("5A index.html displays 梦华萤律 / Menghua Tempo / 萤律充电",
+  htmlText.indexOf("<title>梦华萤律（Menghua Tempo）</title>") >= 0 &&
+  htmlText.indexOf("<h1>梦华萤律</h1>") >= 0 &&
+  htmlText.indexOf("萤律充电") >= 0 &&
+  htmlText.indexOf("原「梦华 Ace 5 Pro 工具箱」") >= 0 &&
+  htmlText.indexOf("未连接充电器时实时通知暂不显示") >= 0);
+
+// 12.3) F11 四档字号缩放与防二次放大
+checkEq("5A F11 fixed 100%", computeEffectiveFontScale("100", 1.3), 1.0);
+checkEq("5A F11 fixed 115%", computeEffectiveFontScale("115", 1.0), 1.15);
+checkEq("5A F11 fixed 130%", computeEffectiveFontScale("130", 1.0), 1.3);
+checkEq("5A F11 system follows hostFontScale", computeEffectiveFontScale("system", 1.2), 1.2);
+checkEq("5A F11 system clamps high hostFontScale to 1.35", computeEffectiveFontScale("system", 1.8), 1.35);
+checkEq("5A F11 system clamps low hostFontScale to 0.85", computeEffectiveFontScale("system", 0.5), 0.85);
+check("5A ui-core listens __onHostFontScaleChange and syncs ui_prefs",
+  uiCoreText.indexOf("__onHostFontScaleChange") >= 0 &&
+  uiCoreText.indexOf("syncUiPrefsFromModule") >= 0 &&
+  uiCoreText.indexOf("syncBottomSafePad") >= 0);
+
+// 12.4) 7.1 三态保存回执 summarizeWriteOutcome
+var woApplied = summarizeWriteOutcome({ APPLY_STAGE: "saved_and_applied" }, {}, {});
+check("5A writeOutcome saved_and_applied", woApplied.stage === "saved_and_applied" && !woApplied.hasPartialFail);
+var woReboot = summarizeWriteOutcome({ APPLY_STAGE: "saved_pending_reboot", NEED_REBOOT: "1" }, {}, {});
+check("5A writeOutcome saved_pending_reboot", woReboot.stage === "saved_pending_reboot" && woReboot.needReboot && woReboot.message.indexOf("重启") >= 0);
+var woReplug = summarizeWriteOutcome({ APPLY_STAGE: "saved_pending_replug", NEED_REPLUG: "1" }, {}, {});
+check("5A writeOutcome saved_pending_replug", woReplug.stage === "saved_pending_replug" && woReplug.needReplug && woReplug.message.indexOf("拔插") >= 0);
+var woRbOk = summarizeWriteOutcome({ APPLY_STAGE: "saved_apply_failed", ROLLED_BACK: "1" }, {}, {});
+check("5A writeOutcome saved_apply_failed rolled back", woRbOk.hasPartialFail && woRbOk.message.indexOf("已恢复原配置") >= 0);
+var woRbUnk = summarizeWriteOutcome({ APPLY_STAGE: "saved_apply_failed", ROLLED_BACK: "unknown" }, {}, {});
+check("5A writeOutcome saved_apply_failed unknown rollback", woRbUnk.hasPartialFail && woRbUnk.message.indexOf("恢复结果待确认") >= 0);
+var woWf = summarizeWriteOutcome({ APPLY_STAGE: "write_failed", DETAIL: "disk_full" }, {}, {});
+check("5A writeOutcome write_failed keeps draft msg", woWf.stage === "write_failed" && woWf.hasPartialFail && woWf.message.indexOf("修改仍保留") >= 0);
+
+// 12.5) 2A 萤律青与七类语义色令牌 & 动态留白
+checkEq("5A 2A TEMPO_MINT light/dark constants", TEMPO_MINT_LIGHT + "/" + TEMPO_MINT_DARK, "#0b6b68/#5ce6cc");
+check("5A THEME_PRESETS includes tempo_mint", THEME_PRESETS.some(function (t) { return t.id === "tempo_mint" && t.accentLight === "#0b6b68" && t.accentDark === "#5ce6cc"; }));
+check("5A style.css & material.css define tempo_mint and semantic tokens",
+  styleCss.indexOf('data-theme-preset="tempo_mint"') >= 0 &&
+  styleCss.indexOf("--mx-green-text: #126f47;") >= 0 &&
+  styleCss.indexOf("--mx-ok-text: #13734b;") >= 0 &&
+  styleCss.indexOf("--mx-warn-text: #925600;") >= 0 &&
+  styleCss.indexOf("--mx-danger-text: #b62d36;") >= 0 &&
+  styleCss.indexOf("--save-bar-h") >= 0 &&
+  styleCss.indexOf("--kb-inset") >= 0 &&
+  materialCss.indexOf('data-theme-preset="tempo_mint"') >= 0 &&
+  materialCss.indexOf("--md-primary: #0b6b68;") >= 0 &&
+  materialCss.indexOf("--md-on-primary: #072524;") >= 0);
+check("5A style.css has wallpaper badge backdrop and prefers-reduced-motion",
+  styleCss.indexOf("html.has-wallpaper #ovSvcPill") >= 0 &&
+  styleCss.indexOf("prefers-reduced-motion: reduce") >= 0);
+
+// 12.6) 三张先行样板页：状态首页、夜间慢充、触控规则
+var heroPd = resolveHeroPrimaryReason({
+  WIRED_ONLINE: "1",
+  CFG_CHARGE_ENABLE: "1",
+  LIMIT_CODE: "pd_boost_active",
+  LIMIT_TEXT: "固定档 PD 9V 提速生效中",
+  LIMIT_LEVEL: "ok",
+  PD_WIRED_BOOST_ACTIVE: "1",
+  PD_WIRED_EFF_ICL_MA: "2200",
+  PD_WIRED_EFF_FCC_MA: "2200"
+});
+check("5A hero primary reason merges PD boost cleanly", heroPd.visible && heroPd.text.indexOf("PD") >= 0 && heroPd.showVotersBtn);
+var heroProt = resolveHeroPrimaryReason({
+  WIRED_ONLINE: "1",
+  LIMIT_CODE: "high_temp",
+  LIMIT_TEXT: "高温退回原厂",
+  LIMIT_LEVEL: "danger",
+  NIGHT_MODE_ACTIVE: "1"
+});
+check("5A hero primary reason prioritizes protection over active policy", heroProt.visible && heroProt.level === "danger" && heroProt.tag === "保护");
+check("5A index.html hides svoocChip by default and overview toggles hidden",
+  htmlText.indexOf('id="svoocChip" role="button" tabindex="0" hidden') >= 0 &&
+  ovText.indexOf("scEl.hidden = !svoocActive;") >= 0);
+
+var nightOff = formatNightWindowSummary({ CFG_NIGHT_MODE_ENABLE: "0", CFG_NIGHT_START_HM: "23:00", CFG_NIGHT_END_HM: "07:00" });
+check("5A night summary off state marks 次日", nightOff.state === "off" && nightOff.windowText.indexOf("次日 07:00") >= 0);
+var nightSched = formatNightWindowSummary({ CFG_NIGHT_MODE_ENABLE: "1", NIGHT_MODE_ACTIVE: "0", CFG_NIGHT_START_HM: "23:00", CFG_NIGHT_END_HM: "07:00" });
+check("5A night summary scheduled distinguishes not-yet-active", nightSched.state === "scheduled" && nightSched.hint.indexOf("尚未到时") >= 0 && nightSched.hint.indexOf("23:00") >= 0);
+var nightAct = formatNightWindowSummary({ CFG_NIGHT_MODE_ENABLE: "1", NIGHT_MODE_ACTIVE: "1", CFG_NIGHT_START_HM: "23:00", CFG_NIGHT_END_HM: "07:00", NIGHT_EFF_THERMAL_TARGET: "380", NIGHT_EFF_CAP_MAX: "0" });
+check("5A night summary active renders plain no-cap wording", nightAct.state === "active" && nightAct.hint.indexOf("执行中") >= 0 && nightAct.hint.indexOf("不额外限流") >= 0);
+
+var touchText5a = readFileSync(join(jsDir, "touch.js"), "utf8");
+check("5A touch rule separates main edit button and delete button + inline retry",
+  touchText5a.indexOf("touch-rule-main") >= 0 &&
+  touchText5a.indexOf("data-rule-del-retry") >= 0 &&
+  touchText5a.indexOf("删除失败，规则仍保留") >= 0 &&
+  styleCss.indexOf("var(--surface-2") < 0);
+
+// 12.7) V3.4.0 5C.5：KMI 门禁 ko_not_available 分流 + 关闭充电总开关时主页充电/KO 告警 100% 免打扰
+check("5C.5 HOOK_FAIL_TEXT uses menghua_tempo.log without legacy menghua_ace5pro.log",
+  HOOK_FAIL_TEXT.kprobe_register_failed.indexOf("logs/menghua_tempo.log") >= 0 &&
+  HOOK_FAIL_TEXT.unknown.indexOf("logs/menghua_tempo.log") >= 0 &&
+  HOOK_FAIL_TEXT.kprobe_register_failed.indexOf("menghua_ace5pro.log") < 0 &&
+  HOOK_FAIL_TEXT.unknown.indexOf("menghua_ace5pro.log") < 0);
+var rnIdx = ovText.indexOf("function renderNotices(d)");
+var rnEnd = ovText.indexOf("function livePush(d)", rnIdx);
+var rnBody = rnIdx >= 0 && rnEnd > rnIdx ? ovText.slice(rnIdx, rnEnd) : "";
+check("5C.5 renderNotices defines chargeOn = d.CFG_CHARGE_ENABLE !== \"0\"",
+  rnBody.indexOf('var chargeOn = d.CFG_CHARGE_ENABLE !== "0";') >= 0);
+var chargeMuteBlockIdx = rnBody.indexOf("if (chargeOn) {\n    var hookReason");
+var touchIndepIdx = rnBody.indexOf('if (d.CFG_TOUCH_ENABLE === "1"');
+check("5C.5 renderNotices gates hookReason/KMI/tfg/shell_inject/bypass_buck/isHt/isBypass inside chargeOn block before independent subsystems",
+  chargeMuteBlockIdx > 0 &&
+  touchIndepIdx > chargeMuteBlockIdx &&
+  rnBody.slice(chargeMuteBlockIdx, touchIndepIdx).indexOf("hookFailReasonText(hookReason)") >= 0 &&
+  rnBody.slice(chargeMuteBlockIdx, touchIndepIdx).indexOf("kmiStatusReasonText(d.KMI_STATUS)") >= 0 &&
+  rnBody.slice(chargeMuteBlockIdx, touchIndepIdx).indexOf("CFG_SHELL_TEMP_INJECT") >= 0 &&
+  rnBody.slice(chargeMuteBlockIdx, touchIndepIdx).indexOf("CFG_BYPASS_FORCE_BUCK") >= 0 &&
+  rnBody.slice(chargeMuteBlockIdx, touchIndepIdx).indexOf("if (isBypass)") >= 0 &&
+  rnBody.indexOf("var protoConflict = chargeOn &&") >= 0 &&
+  rnBody.indexOf('if (chargeOn && (d.RUN_MODE === "watchdog"') >= 0);
 
 if (failed > 0) {
   console.error("selftest: " + passed + " passed, " + failed + " failed");

@@ -1393,7 +1393,7 @@ pub fn conf_update_keys(env: &SysEnv, pairs: &[String], already_locked: bool) ->
         }
     }
 
-    let existing = fs::read_to_string(&env.conf_path).unwrap_or_default();
+    let existing = fs::read_to_string(env.conf_read_path()).unwrap_or_default();
     let lines: Vec<String> = existing
         .lines()
         .map(|l| l.strip_suffix('\r').unwrap_or(l).to_string())
@@ -1522,7 +1522,7 @@ fn parse_cell_series_from_str(content: &str) -> u8 {
 
 /// Load `cvchg.conf` and resolve `DevicePolicy` in one coherent pass (respecting `CELL_SERIES` override).
 pub fn load_config_and_policy(env: &SysEnv) -> (Config, DevicePolicy) {
-    let raw = fs::read_to_string(&env.conf_path).unwrap_or_default();
+    let raw = fs::read_to_string(env.conf_read_path()).unwrap_or_default();
     let series_ov = parse_cell_series_from_str(&raw);
     let policy = DevicePolicy::resolve(env, series_ov);
     let cfg = Config::parse_str_for(&raw, &policy);
@@ -1533,20 +1533,21 @@ pub fn load_config_and_policy(env: &SysEnv) -> (Config, DevicePolicy) {
 /// Returns `(0, ok_line)` when clean, `(1, warnings)` when validation/FV safety issues are found,
 /// or `(2, error)` if the config file is missing/unreadable.
 pub fn check_conf_file(env: &SysEnv) -> (i32, String) {
-    if !env.conf_path.is_file() {
+    let conf_read = env.conf_read_path();
+    if !conf_read.is_file() {
         return (
             2,
-            format!("check-conf error: missing {}\n", env.conf_path.display()),
+            format!("check-conf error: missing {}\n", conf_read.display()),
         );
     }
-    let raw = match fs::read_to_string(&env.conf_path) {
+    let raw = match fs::read_to_string(&conf_read) {
         Ok(s) => s,
         Err(e) => {
             return (
                 2,
                 format!(
                     "check-conf error: cannot read {} ({})\n",
-                    env.conf_path.display(),
+                    conf_read.display(),
                     e
                 ),
             );
@@ -1611,7 +1612,7 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
     let max_t = policy.default_engage_max_temp_01c().0;
 
     let mut out = format!(
-        "# cvchg 配置（{} / {} / profile={} / 标定 FV={}mV — Rust 统一多机型恒压充电控制器）\n\
+        "# 梦华萤律 / Menghua Tempo 配置（{} / {} / profile={} / 标定 FV={}mV — Rust 统一多机型恒压充电控制器）\n\
          # 说明：默认统一接管 UFCS(15)、SVOOC(14) 与 PPS(8) 快充加速与闭环温控：\n\
          #       AP VOOCPHY 机型支持 SVOOC 去阶梯 100mA 恒压；高通 ADSP 机型支持 VOOC_CURR 温控+49.5°C 温区+T_FG 保护。\n\
          # 修改后通常 1~2s 热重载生效（通过 WebUI 保存自动同步）；\n\
@@ -1766,7 +1767,7 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
         cell_series = cfg.cell_series,
     );
     out.push_str(&format!(
-        "\n# ---- 梦华独占配置（默认值对齐现网 lib/menghua_ace5pro_common.sh）----\n\
+        "\n# ---- 梦华独占配置（默认值对齐现网 lib 基线）----\n\
          PPS_5A_ENABLE={pps_5a_enable}\n\
          # 内核免 DTBO 55W PPS（上游 Hook G，默认开启；仅原厂 3A DTBO 且内核校验通过时生效；已刷 5A DTBO 自动忽略）\n\
          PPS_55W_KO_ENABLE={pps_55w_ko_enable}\n\

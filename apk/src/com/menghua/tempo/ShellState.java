@@ -1,35 +1,44 @@
-package com.menghua.ace5pro;
+package com.menghua.tempo;
 
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.os.BatteryManager;
 import android.os.Build;
-import android.content.ComponentName;
 import android.service.quicksettings.TileService;
 
 import java.util.HashMap;
 import java.util.Map;
 
 /**
- * APK 壳共享状态与常量（V2.4.2 阶段 B）。
+ * 「萤律」APK 壳共享状态与常量（V2.5.3 / 20503）。
  *
- * 负责：SharedPreferences 键名、磁贴绑定白名单、4 档预设 9 字段
- * （与 webroot-src/js/presets.js 逐项一致）、插电与通知权限判断、
- * 充电实时通知服务的安全启停、webui.sh status 的 KV 解析。
+ * 负责：SharedPreferences 键名、磁贴绑定白名单、插电通知简洁/详细双态、
+ * 4 档预设 10 字段（与 webroot-src/js/presets.js 逐项一致）、
+ * 模块目录新旧 ID（menghua_tempo / menghua_ace5pro）平滑探测与旧壳偏好一次性继承、
+ * 插电与通知权限判断、充电实时通知服务的安全启停与热刷、webui status 的 KV 解析。
  */
 public final class ShellState {
 
     public static final String PREFS_NAME = "menghua_shell_prefs";
     public static final String KEY_TILE_BINDING = "tile_binding";
     public static final String KEY_LIVE_NOTIFY = "live_notify_enabled";
+    public static final String KEY_LIVE_NOTIFY_MODE = "live_notify_mode";
+    public static final String KEY_LEGACY_MIG_DONE = "legacy_prefs_migrated_v1";
+
+    public static final String NOTIFY_MODE_DETAILED = "detailed";
+    public static final String NOTIFY_MODE_COMPACT = "compact";
 
     public static final String BINDING_BRIGHT = "bright_cap";
     public static final String BINDING_PRESET_PREFIX = "preset:";
 
-    public static final String MODULE_DIR = "/data/adb/modules/menghua_ace5pro";
-    public static final String WEBUI_SCRIPT = MODULE_DIR + "/bin/menghua_ace5pro_webui.sh";
+    /** V3.4.0 新模块 ID 目录（优先）与 V3.3.0 旧模块 ID 目录（免刷模块单装预览回退）。 */
+    public static final String MODULE_DIR = "/data/adb/modules/menghua_tempo";
+    public static final String LEGACY_MODULE_DIR = "/data/adb/modules/menghua_ace5pro";
+    private static volatile String cachedActiveModDir = null;
 
     public static final String[] PRESET_IDS = {"daily", "turbo", "gentle", "gaming"};
     public static final String[] PRESET_LABELS = {"日常均衡", "极速快充", "低温护电池", "边玩边充"};
@@ -60,6 +69,93 @@ public final class ShellState {
         return c.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
     }
 
+    /**
+     * 探测当前设备上活跃的主模块目录：优先 `/data/adb/modules/menghua_tempo`，
+     * 若不存在但旧 `/data/adb/modules/menghua_ace5pro` 存在则平滑回退；均未命中返回 null。
+     */
+    public static String resolveActiveModuleDir(ShellExecutor shell) {
+        String cached = cachedActiveModDir;
+        if (cached != null && cached.length() > 0) {
+            return cached;
+        }
+        if (shell == null) {
+            return MODULE_DIR;
+        }
+        ShellExecutor.Result r = shell.exec(
+                "if [ -d '" + MODULE_DIR + "/webroot' ]; then echo '__NEW__'; "
+                        + "elif [ -d '" + LEGACY_MODULE_DIR + "/webroot' ]; then echo '__OLD__'; "
+                        + "else echo '__NONE__'; fi",
+                10000L);
+        if (r.out.contains("__NEW__")) {
+            cachedActiveModDir = MODULE_DIR;
+            return MODULE_DIR;
+        }
+        if (r.out.contains("__OLD__")) {
+            cachedActiveModDir = LEGACY_MODULE_DIR;
+            return LEGACY_MODULE_DIR;
+        }
+        return null;
+    }
+
+    /** 重置模块目录缓存（供启动重试时重新探测）。 */
+    public static void clearModuleDirCache() {
+        cachedActiveModDir = null;
+    }
+
+    /** 构造兼容新旧双薄包装的 webui 后端执行命令。 */
+    public static String buildWebuiCmd(String modDir, String subArgs) {
+        String dir = (modDir != null && modDir.length() > 0) ? modDir : MODULE_DIR;
+        String newScript = dir + "/bin/menghua_tempo_webui.sh";
+        String oldScript = dir + "/bin/menghua_ace5pro_webui.sh";
+        return "if [ -f '" + newScript + "' ]; then sh '" + newScript + "' " + subArgs
+                + "; else sh '" + oldScript + "' " + subArgs + "; fi";
+    }
+
+    /**
+     * 跨包名（com.menghua.ace5pro -> com.menghua.tempo）一次性吸收旧壳磁贴/通知偏好。
+     * customize.sh 刷机替换旧壳时会将旧偏好导出至 `<modDir>/logs/.shell_prefs_mig`（KEY=VALUE）。
+     */
+    public static void migrateLegacyPrefsIfNeeded(Context c, ShellExecutor shell, String modDir) {
+        if (c == null || shell == null || modDir == null || modDir.length() == 0) {
+            return;
+        }
+        try {
+            SharedPreferences sp = prefs(c);
+            if (sp.getBoolean(KEY_LEGACY_MIG_DONE, false)) {
+                return;
+            }
+            String migFile = modDir + "/logs/.shell_prefs_mig";
+            ShellExecutor.Result r = shell.exec(
+                    "[ -f '" + migFile + "' ] && cat '" + migFile + "' || true", 5000L);
+            SharedPreferences.Editor ed = sp.edit();
+            if (r.code == 0 && r.out != null && r.out.length() > 0) {
+                Map<String, String> kv = parseKv(r.out);
+                String tb = kv.get(KEY_TILE_BINDING);
+                if (tb == null) {
+                    tb = kv.get("TILE_BINDING");
+                }
+                if (isValidBinding(tb)) {
+                    ed.putString(KEY_TILE_BINDING, tb);
+                }
+                String ln = kv.get(KEY_LIVE_NOTIFY);
+                if (ln == null) {
+                    ln = kv.get("LIVE_NOTIFY_ENABLED");
+                }
+                if ("true".equalsIgnoreCase(ln) || "1".equals(ln)) {
+                    ed.putBoolean(KEY_LIVE_NOTIFY, true);
+                } else if ("false".equalsIgnoreCase(ln) || "0".equals(ln)) {
+                    ed.putBoolean(KEY_LIVE_NOTIFY, false);
+                }
+                String nm = kv.get(KEY_LIVE_NOTIFY_MODE);
+                if (isValidNotifyMode(nm)) {
+                    ed.putString(KEY_LIVE_NOTIFY_MODE, nm);
+                }
+            }
+            ed.putBoolean(KEY_LEGACY_MIG_DONE, true).commit();
+        } catch (Throwable ignored) {
+        }
+    }
+
     public static boolean isValidBinding(String mode) {
         if (mode == null) {
             return false;
@@ -79,6 +175,19 @@ public final class ShellState {
             return isValidBinding(v) ? v : BINDING_BRIGHT;
         } catch (Throwable t) {
             return BINDING_BRIGHT;
+        }
+    }
+
+    public static boolean isValidNotifyMode(String mode) {
+        return NOTIFY_MODE_COMPACT.equals(mode) || NOTIFY_MODE_DETAILED.equals(mode);
+    }
+
+    public static String getLiveNotifyMode(Context c) {
+        try {
+            String v = prefs(c).getString(KEY_LIVE_NOTIFY_MODE, NOTIFY_MODE_DETAILED);
+            return isValidNotifyMode(v) ? v : NOTIFY_MODE_DETAILED;
+        } catch (Throwable t) {
+            return NOTIFY_MODE_DETAILED;
         }
     }
 
@@ -151,6 +260,27 @@ public final class ShellState {
         }
     }
 
+    /** 读取系统粘性电量百分比作为通知 SOC 兜底（失败返回 -1）。 */
+    public static int readBatterySocFallback(Context c) {
+        try {
+            Intent it = c.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (it == null) {
+                return -1;
+            }
+            int level = it.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+            int scale = it.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+            if (level < 0 || scale <= 0) {
+                return -1;
+            }
+            int pct = Math.round((level * 100f) / scale);
+            if (pct < 0) return 0;
+            if (pct > 100) return 100;
+            return pct;
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
     public static boolean hasNotifPermission(Context c) {
         try {
             if (Build.VERSION.SDK_INT < 33) {
@@ -202,6 +332,23 @@ public final class ShellState {
         }
     }
 
+    /** 当通知正在插电运行时，热刷新简洁/详细展示模式。 */
+    public static void refreshChargingServiceIfRunning(Context c) {
+        try {
+            if (!isLiveNotifyEnabled(c) || !hasNotifPermission(c) || !isPlugged(c)) {
+                return;
+            }
+            Intent i = new Intent(c, ChargingNotifyService.class);
+            i.setAction(ChargingNotifyService.ACTION_REFRESH);
+            if (Build.VERSION.SDK_INT >= 26) {
+                c.startForegroundService(i);
+            } else {
+                c.startService(i);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     public static void stopChargingService(Context c) {
         try {
             c.stopService(new Intent(c, ChargingNotifyService.class));
@@ -209,7 +356,7 @@ public final class ShellState {
         }
     }
 
-    /** 解析 webui.sh status 的 KEY=VALUE 输出（首个键生效）。 */
+    /** 解析 webui status 的 KEY=VALUE 输出（首个键生效）。 */
     public static Map<String, String> parseKv(String out) {
         Map<String, String> m = new HashMap<String, String>();
         if (out == null) {
@@ -222,12 +369,12 @@ public final class ShellState {
             if (eq <= 0) {
                 continue;
             }
-            String k = line.substring(0, eq);
-            if (k.indexOf(' ') >= 0 || k.indexOf('|') >= 0) {
+            String k = line.substring(0, eq).trim();
+            if (k.length() == 0 || k.indexOf(' ') >= 0 || k.indexOf('|') >= 0) {
                 continue;
             }
             if (!m.containsKey(k)) {
-                m.put(k, line.substring(eq + 1));
+                m.put(k, line.substring(eq + 1).trim());
             }
         }
         return m;

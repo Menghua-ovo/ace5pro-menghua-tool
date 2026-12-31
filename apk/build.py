@@ -1,30 +1,34 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-梦华工具箱 APK 构建脚本（无 Gradle，直接用 SDK 工具链）
+「萤律」（梦华萤律 · Menghua Tempo）APK 构建脚本（无 Gradle，直接用 SDK 工具链）
 
 跨平台：Windows 本地 / Linux CI 均可运行。
 
 依赖：
   - JDK 17（javac / keytool，从 PATH 或 JAVA_HOME 找）
   - Android SDK（从 ANDROID_HOME / ANDROID_SDK_ROOT 找，含 build-tools 与 platforms）
-  - Pillow（缩放图标）
+  - Pillow（可选：若缺失且仓库内各密度 mipmap PNG 已就绪则直接使用既有资源）
 
-环境变量（可选，CI 用）：
+环境变量（CI / 正式签名）：
   KS_PASS      签名密码（必填，禁止硬编码默认口令）
   KS_ALIAS     签名别名，默认 menghua
-  KS_PATH      签名密钥路径，默认 apk/menghua.jks
+  KS_PATH      签名密钥路径，默认 apk/menghua.jks（保持原有签名密钥不变）
 
-密钥缺失时默认直接失败；如确需新建签名密钥，请显式传入 --init-keystore。
-
-APK 壳版本从 apk/shell.prop 读取（独立于模块版本，只有壳代码变化时才递增）；
-输出文件名里的版本取 ../module.prop 的模块版本。
-
-注意：aapt2 无法处理含中文的路径，所以工作目录会自动切到纯 ASCII 的临时目录。
+可选命令行参数：
+  --icon-variant 1A|1B|1C
+      1A：Android 8+ Adaptive Icon 分层图标 + 充电闪电通知/磁贴图标（ic_tile_charge）
+      1B（默认）：Android 8+ Adaptive Icon 分层图标 + 「萤翼」纯白单色剪影通知/磁贴图标（ic_wing_mono）
+      1C：纯静态方底桌面图标（禁用 mipmap-anydpi-v26 分层）+ 充电闪电通知/磁贴图标
+  --out <path>
+      自定义签名 APK 输出路径（指定时不会删除 apk/ 目录下的主构建产物）
+  --init-keystore
+      密钥缺失时显式新建签名密钥（默认缺失直接报错失败）
 """
 
 import glob
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -32,6 +36,37 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.dirname(HERE)
+
+
+# ==================== 参数解析 ====================
+
+def parse_args(argv):
+    variant = '1B'
+    out_override = None
+    init_ks = False
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == '--icon-variant' and i + 1 < len(argv):
+            variant = argv[i + 1].strip().upper()
+            i += 2
+        elif a.startswith('--icon-variant='):
+            variant = a.split('=', 1)[1].strip().upper()
+            i += 1
+        elif a == '--out' and i + 1 < len(argv):
+            out_override = argv[i + 1]
+            i += 2
+        elif a.startswith('--out='):
+            out_override = a.split('=', 1)[1]
+            i += 1
+        elif a == '--init-keystore':
+            init_ks = True
+            i += 1
+        else:
+            raise SystemExit('未知参数: %s' % a)
+    if variant not in ('1A', '1B', '1C'):
+        raise SystemExit('--icon-variant 仅支持 1A | 1B | 1C，收到: %s' % variant)
+    return variant, out_override, init_ks
 
 
 # ==================== 工具定位 ====================
@@ -46,7 +81,6 @@ def find_sdk():
         v = os.environ.get(key)
         if v and os.path.isdir(v):
             return v
-    # Windows 常见位置
     for c in (r'D:\android-sdk', r'C:\android-sdk',
               os.path.expanduser(r'~\AppData\Local\Android\Sdk')):
         if os.path.isdir(c):
@@ -119,17 +153,21 @@ def find_jdk_tool(name):
 
 
 def pick_work_dir():
-    """aapt2 不支持中文路径，含非 ASCII 则换临时目录。"""
-    try:
-        PROJECT.encode('ascii')
-        return None  # 直接用项目目录即可
-    except UnicodeEncodeError:
-        pass
-    tmp = os.path.join(tempfile.gettempdir(), 'menghua_apk_build')
-    return tmp
+    """aapt2 不支持中文路径，始终使用纯 ASCII 临时目录构建。"""
+    candidates = []
+    if _is_windows() and os.path.isdir(r'D:\temp'):
+        candidates.append(r'D:\temp\agy-scratch\tempo_apk_build')
+    candidates.append(os.path.join(tempfile.gettempdir(), 'menghua_tempo_apk_build'))
+    for c in candidates:
+        try:
+            c.encode('ascii')
+            return c
+        except UnicodeEncodeError:
+            continue
+    return r'C:\temp\menghua_tempo_apk_build' if _is_windows() else '/tmp/menghua_tempo_apk_build'
 
 
-# ==================== 主流程 ====================
+# ==================== 主流程辅助 ====================
 
 def log(msg):
     print(msg, flush=True)
@@ -153,11 +191,7 @@ def run(cmd, check=True):
 
 
 def read_version():
-    """从 apk/shell.prop 读 APK 壳自身的 version / versionCode。
-
-    壳版本独立于模块版本：只有壳代码（Java / 资源 / 构建脚本）变化时才递增，
-    模块发版不会自动带动壳版本变化。
-    """
+    """从 apk/shell.prop 读 APK 壳自身的 version / versionCode。"""
     prop = os.path.join(HERE, 'shell.prop')
     if not os.path.isfile(prop):
         raise SystemExit('找不到 apk/shell.prop（壳版本文件）')
@@ -192,28 +226,91 @@ def read_module_version():
     return vals['version'], vals.get('versionCode', '0')
 
 
-def make_icons(dst_res):
-    log('\n=== 生成图标 ===')
-    from PIL import Image
-    src_candidates = [
-        os.path.join(PROJECT, 'assets', 'icon.png'),
-        os.path.join(HERE, 'res', 'mipmap-xxxhdpi', 'ic_launcher.png'),
-    ]
-    src_path = next((p for p in src_candidates if os.path.isfile(p)), None)
-    if not src_path:
-        raise SystemExit('找不到图标源文件 assets/icon.png')
-    src = Image.open(src_path).convert('RGBA')
-    for density, size in {'mdpi': 48, 'hdpi': 72, 'xhdpi': 96,
-                          'xxhdpi': 144, 'xxxhdpi': 192}.items():
-        d = os.path.join(dst_res, 'mipmap-' + density)
-        os.makedirs(d, exist_ok=True)
-        src.resize((size, size), Image.LANCZOS).save(
-            os.path.join(d, 'ic_launcher.png'), 'PNG', optimize=True)
-        log('  mipmap-%-8s %dx%d' % (density, size, size))
+def make_icons(dst_res, manifest_path, variant):
+    log('\n=== 处理图标资源 (variant=%s) ===' % variant)
+    legacy_sizes = {'mdpi': 48, 'hdpi': 72, 'xhdpi': 96, 'xxhdpi': 144, 'xxxhdpi': 192}
+    adaptive_sizes = {'mdpi': 108, 'hdpi': 162, 'xhdpi': 216, 'xxhdpi': 324, 'xxxhdpi': 432}
+
+    try:
+        from PIL import Image
+        has_pil = True
+    except ImportError:
+        has_pil = False
+
+    if has_pil:
+        assets_dir = os.path.join(PROJECT, 'assets')
+        master_legacy = os.path.join(assets_dir, 'icon.png')
+        if not os.path.isfile(master_legacy):
+            raise SystemExit('找不到图标源文件 assets/icon.png')
+        img_legacy = Image.open(master_legacy).convert('RGBA')
+
+        master_round = os.path.join(assets_dir, 'icon_round.png')
+        img_round = Image.open(master_round).convert('RGBA') if os.path.isfile(master_round) else None
+
+        master_bg = os.path.join(assets_dir, 'icon_adaptive_bg.png')
+        master_fg = os.path.join(assets_dir, 'icon_adaptive_fg.png')
+        img_bg = Image.open(master_bg).convert('RGBA') if os.path.isfile(master_bg) else None
+        img_fg = Image.open(master_fg).convert('RGBA') if os.path.isfile(master_fg) else None
+
+        for density, size in legacy_sizes.items():
+            d = os.path.join(dst_res, 'mipmap-' + density)
+            os.makedirs(d, exist_ok=True)
+            img_legacy.resize((size, size), Image.LANCZOS).save(
+                os.path.join(d, 'ic_launcher.png'), 'PNG', optimize=True)
+            if img_round is not None:
+                img_round.resize((size, size), Image.LANCZOS).save(
+                    os.path.join(d, 'ic_launcher_round.png'), 'PNG', optimize=True)
+            if variant in ('1A', '1B') and img_bg is not None and img_fg is not None:
+                asize = adaptive_sizes[density]
+                img_bg.resize((asize, asize), Image.LANCZOS).save(
+                    os.path.join(d, 'ic_launcher_background.png'), 'PNG', optimize=True)
+                img_fg.resize((asize, asize), Image.LANCZOS).save(
+                    os.path.join(d, 'ic_launcher_foreground.png'), 'PNG', optimize=True)
+            log('  mipmap-%-8s legacy=%dpx adaptive=%s' % (
+                density, size, '%dpx' % adaptive_sizes[density] if variant in ('1A', '1B') else 'off'))
+    else:
+        log('  [info] Pillow 未安装，直接复用 res/mipmap-* 预置高清 PNG')
+        for density in legacy_sizes:
+            p = os.path.join(dst_res, 'mipmap-' + density, 'ic_launcher.png')
+            if not os.path.isfile(p):
+                raise SystemExit('缺少预置图标且未安装 Pillow: %s' % p)
+
+    # 变体路由：
+    # 1B -> 通知小图标与快捷磁贴切换为萤翼纯白单色剪影 ic_wing_mono.xml
+    if variant == '1B':
+        wing_mono = os.path.join(dst_res, 'drawable', 'ic_wing_mono.xml')
+        tile_icon = os.path.join(dst_res, 'drawable', 'ic_tile_charge.xml')
+        if not os.path.isfile(wing_mono):
+            raise SystemExit('缺少 drawable/ic_wing_mono.xml')
+        shutil.copy2(wing_mono, tile_icon)
+        log('  [1B] 已将通知小图标与快捷磁贴切换为「萤翼」单色剪影 (ic_wing_mono)')
+    elif variant == '1C':
+        # 1C -> 纯静态方底图标（移除 mipmap-anydpi-v26、分层 PNG 与 roundIcon 引用）
+        anydpi = os.path.join(dst_res, 'mipmap-anydpi-v26')
+        if os.path.isdir(anydpi):
+            shutil.rmtree(anydpi)
+        mono_xml = os.path.join(dst_res, 'drawable', 'ic_launcher_monochrome.xml')
+        if os.path.isfile(mono_xml):
+            os.remove(mono_xml)
+        for density in legacy_sizes:
+            d = os.path.join(dst_res, 'mipmap-' + density)
+            for fn in ('ic_launcher_background.png', 'ic_launcher_foreground.png', 'ic_launcher_round.png'):
+                fp = os.path.join(d, fn)
+                if os.path.isfile(fp):
+                    os.remove(fp)
+        with open(manifest_path, encoding='utf-8') as mf:
+            mt = mf.read()
+        mt = re.sub(r'\s*android:roundIcon="@mipmap/ic_launcher_round"', '', mt)
+        with open(manifest_path, 'w', encoding='utf-8', newline='\n') as mf:
+            mf.write(mt)
+        log('  [1C] 已切换为纯静态方底桌面图标模式（禁用 Adaptive 分层）')
+    else:
+        log('  [1A] 已启用 Adaptive 分层自适应图标 + 充电闪电通知/磁贴图标')
 
 
 def main():
-    log('梦华工具箱 APK 构建')
+    variant, out_override, init_ks = parse_args(sys.argv[1:])
+    log('「萤律」（梦华萤律 · Menghua Tempo）APK 构建 [icon=%s]' % variant)
 
     shell_version, shell_code = read_version()
     module_version, module_code = read_module_version()
@@ -236,15 +333,14 @@ def main():
                  ('javac', javac), ('android.jar', android_jar)]:
         log('  %-12s %s' % (n, p))
 
-    # ---- 工作目录 ----
-    # 始终使用系统临时目录：aapt2 不支持中文路径，且避免构建时改动仓库内的 manifest / res
-    tmp = pick_work_dir() or os.path.join(tempfile.gettempdir(), 'menghua_apk_build')
+    # ---- 工作目录（纯 ASCII 临时目录，规避 aapt2 中文路径报错） ----
+    work = pick_work_dir()
     log('\n=== 使用临时工作目录 ===')
-    log('  %s' % tmp)
-    if os.path.isdir(tmp):
-        shutil.rmtree(tmp, ignore_errors=True)
-    os.makedirs(tmp, exist_ok=True)
-    work = tmp
+    log('  %s' % work)
+    if os.path.isdir(work):
+        shutil.rmtree(work, ignore_errors=True)
+    os.makedirs(work, exist_ok=True)
+
     src_dir = os.path.join(work, 'src')
     res_dir = os.path.join(work, 'res')
     shutil.copytree(os.path.join(HERE, 'src'), src_dir)
@@ -252,9 +348,7 @@ def main():
     manifest = os.path.join(work, 'AndroidManifest.xml')
     shutil.copy2(os.path.join(HERE, 'AndroidManifest.xml'), manifest)
 
-    # 把 module.prop 的版本号同步进 manifest（避免 aapt2 以 manifest 旧值为准）
     try:
-        import re
         with open(manifest, encoding='utf-8') as mf:
             mtext = mf.read()
         mtext = re.sub(r'android:versionCode="[^"]*"', 'android:versionCode="%s"' % shell_code, mtext)
@@ -265,11 +359,9 @@ def main():
         log('  [warn] manifest 版本写入失败: %s' % e)
 
     build = os.path.join(work, 'build')
-    if os.path.isdir(build):
-        shutil.rmtree(build, ignore_errors=True)
     os.makedirs(build, exist_ok=True)
 
-    make_icons(res_dir)
+    make_icons(res_dir, manifest, variant)
 
     # ---- 编译资源 ----
     log('\n=== 编译资源 ===')
@@ -293,7 +385,7 @@ def main():
          compiled])
     log('  base.apk      %d B' % os.path.getsize(base_apk))
 
-    # ---- 编译 Java ----
+    # ---- 编译 Java（严格 Java 8，零 Lambda 校验） ----
     log('\n=== 编译 Java ===')
     java_files = []
     for root, _d, fs in os.walk(src_dir):
@@ -336,7 +428,7 @@ def main():
         zf.write(dex_file, 'classes.dex')
     log('  unsigned.apk  %d B' % os.path.getsize(unsigned))
 
-    # ---- 签名 ----
+    # ---- 签名（保持原有 apk/menghua.jks 不变） ----
     log('\n=== 对齐与签名 ===')
     ks_pass = os.environ.get('KS_PASS', '')
     if not ks_pass:
@@ -345,7 +437,7 @@ def main():
     ks_path = os.environ.get('KS_PATH', os.path.join(HERE, 'menghua.jks'))
 
     if not os.path.isfile(ks_path):
-        if '--init-keystore' not in sys.argv[1:]:
+        if not init_ks:
             raise SystemExit('签名密钥不存在: %s；如确需新建请显式传入 --init-keystore' % ks_path)
         log('  密钥不存在，按 --init-keystore 生成新密钥: %s' % ks_path)
         run([keytool, '-genkeypair', '-keystore', ks_path,
@@ -358,8 +450,9 @@ def main():
     run([zipalign, '-f', '-p', '4', unsigned, aligned])
     log('  aligned.apk   %d B' % os.path.getsize(aligned))
 
-    out_name = 'menghua-ace5pro-toolbox-%s.apk' % module_version
-    out = os.path.join(HERE, out_name)
+    out_name = 'menghua-tempo-%s.apk' % module_version
+    out = os.path.abspath(out_override) if out_override else os.path.join(HERE, out_name)
+    os.makedirs(os.path.dirname(out), exist_ok=True)
     run([apksigner, 'sign', '--ks', ks_path, '--ks-key-alias', ks_alias,
          '--ks-pass', 'env:KS_PASS', '--key-pass', 'env:KS_PASS',
          '--out', out, aligned])
@@ -368,20 +461,22 @@ def main():
     log('\n=== 校验签名 ===')
     run([apksigner, 'verify', '--print-certs', out])
 
-    # 清理旧版本命名的产物
-    for old in glob.glob(os.path.join(HERE, 'menghua-ace5pro-toolbox-*.apk')):
-        if os.path.abspath(old) != os.path.abspath(out):
-            try:
-                os.remove(old)
-            except OSError:
-                pass
+    if not out_override:
+        for pat in ('menghua-tempo-*.apk', 'menghua-ace5pro-toolbox-*.apk'):
+            for old in glob.glob(os.path.join(HERE, pat)):
+                if os.path.abspath(old) != os.path.abspath(out):
+                    try:
+                        os.remove(old)
+                    except OSError:
+                        pass
+
+    shutil.rmtree(work, ignore_errors=True)
 
     log('\n=== 构建完成 ===')
     log('  输出: %s' % out)
     log('  大小: %.1f KB' % (os.path.getsize(out) / 1024.0))
 
-    # 给 CI 用的输出
-    if os.environ.get('GITHUB_OUTPUT'):
+    if os.environ.get('GITHUB_OUTPUT') and not out_override:
         with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
             f.write('apk=%s\n' % out_name)
             f.write('apk_size_kb=%d\n' % (os.path.getsize(out) // 1024))

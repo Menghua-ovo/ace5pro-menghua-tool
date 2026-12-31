@@ -154,7 +154,8 @@ jobs:
               if not re.search(r'["\']' + re.escape(asset) + r'(\?v=[^"\']*)?["\']', html):
                   errors.append('index.html 未引用 ' + asset)
           required = ['module.prop', 'service.sh', 'post-fs-data.sh', 'uninstall.sh',
-                      'customize.sh', 'action.sh', 'bin/menghua_ace5pro_webui.sh',
+                      'customize.sh', 'action.sh', 'bin/menghua_tempo_webui.sh',
+                      'bin/menghua_ace5pro_webui.sh',
                       'META-INF/com/google/android/update-binary',
                       'META-INF/com/google/android/updater-script']
           for rel in required:
@@ -318,7 +319,7 @@ jobs:
           # 白名单打包：仅允许模块运行必需文件 + 内置 APK 资产
           ALLOW_FILES = {
               'module.prop', 'customize.sh', 'action.sh', 'service.sh', 'post-fs-data.sh',
-              'uninstall.sh', 'menghua_ace5pro.conf', 'README.md',
+              'uninstall.sh', 'menghua_tempo.conf', 'README.md',
               'banner_custom.jpg', 'LICENSE',
               'META-INF/com/google/android/update-binary',
               'META-INF/com/google/android/updater-script',
@@ -338,7 +339,7 @@ jobs:
           # 读取版本号
           prop = io.open(os.path.join(BASE, 'module.prop'), encoding='utf-8').read()
           version = re.search(r'^version=(.+)$', prop, re.M).group(1).strip().replace('\r', '')
-          out_name = 'ace5pro-menghua-tool-%s.zip' % version
+          out_name = 'menghua-tempo-ace5pro-%s.zip' % version
 
           files = []
           for rel in sorted(ALLOW_FILES):
@@ -382,8 +383,8 @@ jobs:
 
           with zipfile.ZipFile(out_name, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
               for full, rel in files:
-                  if rel == 'action.sh':
-                      # 管理器「操作」按钮入口必须恒为 0755（不依赖工作区文件权限）
+                  if rel == 'action.sh' or rel.startswith('bin/') and rel.endswith('.sh'):
+                      # 管理器「操作」按钮入口与 WebUI 薄包装必须恒为 0755（不依赖工作区文件权限）
                       add_artifact(zf, rel, full, 0o755)
                   else:
                       zf.write(full, rel)
@@ -396,11 +397,15 @@ jobs:
               add_artifact(zf, 'lib/zram/oplus_bsp_hybridswap_zram_c16.ko', zram_ko_c16, 0o644)
               # 内置 APK 壳（首次设置向导里一键安装/更新）
               apk_dir = os.path.join(BASE, 'apk')
+              # V3.4.0：新名 menghua-tempo-*.apk 优先；APK 线未合流前兼容回退旧名。
               apk_cands = sorted([n for n in os.listdir(apk_dir)
-                                  if n.startswith('menghua-ace5pro-toolbox-') and n.endswith('.apk')])
+                                  if n.startswith('menghua-tempo-') and n.endswith('.apk')])
               if not apk_cands:
-                  raise SystemExit('缺少内置 APK 资产（apk/menghua-ace5pro-toolbox-*.apk）')
-              zf.write(os.path.join(apk_dir, apk_cands[-1]), 'apk/menghua_ace5pro_toolbox.apk')
+                  apk_cands = sorted([n for n in os.listdir(apk_dir)
+                                      if n.startswith('menghua-ace5pro-toolbox-') and n.endswith('.apk')])
+              if not apk_cands:
+                  raise SystemExit('缺少内置 APK 资产（apk/menghua-tempo-*.apk 或回退 apk/menghua-ace5pro-toolbox-*.apk）')
+              zf.write(os.path.join(apk_dir, apk_cands[-1]), 'apk/menghua_tempo.apk')
               shell = io.open(os.path.join(apk_dir, 'shell.prop'), encoding='utf-8').read()
               sv = re.search(r'^versionCode=(.+)$', shell, re.M).group(1).strip().replace('\r', '')
               zi_ver = zipfile.ZipInfo('apk/version')
@@ -416,7 +421,7 @@ jobs:
               names = zf.namelist()
               bad = [n for n in names if '\\' in n]
               assert not bad, '发现反斜杠路径: %s' % bad[:3]
-              allowed = set(ALLOW_FILES) | {'apk/menghua_ace5pro_toolbox.apk', 'apk/version',
+              allowed = set(ALLOW_FILES) | {'apk/menghua_tempo.apk', 'apk/version',
                                              'bin/menghua_core', 'bin/ko/6.6-android15-8-4k.ko',
                                              'lib/zram/oplus_bsp_hybridswap_zram_c17.ko',
                                              'lib/zram/oplus_bsp_hybridswap_zram_c16.ko'}
@@ -438,13 +443,14 @@ jobs:
               for req in ('module.prop', 'banner_custom.jpg', 'webroot/app.js',
                           'service.sh', 'post-fs-data.sh', 'uninstall.sh', 'customize.sh',
                           'action.sh',
-                          'bin/menghua_core', 'bin/menghua_ace5pro_webui.sh',
+                          'bin/menghua_core', 'bin/menghua_tempo_webui.sh',
+                          'bin/menghua_ace5pro_webui.sh',
                           'bin/ko/6.6-android15-8-4k.ko',
                           'lib/zram/oplus_bsp_hybridswap_zram_c17.ko',
                           'lib/zram/oplus_bsp_hybridswap_zram_c16.ko',
                           'META-INF/com/google/android/update-binary',
                           'META-INF/com/google/android/updater-script',
-                          'apk/menghua_ace5pro_toolbox.apk', 'apk/version'):
+                          'apk/menghua_tempo.apk', 'apk/version'):
                   assert req in names, '缺少必需文件: ' + req
               assert 'bin/menghua_ace5pro_power_policy.ko' not in names, 'ZIP 包含旧版 V2.4.2 .ko'
               assert 'bin/menghua_ace5pro_power_policy.sh' not in names, 'ZIP 包含已归档 Shell 主控'
@@ -463,6 +469,7 @@ jobs:
           name: release-files
           path: |
             ${{ steps.build.outputs.zip }}
+            apk/menghua-tempo-*.apk
             apk/menghua-ace5pro-toolbox-*.apk
           if-no-files-found: error
 
@@ -473,7 +480,8 @@ jobs:
         run: |
           VERSION="${GITHUB_REF#refs/tags/}"
           {
-            printf '## 梦华 Ace 5 Pro 工具箱 %s\n\n' "$VERSION"
+            printf '## 梦华萤律 %s\n\n' "$VERSION"
+            printf '> 原「梦华 Ace 5 Pro 工具箱」已正式升级更名为「梦华萤律（Menghua Tempo）」，可选桌面应用更名为「萤律」。\n\n'
             printf '`versionCode=%s`\n\n' "${{ steps.ver.outputs.versionCode }}"
             awk -v ver="## $VERSION" '
               $0 == ver { flag=1; next }
@@ -499,8 +507,9 @@ jobs:
         with:
           files: |
             ${{ steps.build.outputs.zip }}
+            apk/menghua-tempo-*.apk
             apk/menghua-ace5pro-toolbox-*.apk
-          name: ${{ steps.ver.outputs.version }}
+          name: 梦华萤律 ${{ steps.ver.outputs.version }}｜一加 Ace 5 Pro
           generate_release_notes: false
           body_path: release_body.md
 
@@ -512,7 +521,8 @@ jobs:
           ZIP="${{ steps.build.outputs.zip }}"
           SHA=$(sha256sum "$ZIP" | cut -d' ' -f1)
           APK="apk/${{ steps.apk.outputs.apk }}"
-          [ -f "$APK" ] || APK=$(ls apk/menghua-ace5pro-toolbox-*.apk | head -1)
+          [ -f "$APK" ] || APK=$(ls apk/menghua-tempo-*.apk 2>/dev/null | head -1)
+          [ -f "$APK" ] || APK=$(ls apk/menghua-ace5pro-toolbox-*.apk 2>/dev/null | head -1)
           APK_NAME=$(basename "$APK")
           APK_SHA=$(sha256sum "$APK" | cut -d' ' -f1)
           REPO="${{ github.repository }}"

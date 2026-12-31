@@ -1,4 +1,4 @@
-package com.menghua.ace5pro;
+package com.menghua.tempo;
 
 import android.util.Log;
 
@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class ShellExecutor {
 
-    private static final String TAG = "MenghuaShell";
+    private static final String TAG = "TempoShell";
     private static final String MARKER_PREFIX = "__MENGHUA_DONE_";
     private static final long DEFAULT_TIMEOUT_MS = 25000L;
 
@@ -187,7 +187,7 @@ public final class ShellExecutor {
 
             // 轻量探针：确认 su 真能执行命令并返回输出，再锁定为可用路径
             if (!probeShell(r, w)) {
-            String em = path + " → probe_failed";
+                String em = path + " → probe_failed";
                 lastError = lastError.isEmpty() ? em : (lastError + "\n" + em);
                 Log.w(TAG, "su 探针失败: " + path);
                 try { w.close(); } catch (Exception ignored) {

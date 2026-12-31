@@ -14,7 +14,18 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::device::{parse_kmi_key, PlatformCaps, ProtoDisableMode};
 
-pub const MODULE_VERSION: &str = "v3.3.0";
+pub const MODULE_VERSION: &str = "v3.4.0";
+/// V3.4.0 模块新名片（`module.prop` 的 `id=`）。
+pub const MODULE_ID: &str = "menghua_tempo";
+/// V3.4.0 前身模块 ID（跨 ID 升级后旧目录保留至重启清理）。
+pub const LEGACY_MODULE_ID: &str = "menghua_ace5pro";
+pub const CONF_FILE: &str = "menghua_tempo.conf";
+pub const LEGACY_CONF_FILE: &str = "menghua_ace5pro.conf";
+pub const LOG_FILE: &str = "menghua_tempo.log";
+pub const LEGACY_LOG_FILE: &str = "menghua_ace5pro.log";
+/// 新模块默认目录与旧目录（用于缺省回退）。
+pub const DEFAULT_MODULE_DIR: &str = "/data/adb/modules/menghua_tempo";
+pub const LEGACY_MODULE_DIR: &str = "/data/adb/modules/menghua_ace5pro";
 /// Monotonic kernel module ABI version; must match `CVCHG_KO_ABI` in `src/cvchg.c`.
 /// Bumped whenever hooks/params change so soft-reboot/in-place upgrades hot-replace stale `cvchg.ko`.
 pub const EXPECTED_KO_ABI: i64 = 10;
@@ -222,6 +233,7 @@ pub struct SysEnv {
     /// 阶段 4A：设备树缓存失效键（boot_id）。
     pub boot_id_file: PathBuf,
     pub osrelease_file: PathBuf,
+    pub proc_version_file: PathBuf,
     pub dry_run: bool,
     pub env_overrides: SysEnvOverrides,
 }
@@ -269,14 +281,14 @@ impl SysEnv {
                 .filter(|s| !s.trim().is_empty())
                 .map(PathBuf::from)
                 .or_else(Self::detect_mod_dir)
-                .unwrap_or_else(|| PathBuf::from("/data/adb/modules/menghua_ace5pro")),
+                .unwrap_or_else(Self::default_mod_dir),
         );
 
         let conf_path = std::env::var("CONF")
             .ok()
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|| mod_dir.join("menghua_ace5pro.conf"));
+            .unwrap_or_else(|| mod_dir.join(CONF_FILE));
 
         let log_dir = std::env::var("LOG_DIR")
             .ok()
@@ -316,6 +328,7 @@ impl SysEnv {
             .map(PathBuf::from);
         let boot_id_file = env_path("BOOT_ID_FILE", "/proc/sys/kernel/random/boot_id");
         let osrelease_file = env_path("OSRELEASE_FILE", "/proc/sys/kernel/osrelease");
+        let proc_version_file = env_path("PROC_VERSION_FILE", "/proc/version");
         let dry_run = std::env::var("DRY_RUN").ok().as_deref() == Some("1");
 
         let env_overrides = SysEnvOverrides {
@@ -356,6 +369,7 @@ impl SysEnv {
             dt_term_coeff_file,
             boot_id_file,
             osrelease_file,
+            proc_version_file,
             dry_run,
             env_overrides,
         }
@@ -434,7 +448,8 @@ impl SysEnv {
         if parent.file_name().and_then(|n| n.to_str()) == Some("bin") {
             let grand = parent.parent()?;
             if grand.join("module.prop").is_file()
-                || grand.join("menghua_ace5pro.conf").is_file()
+                || grand.join(CONF_FILE).is_file()
+                || grand.join(LEGACY_CONF_FILE).is_file()
                 || grand.join("cvchg.conf").is_file()
             {
                 return Some(grand.to_path_buf());
@@ -444,6 +459,34 @@ impl SysEnv {
             return Some(parent.to_path_buf());
         }
         None
+    }
+
+    /// V3.4.0：默认模块目录。新目录优先；若新目录不存在而旧前身目录存在则兼容回退旧目录。
+    fn default_mod_dir() -> PathBuf {
+        let new_dir = PathBuf::from(DEFAULT_MODULE_DIR);
+        if new_dir.is_dir() {
+            return new_dir;
+        }
+        let old_dir = PathBuf::from(LEGACY_MODULE_DIR);
+        if old_dir.is_dir() {
+            return old_dir;
+        }
+        new_dir
+    }
+
+    /// V3.4.0：配置读取路径。`conf_path` 恒为新名（写盘统一落此）；仅当新名不存在且
+    /// 同目录旧名 `menghua_ace5pro.conf` 存在时回退读旧名。
+    pub fn conf_read_path(&self) -> PathBuf {
+        if self.conf_path.is_file() {
+            return self.conf_path.clone();
+        }
+        if let Some(dir) = self.conf_path.parent() {
+            let legacy = dir.join(LEGACY_CONF_FILE);
+            if legacy.is_file() {
+                return legacy;
+            }
+        }
+        self.conf_path.clone()
     }
 
     pub fn ht_hold_file(&self) -> PathBuf {
@@ -494,7 +537,16 @@ impl SysEnv {
     }
 
     pub fn log_file(&self) -> PathBuf {
-        self.log_dir.join("menghua_ace5pro.log")
+        let new_log = self.log_dir.join(LOG_FILE);
+        if new_log.is_file() {
+            return new_log;
+        }
+        let old_log = self.log_dir.join(LEGACY_LOG_FILE);
+        if old_log.is_file() {
+            old_log
+        } else {
+            new_log
+        }
     }
 
     pub fn kmi_gate_file(&self) -> PathBuf {
@@ -753,6 +805,19 @@ pub fn now_ms() -> u64 {
 /// 单调时钟整数秒（`/proc/uptime`），供看门狗/低电驻留/触控缓存使用。
 pub fn mono_secs() -> i64 {
     (now_ms() / 1000) as i64
+}
+
+/// V3.4.0：Unix 纪元毫秒（墙钟）。失败回退单调时钟，保证 > 0。
+pub fn unix_epoch_ms() -> u64 {
+    let v = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    if v == 0 {
+        now_ms()
+    } else {
+        v
+    }
 }
 
 /// `CLOCK_MONOTONIC` 秒（与 dmesg 打印时间戳同源），供握手采集锚点使用。

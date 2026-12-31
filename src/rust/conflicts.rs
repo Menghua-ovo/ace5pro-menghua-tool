@@ -520,7 +520,9 @@ pub fn scan_conflicts_in_roots(
                     .to_str()
                     .map(|s| (s.to_string(), e.path()))
             })
-            .filter(|(fname, _)| !fname.starts_with('.') && fname != self_id)
+            .filter(|(fname, _)| {
+                !fname.starts_with('.') && fname != self_id && fname != crate::sys::MODULE_ID
+            })
             .collect();
         entries.sort_by(|a, b| a.0.cmp(&b.0));
         for (fname, path) in entries {
@@ -539,13 +541,31 @@ pub fn scan_conflicts_in_roots(
     dirs.sort_by(|a, b| a.0.cmp(&b.0));
 
     for (fname, path, any_inactive) in dirs {
+        // V3.4.0：旧前身 menghua_ace5pro 若已带 disable/remove（跨 ID 升级退役待清理态），
+        // 视为本家已退役前身，跳过冲突报警（不进入 scanned_total / conflicts）。
+        if fname == LEGACY_SELF_ID && any_inactive {
+            continue;
+        }
         report.scanned_total += 1;
         let (info, conflict) = inspect_module_dir(&path, &fname, any_inactive, cfg, decisions);
         if info.active {
             report.active_total += 1;
         }
         report.modules.push(info);
-        if let Some(c) = conflict {
+        if let Some(mut c) = conflict {
+            // 极端情况：旧前身未带 disable/remove 仍处于启用态 → 同源旧版并存提示停用旧版。
+            if fname == LEGACY_SELF_ID {
+                c.reason = format!(
+                    "同源旧版并存：旧版「梦华工具箱」模块仍处于启用状态，请停用或卸载旧版 {}",
+                    LEGACY_SELF_ID
+                );
+                if c.level == "high" {
+                    c.level = "warn";
+                }
+                if !c.domains.contains(&"charging") {
+                    c.domains.push("charging");
+                }
+            }
             report.conflicts.push(c);
         }
     }
@@ -558,12 +578,15 @@ pub fn scan_conflicts_in_roots(
     report
 }
 
+/// V3.4.0 前身模块 ID（跨 ID 升级后旧目录保留至重启清理）。
+const LEGACY_SELF_ID: &str = crate::sys::LEGACY_MODULE_ID;
+
 fn self_id_of(env: &SysEnv) -> String {
     env.mod_dir
         .file_name()
         .and_then(|s| s.to_str())
         .filter(|s| !s.is_empty())
-        .unwrap_or("menghua_ace5pro")
+        .unwrap_or(crate::sys::MODULE_ID)
         .to_string()
 }
 

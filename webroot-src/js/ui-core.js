@@ -1,8 +1,8 @@
-/* 梦华 Ace 5 Pro 工具箱 WebUI —— ui-core 模块（由 webroot-src 构建为 webroot/app.js） */
-import { ACCENT_DEFAULT, ACCENT_KEY, UI_STYLE_KEY, UI_STYLE_LABELS, UI_STYLE_ORDER, UI_THEME_KEY } from "./constants.js";
-import { $, onEl, setBridgeToast } from "./bridge.js";
+/* 梦华萤律（Menghua Tempo）WebUI —— ui-core 模块（由 webroot-src 构建为 webroot/app.js） */
+import { ACCENT_DEFAULT, ACCENT_KEY, TEMPO_MINT_DARK, TEMPO_MINT_LIGHT, UI_DENSITY_KEY, UI_FONT_SCALE_KEY, UI_PREFS_MIGRATED_KEY, UI_STYLE_KEY, UI_STYLE_LABELS, UI_STYLE_ORDER, UI_THEME_KEY, UI_THEME_PRESET_KEY } from "./constants.js";
+import { $, getShellFeatures, hasKsu, onEl, readModuleUiPrefs, setBridgeToast, writeModuleUiPrefs } from "./bridge.js";
 import { readUiPref, runtime, state, writeUiPref } from "./state.js";
-import { rectsIntersect } from "./strategy.js";
+import { computeEffectiveFontScale, rectsIntersect } from "./strategy.js";
 
 var toastTimer = null;
 
@@ -627,9 +627,14 @@ export function closeOptionSheet() {
   }, 270);
 }
 
-export function openModal(title, body, onConfirm) {
+export function openModal(title, body, onConfirm, opts) {
+  opts = opts || {};
   $("modalTitle").textContent = title;
   $("modalBody").textContent = body;
+  var confirmBtn = $("modalConfirm");
+  var cancelBtn = $("modalCancel");
+  if (confirmBtn) confirmBtn.textContent = opts.confirmText || "确认";
+  if (cancelBtn) cancelBtn.textContent = opts.cancelText || "取消";
   runtime.modalCallback = onConfirm || null;
   var mb = $("modalBackdrop");
   var wasHidden = mb.hidden;
@@ -815,7 +820,37 @@ export function tryFullscreen() {
   } catch (e) {}
 }
 
-function applyThemeMode(mode, notify) {
+function isResolvedDarkTheme() {
+  var root = document.documentElement;
+  var mode = root ? (root.getAttribute("data-theme") || "auto") : "auto";
+  var prefersDark = !!(typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  return mode === "dark" || (mode !== "light" && prefersDark);
+}
+
+var uiPrefsSyncTimer = 0;
+export function collectUiPrefsSnapshot() {
+  return {
+    v: 1,
+    uiStyle: readUiPref(UI_STYLE_KEY, "miuix"),
+    themeMode: readUiPref(UI_THEME_KEY, "auto"),
+    amoledDark: readUiPref("mht_amoled_dark", "0"),
+    accent: readUiPref(ACCENT_KEY, ACCENT_DEFAULT),
+    themePreset: readUiPref(UI_THEME_PRESET_KEY, "default"),
+    fontScaleMode: readUiPref(UI_FONT_SCALE_KEY, "system"),
+    uiDensity: readUiPref(UI_DENSITY_KEY, "expert")
+  };
+}
+
+export function scheduleUiPrefsSync() {
+  if (!hasKsu()) return;
+  if (uiPrefsSyncTimer) clearTimeout(uiPrefsSyncTimer);
+  uiPrefsSyncTimer = setTimeout(function () {
+    uiPrefsSyncTimer = 0;
+    writeModuleUiPrefs(collectUiPrefsSnapshot()).catch(function () {});
+  }, 350);
+}
+
+function applyThemeMode(mode, notify, skipSync) {
   var next = (mode === "light" || mode === "dark") ? mode : "auto";
   if (next === "auto") document.documentElement.removeAttribute("data-theme");
   else document.documentElement.setAttribute("data-theme", next);
@@ -830,7 +865,9 @@ function applyThemeMode(mode, notify) {
   if (notify) {
     toast(next === "auto" ? "已跟随系统外观" : (next === "dark" ? "已切换到暗色主题" : "已切换到亮色主题"));
   }
+  refreshAccentForTheme();
   syncNativeSystemBars();
+  if (!skipSync) scheduleUiPrefsSync();
   try { window.dispatchEvent(new CustomEvent("mht:appearance-change")); } catch (e) {}
 }
 
@@ -840,9 +877,7 @@ export function syncNativeSystemBars() {
     var ksu = window.ksu;
     if (!ksu || typeof ksu.syncSystemBars !== "function") return;
     var root = document.documentElement;
-    var mode = root.getAttribute("data-theme") || "auto";
-    var prefersDark = !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
-    var isDark = mode === "dark" || (mode !== "light" && prefersDark);
+    var isDark = isResolvedDarkTheme();
     var isAmoled = root.classList.contains("amoled-dark");
     ksu.syncSystemBars(!!isDark, !!isAmoled);
   } catch (e) {}
@@ -851,11 +886,14 @@ export function syncNativeSystemBars() {
 export function initTheme() {
   var saved = "auto";
   saved = readUiPref(UI_THEME_KEY, "auto");
-  applyThemeMode(saved, false);
+  applyThemeMode(saved, false, true);
   try {
     if (window.matchMedia) {
       var mq = window.matchMedia("(prefers-color-scheme: dark)");
-      var onScheme = function () { syncNativeSystemBars(); };
+      var onScheme = function () {
+        refreshAccentForTheme();
+        syncNativeSystemBars();
+      };
       if (mq.addEventListener) mq.addEventListener("change", onScheme);
       else if (mq.addListener) mq.addListener(onScheme);
     }
@@ -877,7 +915,7 @@ function getUiStyle() {
   return UI_STYLE_ORDER.indexOf(s) >= 0 ? s : "miuix";
 }
 
-function applyUiStyle(style, notify) {
+function applyUiStyle(style, notify, skipSync) {
   var next = UI_STYLE_ORDER.indexOf(style) >= 0 ? style : "miuix";
   document.documentElement.setAttribute("data-ui-style", next);
   writeUiPref(UI_STYLE_KEY, next);
@@ -892,6 +930,8 @@ function applyUiStyle(style, notify) {
 
   if (notify) toast("界面风格：" + UI_STYLE_LABELS[next]);
   syncNativeSystemBars();
+  syncBottomSafePad();
+  if (!skipSync) scheduleUiPrefsSync();
   try { window.dispatchEvent(new CustomEvent("mht:appearance-change")); } catch (e) {}
 }
 
@@ -903,11 +943,11 @@ export function initUiStyle() {
     });
   }
   // 顶栏已移除快速切换按钮，风格仅由设置页分段控件控制
-  applyUiStyle(getUiStyle(), false);
+  applyUiStyle(getUiStyle(), false, true);
 }
 
-// ---- 强调色 ----
-// 双风格共用同一强调色偏好，写入 CSS 变量 --mx-primary 系列。
+// ---- 强调色与 2A「萤律青」招牌主题方案 ----
+// 双风格共用同一强调色偏好，写入 CSS 变量 --mx-primary 系列；深色亮底按钮强制配深色字。
 function isHexColor(v) {
   return typeof v === "string" && /^#[0-9a-fA-F]{6}$/.test(v);
 }
@@ -920,25 +960,105 @@ function hexToRgb(hex) {
   };
 }
 
-// 按亮度选择白字或黑字，保证按钮文字对比度
+// 按 WCAG 相对亮度选择白字或深色字，保证按钮文字对比度 >= 4.5:1
 function readableOn(hex) {
   var c = hexToRgb(hex);
   var lum = (0.299 * c.r + 0.587 * c.g + 0.114 * c.b) / 255;
-  return lum > 0.62 ? "#16181d" : "#ffffff";
+  return lum > 0.56 ? "#0b1a1e" : "#ffffff";
 }
 
-function applyAccent(hex, notify) {
-  var next = isHexColor(hex) ? hex.toLowerCase() : ACCENT_DEFAULT;
-  var root = document.documentElement;
-  var c = hexToRgb(next);
+function mixRgbWithWhite(hex, ratio) {
+  var c = hexToRgb(hex);
+  var r = Math.round(c.r * ratio + 255 * (1 - ratio));
+  var g = Math.round(c.g * ratio + 255 * (1 - ratio));
+  var b = Math.round(c.b * ratio + 255 * (1 - ratio));
+  var toHex = function (n) { var s = Math.max(0, Math.min(255, n)).toString(16); return s.length === 1 ? "0" + s : s; };
+  return "#" + toHex(r) + toHex(g) + toHex(b);
+}
 
-  // 只注入"原始强调色"；所有派生色（按下态/浅底/暗色版）交给各风格 CSS
-  // 用 color-mix 按当前主题计算，避免内联值把暗色主题和 Material 容器色锁死。
+function syncPresetButtons(presetId) {
+  var pBtns = document.querySelectorAll(".theme-preset-btn[data-theme-preset]");
+  for (var i = 0; i < pBtns.length; i++) {
+    var on = pBtns[i].getAttribute("data-theme-preset") === presetId;
+    pBtns[i].classList.toggle("active", on);
+    pBtns[i].setAttribute("aria-pressed", on ? "true" : "false");
+  }
+}
+
+function refreshAccentForTheme() {
+  var preset = readUiPref(UI_THEME_PRESET_KEY, "default");
+  if (preset === "tempo_mint") {
+    applyThemePreset("tempo_mint", false, true);
+  } else {
+    applyAccent(getAccent(), false, true);
+  }
+}
+
+export function applyThemePreset(presetId, notify, skipSync) {
+  var pid = presetId === "tempo_mint" ? "tempo_mint" : "default";
+  state.themePreset = pid;
+  writeUiPref(UI_THEME_PRESET_KEY, pid);
+  var root = document.documentElement;
+  if (pid === "tempo_mint") {
+    root.setAttribute("data-theme-preset", "tempo_mint");
+    var dark = isResolvedDarkTheme();
+    var effHex = dark ? TEMPO_MINT_DARK : TEMPO_MINT_LIGHT;
+    var c = hexToRgb(effHex);
+    root.style.setProperty("--accent-base", effHex);
+    root.style.setProperty("--accent-rgb", c.r + "," + c.g + "," + c.b);
+    root.style.setProperty("--md-primary", effHex);
+    root.style.setProperty("--md-on-primary", dark ? "#072524" : "#ffffff");
+    root.style.setProperty("--mx-on-primary", dark ? "#072524" : "#ffffff");
+    writeUiPref(ACCENT_KEY, TEMPO_MINT_LIGHT);
+    syncPresetButtons("tempo_mint");
+    var sws = document.querySelectorAll(".accent-swatch[data-accent]");
+    for (var i = 0; i < sws.length; i++) {
+      var isMint = String(sws[i].getAttribute("data-accent")).toLowerCase() === TEMPO_MINT_LIGHT;
+      sws[i].classList.toggle("active", isMint);
+      sws[i].setAttribute("aria-pressed", isMint ? "true" : "false");
+    }
+    var picker = $("accentColor");
+    if (picker) picker.value = effHex;
+    var hexIn = $("accentHex");
+    if (hexIn && document.activeElement !== hexIn) hexIn.value = effHex.toUpperCase();
+    var tip = $("accentTip");
+    if (tip) {
+      tip.textContent = "已启用「萤律青（Tempo Mint）」候选主题：亮色深青 #0B6B68 / 深色薄荷青 #5CE6CC（对比度 ≥5.4:1，不覆盖保护语义色）。";
+    }
+    if (notify) toast("已切换主题方案：萤律青");
+    if (!skipSync) scheduleUiPrefsSync();
+    try { window.dispatchEvent(new CustomEvent("mht:appearance-change")); } catch (e) {}
+    return;
+  }
+  root.removeAttribute("data-theme-preset");
+  syncPresetButtons("default");
+  applyAccent(ACCENT_DEFAULT, notify, skipSync);
+}
+
+function applyAccent(hex, notify, skipSync) {
+  var next = isHexColor(hex) ? hex.toLowerCase() : ACCENT_DEFAULT;
+  var isMintHex = next === TEMPO_MINT_LIGHT || next === TEMPO_MINT_DARK;
+  if (isMintHex && !skipSync) {
+    applyThemePreset("tempo_mint", notify, skipSync);
+    return;
+  }
+  var root = document.documentElement;
+  if (!isMintHex) {
+    root.removeAttribute("data-theme-preset");
+    state.themePreset = "default";
+    writeUiPref(UI_THEME_PRESET_KEY, "default");
+    syncPresetButtons(next === ACCENT_DEFAULT ? "default" : "");
+  }
+  var c = hexToRgb(next);
+  var dark = isResolvedDarkTheme();
+  var btnBgForContrast = dark ? mixRgbWithWhite(next, 0.72) : next;
+  var onPrimary = readableOn(btnBgForContrast);
+
   root.style.setProperty("--accent-base", next);
   root.style.setProperty("--accent-rgb", c.r + "," + c.g + "," + c.b);
-  root.style.setProperty("--md-primary", next);
-  root.style.setProperty("--md-on-primary", readableOn(next));
-  root.style.setProperty("--mx-on-primary", readableOn(next));
+  root.style.setProperty("--md-primary", dark ? btnBgForContrast : next);
+  root.style.setProperty("--md-on-primary", onPrimary);
+  root.style.setProperty("--mx-on-primary", onPrimary);
 
   writeUiPref(ACCENT_KEY, next);
 
@@ -960,6 +1080,7 @@ function applyAccent(hex, notify) {
   }
 
   if (notify) toast("强调色已更新：" + next.toUpperCase());
+  if (!skipSync) scheduleUiPrefsSync();
   try { window.dispatchEvent(new CustomEvent("mht:appearance-change")); } catch (e) {}
 }
 
@@ -973,7 +1094,19 @@ export function initAccent() {
   var sws = document.querySelectorAll(".accent-swatch[data-accent]");
   for (var i = 0; i < sws.length; i++) {
     sws[i].addEventListener("click", function () {
-      applyAccent(this.getAttribute("data-accent"), true);
+      var val = this.getAttribute("data-accent");
+      if (String(val || "").toLowerCase() === TEMPO_MINT_LIGHT) {
+        applyThemePreset("tempo_mint", true);
+      } else {
+        applyAccent(val, true);
+      }
+    });
+  }
+
+  var presetBtns = document.querySelectorAll(".theme-preset-btn[data-theme-preset]");
+  for (var pi = 0; pi < presetBtns.length; pi++) {
+    presetBtns[pi].addEventListener("click", function () {
+      applyThemePreset(this.getAttribute("data-theme-preset"), true);
     });
   }
 
@@ -989,7 +1122,7 @@ export function initAccent() {
     applyAccent(raw, true);
   });
 
-  onEl("accentResetBtn", "click", function () { applyAccent(ACCENT_DEFAULT, true); });
+  onEl("accentResetBtn", "click", function () { applyThemePreset("default", true); });
 
   onEl("accentColor", "input", function () { applyAccent(this.value, false); });
 
@@ -1000,7 +1133,258 @@ export function initAccent() {
     });
   }
 
-  applyAccent(getAccent(), false);
+  var savedPreset = readUiPref(UI_THEME_PRESET_KEY, "default");
+  if (savedPreset === "tempo_mint") {
+    applyThemePreset("tempo_mint", false, true);
+  } else {
+    syncPresetButtons(getAccent() === ACCENT_DEFAULT ? "default" : "");
+    applyAccent(getAccent(), false, true);
+  }
+}
+
+/* ================= V3.4.0 F11：四档字号缩放与双密度控制 ================= */
+export function applyFontScaleMode(mode, notify, skipSync) {
+  var next = (mode === "100" || mode === "115" || mode === "130") ? mode : "system";
+  state.fontScaleMode = next;
+  writeUiPref(UI_FONT_SCALE_KEY, next);
+  var eff = computeEffectiveFontScale(next, state.hostFontScale);
+  var root = document.documentElement;
+  if (root) {
+    root.setAttribute("data-font-scale-mode", next);
+    root.setAttribute("data-font-scale-large", eff >= 1.15 ? "1" : "0");
+    if (root.style && typeof root.style.setProperty === "function") {
+      root.style.setProperty("--ui-font-scale", String(eff));
+    }
+  }
+  var btns = document.querySelectorAll(".font-scale-btn[data-font-scale]");
+  for (var i = 0; i < btns.length; i++) {
+    var on = btns[i].getAttribute("data-font-scale") === next;
+    btns[i].classList.toggle("active", on);
+    btns[i].setAttribute("aria-pressed", on ? "true" : "false");
+  }
+  var tip = $("fontScaleTip");
+  if (tip) {
+    var pct = Math.round(eff * 100);
+    tip.textContent = next === "system"
+      ? ("当前跟随系统字号（实测比例 " + pct + "%，已防止 WebView 二次叠加放大）。")
+      : ("当前固定字号比例 " + pct + "%；窄屏大字下自动折行并切换单列防裁切。");
+  }
+  syncBottomSafePad();
+  if (notify) {
+    toast(next === "system" ? "字号已设为跟随系统" : ("字号已设为 " + next + "%"));
+  }
+  if (!skipSync) scheduleUiPrefsSync();
+}
+
+export function initFontScale() {
+  var f = getShellFeatures();
+  state.hostFontScale = (f && isFinite(f.hostFontScale) && f.hostFontScale > 0) ? f.hostFontScale : 1.0;
+  var saved = readUiPref(UI_FONT_SCALE_KEY, "system");
+  applyFontScaleMode(saved, false, true);
+
+  var btns = document.querySelectorAll(".font-scale-btn[data-font-scale]");
+  for (var i = 0; i < btns.length; i++) {
+    btns[i].addEventListener("click", function () {
+      applyFontScaleMode(this.getAttribute("data-font-scale"), true);
+    });
+  }
+
+  /* APK V2.5.3 系统字号变更回调（实时刷新「跟随系统」缩放因子） */
+  window.__onHostFontScaleChange = function (scale) {
+    var n = Number(scale);
+    if (!isFinite(n) || n <= 0) return;
+    state.hostFontScale = n;
+    if (state.fontScaleMode === "system") {
+      applyFontScaleMode("system", false, true);
+    }
+  };
+}
+
+export function applyUiDensity(mode, notify, skipSync) {
+  var next = mode === "simple" ? "simple" : "expert";
+  state.uiDensity = next;
+  writeUiPref(UI_DENSITY_KEY, next);
+  if (document.documentElement) {
+    document.documentElement.setAttribute("data-density", next);
+  }
+  var btns = document.querySelectorAll(".density-seg-btn[data-density]");
+  for (var i = 0; i < btns.length; i++) {
+    var on = btns[i].getAttribute("data-density") === next;
+    btns[i].classList.toggle("active", on);
+    btns[i].setAttribute("aria-pressed", on ? "true" : "false");
+  }
+  var tip = $("densityTip");
+  if (tip) {
+    tip.textContent = next === "simple"
+      ? "简洁模式：收敛纯技术细节与长段指引，保护告警与失败回执始终保持可见。"
+      : "专家模式（默认）：完整呈现首页四宫格遥测、功能落地总览与详细技术参数。";
+  }
+  if (notify) {
+    toast(next === "simple" ? "已切换为简洁模式" : "已切换为专家模式");
+  }
+  if (!skipSync) scheduleUiPrefsSync();
+  try { window.dispatchEvent(new CustomEvent("mht:density-change", { detail: { density: next } })); } catch (e) {}
+}
+
+export function initDensity() {
+  var saved = readUiPref(UI_DENSITY_KEY, "expert");
+  applyUiDensity(saved, false, true);
+  var btns = document.querySelectorAll(".density-seg-btn[data-density]");
+  for (var i = 0; i < btns.length; i++) {
+    btns[i].addEventListener("click", function () {
+      applyUiDensity(this.getAttribute("data-density"), true);
+    });
+  }
+}
+
+/* 跨 APK 包名（com.menghua.ace5pro -> com.menghua.tempo）首次启动自动从模块 logs/.ui_prefs.json 回填偏好 */
+export async function syncUiPrefsFromModule() {
+  if (!hasKsu()) return false;
+  if (readUiPref(UI_PREFS_MIGRATED_KEY, "") === "1") return false;
+  var res = await readModuleUiPrefs();
+  if (!res || !res.ok) return false;
+  writeUiPref(UI_PREFS_MIGRATED_KEY, "1");
+  if (!res.exists || !res.prefs) {
+    scheduleUiPrefsSync();
+    return false;
+  }
+  var p = res.prefs;
+  if (p.uiStyle === "miuix" || p.uiStyle === "material") applyUiStyle(p.uiStyle, false, true);
+  if (p.themeMode === "auto" || p.themeMode === "light" || p.themeMode === "dark") applyThemeMode(p.themeMode, false, true);
+  if (p.amoledDark === "1" || p.amoledDark === "0") {
+    writeUiPref("mht_amoled_dark", p.amoledDark);
+    if (document.documentElement) document.documentElement.classList.toggle("amoled-dark", p.amoledDark === "1");
+  }
+  if (p.themePreset === "tempo_mint") {
+    applyThemePreset("tempo_mint", false, true);
+  } else if (typeof p.accent === "string" && isHexColor(p.accent)) {
+    applyAccent(p.accent, false, true);
+  }
+  if (p.fontScaleMode === "system" || p.fontScaleMode === "100" || p.fontScaleMode === "115" || p.fontScaleMode === "130") {
+    applyFontScaleMode(p.fontScaleMode, false, true);
+  }
+  if (p.uiDensity === "simple" || p.uiDensity === "expert") {
+    applyUiDensity(p.uiDensity, false, true);
+  }
+  return true;
+}
+
+/* ================= V3.4.0 5A U12：动态保存栏高度 + 软键盘可见区留白追踪 ================= */
+export function syncBottomSafePad() {
+  var root = document.documentElement;
+  if (!root || !root.style || typeof root.style.setProperty !== "function") return;
+  var sb = $("saveBar");
+  var sbH = 0;
+  if (sb && root.classList && root.classList.contains("has-save-bar")) {
+    var rect = typeof sb.getBoundingClientRect === "function" ? sb.getBoundingClientRect() : null;
+    var measured = (rect && rect.height) ? Math.ceil(rect.height) : (sb.offsetHeight || 68);
+    sbH = Math.max(60, measured);
+  }
+  root.style.setProperty("--save-bar-h", sbH + "px");
+
+  var kbInset = 0;
+  try {
+    if (typeof window !== "undefined" && window.visualViewport) {
+      var vv = window.visualViewport;
+      var diff = Math.round((window.innerHeight || 0) - (vv.height || 0) - (vv.offsetTop || 0));
+      if (diff > 60) kbInset = diff;
+    }
+  } catch (e) {}
+  root.style.setProperty("--kb-inset", kbInset + "px");
+}
+
+export function bindBottomSafePadWatchers() {
+  syncBottomSafePad();
+  window.addEventListener("resize", syncBottomSafePad, { passive: true });
+  try {
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener("resize", syncBottomSafePad, { passive: true });
+      window.visualViewport.addEventListener("scroll", syncBottomSafePad, { passive: true });
+    }
+  } catch (e) {}
+  document.addEventListener("focusin", function (e) {
+    var t = e && e.target;
+    if (!t || (t.tagName !== "INPUT" && t.tagName !== "TEXTAREA")) return;
+    setTimeout(function () {
+      syncBottomSafePad();
+      if (typeof t.scrollIntoView === "function") {
+        try { t.scrollIntoView({ block: "nearest", behavior: "smooth" }); } catch (err) {}
+      }
+    }, 180);
+  });
+}
+
+/* ================= V3.4.0 5A：四态原子组件与就近字段提示辅助器（仅使用安全 DOM API） ================= */
+export function createInlineNotice(level, text, action) {
+  var wrap = document.createElement("div");
+  wrap.className = "inline-notice inline-notice--" + (level || "info");
+  wrap.setAttribute("role", (level === "danger" || level === "warn") ? "alert" : "status");
+  var icon = document.createElement("span");
+  icon.className = "inline-notice__ico";
+  icon.setAttribute("aria-hidden", "true");
+  icon.textContent = level === "danger" ? "!" : (level === "warn" ? "⚠" : (level === "ok" ? "✓" : "i"));
+  var body = document.createElement("span");
+  body.className = "inline-notice__text";
+  body.textContent = String(text || "");
+  wrap.appendChild(icon);
+  wrap.appendChild(body);
+  if (action && action.label && typeof action.onClick === "function") {
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "inline-notice__btn";
+    btn.textContent = action.label;
+    btn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      action.onClick();
+    });
+    wrap.appendChild(btn);
+  }
+  return wrap;
+}
+
+export function setFieldError(inputOrId, msg) {
+  var inp = typeof inputOrId === "string" ? $(inputOrId) : inputOrId;
+  if (!inp) return;
+  var field = inp.closest ? inp.closest(".field") : inp.parentNode;
+  if (!field) return;
+  var errEl = field.querySelector ? field.querySelector(".field-error") : null;
+  var text = String(msg || "").trim();
+  if (!text) {
+    if (errEl) errEl.hidden = true;
+    inp.classList && inp.classList.remove("is-invalid");
+    if (typeof inp.removeAttribute === "function") inp.removeAttribute("aria-invalid");
+    return;
+  }
+  if (!errEl) {
+    errEl = document.createElement("small");
+    errEl.className = "field-error";
+    errEl.setAttribute("role", "alert");
+    field.appendChild(errEl);
+  }
+  errEl.textContent = "!" + " " + text;
+  errEl.hidden = false;
+  inp.classList && inp.classList.add("is-invalid");
+  if (typeof inp.setAttribute === "function") inp.setAttribute("aria-invalid", "true");
+}
+
+export function setFieldDraftDiff(inputOrId, text) {
+  var inp = typeof inputOrId === "string" ? $(inputOrId) : inputOrId;
+  if (!inp) return;
+  var field = inp.closest ? inp.closest(".field") : inp.parentNode;
+  if (!field) return;
+  var diffEl = field.querySelector ? field.querySelector(".field-draft-diff") : null;
+  var clean = String(text || "").trim();
+  if (!clean) {
+    if (diffEl) diffEl.hidden = true;
+    return;
+  }
+  if (!diffEl) {
+    diffEl = document.createElement("small");
+    diffEl.className = "field-draft-diff";
+    field.appendChild(diffEl);
+  }
+  diffEl.textContent = clean;
+  diffEl.hidden = false;
 }
 
 // 返回顶部：仅当前 tab 面板滚动超过阈值时显示

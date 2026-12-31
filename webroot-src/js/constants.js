@@ -1,15 +1,21 @@
-/* 梦华 Ace 5 Pro 工具箱 WebUI —— constants 模块（由 webroot-src 构建为 webroot/app.js） */
+/* 梦华萤律（Menghua Tempo）WebUI —— constants 模块（由 webroot-src 构建为 webroot/app.js） */
 
-export var DEFAULT_MODULE_DIR = "/data/adb/modules/menghua_ace5pro";
+export var DEFAULT_MODULE_DIR = "/data/adb/modules/menghua_tempo";
 export var POLL_MS = 2500;
 export var OP_TIMEOUT_MS = 25000;
-export var CSV_NAME_RE = /^(?:menghua_ace5pro-run|cvchg-run)-[0-9]{1,20}\.csv(\.gz)?$/;
+export var CSV_NAME_RE = /^(?:menghua_tempo-run|menghua_ace5pro-run|cvchg-run)-[0-9]{1,20}\.csv(\.gz)?$/;
 export var UI_STYLE_KEY = "mht_ui_style";
 export var UI_THEME_KEY = "mht_theme";
+export var UI_FONT_SCALE_KEY = "mht_font_scale";
+export var UI_DENSITY_KEY = "mht_density";
+export var UI_THEME_PRESET_KEY = "mht_theme_preset";
+export var UI_PREFS_MIGRATED_KEY = "mht_prefs_migrated_v340";
 export var UI_STYLE_LABELS = { miuix: "MIUIX", material: "Material 3" };
 export var UI_STYLE_ORDER = ["miuix", "material"];
 export var ACCENT_KEY = "mht_accent";
 export var ACCENT_DEFAULT = "#3482ff";
+export var TEMPO_MINT_LIGHT = "#0b6b68";
+export var TEMPO_MINT_DARK = "#5ce6cc";
 export var DTBO_TOOL_PKG = "com.menghuaovo.ace5pro.dtbotweaker";
 export var DTBO_REPO_URL = "https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker";
 
@@ -215,6 +221,7 @@ export var HOOK_FAIL_SHORT = {
   none: "无",
   susfs_uname_spoof: "疑似 SuSFS 伪装 uname",
   nonstandard_kmi: "非标准 KMI",
+  ko_not_available: "当前内核不在内置 KO 支持范围",
   insmod_pending_guard: "防砖崩溃循环守卫",
   selinux_denied: "SELinux/权限拒载",
   vermagic_crc_mismatch: "vermagic/CRC 不匹配",
@@ -226,11 +233,12 @@ export var HOOK_FAIL_TEXT = {
   none: "",
   susfs_uname_spoof: "检测到非标准 KMI / 疑似 SuSFS 伪装 uname：/proc/version 可解析出标准 GKI KMI，但 uname -r 被改写或两者不一致。请关闭 SuSFS 的 uname 伪装（或恢复原厂 GKI 内核）后重启；模块已 fail-closed 降级用户态控流，不会盲插 KO。",
   nonstandard_kmi: "检测到非标准 KMI：/proc/version 与 uname -r 均无法解析出标准 GKI KMI（内核被改动或非官方内核）。请刷回官方 6.6-android15-8-4k GKI 内核，或接受用户态降级控流；模块不会盲插 KO。",
+  ko_not_available: "当前内核 KMI 不在内置 KO 支持范围（仅支持 6.6-android15-8-4k，常见于非一加 Ace 5 Pro 机型或跨版本内核），已 fail-closed 降级用户态控流，不会盲插 KO。",
   insmod_pending_guard: "上次 insmod 未返回，已触发防砖崩溃循环守卫：本次开机暂停加载 KO。请确认内核与模块版本匹配后重启；若已更换内核，删除 logs/.ko_insmod_pending 后再试。",
   selinux_denied: "KO 加载被 SELinux/权限拒绝（avc denied / permission denied）。请检查 KernelSU 的模块加载权限与 SELinux 策略，不要用强制 insmod 绕过。",
   vermagic_crc_mismatch: "KO vermagic/CRC 不匹配（invalid module format / version magic / no symbol version）。请确认内核为 6.6-android15-8-4k 且 KO 为同版本构建产物，禁止跨 KMI 搬运。",
-  kprobe_register_failed: "KO 已插入但 kprobe 注册失败（探针未就绪）。请查看 dmesg 与 logs/menghua_ace5pro.log；模块已降级用户态控流，不会继续写内核钩子。",
-  unknown: "未知钩子失败原因，已 fail-closed 降级用户态控流。请导出诊断包查看 logs/menghua_ace5pro.log 与 dmesg。"
+  kprobe_register_failed: "KO 已插入但 kprobe 注册失败（探针未就绪）。请查看 dmesg 与 logs/menghua_tempo.log；模块已降级用户态控流，不会继续写内核钩子。",
+  unknown: "未知钩子失败原因，已 fail-closed 降级用户态控流。请导出诊断包查看 logs/menghua_tempo.log 与 dmesg。"
 };
 
 export var SHELL_INJECT_STATE_TEXT = {
@@ -249,8 +257,8 @@ export var LIVE_MAX = 240;
 
 /* ================= 在线更新 ================= */
 export var UPDATE_URLS = [
-  "https://raw.githubusercontent.com/Menghua-ovo/ace5pro-menghua-tool/main/update.json",
-  "https://cdn.jsdelivr.net/gh/Menghua-ovo/ace5pro-menghua-tool@main/update.json"
+  "https://raw.githubusercontent.com/Menghua-ovo/menghua-tempo/main/update.json",
+  "https://cdn.jsdelivr.net/gh/Menghua-ovo/menghua-tempo@main/update.json"
 ];
 export var UPDATE_HOSTS = ["github.com", "raw.githubusercontent.com", "objects.githubusercontent.com", "cdn.jsdelivr.net"];
 

@@ -4,24 +4,33 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
-  <title>梦华 Ace 5 Pro 工具箱（MHT）</title>
+  <title>梦华萤律（Menghua Tempo）</title>
   <!-- 首帧底色防白闪：早于外部样式表声明亮/暗背景 -->
   <style>
-    html { height: 100%; background: #f7f7f7; }
-    html[data-theme="dark"] { background: #000; }
-    @media (prefers-color-scheme: dark) { html:not([data-theme="light"]) { background: #000; } }
+    html { height: 100%; background: #f5f6f8; }
+    html[data-theme="dark"] { background: #101114; }
+    @media (prefers-color-scheme: dark) { html:not([data-theme="light"]) { background: #101114; } }
     body { margin: 0; height: 100%; overflow: hidden; }
   </style>
   <script>
     (function () {
       try {
+        var root = document.documentElement;
+        root.classList.add("is-initial-loading");
         var s = localStorage.getItem("mht_ui_style");
-        if (s === "material" || s === "miuix") {
-          document.documentElement.setAttribute("data-ui-style", s);
-        }
+        if (s === "material" || s === "miuix") root.setAttribute("data-ui-style", s);
         var t = localStorage.getItem("mht_theme");
-        if (t === "light" || t === "dark") {
-          document.documentElement.setAttribute("data-theme", t);
+        if (t === "light" || t === "dark") root.setAttribute("data-theme", t);
+        var d = localStorage.getItem("mht_density");
+        root.setAttribute("data-density", d === "simple" ? "simple" : "expert");
+        var p = localStorage.getItem("mht_theme_preset");
+        if (p === "tempo_mint") root.setAttribute("data-theme-preset", "tempo_mint");
+        var fs = localStorage.getItem("mht_font_scale");
+        if (fs === "100" || fs === "115" || fs === "130") {
+          var v = Number(fs) / 100;
+          root.setAttribute("data-font-scale-mode", fs);
+          root.setAttribute("data-font-scale-large", v >= 1.15 ? "1" : "0");
+          root.style.setProperty("--ui-font-scale", String(v));
         }
       } catch (e) {}
     })();
@@ -42,8 +51,8 @@
       <div class="topbar-inner" id="topbarMain">
         <div class="topbar-left">
           <div class="title-wrap">
-            <h1>梦华 Ace 5 Pro 工具箱</h1>
-            <p class="subtitle">Menghua Tool for Ace 5 Pro</p>
+            <h1>梦华萤律</h1>
+            <p class="subtitle">Menghua Tempo · Ace 5 Pro</p>
           </div>
         </div>
         <div class="topbar-actions">
@@ -136,7 +145,7 @@
           <span class="chip accent is-tappable" id="protoChip" role="button" tabindex="0">协议 —</span>
           <span class="chip is-tappable" id="socChip" role="button" tabindex="0">真实电量 —%</span>
           <span class="chip is-tappable" id="hookChip" role="button" tabindex="0">钩子 —</span>
-          <span class="chip is-tappable" id="svoocChip" role="button" tabindex="0">SVOOC —</span>
+          <span class="chip is-tappable" id="svoocChip" role="button" tabindex="0" hidden>SVOOC —</span>
         </div>
 
         <div class="live-chart-wrap is-tappable" id="liveChartWrap" role="button" tabindex="0" title="点击查看诊断页历史充电会话曲线">
@@ -153,11 +162,12 @@
 
         <div class="charge-limit-bar" id="chargeLimitBar" hidden>
           <span class="charge-limit-dot" aria-hidden="true"></span>
-          <span class="charge-limit-label">限流</span>
+          <span class="charge-limit-label" id="chargeLimitLabel">限流</span>
           <b id="chargeLimitText">—</b>
           <span class="charge-limit-voter" id="chargeLimitVoter" hidden></span>
           <button type="button" class="charge-limit-voters-btn" id="chargeLimitVotersBtn" aria-label="查看当前限流节点实时选票">选票 ›</button>
         </div>
+        <div class="future-slot" data-slot="reason-timeline" hidden></div>
 
         <div class="tele-grid hero-tele-grid">
           <div class="tele-item is-tappable" id="heroTempTile" role="button" tabindex="0">
@@ -168,11 +178,11 @@
             <span title="欧加电量计惯例：负值表示充电流入电池，正值表示电池放电流出">电池电流</span>
             <b class="tele-val"><span id="ibatVal">—</span><small> mA</small></b>
           </div>
-          <div class="tele-item is-tappable" id="heroTargetTile" role="button" tabindex="0">
+          <div class="tele-item is-tappable density-expert-only" id="heroTargetTile" role="button" tabindex="0">
             <span title="控制器当前实际下发的目标充电电流">目标电流</span>
             <b class="tele-val"><span id="targetVal">—</span><small id="targetUnit"> mA</small></b>
           </div>
-          <div class="tele-item is-tappable" id="heroThermalCeilTile" role="button" tabindex="0">
+          <div class="tele-item is-tappable density-expert-only" id="heroThermalCeilTile" role="button" tabindex="0">
             <span title="温控环当前允许的电流上限，随温度动态调整">温控上限</span>
             <b class="tele-val"><span id="thermalCeil">—</span><small> mA</small></b>
           </div>
@@ -333,6 +343,7 @@
             <button class="miuix-switch" id="chargeEnableSwitch" type="button" role="switch" aria-checked="true" aria-label="充电接管总开关"><span></span></button>
           </div>
         </section>
+        <div class="future-slot" data-slot="temp-session-card" hidden></div>
         <div class="settings-group-label">快捷场景与临时切换</div>
         <section class="miuix-card dir-quick-card dir-card" id="protoPresetCard">
           <div class="card-head dir-quick-head">
@@ -733,6 +744,7 @@
                 <h2>分时段 / 夜间慢充</h2>
                 <p>设定时段内降低温控目标与电流上限；支持跨午夜，默认关闭</p>
               </div>
+              <span class="node-pill offline" id="nightModePill">已关闭</span>
             </div>
             <div class="miuix-row">
               <div class="row-text">
@@ -743,6 +755,7 @@
               </div>
               <button class="miuix-switch" id="nightModeSwitch" type="button" role="switch" aria-checked="false" aria-label="启用分时段夜间慢充"><span></span></button>
             </div>
+            <div class="night-window-bar" id="nightWindowBar">设定时段：23:00 至 次日 07:00</div>
             <div class="form-grid">
               <label class="field">
                 <span>开始时间</span>
@@ -1567,6 +1580,7 @@
                   </div>
                   <div class="touch-rules-add">
                     <input id="inTouchRulePkg" type="text" placeholder="包名，如 com.tencent.tmgp.sgame">
+                    <p class="touch-selected-preview" id="touchRuleSelectedName" hidden></p>
                     <div class="touch-rate-group" id="touchRuleRateGroup" role="group" aria-label="规则档位">
                       <button type="button" class="chip-btn" data-rule-rate="120">120</button>
                       <button type="button" class="chip-btn" data-rule-rate="240">240</button>
@@ -1957,6 +1971,7 @@
           <button class="miuix-btn neutral small" id="exportLogBtn" type="button">导出日志</button>
           <button class="miuix-btn neutral small" id="reloadLogBtn" type="button">刷新日志</button>
         </div>
+        <div class="future-slot" data-slot="bundle-preview" hidden></div>
         <p class="diag-bundle-tip">诊断包导出至下载目录（/sdcard/Download），包含配置、状态、冲突模块检测报告、日志与最近 2 份充电记录，可直接发给开发者排查问题。</p>
         <pre class="diag-bundle-result" id="diagBundleResult" hidden></pre>
         <div class="diag-log-block">
@@ -2068,8 +2083,9 @@
                 <line x1="12" y1="8" x2="12.01" y2="8"></line>
               </svg>
             </span>
-            <h2>关于模块</h2>
+            <h2>关于梦华萤律</h2>
           </div>
+          <p class="about-ref-sub">Menghua Tempo · 一加 Ace 5 Pro 充电管理与系统调校（原「梦华 Ace 5 Pro 工具箱」）</p>
           <div class="about-kv-list">
             <div class="about-kv-row"><span>作者</span><b>menghua-ovo</b></div>
             <div class="about-kv-row"><span>版本</span><b id="aboutVersion">—</b></div>
@@ -2106,14 +2122,14 @@
             <div class="about-action-row">
               <div class="about-action-info">
                 <b>GitHub 主仓</b>
-                <small>github.com/Menghua-ovo/ace5pro-menghua-tool</small>
+                <small>github.com/Menghua-ovo/menghua-tempo</small>
               </div>
               <div class="about-action-btns">
-                <button class="about-pill-btn" type="button" data-copy="https://github.com/Menghua-ovo/ace5pro-menghua-tool" data-copy-label="GitHub 主仓">复制</button>
+                <button class="about-pill-btn" type="button" data-copy="https://github.com/Menghua-ovo/menghua-tempo" data-copy-label="GitHub 主仓">复制</button>
                 <button class="about-pill-btn about-pill-btn--accent" id="openGithubBtn" type="button"
                         data-label="GitHub 主仓"
-                        data-scheme="github://github.com/Menghua-ovo/ace5pro-menghua-tool"
-                        data-fallback="https://github.com/Menghua-ovo/ace5pro-menghua-tool">打开</button>
+                        data-scheme="github://github.com/Menghua-ovo/menghua-tempo"
+                        data-fallback="https://github.com/Menghua-ovo/menghua-tempo">打开</button>
               </div>
             </div>
           </div>
@@ -2214,14 +2230,14 @@
           <section class="miuix-card" id="shellIntegrationCard">
         <div class="card-head">
           <div>
-            <h2>APK 壳集成</h2>
-            <p>快捷磁贴与充电实时通知</p>
+            <h2>「萤律」App 壳集成</h2>
+            <p>下拉「萤律充电」快捷磁贴与插电实时通知</p>
           </div>
         </div>
         <div id="shellNativeControls" hidden>
           <div class="setting-block">
             <div class="setting-label">
-              <b>下拉快捷磁贴绑定</b>
+              <b>「萤律充电」磁贴绑定</b>
               <small>下拉通知栏快捷磁贴短按执行的动作</small>
             </div>
             <button type="button" class="mx-row" id="tileBindingTrigger" aria-haspopup="dialog" aria-expanded="false">
@@ -2245,9 +2261,20 @@
               </div>
               <button class="miuix-switch" id="liveNotifySwitch" type="button" role="switch" aria-checked="false" aria-label="启用充电实时常驻通知"><span></span></button>
             </div>
+            <p class="touch-tip" id="liveNotifyUnpluggedTip" hidden>未连接充电器时实时通知暂不显示；接入充电线后将自动唤起。</p>
+          </div>
+          <div class="setting-block">
+            <div class="setting-label">
+              <b>实时通知信息密度</b>
+              <small>详细模式展示协议与限流归因；简洁模式仅呈现功率、温度与阶段</small>
+            </div>
+            <div class="style-segmented" id="liveNotifyModeGroup" role="group" aria-label="实时通知展示模式">
+              <button type="button" class="style-seg-btn notify-mode-btn active" data-notify-mode="detailed" aria-pressed="true">详细</button>
+              <button type="button" class="style-seg-btn notify-mode-btn" data-notify-mode="compact" aria-pressed="false">简洁</button>
+            </div>
           </div>
         </div>
-        <p class="shell-fallback-tip" id="shellFallbackTip" hidden>快捷磁贴与充电实时通知需在 V2.4.2+ APK 壳中使用</p>
+        <p class="shell-fallback-tip" id="shellFallbackTip" hidden>该页的快捷磁贴与充电实时通知仅在独立「萤律」App 内可用，在管理器 WebUI 内不影响模块本体任何功能。</p>
       </section>
         </div>
 
@@ -2255,8 +2282,8 @@
       <section class="miuix-card about-card" id="updateCard">
         <div class="about-brand">
           <div class="about-title">
-            <h2>梦华 Ace 5 Pro 工具箱</h2>
-            <p>Menghua Tool for Ace 5 Pro · 在线安全更新</p>
+            <h2>梦华萤律</h2>
+            <p>Menghua Tempo · 一加 Ace 5 Pro 在线安全更新</p>
             <div class="about-pills">
               <span class="chip accent" id="updateCurrent">—</span>
               <span class="chip" id="aboutApkVer">WebUI</span>
@@ -2366,11 +2393,46 @@
             </div>
             <div class="setting-block">
               <div class="setting-label">
+                <b>字号缩放</b>
+                <small>跟随系统字号或固定 100% / 115% / 130%，窄屏大字自动单列防破版</small>
+              </div>
+              <div class="style-segmented" id="fontScaleGroup" role="group" aria-label="字号缩放">
+                <button type="button" class="style-seg-btn font-scale-btn active" data-font-scale="system" aria-pressed="true">跟随系统</button>
+                <button type="button" class="style-seg-btn font-scale-btn" data-font-scale="100" aria-pressed="false">100%</button>
+                <button type="button" class="style-seg-btn font-scale-btn" data-font-scale="115" aria-pressed="false">115%</button>
+                <button type="button" class="style-seg-btn font-scale-btn" data-font-scale="130" aria-pressed="false">130%</button>
+              </div>
+              <p class="touch-tip" id="fontScaleTip">当前跟随系统字号（已防止 WebView 二次叠加放大）。</p>
+            </div>
+            <div class="setting-block">
+              <div class="setting-label">
+                <b>信息密度</b>
+                <small>默认保持专家完整仪表盘；简洁模式收敛技术细节，但保护与失败提醒恒可见</small>
+              </div>
+              <div class="style-segmented" id="densityGroup" role="group" aria-label="信息密度">
+                <button type="button" class="style-seg-btn density-seg-btn active" data-density="expert" aria-pressed="true">专家模式</button>
+                <button type="button" class="style-seg-btn density-seg-btn" data-density="simple" aria-pressed="false">简洁模式</button>
+              </div>
+              <p class="touch-tip" id="densityTip">专家模式（默认）：完整呈现首页四宫格遥测、功能落地总览与详细技术参数。</p>
+            </div>
+            <div class="setting-block">
+              <div class="setting-label">
+                <b>招牌配色方案</b>
+                <small>一键切换默认蓝或「萤律青（Tempo Mint）」候选主题（不覆盖保护语义色）</small>
+              </div>
+              <div class="style-segmented" id="themePresetGroup" role="group" aria-label="招牌配色方案">
+                <button type="button" class="style-seg-btn theme-preset-btn active" data-theme-preset="default" aria-pressed="true">默认蓝</button>
+                <button type="button" class="style-seg-btn theme-preset-btn" data-theme-preset="tempo_mint" aria-pressed="false">萤律青</button>
+              </div>
+            </div>
+            <div class="setting-block">
+              <div class="setting-label">
                 <b>强调色</b>
-                <small>双风格同时生效，偏好保存在本机</small>
+                <small>双风格同时生效，偏好同步保存至模块目录</small>
               </div>
               <div class="accent-swatches" id="accentPresets" role="group" aria-label="强调色预设">
                 <button type="button" class="accent-swatch" data-accent="#3482ff" style="--sw:#3482ff" title="默认蓝" aria-label="默认蓝"></button>
+                <button type="button" class="accent-swatch" data-accent="#0b6b68" style="--sw:#0b6b68" title="萤律青" aria-label="萤律青"></button>
                 <button type="button" class="accent-swatch" data-accent="#00a6a6" style="--sw:#00a6a6" title="青色" aria-label="青色"></button>
                 <button type="button" class="accent-swatch" data-accent="#22b368" style="--sw:#22b368" title="绿色" aria-label="绿色"></button>
                 <button type="button" class="accent-swatch" data-accent="#8b5cf6" style="--sw:#8b5cf6" title="紫色" aria-label="紫色"></button>
@@ -2626,12 +2688,14 @@
         <div class="health-kv"><span>循环次数</span><b id="hsCycle">—</b></div>
         <div class="health-kv"><span>剩余容量 RM</span><b id="hsRm">—</b></div>
         <div class="health-explain" id="hsExplain">欧加冰川硅碳电池表显健康度通常含正向补偿；升级或读取设备树补偿表后将自动反推未补偿原始值（纯只读）。</div>
+        <div class="future-slot" data-slot="health-model-basis" hidden></div>
 
         <div class="health-sheet-group">解容与出厂信息</div>
         <div class="health-kv"><span>软件关机电压</span><b id="hsCutoff">—</b></div>
         <div class="health-kv"><span>电量计截止电压</span><b id="hsTerm">—</b></div>
         <div class="health-kv advice"><span>低电压保护</span><b id="hsUvGuard">—</b></div>
         <div class="health-kv"><span>电池生产日期</span><b id="hsManu">—</b></div>
+        <div class="future-slot" data-slot="health-share-image" hidden></div>
       </div>
       <div class="mx-sheet__actions">
         <button type="button" class="mx-btn" data-close>关闭</button>

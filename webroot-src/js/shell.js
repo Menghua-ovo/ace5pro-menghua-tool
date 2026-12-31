@@ -1,7 +1,8 @@
-/* 梦华 Ace 5 Pro 工具箱 WebUI —— shell 模块（APK 壳集成设置，V2.4.2 阶段 C）
+/* 梦华萤律（Menghua Tempo）WebUI —— shell 模块（「萤律」App 壳集成设置，V3.4.0 阶段 5A）
  * 仅当 APK 壳暴露 getShellFeaturesJson 且支持磁贴 / 实时通知时展示原生控制项；
- * KSU WebUI 或旧版 20306 壳下优雅降级为单行只读提示，零控制台报错。 */
-import { $, getShellFeatures, setShellLiveNotify, setShellTileBinding } from "./bridge.js";
+ * KSU WebUI 或旧版壳下优雅降级为温和说明，零控制台报错。 */
+import { $, getShellFeatures, setShellLiveNotify, setShellLiveNotifyMode, setShellTileBinding } from "./bridge.js";
+import { state } from "./state.js";
 import { openOptionSheet, setSwitch, syncNativeSystemBars, toast } from "./ui-core.js";
 
 // APK 壳系统状态栏/导航栏实时同步（ui-core 实现，供主题切换调用方复用）
@@ -32,7 +33,7 @@ export function renderShellIntegration(features) {
   var dirShell = $("dirSettingsShellVal");
   if (!supported) {
     if (dirShell) {
-      dirShell.textContent = "需 V2.4.2+ APK 壳";
+      dirShell.textContent = "仅「萤律」App 可用";
       dirShell.classList.remove("is-ok", "is-warn", "is-muted");
       dirShell.classList.add("is-muted");
     }
@@ -42,7 +43,8 @@ export function renderShellIntegration(features) {
   var want = TILE_BINDINGS[f.tileBinding] ? f.tileBinding : "bright_cap";
   if ($("tileBindingValue")) $("tileBindingValue").textContent = TILE_BINDINGS[want];
   if (dirShell) {
-    dirShell.textContent = TILE_BINDINGS[want] + (f.liveNotifyEnabled ? " · 通知开" : "");
+    var modeTxt = f.liveNotifyMode === "compact" ? "简洁" : "详细";
+    dirShell.textContent = TILE_BINDINGS[want] + (f.liveNotifyEnabled ? (" · 通知(" + modeTxt + ")") : "");
     dirShell.classList.remove("is-ok", "is-warn", "is-muted");
     dirShell.classList.add("is-ok");
   }
@@ -52,6 +54,19 @@ export function renderShellIntegration(features) {
   if (sw) {
     setSwitch("liveNotifySwitch", !!f.liveNotifyEnabled);
     sw.disabled = !f.liveNotify;
+  }
+  var curMode = f.liveNotifyMode === "compact" ? "compact" : "detailed";
+  var mBtns = document.querySelectorAll(".notify-mode-btn[data-notify-mode]");
+  for (var mi = 0; mi < mBtns.length; mi++) {
+    var mOn = mBtns[mi].getAttribute("data-notify-mode") === curMode;
+    mBtns[mi].classList.toggle("active", mOn);
+    mBtns[mi].setAttribute("aria-pressed", mOn ? "true" : "false");
+    mBtns[mi].disabled = !f.liveNotify;
+  }
+  var unpluggedTip = $("liveNotifyUnpluggedTip");
+  if (unpluggedTip) {
+    var plugged = !!(state.status && state.status.WIRED_ONLINE === "1");
+    unpluggedTip.hidden = plugged || !f.liveNotifyEnabled;
   }
   return f;
 }
@@ -176,10 +191,37 @@ function bindPermissionCallback() {
   };
 }
 
+function bindLiveNotifyMode() {
+  var btns = document.querySelectorAll(".notify-mode-btn[data-notify-mode]");
+  for (var i = 0; i < btns.length; i++) {
+    btns[i].addEventListener("click", function () {
+      var mode = this.getAttribute("data-notify-mode") === "compact" ? "compact" : "detailed";
+      var f = shellState.features || getShellFeatures();
+      if (!f || !f.liveNotify) {
+        toast("当前外壳版本暂不支持通知模式切换");
+        return;
+      }
+      var prev = f.liveNotifyMode || "detailed";
+      if (mode === prev) return;
+      var r = setShellLiveNotifyMode(mode);
+      if (r === "ok") {
+        f.liveNotifyMode = mode;
+        renderShellIntegration(f);
+        toast(mode === "compact" ? "实时通知已切换为简洁模式" : "实时通知已切换为详细模式");
+      } else if (r === "error:unsupported") {
+        toast("请升级至「萤律」V2.5.3+ 以支持简洁/详细双态通知");
+      } else {
+        toast("切换通知模式失败：" + (r || "error:unknown"));
+      }
+    });
+  }
+}
+
 export function bindShellIntegration() {
   renderShellIntegration();
   bindTileSelect();
   bindLiveNotifySwitch();
+  bindLiveNotifyMode();
   bindPermissionCallback();
   window.__menghuaShellSync = function () {
     try { renderShellIntegration(); } catch (e) {}

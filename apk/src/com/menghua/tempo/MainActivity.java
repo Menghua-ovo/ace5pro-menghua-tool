@@ -1,4 +1,4 @@
-package com.menghua.ace5pro;
+package com.menghua.tempo;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
@@ -32,24 +32,24 @@ import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 
 /**
- * 梦华 Ace 5 Pro 工具箱 —— APK 外壳。
+ * 「萤律」（梦华萤律 · Menghua Tempo 桌面入口）—— APK 外壳（V2.5.3 / 20503）。
  *
  * 职责：
- *   1. 检查 root
- *   2. 把模块的 webroot 复制到应用私有目录（绕过 SELinux）
- *   3. 用 WebView 加载，注入 window.ksu 的等价实现
- *   4. 处理系统栏 insets、返回键、外链
- *
- * 不修改模块任何文件，所有实际执行仍由模块的 webui.sh 完成。
+ *   1. 检查 Root 并引导首次授权
+ *   2. 探测主模块目录（优先 menghua_tempo，兼容 menghua_ace5pro）并一次性吸收旧壳偏好
+ *   3. 把模块的 webroot 复制到应用私有目录（绕过 SELinux）
+ *   4. 用 WebView 加载，注入 window.ksu 的等价实现，并桥接系统 fontScale 防二次乘积放大
+ *   5. 处理 Edge-to-Edge 系统栏 insets、返回键栈、文件选图与外链
  */
 public final class MainActivity extends Activity {
 
     private static final String ASSET_HOST = "appassets.local";
     private static final String START_URL = "https://" + ASSET_HOST + "/index.html";
-    private static final String TAG_WEBVIEW = "MenghuaWebView";
+    private static final String TAG_WEBVIEW = "TempoWebView";
     private static final int REQ_POST_NOTIFICATIONS = 20402;
     private static final int REQ_FILE_CHOOSER = 20500;
 
@@ -59,6 +59,7 @@ public final class MainActivity extends Activity {
     private KsuBridge bridge;
     private File webrootDir;
     private ValueCallback<Uri[]> filePathCallback;
+    private volatile String activeModuleDir = ShellState.MODULE_DIR;
     private volatile String lastWallpaperQuery = null;
     private volatile String lastHeroBgQuery = null;
     private volatile String lastSysStageQuery = null;
@@ -128,6 +129,40 @@ public final class MainActivity extends Activity {
         return isNightMode() ? Color.BLACK : Color.parseColor("#F7F7FA");
     }
 
+    /**
+     * 读取当前 Android 系统字体缩放比例（钳位 0.85 ~ 1.60）。
+     * WebView 自身已锁死 setTextZoom(100)，前端选「跟随系统」时仅消费此比例一次，
+     * 彻底杜绝系统 textZoom 与前端字号发生乘积式二次放大。
+     */
+    float getHostFontScale() {
+        try {
+            float scale = getResources().getConfiguration().fontScale;
+            if (Float.isNaN(scale) || Float.isInfinite(scale) || scale <= 0f) {
+                return 1.0f;
+            }
+            if (scale < 0.85f) scale = 0.85f;
+            if (scale > 1.60f) scale = 1.60f;
+            return Math.round(scale * 1000f) / 1000f;
+        } catch (Throwable t) {
+            return 1.0f;
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        try {
+            if (root != null) {
+                root.setBackgroundColor(bgColor());
+            }
+            if (webView != null) {
+                webView.setBackgroundColor(bgColor());
+            }
+            injectHostFontScaleJs();
+        } catch (Throwable ignored) {
+        }
+    }
+
     // ==================== 启动流程 ====================
 
     private void prepareAsync() {
@@ -142,10 +177,12 @@ public final class MainActivity extends Activity {
     }
 
     private void prepareBlocking() {
+        ShellState.clearModuleDirCache();
         if (!shell.checkRoot()) {
             ShellExecutor.Result probe = shell.exec("id -u", 15000L);
-            postError("未取得 root 权限\n\n"
-                    + "请在弹出的授权窗口中允许本应用\n"
+            postError("未取得 Root 权限\n\n"
+                    + "「萤律」是梦华萤律的桌面入口。\n"
+                    + "请在弹出的授权窗口中允许「萤律」\n"
                     + "（KernelSU / SukiSU / Magisk）\n\n"
                     + "诊断信息：\ncode=" + probe.code + "\n"
                     + "out=" + (probe.out.trim().isEmpty() ? "(空)" : probe.out.trim()) + "\n"
@@ -155,23 +192,28 @@ public final class MainActivity extends Activity {
             return;
         }
 
-        ShellExecutor.Result dirCheck =
-                shell.exec("test -d " + KsuBridge.MODULE_DIR + "/webroot && echo __YES__");
-        if (!dirCheck.out.contains("__YES__")) {
-            postError("未检测到模块\n\n请先刷入「梦华 Ace 5 Pro 工具箱」模块\n再打开本应用");
+        String modDir = ShellState.resolveActiveModuleDir(shell);
+        if (modDir == null) {
+            postError("未检测到主模块\n\n"
+                    + "「萤律」是梦华萤律的桌面入口。\n"
+                    + "请先刷入「梦华萤律」模块并重启，\n"
+                    + "再打开本应用。");
             return;
         }
+        activeModuleDir = modDir;
+        ShellState.migrateLegacyPrefsIfNeeded(this, shell, modDir);
 
-        // 按模块版本缓存 webroot：版本/核心前端文件/自定义壁纸未变且文件完整时跳过删拷，加快冷启动
+        // 按模块目录与版本缓存 webroot：目录/版本/核心前端文件/自定义壁纸未变且文件完整时跳过删拷，加快冷启动
         ShellExecutor.Result verRes = shell.exec(
-                "grep -E '^(version|versionCode)=' " + KsuBridge.MODULE_DIR + "/module.prop && "
-                        + "stat -c %Y " + KsuBridge.MODULE_DIR + "/webroot/index.html "
-                        + KsuBridge.MODULE_DIR + "/webroot/app.js "
-                        + KsuBridge.MODULE_DIR + "/webroot/style.css "
-                        + KsuBridge.MODULE_DIR + "/webroot/material.css && "
+                "echo 'dir=" + modDir + "' && "
+                        + "grep -E '^(id|version|versionCode)=' '" + modDir + "/module.prop' && "
+                        + "stat -c %Y '" + modDir + "/webroot/index.html' "
+                        + "'" + modDir + "/webroot/app.js' "
+                        + "'" + modDir + "/webroot/style.css' "
+                        + "'" + modDir + "/webroot/material.css' && "
                         + "for _wp in custom_wallpaper.jpg custom_hero_bg.jpg; do "
-                        + "[ -f " + KsuBridge.MODULE_DIR + "/webroot/$_wp ] "
-                        + "&& stat -c %Y " + KsuBridge.MODULE_DIR + "/webroot/$_wp || echo 0; done");
+                        + "[ -f '" + modDir + "/webroot/'\"$_wp\" ] "
+                        + "&& stat -c %Y '" + modDir + "/webroot/'\"$_wp\" || echo 0; done");
         String modVer = verRes.out.trim();
         android.content.SharedPreferences prefs = getSharedPreferences("menghua_apk", MODE_PRIVATE);
         boolean needCopy = verRes.code != 0
@@ -190,7 +232,7 @@ public final class MainActivity extends Activity {
             // 以 root 复制后必须把属主改回本应用，否则 700 权限下应用自己读不到
             int uid = android.os.Process.myUid();
             ShellExecutor.Result cp = shell.exec(
-                    "for _f in " + KsuBridge.MODULE_DIR + "/webroot/* " + KsuBridge.MODULE_DIR + "/webroot/.*; do "
+                    "for _f in '" + modDir + "'/webroot/* '" + modDir + "'/webroot/.*; do "
                             + "[ -e \"$_f\" ] || continue; "
                             + "_b=${_f##*/}; "
                             + "case \"$_b\" in .|..|.sys_wp_stage*) continue ;; esac; "
@@ -261,7 +303,7 @@ public final class MainActivity extends Activity {
             s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         }
 
-        bridge = new KsuBridge(this, shell);
+        bridge = new KsuBridge(this, shell, activeModuleDir);
         webView.addJavascriptInterface(bridge, "ksu");
 
         webView.setWebViewClient(new WebViewClient() {
@@ -289,6 +331,7 @@ public final class MainActivity extends Activity {
 
             @Override
             public void onPageFinished(WebView view, String url) {
+                injectHostFontScaleJs();
                 if (lastTop >= 0 && lastBottom >= 0) {
                     injectInsetsJs(lastTop, lastBottom);
                 }
@@ -400,7 +443,7 @@ public final class MainActivity extends Activity {
             return notFound();
         }
 
-        // V2.5.0：运行期自定义壁纸 / 首页状态卡背景图 / 系统桌面壁纸暂存热同步（无需重启 APK 即刻生效）
+        // 运行期自定义壁纸 / 首页状态卡背景图 / 系统桌面壁纸暂存热同步（无需重启 APK 即刻生效）
         if ("/custom_wallpaper.jpg".equals(path)) {
             syncCustomAsset("custom_wallpaper.jpg", uri.getQuery(), 0);
         } else if ("/custom_hero_bg.jpg".equals(path)) {
@@ -413,13 +456,12 @@ public final class MainActivity extends Activity {
 
         File f = new File(webrootDir, path.substring(1));
         try {
-            String root = webrootDir.getCanonicalPath();
+            String rootPath = webrootDir.getCanonicalPath();
             String abs = f.getCanonicalPath();
-            if (!abs.startsWith(root + File.separator)) {
+            if (!abs.startsWith(rootPath + File.separator)) {
                 return notFound();
             }
             if (!f.isFile()) {
-                // 返回空 404，避免 WebView 去真实解析 appassets.local
                 return notFound();
             }
             Map<String, String> headers = new HashMap<String, String>();
@@ -441,10 +483,9 @@ public final class MainActivity extends Activity {
         if (key.equals(prevKey) && dstFile.isFile()) {
             return;
         }
-        String src = KsuBridge.MODULE_DIR + "/webroot/" + fileName;
+        String src = activeModuleDir + "/webroot/" + fileName;
         String dst = dstFile.getAbsolutePath();
         int uid = android.os.Process.myUid();
-        // 独立短生命周期 su -c 执行，避免与 KsuBridge 长任务争抢 shell 全局锁
         String r = runSuShort(
                 "if [ -f '" + src + "' ]; then "
                         + "cp -f '" + src + "' '" + dst + "'"
@@ -468,7 +509,7 @@ public final class MainActivity extends Activity {
         headers.put("Cache-Control", "no-store");
         byte[] body = "<meta charset='utf-8'><body style='font:14px sans-serif;color:#6B6B70;padding:24px'>"
                 .concat("<b>资源缺失</b><br><br>未找到请求的 WebUI 文件。<br>")
-                .concat("请确认模块已正确安装，然后重启本应用。")
+                .concat("请确认「梦华萤律」主模块已正确安装，然后重启本应用。")
                 .getBytes();
         return new WebResourceResponse("text/html", "UTF-8", 404, "Not Found",
                 headers, new ByteArrayInputStream(body));
@@ -533,7 +574,7 @@ public final class MainActivity extends Activity {
                 } catch (Exception ignored) {
                 }
             }
-        }, "mh-su-short");
+        }, "tempo-su-short");
         reader.setDaemon(true);
         reader.start();
         try {
@@ -577,10 +618,8 @@ public final class MainActivity extends Activity {
         String host = uri.getHost();
         String scheme = uri.getScheme();
         if (ASSET_HOST.equals(host)) {
-            // 站内资源仅允许 https，其余 scheme 一律拦截
             return !"https".equals(scheme);
         }
-        // KSU 的 insets.css 在 APK 里由原生注入替代，直接吞掉
         if (host != null && host.contains("kernelsu.org")) {
             return true;
         }
@@ -594,7 +633,7 @@ public final class MainActivity extends Activity {
         return true;
     }
 
-    // ==================== 系统栏 insets ====================
+    // ==================== 系统栏 insets 与字号缩放注入 ====================
 
     private void applyInsets() {
         if (webView != null) {
@@ -614,7 +653,6 @@ public final class MainActivity extends Activity {
             topPx = insets.getSystemWindowInsetTop();
             bottomPx = insets.getSystemWindowInsetBottom();
         }
-        // WebView CSS px 等价于 Android dp，必须按设备 density 将物理像素换算为 CSS px
         float density = getResources().getDisplayMetrics().density;
         if (density <= 0f) {
             density = 1f;
@@ -636,6 +674,13 @@ public final class MainActivity extends Activity {
                 + "})();");
     }
 
+    private void injectHostFontScaleJs() {
+        String s = String.format(Locale.US, "%.3f", getHostFontScale());
+        evalJs("(function(){window.__MHT_HOST_FONT_SCALE__=" + s + ";"
+                + "if(typeof window.__onHostFontScaleChange==='function'){"
+                + "window.__onHostFontScaleChange(" + s + ");}})();");
+    }
+
     // ==================== 状态界面 ====================
 
     private void showLoading() {
@@ -648,7 +693,7 @@ public final class MainActivity extends Activity {
         box.addView(new ProgressBar(this));
 
         TextView tv = new TextView(this);
-        tv.setText("正在启动…");
+        tv.setText("正在启动「萤律」…");
         tv.setTextColor(isNightMode() ? Color.parseColor("#B0B3B8") : Color.parseColor("#6B6B70"));
         tv.setTextSize(14f);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
@@ -672,7 +717,7 @@ public final class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         TextView title = new TextView(this);
-        title.setText("无法启动");
+        title.setText("无法启动「萤律」");
         title.setTextSize(20f);
         title.setTextColor(isNightMode() ? Color.WHITE : Color.parseColor("#1F1F22"));
         box.addView(title);
@@ -692,7 +737,7 @@ public final class MainActivity extends Activity {
         btn.setTextSize(15f);
         btn.setTextColor(Color.WHITE);
         btn.setGravity(Gravity.CENTER);
-        btn.setBackgroundColor(Color.parseColor("#2F6BFF"));
+        btn.setBackgroundColor(Color.parseColor("#15A89E"));
         btn.setPadding(dp(28), dp(12), dp(28), dp(12));
         btn.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -714,11 +759,8 @@ public final class MainActivity extends Activity {
         return (int) (getResources().getDisplayMetrics().density * v + 0.5f);
     }
 
-    // ==================== 生命周期 ====================
+    // ==================== 生命周期与通知权限 ====================
 
-    // ==================== 通知权限与充电实时通知（V2.4.2 阶段 B） ====================
-
-    /** 由 KsuBridge 在后台线程调用：切主线程发起 POST_NOTIFICATIONS 动态申请。 */
     void requestNotificationPermission() {
         runOnUiThread(new Runnable() {
             @Override
@@ -769,6 +811,7 @@ public final class MainActivity extends Activity {
             }
         } catch (Throwable ignored) {
         }
+        injectHostFontScaleJs();
         evalJs("window.__menghuaShellSync && window.__menghuaShellSync();");
     }
 

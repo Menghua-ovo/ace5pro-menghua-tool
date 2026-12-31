@@ -318,7 +318,7 @@ impl PidTestExt for PidState {
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
-fn make_temp_env(name: &str) -> (PathBuf, SysEnv) {
+pub(crate) fn make_temp_env(name: &str) -> (PathBuf, SysEnv) {
     let base = std::env::temp_dir().join(format!(
         "cvchg_op13_test_{}_{}",
         name,
@@ -336,6 +336,7 @@ fn make_temp_env(name: &str) -> (PathBuf, SysEnv) {
     let ps_batt_dir = base.join("ps_batt");
     let dt_root = base.join("dt");
     let osrelease_file = base.join("osrelease");
+    let proc_version_file = base.join("proc_version");
     fs::create_dir_all(&log_dir).unwrap();
     fs::create_dir_all(&batt_dir).unwrap();
     fs::create_dir_all(&common_dir).unwrap();
@@ -348,6 +349,11 @@ fn make_temp_env(name: &str) -> (PathBuf, SysEnv) {
     fs::write(
         &osrelease_file,
         "6.6.118-android15-8-gb1422e39c313-abogki552867473-4k\n",
+    )
+    .unwrap();
+    fs::write(
+        &proc_version_file,
+        "Linux version 6.6.118-android15-8-gb1422e39c313-abogki552867473-4k (kleaf@build-host) #1 SMP PREEMPT\n",
     )
     .unwrap();
     fs::write(log_dir.join(".device_model"), "PJZ110\n").unwrap();
@@ -434,6 +440,7 @@ fn make_temp_env(name: &str) -> (PathBuf, SysEnv) {
         dt_term_coeff_file: None,
         boot_id_file: base.join("boot_id"),
         osrelease_file,
+        proc_version_file,
         dry_run: false,
         env_overrides: SysEnvOverrides::all(),
     };
@@ -2216,7 +2223,7 @@ fn test_op13_pjz110_snapshot_zero_regression() {
         "CSV_SESSIONS=0",
         "TFG_TEMP=-1",
         "BYPASS_FORCE_BUCK=0",
-        "KMI_STATUS=unknown",
+        "KMI_STATUS=ok",
         "HOOK_FAIL_REASON=none",
     ] {
         assert!(
@@ -8657,6 +8664,12 @@ fn test_c2_status_contract_160_keys_and_no_duplicates() {
         "DISPLAY_MAX_HZ", "DISPLAY_ACTIVE_HZ", "DISPLAY_SUPPORTED_HZ", "DISPLAY_OC_RUNNING",
         "DISPLAY_OC_PID", "DISPLAY_OC_LAST_RESULT", "DISPLAY_OC_LAST_TS", "DISPLAY_OC_KICK_COUNT",
         "ZRAM_LZ4KDS_DETECTED", "ZRAM_LZ4KDS_CONFLICT",
+        // V3.4.0（任务书 7.1）：状态契约元数据 + 三态摘要（16 键）
+        "STATUS_SCHEMA_VER", "MODULE_ID", "SAMPLE_EPOCH_MS", "SAMPLE_FRESH",
+        "REQ_CHARGE_ENABLE", "REQ_MEDIA_VOL_STEPS", "REQ_SHUTDOWN_MV",
+        "REQ_ZRAM_ENABLE", "REQ_ZRAM_SIZE_MB", "REQ_ZRAM_ALGO",
+        "APP_CHARGE_ENABLE", "OBS_CHARGE_CONTROLLING", "OBS_MEDIA_VOL_STEPS",
+        "OBS_SHUTDOWN_MV", "OBS_ZRAM_ACTIVE", "OBS_ZRAM_ALGO",
     ];
     let missing: Vec<&&str> = required.iter().filter(|k| !kv.contains_key(*k)).collect();
     assert!(missing.is_empty(), "missing status keys: {:?}", missing);
@@ -8712,7 +8725,7 @@ fn test_c2_quicktile_preset_roundtrip_cfg_cap_max_alias() {
 #[test]
 fn test_c2_all_25_subcommands_routing_and_unknown() {
     let (base, env) = make_temp_env("c2_routes");
-    let cases: [&[&str]; 25] = [
+    let cases: [&[&str]; 26] = [
         &["status"],
         &["nodes"],
         &["diag"],
@@ -8738,8 +8751,9 @@ fn test_c2_all_25_subcommands_routing_and_unknown() {
         &["install_apk"],
         &["ota_ack"],
         &["diag_bundle"],
+        &["ui_prefs", "get"],
     ];
-    assert_eq!(cases.len(), 25);
+    assert_eq!(cases.len(), 26);
     for c in &cases {
         let args: Vec<String> = c.iter().map(|s| s.to_string()).collect();
         let (_, out) = dispatch_webui(&env, &args);
@@ -9392,7 +9406,7 @@ fn test_f2_bundle_utf8_roundtrip_probe_and_manifest() {
     let conf = extract("./04_config/cvchg.conf");
     assert!(conf.contains("# 梦华 Ace 5 Pro 配置"), "config mojibake: {}", conf);
     assert!(conf.contains("THERMAL_TARGET=500"), "{}", conf);
-    let log = extract("./05_logs/menghua_ace5pro.log");
+    let log = extract("./05_logs/menghua_tempo.log");
     assert!(log.contains("内核钩子已加载（KMI 匹配）"), "log mojibake: {}", log);
     let probe = extract("./02_state/probe.txt");
     assert!(probe.contains("RESULT=ok"), "{}", probe);
@@ -11502,7 +11516,7 @@ fn test_2e1_preinit_conf_render_parse_and_injection() {
     let conf = render_preinit_conf(16384, "lz4kds").unwrap();
     assert_eq!(
         conf,
-        "# SPDX-License-Identifier: GPL-2.0-only\n# Managed by menghua_ace5pro (reuse stock zsmalloc, Fail-Closed fallback to vendor.modprobe)\ninsmod /vendor_dlkm/lib/modules/oplus_bsp_zsmalloc.ko\ninsmod oplus_bsp_hybridswap_zram.ko zram_size_mb=16384 zram_algo=lz4kds\n"
+        "# SPDX-License-Identifier: GPL-2.0-only\n# Managed by menghua_tempo (reuse stock zsmalloc, Fail-Closed fallback to vendor.modprobe)\ninsmod /vendor_dlkm/lib/modules/oplus_bsp_zsmalloc.ko\ninsmod oplus_bsp_hybridswap_zram.ko zram_size_mb=16384 zram_algo=lz4kds\n"
     );
     let zero = render_preinit_conf(0, "lz4kds").unwrap();
     assert!(zero.contains("insmod oplus_bsp_hybridswap_zram.ko zram_algo=lz4kds\n"));
@@ -15724,7 +15738,7 @@ fn test_v320_3g_conflict_resolve_validation_and_actions() {
     fs::write(env.log_dir.join("install_yields.conf"), "zram\trival_zram\tRival ZRAM\n").unwrap();
 
     // 路径/参数校验
-    for bad in ["../evil", "menghua_ace5pro", "a/b", ".hidden", "x\\y"] {
+    for bad in ["../evil", "menghua_ace5pro", "menghua_tempo", "a/b", ".hidden", "x\\y"] {
         let (rc, out) = dispatch_webui(
             &env,
             &[
@@ -15814,7 +15828,7 @@ fn test_v320_3g_export_snapshot_csv_cleanup_bundle() {
     fs::write(env.log_file(), "hello\n").unwrap();
     let (rc, out) = dispatch_webui(&env, &["export".into(), "log".into()]);
     assert_eq!(rc, 0, "{}", out);
-    assert!(out.contains("menghua_ace5pro-"), "{}", out);
+    assert!(out.contains("menghua_tempo-"), "{}", out);
 
     // 2) snapshot 全面脱敏
     fs::write(
@@ -15842,7 +15856,7 @@ fn test_v320_3g_export_snapshot_csv_cleanup_bundle() {
     assert!(tail.contains("[REDACTED]"), "{}", tail);
     let summary = fs::read_to_string(ex.join("summary.txt")).unwrap();
     assert!(!summary.contains("a@b.com"), "{}", summary);
-    let conf_snap = fs::read_to_string(ex.join("menghua_ace5pro.conf")).unwrap();
+    let conf_snap = fs::read_to_string(ex.join("menghua_tempo.conf")).unwrap();
     assert!(conf_snap.contains("GAUGE_SHUTDOWN_VOLTAGE=2800"), "{}", conf_snap);
 
     // 3) cmd_csv_sessions 峰值功率遵循 cell_series
@@ -20477,5 +20491,323 @@ fn test_4g_b12_ko_abi_and_tfg_fresh_derating() {
     });
     let _ = ctl.engine.step_tick(&recovered);
     assert!(ctl.engine.state_snapshot().tfg_fresh, "new seq must recover freshness");
+    let _ = fs::remove_dir_all(&base);
+}
+
+// ============================================================================
+// V3.4.0 Wave 1（W1-RUST-SHELL）：新名片 / 三态 KV / ui_prefs / 写回执
+// ============================================================================
+
+fn v340_kv(out: &str, key: &str) -> String {
+    let pat = format!("{}=", key);
+    out.lines()
+        .find_map(|l| l.strip_prefix(&pat))
+        .unwrap_or("")
+        .to_string()
+}
+
+#[test]
+fn test_v340_status_schema_meta_and_freshness() {
+    let (base, env) = make_temp_env("v340_status_meta");
+    let st = crate::webui::cmd_status(&env);
+    assert!(st.contains("STATUS_SCHEMA_VER=2\n"), "{}", st);
+    assert!(st.contains("MODULE_ID=menghua_tempo\n"), "{}", st);
+    let epoch = v340_kv(&st, "SAMPLE_EPOCH_MS");
+    assert!(
+        epoch.len() >= 13 && epoch.bytes().all(|b| b.is_ascii_digit()),
+        "epoch={}",
+        epoch
+    );
+    assert_eq!(v340_kv(&st, "SAMPLE_FRESH"), "1");
+    assert_eq!(v340_kv(&st, "OBS_CHARGE_CONTROLLING"), "0");
+    assert_eq!(v340_kv(&st, "REQ_CHARGE_ENABLE"), "1");
+    assert!(!v340_kv(&st, "REQ_MEDIA_VOL_STEPS").is_empty());
+    assert!(!v340_kv(&st, "OBS_MEDIA_VOL_STEPS").is_empty());
+    assert!(!v340_kv(&st, "REQ_SHUTDOWN_MV").is_empty());
+    assert!(!v340_kv(&st, "OBS_SHUTDOWN_MV").is_empty());
+    assert!(!v340_kv(&st, "REQ_ZRAM_ALGO").is_empty());
+    assert!(st.contains("OBS_ZRAM_ALGO="), "{}", st);
+    assert!(st.contains("OBS_ZRAM_ACTIVE="), "{}", st);
+
+    fs::write(&env.content_file, "").unwrap();
+    let st2 = crate::webui::cmd_status(&env);
+    assert_eq!(v340_kv(&st2, "SAMPLE_FRESH"), "0");
+    assert_eq!(v340_kv(&st2, "BATT_LOG_OK"), "0");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v340_ui_prefs_get_set_contract() {
+    let (base, env) = make_temp_env("v340_ui_prefs");
+    let p = env.log_dir.join(".ui_prefs.json");
+    let _ = fs::remove_file(&p);
+
+    let (rc, out) = dispatch_webui(&env, &["ui_prefs".into(), "get".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    assert!(out.contains("EXISTS=0"), "{}", out);
+    assert!(out.ends_with("---BEGIN---\n{}\n"), "{}", out);
+
+    let (rc, out) = dispatch_webui(
+        &env,
+        &["ui_prefs".into(), "set".into(), "{\"theme\":\"dark\"}".into()],
+    );
+    assert_eq!(rc, 0, "{}", out);
+    assert!(out.contains("RESULT=ok"), "{}", out);
+
+    let (rc, out) = dispatch_webui(&env, &["ui_prefs".into(), "get".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    assert!(out.contains("EXISTS=1"), "{}", out);
+    assert!(out.contains("{\"theme\":\"dark\"}"), "{}", out);
+
+    for bad in ["", "[]", "{\"a\":1", "{}x", "{\"a\":1}\u{0}"] {
+        let (rc, out) = dispatch_webui(&env, &["ui_prefs".into(), "set".into(), bad.into()]);
+        assert_eq!(rc, 1, "bad={:?} out={}", bad, out);
+        assert!(out.contains("CODE=invalid_json"), "{}", out);
+    }
+    let big = format!("{{\"a\":\"{}\"}}", "x".repeat(17000));
+    let (rc, out) = dispatch_webui(&env, &["ui_prefs".into(), "set".into(), big]);
+    assert_eq!(rc, 1);
+    assert!(out.contains("CODE=invalid_json"), "{}", out);
+
+    // 存在但读取异常（目录顶替）→ read_failed
+    let _ = fs::remove_file(&p);
+    fs::create_dir(&p).unwrap();
+    let (rc, out) = dispatch_webui(&env, &["ui_prefs".into(), "get".into()]);
+    assert_eq!(rc, 1, "{}", out);
+    assert!(out.contains("CODE=read_failed"), "{}", out);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v340_write_receipt_fields() {
+    let (base, env) = make_temp_env("v340_receipts");
+
+    let (rc, out) = dispatch_webui(&env, &["set_conf".into(), "THERMAL_TARGET=440".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    for key in ["APPLY_STAGE=", "NEED_REBOOT=", "NEED_REPLUG=", "ROLLED_BACK="] {
+        assert!(out.contains(key), "missing {} in {}", key, out);
+    }
+    assert!(out.contains("REPLUG_REQUIRED="), "{}", out);
+    assert_eq!(v340_kv(&out, "NEED_REBOOT"), "0", "{}", out);
+    assert_eq!(v340_kv(&out, "ROLLED_BACK"), "0", "{}", out);
+    assert_eq!(v340_kv(&out, "APPLY_STAGE"), "saved_and_applied", "{}", out);
+
+    let (rc, out) = dispatch_webui(&env, &["reset_conf".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    // 单测宿主无触控设备 → TOUCH_APPLY_OK=0 → 落盘成功但即时应用失败。
+    let expect_stage = if v340_kv(&out, "TOUCH_APPLY_OK") == "0" {
+        "saved_apply_failed"
+    } else {
+        "saved_pending_reboot"
+    };
+    assert_eq!(v340_kv(&out, "APPLY_STAGE"), expect_stage, "{}", out);
+    assert_eq!(v340_kv(&out, "NEED_REBOOT"), "1", "{}", out);
+    assert_eq!(v340_kv(&out, "ROLLED_BACK"), "0", "{}", out);
+
+    let (rc, out) = dispatch_webui(&env, &["zram_lz4kds_disable".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    assert_eq!(v340_kv(&out, "APPLY_STAGE"), "saved_pending_reboot", "{}", out);
+    assert_eq!(v340_kv(&out, "NEED_REBOOT"), "1", "{}", out);
+
+    // 协议开关切换 + 插电 → NEED_REPLUG=1（收口为 saved_pending_replug 或更高优先级）
+    fs::write(&env.usb_online_file, "1\n").unwrap();
+    let (rc, out) = dispatch_webui(&env, &["set_conf".into(), "PPS_ENABLE=0".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    assert_eq!(v340_kv(&out, "NEED_REPLUG"), "1", "{}", out);
+    assert_eq!(v340_kv(&out, "APPLY_STAGE"), "saved_pending_replug", "{}", out);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v340_default_conf_and_log_names_with_legacy_fallback() {
+    let (base, mut env) = make_temp_env("v340_names");
+    let md = env.mod_dir.clone();
+    env.conf_path = md.join("menghua_tempo.conf");
+    let _ = fs::remove_file(md.join("cvchg.conf"));
+
+    // 仅旧名配置存在 → 读取回退旧名，写入落新名
+    fs::write(md.join("menghua_ace5pro.conf"), "THERMAL_TARGET=440\n").unwrap();
+    assert_eq!(env.conf_read_path(), md.join("menghua_ace5pro.conf"));
+    let (cfg, _) = load_config_and_policy(&env);
+    assert_eq!(cfg.thermal_target, 440);
+    assert!(conf_update_keys(&env, &["THERMAL_TARGET=450".to_string()], false));
+    assert!(md.join("menghua_tempo.conf").is_file());
+    assert_eq!(env.conf_read_path(), md.join("menghua_tempo.conf"));
+
+    // 日志名：仅旧日志存在 → 回退旧名；新日志出现后优先新名
+    let logs = md.join("logs");
+    let _ = fs::remove_file(logs.join("menghua_tempo.log"));
+    fs::write(logs.join("menghua_ace5pro.log"), "x\n").unwrap();
+    assert_eq!(env.log_file(), logs.join("menghua_ace5pro.log"));
+    fs::write(logs.join("menghua_tempo.log"), "y\n").unwrap();
+    assert_eq!(env.log_file(), logs.join("menghua_tempo.log"));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v340_export_and_diag_bundle_names() {
+    let (base, env) = make_temp_env("v340_names_export");
+    fs::write(env.log_file(), "hello\n").unwrap();
+    let (rc, out) = dispatch_webui(&env, &["export".into(), "log".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    assert!(out.contains("menghua_tempo-"), "{}", out);
+
+    let (rc, out) = dispatch_webui(&env, &["diag_bundle".into(), "dmesg=0".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    let path = v340_kv(&out, "PATH");
+    assert!(path.contains("menghua-tempo-diag-"), "{}", path);
+    assert!(path.ends_with(".tar.gz"), "{}", path);
+
+    // 包内应含 02_state/ui_prefs.json 与 04_config/<conf>
+    fs::write(env.log_dir.join(".ui_prefs.json"), "{\"k\":1}").unwrap();
+    let (rc, out) = dispatch_webui(&env, &["diag_bundle".into(), "dmesg=0".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    let path2 = v340_kv(&out, "PATH");
+    let listing = std::process::Command::new("tar")
+        .args(["-tzf", &path2])
+        .output()
+        .expect("tar available");
+    let names = String::from_utf8_lossy(&listing.stdout).into_owned();
+    assert!(names.contains("02_state/ui_prefs.json"), "{}", names);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v340_preinit_metadata_roots_both_ids() {
+    assert_eq!(crate::zram_lz4kds::METADATA_PREINIT_ROOTS.len(), 3);
+    assert!(crate::zram_lz4kds::METADATA_PREINIT_ROOTS
+        .iter()
+        .all(|p| p.ends_with("/ksu/preinit/menghua_tempo")));
+    assert_eq!(crate::zram_lz4kds::LEGACY_METADATA_PREINIT_ROOTS.len(), 3);
+    assert!(crate::zram_lz4kds::LEGACY_METADATA_PREINIT_ROOTS
+        .iter()
+        .all(|p| p.ends_with("/ksu/preinit/menghua_ace5pro")));
+}
+
+#[test]
+fn test_v340_conflict_legacy_predecessor_retired_vs_active() {
+    let base = std::env::temp_dir().join(format!("v340_conflict_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let root = base.join("mods");
+    let legacy = root.join("menghua_ace5pro");
+    fs::create_dir_all(&legacy).unwrap();
+    fs::write(
+        legacy.join("module.prop"),
+        "id=menghua_ace5pro\nname=梦华工具箱\nversion=3.3\n",
+    )
+    .unwrap();
+    fs::write(
+        legacy.join("service.sh"),
+        "#!/system/bin/sh\necho 1 > /sys/module/cvchg/parameters/full_hook\n",
+    )
+    .unwrap();
+
+    // 退役态（disable/remove）→ 视为本家已退役前身，跳过冲突
+    fs::write(legacy.join("disable"), "").unwrap();
+    let rep = crate::conflicts::scan_conflicts_at(&root, "menghua_tempo");
+    assert!(
+        rep.conflicts.iter().all(|c| c.id != "menghua_ace5pro"),
+        "retired legacy must be skipped"
+    );
+    assert_eq!(rep.scanned_total, 0);
+
+    // 启用态 → 同源旧版并存提示停用旧版
+    fs::remove_file(legacy.join("disable")).unwrap();
+    let rep = crate::conflicts::scan_conflicts_at(&root, "menghua_tempo");
+    let c = rep
+        .conflicts
+        .iter()
+        .find(|c| c.id == "menghua_ace5pro")
+        .expect("legacy active conflict expected");
+    assert!(c.reason.contains("同源旧版并存"), "{}", c.reason);
+    assert!(c.domains.contains(&"charging"));
+
+    // 自身 menghua_tempo 永远排除
+    fs::create_dir_all(root.join("menghua_tempo")).unwrap();
+    let rep = crate::conflicts::scan_conflicts_at(&root, "other_self");
+    assert!(rep.conflicts.iter().all(|c| c.id != "menghua_tempo"));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v340_install_apk_prefers_new_name() {
+    let (base, env) = make_temp_env("v340_apk");
+    let (rc, out) = crate::webui::cmd_install_apk(&env);
+    assert_eq!(rc, 1);
+    assert!(out.contains("CODE=no_apk"), "{}", out);
+
+    let apk_dir = env.mod_dir.join("apk");
+    fs::create_dir_all(&apk_dir).unwrap();
+    fs::write(apk_dir.join("menghua_ace5pro_toolbox.apk"), b"PK").unwrap();
+    let (rc, out) = crate::webui::cmd_install_apk(&env);
+    assert_eq!(rc, 1);
+    assert!(out.contains("CODE=install_failed"), "{}", out);
+
+    fs::write(apk_dir.join("menghua_tempo.apk"), b"PK").unwrap();
+    let (rc, out) = crate::webui::cmd_install_apk(&env);
+    assert_eq!(rc, 1);
+    assert!(out.contains("CODE=install_failed"), "{}", out);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v340_5c5_kmi_gate_fallback_and_ko_not_available() {
+    let (base, env) = make_temp_env("v340_5c5_kmi");
+    let _ = fs::remove_file(env.kmi_gate_file());
+
+    // 1) 缺 .kmi_gate 时，cmd_status 走只读 detect_kmi_status 现算兜底（不再误报 unknown）
+    let st_ok = crate::webui::cmd_status(&env);
+    assert!(st_ok.contains("\nKMI_STATUS=ok\n"), "{}", st_ok);
+    assert!(st_ok.contains("\nHOOK_FAIL_REASON=none\n"), "{}", st_ok);
+
+    // SuSFS 伪装 uname 场景（无 .kmi_gate 也能现算检出）
+    fs::write(&env.osrelease_file, "6.6.118-4k\n").unwrap();
+    let st_spoof = crate::webui::cmd_status(&env);
+    assert!(
+        st_spoof.contains("\nKMI_STATUS=uname_spoof_suspect\n"),
+        "{}",
+        st_spoof
+    );
+
+    // osrelease 与 proc_version 均为空时才回落 unknown
+    fs::write(&env.osrelease_file, "\n").unwrap();
+    fs::write(&env.proc_version_file, "\n").unwrap();
+    let st_unk = crate::webui::cmd_status(&env);
+    assert!(st_unk.contains("\nKMI_STATUS=unknown\n"), "{}", st_unk);
+
+    // 2) .kmi_gate 已落盘（如 CHARGE_ENABLE=0 开机或热开刷新）时优先读文件
+    env.write_kmi_gate("ok", "ko_not_available");
+    let st_gate = crate::webui::cmd_status(&env);
+    assert!(st_gate.contains("\nKMI_STATUS=ok\n"), "{}", st_gate);
+    assert!(
+        st_gate.contains("\nHOOK_FAIL_REASON=ko_not_available\n"),
+        "{}",
+        st_gate
+    );
+
+    // 3) KoSelection::MajorMismatch / NoneAvailable 拆分为独立原因码 ko_not_available（区别于 nonstandard_kmi）
+    let log_path = env.log_file();
+    let r_major = crate::service::insmod_selected_ko(
+        &env,
+        &log_path,
+        "6.12.1-android16-6-g123456789abc-4k",
+        KoSelection::MajorMismatch {
+            path: env.mod_dir.join("bin/cvchg.ko"),
+            ko_ver: "6.6".into(),
+            kernel_ver: "6.12".into(),
+        },
+    );
+    assert_eq!(r_major, "ko_not_available");
+
+    let r_none = crate::service::insmod_selected_ko(
+        &env,
+        &log_path,
+        "6.12.1-android16-6-g123456789abc-4k",
+        KoSelection::NoneAvailable {
+            kmi: Some("6.12-android16-6-4k".into()),
+        },
+    );
+    assert_eq!(r_none, "ko_not_available");
+
     let _ = fs::remove_dir_all(&base);
 }

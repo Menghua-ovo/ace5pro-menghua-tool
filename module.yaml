@@ -4,13 +4,13 @@
 
 schemaVersion: 1
 
-id: menghua_ace5pro
-name: Menghua Tool for Ace 5 Pro
-summary: 一加 Ace 5 Pro ColorOS 15–17 综合调优工具箱：恒压快充、55W PPS 自动适配、停充护电、内置 LZ4KDS、高刷恢复、触控解容与五页壁纸 WebUI
+id: menghua_tempo
+name: Menghua Tempo (梦华萤律)
+summary: 一加 Ace 5 Pro ColorOS 15–17 充电管理与系统调校模块：恒压快充、免改 DTBO 55W PPS、冰川电池真健康透视、9V PD 提速、选票抽屉、内置 LZ4KDS、高刷恢复与触控解容
 description: README.md
 license: GPL-2.0
-homepage: https://github.com/Menghua-ovo/ace5pro-menghua-tool
-support: https://github.com/Menghua-ovo/ace5pro-menghua-tool/issues
+homepage: https://github.com/Menghua-ovo/menghua-tempo
+support: https://github.com/Menghua-ovo/menghua-tempo/issues
 
 tags:
   - charging
@@ -40,4 +40,4 @@ compatibility:
     - arm64-v8a
 
 release:
-  assetPattern: "ace5pro-menghua-tool-*.zip"
+  assetPattern: "menghua-tempo-ace5pro-*.zip"

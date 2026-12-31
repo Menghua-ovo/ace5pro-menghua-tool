@@ -4,7 +4,8 @@
 // 设计红线：
 //   - 默认关闭，模块 ZIP 根目录绝不包含 preinit/；
 //   - 启用前必须通过软门禁（Fail-Closed，含本机下游导出 CRC 的 KO 变体路由）；
-//   - 关闭/卸载清理 $MODDIR/preinit/ 与 /metadata/{vold,watchdog,}/ksu/preinit/menghua_ace5pro；
+//   - 关闭/卸载清理 $MODDIR/preinit/ 与 /metadata/{vold,watchdog,}/ksu/preinit/menghua_tempo
+//     以及跨 ID 升级遗留的旧名 menghua_ace5pro（零孤儿残留）；
 //   - 仅保留 $MODDIR/lib/zram/ 下的 C17/C16 KO 资产（旧单文件仅作 C17 兼容回退），便于随时重开；
 //   - 全部路径可注入，离线单测不触碰真实 /metadata、/data。
 
@@ -35,6 +36,12 @@ pub const VALID_ALGOS: &[&str] = &[
     "zstdn_o", "off",
 ];
 pub const METADATA_PREINIT_ROOTS: &[&str] = &[
+    "/metadata/vold/ksu/preinit/menghua_tempo",
+    "/metadata/watchdog/ksu/preinit/menghua_tempo",
+    "/metadata/ksu/preinit/menghua_tempo",
+];
+/// V3.4.0：跨 ID 升级前遗留的旧名 preinit 元数据，关闭/卸载时必须一并清理。
+pub const LEGACY_METADATA_PREINIT_ROOTS: &[&str] = &[
     "/metadata/vold/ksu/preinit/menghua_ace5pro",
     "/metadata/watchdog/ksu/preinit/menghua_ace5pro",
     "/metadata/ksu/preinit/menghua_ace5pro",
@@ -719,7 +726,7 @@ pub fn render_preinit_conf(size_mb: i64, algo: &str) -> Option<String> {
     }
     let mut out = String::new();
     out.push_str("# SPDX-License-Identifier: GPL-2.0-only\n");
-    out.push_str("# Managed by menghua_ace5pro (reuse stock zsmalloc, Fail-Closed fallback to vendor.modprobe)\n");
+    out.push_str("# Managed by menghua_tempo (reuse stock zsmalloc, Fail-Closed fallback to vendor.modprobe)\n");
     out.push_str("insmod /vendor_dlkm/lib/modules/oplus_bsp_zsmalloc.ko\n");
     if size_mb == 0 {
         out.push_str(&format!(
@@ -989,7 +996,11 @@ pub fn cleanup_at(
 pub fn disable_builtin_preinit(env: &SysEnv) -> Result<(), String> {
     let live = !cfg!(test) && !env.dry_run;
     let roots: Vec<PathBuf> = if live {
-        METADATA_PREINIT_ROOTS.iter().map(PathBuf::from).collect()
+        METADATA_PREINIT_ROOTS
+            .iter()
+            .chain(LEGACY_METADATA_PREINIT_ROOTS.iter())
+            .map(PathBuf::from)
+            .collect()
     } else {
         Vec::new()
     };

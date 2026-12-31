@@ -1,4 +1,4 @@
-package com.menghua.ace5pro;
+package com.menghua.tempo;
 
 import android.os.Build;
 import android.os.Handler;
@@ -14,17 +14,21 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * 下拉快捷磁贴（V2.4.2 阶段 B）。
+ * 下拉快捷磁贴「萤律充电」（APK V2.5.3 / 20503）。
  *
  * 绑定模式存 SharedPreferences（menghua_shell_prefs / tile_binding）：
  *   - bright_cap（默认）：短按切换亮屏快充开关；
- *   - preset:&lt;id&gt;：短按写入 4 档预设的 9 个安全字段；若当前已完全匹配
+ *   - preset:&lt;id&gt;：短按写入 4 档预设的 10 个安全字段；若当前已完全匹配
  *     非 daily 预设，则短按切回 daily 便于往返。
- * 所有 Shell 读写都在后台单线程执行，主线程只负责刷新磁贴 UI。
+ *
+ * 安全与状态真实回读原则：
+ *   - 执行期间加 AtomicBoolean 防连点重入锁；
+ *   - 当 CHARGE_ENABLE=0（未启用模块控充）时，不盲改底层参数，清晰提示「未启用模块控充」；
+ *   - 当 set_conf 写入失败但模块仍可读时，保留原已确认真实状态并提示「未生效 · 已保留原状」。
  */
 public final class QuickTileService extends TileService {
 
-    private static final String TAG = "MenghuaTile";
+    private static final String TAG = "TempoTile";
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final AtomicBoolean busy = new AtomicBoolean(false);
@@ -37,7 +41,7 @@ public final class QuickTileService extends TileService {
         exec = Executors.newSingleThreadExecutor(new ThreadFactory() {
             @Override
             public Thread newThread(Runnable r) {
-                Thread t = new Thread(r, "menghua-tile");
+                Thread t = new Thread(r, "tempo-tile");
                 t.setDaemon(true);
                 return t;
             }
@@ -127,17 +131,26 @@ public final class QuickTileService extends TileService {
     }
 
     private void toggleOnWorker() {
+        String modDir = ShellState.resolveActiveModuleDir(shell);
+        if (modDir == null) {
+            postUnavailable();
+            return;
+        }
         String binding = ShellState.getTileBinding(this);
-        Map<String, String> before = readStatus();
+        Map<String, String> before = readStatus(modDir);
         if (before == null) {
             postUnavailable();
+            return;
+        }
+        if ("0".equals(before.get("CFG_CHARGE_ENABLE"))) {
+            postTile(false, "未启用模块控充");
             return;
         }
         String cmd;
         if (ShellState.BINDING_BRIGHT.equals(binding)) {
             String cur = before.get("CFG_BRIGHT_SCREEN_CAP_ENABLE");
             String next = "1".equals(cur) ? "0" : "1";
-            cmd = buildSetConf(new String[] {"BRIGHT_SCREEN_CAP_ENABLE=" + next});
+            cmd = buildSetConf(modDir, new String[] {"BRIGHT_SCREEN_CAP_ENABLE=" + next});
         } else {
             int idx = ShellState.presetIndex(
                     binding.substring(ShellState.BINDING_PRESET_PREFIX.length()));
@@ -149,23 +162,33 @@ public final class QuickTileService extends TileService {
             if (idx != 0 && ShellState.matchesPreset(idx, before)) {
                 target = 0;
             }
-            cmd = buildSetConf(ShellState.presetArgs(target));
+            cmd = buildSetConf(modDir, ShellState.presetArgs(target));
         }
         ShellExecutor.Result r = shell.exec(cmd, 15000L);
         if (r.code != 0 || !r.out.contains("RESULT=ok")) {
-            postUnavailable();
+            Map<String, String> fallback = readStatus(modDir);
+            if (fallback != null) {
+                renderFromStatusWithNote(fallback, "未生效 · 已保留原状");
+            } else {
+                renderFromStatusWithNote(before, "未生效 · 已保留原状");
+            }
             return;
         }
-        Map<String, String> after = readStatus();
+        Map<String, String> after = readStatus(modDir);
         if (after == null) {
-            postUnavailable();
+            renderFromStatusWithNote(before, "回读超时 · 请核对");
             return;
         }
         renderFromStatus(after);
     }
 
     private void refreshOnWorker() {
-        Map<String, String> kv = readStatus();
+        String modDir = ShellState.resolveActiveModuleDir(shell);
+        if (modDir == null) {
+            postUnavailable();
+            return;
+        }
+        Map<String, String> kv = readStatus(modDir);
         if (kv == null) {
             postUnavailable();
             return;
@@ -173,9 +196,9 @@ public final class QuickTileService extends TileService {
         renderFromStatus(kv);
     }
 
-    private Map<String, String> readStatus() {
+    private Map<String, String> readStatus(String modDir) {
         ShellExecutor.Result r = shell.exec(
-                "sh '" + ShellState.WEBUI_SCRIPT + "' status 2>&1", 15000L);
+                ShellState.buildWebuiCmd(modDir, "status") + " 2>&1", 15000L);
         if (r.code != 0) {
             return null;
         }
@@ -189,21 +212,31 @@ public final class QuickTileService extends TileService {
         return kv;
     }
 
-    private static String buildSetConf(String[] args) {
+    private static String buildSetConf(String modDir, String[] args) {
         StringBuilder sb = new StringBuilder();
-        sb.append("sh '").append(ShellState.WEBUI_SCRIPT).append("' set_conf");
+        sb.append("set_conf");
         for (int i = 0; i < args.length; i++) {
             sb.append(' ').append(args[i]);
         }
-        sb.append(" 2>&1");
-        return sb.toString();
+        return ShellState.buildWebuiCmd(modDir, sb.toString()) + " 2>&1";
     }
 
     private void renderFromStatus(Map<String, String> kv) {
+        renderFromStatusWithNote(kv, null);
+    }
+
+    private void renderFromStatusWithNote(Map<String, String> kv, String noteOverride) {
+        if ("0".equals(kv.get("CFG_CHARGE_ENABLE"))) {
+            postTile(false, noteOverride != null ? noteOverride : "未启用模块控充");
+            return;
+        }
         String binding = ShellState.getTileBinding(this);
         if (ShellState.BINDING_BRIGHT.equals(binding)) {
             boolean on = "1".equals(kv.get("CFG_BRIGHT_SCREEN_CAP_ENABLE"));
-            postTile(on, "亮屏快充 · " + (on ? "开" : "关"));
+            String sub = noteOverride != null
+                    ? noteOverride
+                    : ("亮屏快充 · " + (on ? "开" : "关"));
+            postTile(on, sub);
             return;
         }
         int idx = ShellState.presetIndex(
@@ -214,7 +247,10 @@ public final class QuickTileService extends TileService {
         }
         boolean active = ShellState.matchesPreset(idx, kv);
         String label = ShellState.PRESET_LABELS[idx];
-        postTile(active, active ? label + " · 当前" : label);
+        String sub = noteOverride != null
+                ? noteOverride
+                : (active ? (label + " · 当前") : label);
+        postTile(active, sub);
     }
 
     private void postTile(final boolean active, final String subtitle) {

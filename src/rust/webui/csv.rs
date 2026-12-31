@@ -15,9 +15,12 @@ use crate::sys::{
 
 use super::err_out;
 pub fn validate_csv_name(bn: &str) -> bool {
-    // 新旧前缀双兼容：V2.x 为 `menghua_ace5pro-run-*`，V3.0 起为 `cvchg-run-*`；
+    // 新旧前缀三兼容：V2.x 为 `menghua_ace5pro-run-*`，V3.4.0 起可兼容 `menghua_tempo-run-*`，
+    // V3.0 起为 `cvchg-run-*`；
     // 刷前留存的历史曲线（195 份）必须继续可列出/读取/删除/打包。
     let rest = if let Some(rest) = bn.strip_prefix("cvchg-run-") {
+        rest
+    } else if let Some(rest) = bn.strip_prefix("menghua_tempo-run-") {
         rest
     } else if let Some(rest) = bn.strip_prefix("menghua_ace5pro-run-") {
         rest

@@ -328,7 +328,7 @@ fn build_zram_lz4kds_report(env: &SysEnv) -> String {
     out
 }
 
-/// Build and write a sanitized `.tar.gz` diagnostic bundle (`menghua_diag_*.tar.gz`).
+/// Build and write a sanitized `.tar.gz` diagnostic bundle (`menghua-tempo-diag-*.tar.gz`).
 pub fn export_diag_bundle(
     env: &SysEnv,
     selected_csv: Option<&str>,
@@ -439,6 +439,7 @@ pub fn export_diag_bundle(
         ".touch_state",
         ".first_run_done",
         ".session_adv",
+        ".ui_prefs.json",
     ] {
         if let Some(txt) = read_full(&env.log_dir.join(name)) {
             let dst = format!("02_state/{}", name.trim_start_matches('.'));
@@ -476,13 +477,20 @@ pub fn export_diag_bundle(
         files += 1;
     }
 
-    if let Some(conf) = read_full(&env.conf_path) {
-        let name = env
-            .conf_path
+    // V3.4.0：配置读取走 conf_read_path()（新名优先，旧名回退）；包内统一以新名归档，
+    // 若实际读到的是旧名文件则额外保留一份旧名副本便于人工比对。
+    let conf_read = env.conf_read_path();
+    if let Some(conf) = read_full(&conf_read) {
+        let actual = conf_read
             .file_name()
             .and_then(|s| s.to_str())
-            .unwrap_or("menghua_ace5pro.conf");
-        if write_redacted(&tmp, &format!("04_config/{}", name), &conf) {
+            .unwrap_or(crate::sys::CONF_FILE);
+        if write_redacted(&tmp, &format!("04_config/{}", actual), &conf) {
+            files += 1;
+        }
+        if actual != crate::sys::CONF_FILE
+            && write_redacted(&tmp, &format!("04_config/{}", crate::sys::CONF_FILE), &conf)
+        {
             files += 1;
         }
     }
@@ -510,7 +518,7 @@ pub fn export_diag_bundle(
             .log_file()
             .file_name()
             .and_then(|s| s.to_str())
-            .unwrap_or("menghua_ace5pro.log")
+            .unwrap_or(crate::sys::LOG_FILE)
             .to_string();
         if write_redacted(&tmp, &format!("05_logs/{}", name), &log) {
             files += 1;
@@ -547,15 +555,15 @@ pub fn export_diag_bundle(
     }
 
     let manifest = format!(
-        "# menghua_ace5pro diagnostic bundle (sanitized)\n[FILES]\nfiles={}\ncsv_count={}\ndmesg_lines={}\n",
+        "# menghua_tempo diagnostic bundle (sanitized)\n[FILES]\nfiles={}\ncsv_count={}\ndmesg_lines={}\n",
         files + 1, csv_count, dmesg_lines
     );
     if write_redacted(&tmp, "manifest.txt", &manifest) {
         files += 1;
     }
 
-    let ts = format_compact_ts().replace('-', "_");
-    let out_name = format!("menghua_diag_{}.tar.gz", ts);
+    let ts = format_compact_ts();
+    let out_name = format!("menghua-tempo-diag-{}.tar.gz", ts);
     let out_path = out_dir.join(&out_name);
     let tmp_out = out_dir.join(format!(".{}.tmp.{}", out_name, std::process::id()));
     let status = Command::new(find_cmd("tar"))

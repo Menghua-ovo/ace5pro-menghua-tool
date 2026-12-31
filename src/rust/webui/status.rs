@@ -956,7 +956,10 @@ pub fn cmd_status(env: &SysEnv) -> String {
         }
     }
     if kmi_status.is_empty() {
-        kmi_status = "unknown".into();
+        // V3.4.0 5C.5：.kmi_gate 尚未落盘时走纯只读 detect_kmi_status 实时现算兜底，避免误报 unknown。
+        let osrel = read_trimmed(&env.osrelease_file).unwrap_or_default();
+        let proc_ver = read_full(&env.proc_version_file).unwrap_or_default();
+        kmi_status = crate::sys::detect_kmi_status(&osrel, &proc_ver).to_string();
     }
     if hook_fail_reason.is_empty() {
         hook_fail_reason = "none".into();
@@ -1437,6 +1440,39 @@ pub fn cmd_status(env: &SysEnv) -> String {
         &csv_candidates,
         super::csv::read_csv_text,
     ));
+    // ---- V3.4.0（任务书 7.1）：状态契约元数据 + requested/applied/observed 三态摘要 ----
+    // 只追加，不改动任何既有键与单位。
+    out.push_str("STATUS_SCHEMA_VER=2\n");
+    out.push_str(&format!("MODULE_ID={}\n", crate::sys::MODULE_ID));
+    out.push_str(&format!(
+        "SAMPLE_EPOCH_MS={}\n",
+        crate::sys::unix_epoch_ms()
+    ));
+    out.push_str(&format!("SAMPLE_FRESH={}\n", batt_log_ok));
+    out.push_str(&format!("REQ_CHARGE_ENABLE={}\n", cfg.charge_enable));
+    out.push_str(&format!(
+        "REQ_MEDIA_VOL_STEPS={}\n",
+        cfg.media_volume_steps
+    ));
+    out.push_str(&format!(
+        "REQ_SHUTDOWN_MV={}\n",
+        cfg.gauge_shutdown_voltage
+    ));
+    out.push_str(&format!("REQ_ZRAM_ENABLE={}\n", cfg.zram_enable));
+    out.push_str(&format!("REQ_ZRAM_SIZE_MB={}\n", cfg.zram_size_mb));
+    out.push_str(&format!("REQ_ZRAM_ALGO={}\n", cfg.zram_algo));
+    out.push_str(&format!(
+        "APP_CHARGE_ENABLE={}\n",
+        cfg.app_charge_enable
+    ));
+    out.push_str(&format!(
+        "OBS_CHARGE_CONTROLLING={}\n",
+        u8::from(pids.ctl_pid != 0)
+    ));
+    out.push_str(&format!("OBS_MEDIA_VOL_STEPS={}\n", media_active));
+    out.push_str(&format!("OBS_SHUTDOWN_MV={}\n", eff_shutdown_mv));
+    out.push_str(&format!("OBS_ZRAM_ACTIVE={}\n", zram_active));
+    out.push_str(&format!("OBS_ZRAM_ALGO={}\n", zram_algo_active));
     out
 }
 
@@ -1570,14 +1606,19 @@ fn probe_apk() -> (u8, String, String) {
     else {
         return (0, String::new(), String::new());
     };
-    let listed = String::from_utf8_lossy(&out.stdout)
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let pkg = if stdout.lines().any(|l| l.trim() == "package:com.menghua.tempo") {
+        "com.menghua.tempo"
+    } else if stdout
         .lines()
-        .any(|l| l.trim() == "package:com.menghua.ace5pro");
-    if !listed {
+        .any(|l| l.trim() == "package:com.menghua.ace5pro")
+    {
+        "com.menghua.ace5pro"
+    } else {
         return (0, String::new(), String::new());
-    }
+    };
     let ver = Command::new(find_cmd("dumpsys"))
-        .args(["package", "com.menghua.ace5pro"])
+        .args(["package", pkg])
         .output()
         .ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
@@ -1599,6 +1640,10 @@ pub fn cmd_snapshot(env: &SysEnv) -> (i32, String) {
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| {
+                let d_new = PathBuf::from("/sdcard/Download/梦华萤律");
+                if d_new.is_dir() {
+                    return d_new;
+                }
                 let d = PathBuf::from("/sdcard/Download/梦华 Ace 5 Pro 工具箱");
                 if d.is_dir() {
                     d
@@ -1636,7 +1681,7 @@ pub fn cmd_snapshot(env: &SysEnv) -> (i32, String) {
         (env.thermal_file(), "thermal.txt"),
         (env.log_dir.join(".watchdog"), "watchdog.txt"),
         (env.log_dir.join(".touch_state"), "touch_state.txt"),
-        (env.conf_path.clone(), "menghua_ace5pro.conf"),
+        (env.conf_read_path(), "menghua_tempo.conf"),
     ] {
         if src.is_file() {
             if let Some(txt) = read_full(&src) {
@@ -1644,7 +1689,7 @@ pub fn cmd_snapshot(env: &SysEnv) -> (i32, String) {
             }
         }
     }
-    let name = format!("menghua_ace5pro-snapshot-{}.tar.gz", format_compact_ts());
+    let name = format!("menghua_tempo-snapshot-{}.tar.gz", format_compact_ts());
     let out_path = out_dir.join(&name);
     let status = Command::new(find_cmd("tar"))
         .arg("-czf")
@@ -1696,7 +1741,10 @@ pub fn cmd_probe(env: &SysEnv) -> (i32, String) {
     let ram_mb = read_mem_total_mb();
     let (algos, default_algo, default_mb) = read_zram_probe(ram_mb);
     let (apk_installed, apk_ver, apk_name) = probe_apk();
-    let bundled = u8::from(env.mod_dir.join("apk/menghua_ace5pro_toolbox.apk").is_file());
+    let bundled = u8::from(
+        env.mod_dir.join("apk/menghua_tempo.apk").is_file()
+            || env.mod_dir.join("apk/menghua_ace5pro_toolbox.apk").is_file(),
+    );
     let bundled_ver = if bundled == 1 {
         read_trimmed(&env.mod_dir.join("apk/version")).unwrap_or_default()
     } else {

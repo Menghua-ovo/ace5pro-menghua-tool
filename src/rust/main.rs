@@ -56,8 +56,8 @@ fn usage_text() -> String {
            menghua_core recon            Read-only hardware, topology, FV & GKI CRC reconnaissance\n  \
            menghua_core bundle [csv]     Export sanitized diagnostic .zip bundle to EXPORT_DIR\n  \
            menghua_core check-platform   Verify Oplus oplus_chg_v2 votables (used by customize.sh)\n  \
-           menghua_core init-conf        Generate device-calibrated default menghua_ace5pro.conf\n  \
-           menghua_core check-conf       Read-only safety check of menghua_ace5pro.conf against active device policy\n  \
+           menghua_core init-conf        Generate device-calibrated default menghua_tempo.conf\n  \
+           menghua_core check-conf       Read-only safety check of menghua_tempo.conf against active device policy\n  \
            menghua_core webui <cmd> ...  WebUI backend CLI (status/nodes/diag/set_conf/...)\n  \
            menghua_core touch [--loop <pid>|--once|--restore]  Touch sampling rate policy\n  \
            menghua_core zram [apply|reset]  ZRAM management\n  \
@@ -259,3 +259,6 @@ mod test_fixtures;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod replay_corpus;

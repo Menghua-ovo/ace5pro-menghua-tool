@@ -9,7 +9,7 @@ if command -v getprop >/dev/null 2>&1; then
     _device=$(getprop ro.product.device 2>/dev/null)
 fi
 
-ui_print "- 梦华 Ace 5 Pro 工具箱（Menghua Tool for Ace 5 Pro / MHT）${_ver}"
+ui_print "- 梦华萤律 / Menghua Tempo（MHT）${_ver}"
 ui_print "- 当前设备: ${_model:-未知} / ${_device:-未知}"
 case "$_model$_device" in
     *PKR110*|*Ace5Pro*|*Ace\ 5\ Pro*|*ace5pro*) ;;
@@ -172,7 +172,7 @@ _mh_detect_summary() {
 _mh_detect_summary
 
 _modpath_norm=${MODPATH%/}
-_new_conf="$MODPATH/menghua_ace5pro.conf"
+_new_conf="$MODPATH/menghua_tempo.conf"
 _have_conf=0
 
 # 设置/追加一个配置键（不破坏其他注释与未知键）
@@ -225,24 +225,128 @@ _mh_migrate_file_safe() {
 }
 
 # 确定覆盖升级/原地备份保留源（支持 update-binary 原地备份目录 MHT_INPLACE_BAK）
+# V3.4.0：KSU/Magisk 与 update-binary 可能在执行 customize.sh 前就创建空的
+# /data/adb/modules/menghua_tempo（仅 module.prop/update），因此「同 ID 覆盖升级」
+# 必须判定该目录内已有正式配置或日志，不能只判目录存在。
+_new_mod_dir="/data/adb/modules/menghua_tempo"
+_old_mod_dir="/data/adb/modules/menghua_ace5pro"
 _upgrade_src=""
 _upgrade_from_bak=0
+_cross_id=0
+_same_id_upgrade=0
+if [ -f "$_new_mod_dir/menghua_tempo.conf" ] || [ -d "$_new_mod_dir/logs" ]; then
+    _same_id_upgrade=1
+fi
 if [ -n "${MHT_INPLACE_BAK:-}" ] && [ -d "$MHT_INPLACE_BAK" ]; then
     _upgrade_src="$MHT_INPLACE_BAK"
     _upgrade_from_bak=1
-elif [ -n "$_modpath_norm" ] && [ "$_modpath_norm" != "/data/adb/modules/menghua_ace5pro" ] && [ -d "/data/adb/modules/menghua_ace5pro" ]; then
-    _upgrade_src="/data/adb/modules/menghua_ace5pro"
-elif [ "$_modpath_norm" = "/data/adb/modules/menghua_ace5pro" ] && [ -f "$_new_conf" ]; then
+elif [ "$_same_id_upgrade" = "1" ] && [ -n "$_modpath_norm" ] && [ "$_modpath_norm" != "$_new_mod_dir" ] && [ -d "$_new_mod_dir" ]; then
+    _upgrade_src="$_new_mod_dir"
+elif [ "$_same_id_upgrade" = "0" ] && [ -d "$_old_mod_dir" ] && [ "$_old_mod_dir" != "$_modpath_norm" ]; then
+    # 首次跨 ID 搬家（新 ID 目录内尚无正式配置与日志）
+    _cross_id=1
+elif [ "$_modpath_norm" = "$_new_mod_dir" ] && [ -f "$_new_conf" ]; then
     # 原地安装且未经过备份时，现有配置即用户配置
     _have_conf=1
 fi
 
+# ---- V3.4.0：从旧前身 menghua_ace5pro 跨 ID 搬家（先拷后验，绝不丢数）----
+_mig_ok=1
+if [ "$_cross_id" = "1" ]; then
+    ui_print "- 检测到旧模块 menghua_ace5pro，开始跨 ID 无损搬家至 menghua_tempo"
+    # 1) 主配置
+    if [ -f "$_old_mod_dir/menghua_ace5pro.conf" ]; then
+        if [ "$_have_conf" = "0" ]; then
+            if cp -af "$_old_mod_dir/menghua_ace5pro.conf" "$_new_conf" && [ -s "$_new_conf" ]; then
+                _have_conf=1
+                ui_print "- 已迁移旧配置: menghua_ace5pro.conf -> menghua_tempo.conf"
+            else
+                _mig_ok=0
+                ui_print "- 警告: 旧配置 menghua_ace5pro.conf 复制失败"
+            fi
+        else
+            _mh_migrate_file_safe "$_old_mod_dir/menghua_ace5pro.conf" "$_new_conf" "menghua_ace5pro" || _mig_ok=0
+        fi
+    fi
+    # 2) 规则与裁决（逐一无损迁移并校验）
+    for _ufile in app_charge_rules.conf touch_rules.conf conflict_decisions.conf touch_app_rules.conf app_names.conf; do
+        [ -f "$_old_mod_dir/$_ufile" ] || continue
+        _mh_migrate_file_safe "$_old_mod_dir/$_ufile" "$MODPATH/$_ufile" "menghua_ace5pro" || _mig_ok=0
+        [ -f "$MODPATH/$_ufile" ] || _mig_ok=0
+    done
+    # 3) 自定义壁纸与资源
+    if [ -d "$_old_mod_dir/wallpapers" ]; then
+        mkdir -p "$MODPATH/wallpapers" 2>/dev/null || _mig_ok=0
+        for _f in "$_old_mod_dir"/wallpapers/*; do
+            [ -f "$_f" ] || continue
+            _mh_cp_checked "$_f" "$MODPATH/wallpapers/${_f##*/}" "wallpapers/${_f##*/}" || _mig_ok=0
+        done
+    fi
+    for _img in custom_wallpaper.jpg custom_hero_bg.jpg; do
+        [ -f "$_old_mod_dir/webroot/$_img" ] || continue
+        mkdir -p "$MODPATH/webroot" 2>/dev/null || _mig_ok=0
+        _mh_cp_checked "$_old_mod_dir/webroot/$_img" "$MODPATH/webroot/$_img" "webroot/$_img" || _mig_ok=0
+    done
+    # 4) 状态、归属凭证、备份与历史曲线（存在 + 字节一致双校验）
+    mkdir -p "$MODPATH/logs" 2>/dev/null || _mig_ok=0
+    for _sf in .ota_baseline .first_run_done .ui_prefs.json .zram_managed .touch_state .low_batt_policy_bak.xml .low_batt_applied .csv_rows.cache; do
+        [ -f "$_old_mod_dir/logs/$_sf" ] || continue
+        if _mh_cp_checked "$_old_mod_dir/logs/$_sf" "$MODPATH/logs/$_sf" "logs/$_sf"; then
+            if [ "$(wc -c < "$_old_mod_dir/logs/$_sf" 2>/dev/null | tr -d '[:space:]')" != "$(wc -c < "$MODPATH/logs/$_sf" 2>/dev/null | tr -d '[:space:]')" ]; then
+                _mig_ok=0
+                ui_print "- 警告: logs/$_sf 字节校验不一致"
+            fi
+        else
+            _mig_ok=0
+        fi
+    done
+    # 旧日志改名: menghua_ace5pro.log* -> menghua_tempo.log*
+    for _f in "$_old_mod_dir"/logs/menghua_ace5pro.log*; do
+        [ -f "$_f" ] || continue
+        _b=${_f##*/}
+        _suf=${_b#menghua_ace5pro.log}
+        _dst="$MODPATH/logs/menghua_tempo.log$_suf"
+        if _mh_cp_checked "$_f" "$_dst" "logs/$_b"; then
+            if [ "$(wc -c < "$_f" 2>/dev/null | tr -d '[:space:]')" != "$(wc -c < "$_dst" 2>/dev/null | tr -d '[:space:]')" ]; then
+                _mig_ok=0
+                ui_print "- 警告: logs/$_b 字节校验不一致"
+            fi
+        else
+            _mig_ok=0
+        fi
+    done
+    # 全部 logs/*.csv 与 logs/*.csv.gz（同名复制 + 大小一致）
+    for _f in "$_old_mod_dir"/logs/*.csv "$_old_mod_dir"/logs/*.csv.gz; do
+        [ -f "$_f" ] || continue
+        _dst="$MODPATH/logs/${_f##*/}"
+        if _mh_cp_checked "$_f" "$_dst" "logs/${_f##*/}"; then
+            if [ "$(wc -c < "$_f" 2>/dev/null | tr -d '[:space:]')" != "$(wc -c < "$_dst" 2>/dev/null | tr -d '[:space:]')" ]; then
+                _mig_ok=0
+                ui_print "- 警告: logs/${_f##*/} 字节校验不一致"
+            fi
+        else
+            _mig_ok=0
+        fi
+    done
+    if [ "$_mig_ok" = "1" ]; then
+        ui_print "- 跨 ID 搬家资产校验通过（配置/规则/壁纸/状态/日志/CSV）"
+    else
+        ui_print "- 警告: 跨 ID 搬家部分资产校验未通过，将仅停用旧模块并完整保留 $_old_mod_dir"
+    fi
+fi
+
 # 覆盖升级 / 原地恢复：逐项复制并校验配置、规则、自定义图片与历史日志
 _upgrade_ok=1
-if [ -n "$_upgrade_src" ]; then
-    if [ -f "$_upgrade_src/menghua_ace5pro.conf" ]; then
-        ui_print "- 保留已有配置: menghua_ace5pro.conf"
-        if _mh_cp_checked "$_upgrade_src/menghua_ace5pro.conf" "$_new_conf" "menghua_ace5pro.conf" && [ -s "$_new_conf" ]; then
+if [ "$_cross_id" != "1" ] && [ -n "$_upgrade_src" ]; then
+    _src_conf=""
+    if [ -f "$_upgrade_src/menghua_tempo.conf" ]; then
+        _src_conf="$_upgrade_src/menghua_tempo.conf"
+    elif [ -f "$_upgrade_src/menghua_ace5pro.conf" ]; then
+        _src_conf="$_upgrade_src/menghua_ace5pro.conf"
+    fi
+    if [ -n "$_src_conf" ]; then
+        ui_print "- 保留已有配置: ${_src_conf##*/}"
+        if _mh_cp_checked "$_src_conf" "$_new_conf" "${_src_conf##*/}" && [ -s "$_new_conf" ]; then
             _have_conf=1
         else
             _upgrade_ok=0
@@ -305,8 +409,13 @@ if [ -n "$_upgrade_src" ]; then
     fi
 fi
 # ---- 覆盖升级：按本机导出 CRC 选包刷新内置 LZ4KDS preinit（零侵入，默认不创建）----
-_old_mod=/data/adb/modules/menghua_ace5pro
-_old_preinit_conf="$_old_mod/preinit/preinit.conf"
+_old_mod="$_old_mod_dir"
+_old_preinit_conf=""
+if [ -f "$_new_mod_dir/preinit/preinit.conf" ]; then
+    _old_preinit_conf="$_new_mod_dir/preinit/preinit.conf"
+elif [ -f "$_old_mod_dir/preinit/preinit.conf" ]; then
+    _old_preinit_conf="$_old_mod_dir/preinit/preinit.conf"
+fi
 if [ "$_upgrade_from_bak" = "1" ] && [ -f "$MHT_INPLACE_BAK/preinit/preinit.conf" ]; then
     _old_preinit_conf="$MHT_INPLACE_BAK/preinit/preinit.conf"
 fi
@@ -324,7 +433,10 @@ for _root in /data/adb/modules /data/adb/modules_update; do
 done
 # 仅清理本模块自己在 KSU metadata 下的 preinit 副本（绝不触碰其他模块）
 _mh_clear_our_preinit_meta() {
-    rm -rf /metadata/vold/ksu/preinit/menghua_ace5pro \
+    rm -rf /metadata/vold/ksu/preinit/menghua_tempo \
+           /metadata/watchdog/ksu/preinit/menghua_tempo \
+           /metadata/ksu/preinit/menghua_tempo \
+           /metadata/vold/ksu/preinit/menghua_ace5pro \
            /metadata/watchdog/ksu/preinit/menghua_ace5pro \
            /metadata/ksu/preinit/menghua_ace5pro 2>/dev/null
     if [ -x /data/adb/ksu/bin/ksud ]; then
@@ -361,6 +473,87 @@ else
         ui_print "- 检测到外部 ZRAM/LZ4KDS 模块活跃，本模块已自动避让并清理自身 preinit 与 metadata 副本（原模块文件完整保留）"
     fi
 fi
+# ---- V3.4.0：跨 ID 搬家收尾（preinit 接力 / 防双守护退役 / APK 替换升级）----
+if [ "$_cross_id" = "1" ]; then
+    # S4.5 preinit 接力：清理旧名 metadata + 刷新 ksud initrc
+    if [ -f "$_old_mod_dir/preinit/preinit.conf" ] || [ -f "$MODPATH/preinit/preinit.conf" ]; then
+        for _base in /metadata/vold/ksu/preinit /metadata/watchdog/ksu/preinit /metadata/ksu/preinit; do
+            rm -rf "$_base/menghua_ace5pro" 2>/dev/null
+            if [ -d "$_base/menghua_ace5pro" ]; then
+                _mig_ok=0
+                ui_print "- 警告: 旧 preinit 元数据清理失败: $_base/menghua_ace5pro"
+            fi
+        done
+        if [ -x /data/adb/ksu/bin/ksud ]; then
+            /data/adb/ksu/bin/ksud initrc refresh >/dev/null 2>&1 || ui_print "- 提示: ksud initrc refresh 未返回成功，重启后由内核侧加载"
+        fi
+    fi
+    # S4.6 防双守护 / 防旧 uninstall.sh 误回滚
+    if [ "$_mig_ok" = "1" ] && [ "$_upgrade_ok" = "1" ]; then
+        rm -f "$_old_mod_dir/uninstall.sh" \
+              "$_old_mod_dir/logs/.zram_managed" \
+              "$_old_mod_dir/logs/.low_batt_applied" \
+              "$_old_mod_dir/logs/.touch_state" 2>/dev/null
+        touch "$_old_mod_dir/disable" "$_old_mod_dir/remove" 2>/dev/null
+        ui_print "- 已安全退役旧模块 menghua_ace5pro（disable+remove），重启后由管理器原生清理"
+    else
+        touch "$_old_mod_dir/disable" 2>/dev/null
+        ui_print "- 警告: 跨 ID 迁移校验未完全通过，已仅停用旧模块并完整保留 $_old_mod_dir 供手工核查"
+    fi
+    # S4.7 APK 壳替换升级（零双桌面图标）
+    if command -v pm >/dev/null 2>&1; then
+        if pm path com.menghua.ace5pro >/dev/null 2>&1; then
+            for _pf in /data/data/com.menghua.ace5pro/shared_prefs/menghua_shell_prefs.xml \
+                       /data/user/0/com.menghua.ace5pro/shared_prefs/menghua_shell_prefs.xml; do
+                [ -r "$_pf" ] || continue
+                _tb=$(sed -n 's/.*<string name="tile_binding">\([^<]*\)<\/string>.*/\1/p' "$_pf" 2>/dev/null | head -n 1)
+                _ln=$(sed -n 's/.*<boolean name="live_notify_enabled" value="\([^"]*\)".*/\1/p' "$_pf" 2>/dev/null | head -n 1)
+                _lm=$(sed -n 's/.*<string name="live_notify_mode">\([^<]*\)<\/string>.*/\1/p' "$_pf" 2>/dev/null | head -n 1)
+                _mig_prefs="$MODPATH/logs/.shell_prefs_mig"
+                : > "$_mig_prefs" 2>/dev/null
+                [ -n "$_tb" ] && printf 'tile_binding=%s\n' "$_tb" >> "$_mig_prefs"
+                [ -n "$_ln" ] && printf 'live_notify_enabled=%s\n' "$_ln" >> "$_mig_prefs"
+                [ -n "$_lm" ] && printf 'live_notify_mode=%s\n' "$_lm" >> "$_mig_prefs"
+                chmod 0644 "$_mig_prefs" 2>/dev/null
+                break
+            done
+            if [ -s "$MODPATH/apk/menghua_tempo.apk" ]; then
+                _inst=$(pm install -r "$MODPATH/apk/menghua_tempo.apk" 2>&1)
+                case "$_inst" in
+                    *Success*) ;;
+                    *)
+                        _sz=$(wc -c < "$MODPATH/apk/menghua_tempo.apk" 2>/dev/null | tr -d '[:space:]')
+                        if [ -n "$_sz" ] && [ "$_sz" -gt 0 ] 2>/dev/null; then
+                            _inst=$(pm install -r -S "$_sz" < "$MODPATH/apk/menghua_tempo.apk" 2>&1)
+                        fi
+                        ;;
+                esac
+                case "$_inst" in
+                    *Success*)
+                        if pm path com.menghua.tempo >/dev/null 2>&1; then
+                            pm uninstall com.menghua.ace5pro >/dev/null 2>&1
+                            ui_print "- 已自动升级为「萤律」桌面应用并移除旧版「梦华工具箱」壳（重启后首次打开「萤律」请重新授予一次 Root 权限）"
+                        else
+                            ui_print "- 新壳安装返回成功但未检测到包名，已保留旧壳"
+                        fi
+                        ;;
+                    *)
+                        ui_print "- 新壳安装未成功，已保留旧壳不卸载；可在开机后向导或模块目录 apk/ 手动安装"
+                        ;;
+                esac
+            else
+                ui_print "- 未找到内置 apk/menghua_tempo.apk，已保留旧壳；可在开机后向导安装「萤律」"
+            fi
+        else
+            ui_print "- 如需桌面入口「萤律」、快捷磁贴与实时通知，可在开机后向导或模块目录 apk/ 安装"
+        fi
+    fi
+fi
+# 同 ID 升级路径：残留旧前身目录仍启用时仅提示（绝不反向覆盖已运行的新 ID 数据）
+if [ "$_cross_id" != "1" ] && [ -d "$_old_mod_dir" ] && [ ! -f "$_old_mod_dir/disable" ]; then
+    ui_print "- 提示: 检测到旧版 menghua_ace5pro 仍处于启用态，请在管理器停用或卸载旧版以免双守护"
+fi
+
 # 仅在全部恢复项核验无误后清理原地安装临时备份目录；有任一失败则保留目录供手工找回
 if [ "$_upgrade_from_bak" = "1" ]; then
     if [ "$_upgrade_ok" = "1" ]; then
@@ -378,7 +571,7 @@ if [ -d "$_old" ] && [ "$_old" != "$_modpath_norm" ]; then
         if [ "$_have_conf" = "0" ]; then
             if cp -af "$_old/pkr110.conf" "$_new_conf" && [ -s "$_new_conf" ]; then
                 _have_conf=1
-                ui_print "- 已迁移旧配置: pkr110.conf -> menghua_ace5pro.conf"
+                ui_print "- 已迁移旧配置: pkr110.conf -> menghua_tempo.conf"
             else
                 _mig_ok=0
                 ui_print "- 警告: 旧配置 pkr110.conf 复制失败，已保留原目录"
@@ -392,8 +585,8 @@ if [ -d "$_old" ] && [ "$_old" != "$_modpath_norm" ]; then
             for f in "$_old"/logs/pkr110.log*; do
                 [ -f "$f" ] || continue
                 case "${f##*/}" in
-                    pkr110.log)   _dst="$MODPATH/logs/menghua_ace5pro.log" ;;
-                    pkr110.log.*) _dst="$MODPATH/logs/menghua_ace5pro.log.${f##*.}" ;;
+                    pkr110.log)   _dst="$MODPATH/logs/menghua_tempo.log" ;;
+                    pkr110.log.*) _dst="$MODPATH/logs/menghua_tempo.log.${f##*.}" ;;
                     *) continue ;;
                 esac
                 _mh_migrate_file_safe "$f" "$_dst" "pkr110_menghuaovo" || _mig_ok=0
@@ -601,7 +794,7 @@ _mh_scan_and_yield_conflicts() {
         for _m in "$_root"/*; do
             [ -d "$_m" ] || continue
             _id=${_m##*/}
-            case "$_id" in menghua_ace5pro|pkr110_menghuaovo|.*) continue ;; esac
+            case "$_id" in menghua_tempo|menghua_ace5pro|pkr110_menghuaovo|.*) continue ;; esac
             case "$_seen_ids" in *"|$_id|"*) continue ;; esac
             _seen_ids="${_seen_ids}${_id}|"
             if [ -f "/data/adb/modules/$_id/disable" ] || [ -f "/data/adb/modules/$_id/remove" ] || \
@@ -809,7 +1002,7 @@ if [ "$_vol_steps" -eq 0 ]; then
     rm -f "$MODPATH/system.prop" 2>/dev/null
 else
     {
-        printf '# Managed by Menghua Ace 5 Pro Tool (MHT)\n'
+        printf '# Managed by Menghua Tempo (MHT)\n'
         printf '# Total media volume steps = ro.config.media_vol_steps + 1\n'
         printf 'ro.config.media_vol_steps=%s\n' "$((_vol_steps - 1))"
     } > "$MODPATH/system.prop" 2>/dev/null
@@ -821,6 +1014,7 @@ fi
 
 set_perm_recursive "$MODPATH/bin" 0 0 0755 0755
 [ -f "$MODPATH/bin/menghua_core" ] && set_perm "$MODPATH/bin/menghua_core" 0 0 0755
+[ -f "$MODPATH/bin/menghua_tempo_webui.sh" ] && set_perm "$MODPATH/bin/menghua_tempo_webui.sh" 0 0 0755
 [ -f "$MODPATH/bin/menghua_ace5pro_webui.sh" ] && set_perm "$MODPATH/bin/menghua_ace5pro_webui.sh" 0 0 0755
 [ -d "$MODPATH/bin/ko" ] && set_perm_recursive "$MODPATH/bin/ko" 0 0 0755 0644
 for _ko in "$MODPATH"/bin/ko/*.ko; do

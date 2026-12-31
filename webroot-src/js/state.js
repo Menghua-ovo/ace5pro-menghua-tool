@@ -26,7 +26,14 @@ export var state = {
   liveBuf: [],
   liveWasOnline: false,
   healthOpen: false,
-  busy: false
+  busy: false,
+  statusLoadedOnce: false,
+  fontScaleMode: "system",
+  hostFontScale: 1.0,
+  uiDensity: "expert",
+  themePreset: "default",
+  touchSelectedName: "",
+  touchDelErrors: {}
 };
 
 /* 运行期共享状态：供多个模块读写的可变字段（ESM 导入绑定只读，故集中到对象属性） */

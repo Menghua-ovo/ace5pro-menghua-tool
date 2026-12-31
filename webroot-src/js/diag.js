@@ -5,7 +5,7 @@ import { hooks, setBusy, state } from "./state.js";
 import { openModal, layerBackPush, layerBackRequestClose, popModalFocus, pushModalFocus, syncScrollLock, toast } from "./ui-core.js";
 import { loadCsvData, renderCsvSelectFromLines } from "./sessions.js";
 import { PRESET_FIELDS, presetById } from "./presets.js";
-import { VOTABLE_QUICK_NODES, formatVotersSnapshot, isVotableNodeName, parseNodeVotersKv, summarizeSetConfOutcome } from "./strategy.js";
+import { VOTABLE_QUICK_NODES, formatVotersSnapshot, isVotableNodeName, parseNodeVotersKv, summarizeWriteOutcome } from "./strategy.js";
 
 var voterState = {
   node: "",
@@ -1518,7 +1518,7 @@ async function wizFinish() {
     wizClose();
     await hooks.loadStatus(true);
     if (ok) {
-      var outcome = summarizeSetConfOutcome(kv, state.status, { successMsg: "首次设置已应用" });
+      var outcome = summarizeWriteOutcome(kv, state.status, { successMsg: "首次设置已应用" });
       toast(outcome.hasPartialFail ? outcome.partialFails.join("；") : outcome.message);
     }
   } catch (e) {

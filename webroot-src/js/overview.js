@@ -5,7 +5,7 @@ import { runtime, setBusy, state } from "./state.js";
 import { layerBackPush, layerBackRequestClose, popModalFocus, pushModalFocus, setSwitch, syncScrollLock, toast } from "./ui-core.js";
 import { fillTuningForm, fmtZramSize, jierongAdviceText, ppsUnlockStatText, renderAppChargeControls, renderBrightCap, renderBypassBuckControls, renderChargeLimitControls, renderDisplayOc, renderNightModeControls, renderPdWiredBoost, renderPresets, renderPps55w, renderProtoPreset, renderShellInjectControls, renderVolumeControls, renderZramControls } from "./tuning.js";
 import { renderTouchAuto, renderTouchRate } from "./touch.js";
-import { appChargeProfileLabel, buildReasonItems, formatMiB, formatTrueHealthSummary, formatZramRatio, pdWiredBoostViewState, pps55wViewState, protoPresetLabel, zramLz4kdsState } from "./strategy.js";
+import { appChargeProfileLabel, buildReasonItems, formatMiB, formatTrueHealthSummary, formatZramRatio, pdWiredBoostViewState, pps55wViewState, protoPresetLabel, resolveHeroPrimaryReason, zramLz4kdsState } from "./strategy.js";
 import { openSubpage, renderSubpageSummaries } from "./subpages.js";
 
 var polling = false;
@@ -483,6 +483,7 @@ function renderNotices(d) {
   if (d.MOD_DISABLED === "1") {
     addNotice("warn", "模块在 KernelSU 中处于禁用状态。");
   }
+  var chargeOn = d.CFG_CHARGE_ENABLE !== "0";
   var fastProtoOn = d.CFG_UFCS_ENABLE === "1" || d.CFG_PPS_ENABLE === "1";
   if (d.CFG_CHARGE_ENABLE !== "0" && !isHt && fastProtoOn) {
     if (d.KO_FALLBACK === "1" || d.HOOK_LOADED !== "1") {
@@ -493,30 +494,33 @@ function renderNotices(d) {
       addNotice("warn", "满充票拦截未开启，PPS/UFCS 可能在原厂满充阈值附近误判满充而掉回 5V。");
     }
   }
-  var hookReason = String(d.HOOK_FAIL_REASON || "none");
-  if (hookReason !== "none") {
-    addNotice("warn", hookFailReasonText(hookReason));
-  } else if (d.KMI_STATUS && d.KMI_STATUS !== "ok") {
-    var kmiText = kmiStatusReasonText(d.KMI_STATUS);
-    if (kmiText) addNotice("warn", kmiText);
-  }
-  var tfgInfoN = parseTfgState(d);
-  if (isTfgDeratingActive(tfgInfoN)) {
-    addNotice("warn", "保护板温度 T_FG " + (tfgInfoN.temp / 10).toFixed(1) + "°C，已进入 72.0–77.5°C 软降流区间；请降低负载或暂停快充，避免接近 80.0°C 原厂硬切断。");
-  }
-  if (d.CFG_SHELL_TEMP_INJECT === "1" && d.SHELL_INJECT_NODE_OK !== "1") {
-    addNotice("warn", "门控壳温注入已开启，但未检测到 shell_back 节点，当前不可用。");
-  }
-  if (d.CFG_BYPASS_FORCE_BUCK === "1" && d.PLC_FORCE_BUCK_NODE_OK !== "1") {
-    addNotice("warn", "系统旁路供电增强已开启，但未检测到 PLC_FORCE_BUCK 节点，当前不可用。");
-  }
-  if (isHt) {
-    var mxT = (num(d.CFG_ENGAGE_MAX_TEMP, 495) / 10).toFixed(1);
-    var rsT = (num(d.CFG_ENGAGE_RESUME_TEMP, 480) / 10).toFixed(1);
-    addNotice("warn", "当前已触发高温退回（≥" + mxT + "°C），强控节点已清零且关闭内核钩子，完全交还原厂；降温至 " + rsT + "°C 以下自动恢复。");
-  }
-  if (isBypass) {
-    addNotice("warn", "检测到系统旁路充电（PLC）已开启，强控节点与内核钩子已自动释放交还原厂；关闭旁路供电后自动恢复接管。");
+  // V3.4.0 5C.5：关闭充电接管总开关时，主页所有充电与 cvchg.ko 相关告警 100% 免打扰（诊断页仍保留只读真实状态）
+  if (chargeOn) {
+    var hookReason = String(d.HOOK_FAIL_REASON || "none");
+    if (hookReason !== "none") {
+      addNotice("warn", hookFailReasonText(hookReason));
+    } else if (d.KMI_STATUS && d.KMI_STATUS !== "ok") {
+      var kmiText = kmiStatusReasonText(d.KMI_STATUS);
+      if (kmiText) addNotice("warn", kmiText);
+    }
+    var tfgInfoN = parseTfgState(d);
+    if (isTfgDeratingActive(tfgInfoN)) {
+      addNotice("warn", "保护板温度 T_FG " + (tfgInfoN.temp / 10).toFixed(1) + "°C，已进入 72.0–77.5°C 软降流区间；请降低负载或暂停快充，避免接近 80.0°C 原厂硬切断。");
+    }
+    if (d.CFG_SHELL_TEMP_INJECT === "1" && d.SHELL_INJECT_NODE_OK !== "1") {
+      addNotice("warn", "门控壳温注入已开启，但未检测到 shell_back 节点，当前不可用。");
+    }
+    if (d.CFG_BYPASS_FORCE_BUCK === "1" && d.PLC_FORCE_BUCK_NODE_OK !== "1") {
+      addNotice("warn", "系统旁路供电增强已开启，但未检测到 PLC_FORCE_BUCK 节点，当前不可用。");
+    }
+    if (isHt) {
+      var mxT = (num(d.CFG_ENGAGE_MAX_TEMP, 495) / 10).toFixed(1);
+      var rsT = (num(d.CFG_ENGAGE_RESUME_TEMP, 480) / 10).toFixed(1);
+      addNotice("warn", "当前已触发高温退回（≥" + mxT + "°C），强控节点已清零且关闭内核钩子，完全交还原厂；降温至 " + rsT + "°C 以下自动恢复。");
+    }
+    if (isBypass) {
+      addNotice("warn", "检测到系统旁路充电（PLC）已开启，强控节点与内核钩子已自动释放交还原厂；关闭旁路供电后自动恢复接管。");
+    }
   }
   if (d.CFG_TOUCH_ENABLE === "1" && d.TOUCH_AVAILABLE !== "1") {
     addNotice("warn", "未检测到 touchHidlTest，触控采样率写入不可用；触控 XML 仍会按开关状态在开机时尝试挂载。");
@@ -552,12 +556,14 @@ function renderNotices(d) {
   } else if (d.CFG_ZRAM_ENABLE === "1" && d.ZRAM_MANAGED !== "1" && d.ZRAM_ACTIVE === "1") {
     addNotice("warn", "ZRAM 当前运行参数与配置不一致（配置 " + fmtZramSize(num(d.CFG_ZRAM_SIZE_MB, 0)) + " / " + (d.CFG_ZRAM_ALGO || "—") + "），重新应用后会重建。");
   }
-  var fsMode = String(d.FAILSAFE_MODE || "").trim().toLowerCase();
-  if (fsMode === "latch" || (fsMode === "" && d.CTL_PHASE === "failsafe")) {
-    var recMv = num(d.CFG_FAILSAFE_RECOVER_MV, 4200);
-    addNotice("danger", "已触发 FAILSAFE 过压锁存停充保护（CHG_DISABLE=1），需单芯电压回落至 " + recMv + "mV 以下或物理拔线恢复。");
-  } else if (fsMode === "breaker" || (fsMode === "" && d.CTL_PHASE === "failsafe_latched")) {
-    addNotice("danger", "已触发 FAILSAFE 过压保护熔断并退回原厂接管（已释放 CHG_DISABLE 不再强制停充），本次插电不再重接管，拔线后重置。");
+  if (chargeOn) {
+    var fsMode = String(d.FAILSAFE_MODE || "").trim().toLowerCase();
+    if (fsMode === "latch" || (fsMode === "" && d.CTL_PHASE === "failsafe")) {
+      var recMv = num(d.CFG_FAILSAFE_RECOVER_MV, 4200);
+      addNotice("danger", "已触发 FAILSAFE 过压锁存停充保护（CHG_DISABLE=1），需单芯电压回落至 " + recMv + "mV 以下或物理拔线恢复。");
+    } else if (fsMode === "breaker" || (fsMode === "" && d.CTL_PHASE === "failsafe_latched")) {
+      addNotice("danger", "已触发 FAILSAFE 过压保护熔断并退回原厂接管（已释放 CHG_DISABLE 不再强制停充），本次插电不再重接管，拔线后重置。");
+    }
   }
   var conflictPending = num(d.CONFLICT_PENDING_COUNT, 0);
   if (conflictPending > 0) {
@@ -565,7 +571,7 @@ function renderNotices(d) {
       openSubpage("diag:conflicts");
     });
   }
-  if (d.RUN_MODE === "watchdog" || d.WATCHDOG_ACTIVE === "1") {
+  if (chargeOn && (d.RUN_MODE === "watchdog" || d.WATCHDOG_ACTIVE === "1")) {
     var wdBase = String(d.RUN_MODE_REASON || "").trim() || "看门狗熔断：控制器连续异常退出，已回退原厂并冷却中。";
     var wdSec = Math.round(num(d.WATCHDOG_COOLDOWN_REMAIN_SEC, 0));
     if (wdSec > 0 && !/\d+\s*(秒|s\b)/i.test(wdBase)) {
@@ -577,7 +583,7 @@ function renderNotices(d) {
   var effUfcsEn = presetAct === "auto" ? d.CFG_UFCS_ENABLE !== "0" : presetAct === "ufcs";
   var effVoocEn = presetAct === "auto" ? d.CFG_VOOC_ENABLE !== "0" : presetAct === "svooc";
   var effPpsEn  = presetAct === "auto" ? d.CFG_PPS_ENABLE  !== "0" : presetAct === "pps";
-  var protoConflict = d.WIRED_ONLINE === "1" && (
+  var protoConflict = chargeOn && d.WIRED_ONLINE === "1" && (
     (d.CHARGE_TYPE === "15" && !effUfcsEn) ||
     (d.CHARGE_TYPE === "14" && !effVoocEn) ||
     (d.CHARGE_TYPE === "8"  && !effPpsEn)
@@ -744,24 +750,28 @@ function renderHealth(d) {
 function renderChargeLimit(d) {
   var bar = $("chargeLimitBar");
   if (!bar) return;
-  var online = d.WIRED_ONLINE === "1";
-  var code = String(d.LIMIT_CODE || "");
-  var show = online && code && code !== "unplugged";
-  bar.hidden = !show;
-  if (!show) return;
-  var lvl = d.LIMIT_LEVEL === "danger" ? "danger" : (d.LIMIT_LEVEL === "warn" ? "warn" : (d.LIMIT_LEVEL === "ok" ? "ok" : "info"));
-  bar.className = "charge-limit-bar level-" + lvl;
+  var r = resolveHeroPrimaryReason(d);
+  bar.hidden = !r.visible;
+  if (!r.visible) {
+    bar.removeAttribute("data-primary-key");
+    return;
+  }
+  bar.className = "charge-limit-bar level-" + r.level;
+  bar.setAttribute("data-primary-key", r.targetKey || "");
+  var tagEl = $("chargeLimitLabel");
+  if (tagEl) tagEl.textContent = r.tag || "限流";
   var textEl = $("chargeLimitText");
-  if (textEl) textEl.textContent = d.LIMIT_TEXT || "—";
+  if (textEl) {
+    textEl.textContent = r.extraCount > 0 ? (r.text + "（另有 " + r.extraCount + " 项策略）") : (r.text || "—");
+  }
   var voterEl = $("chargeLimitVoter");
   if (voterEl) {
-    var voter = String(d.LIMIT_VOTER || "").trim();
-    var val = num(d.LIMIT_VAL_MA, 0);
-    var voterText = voter ? (voter + (val > 0 ? (" · " + val + "mA") : "")) : "";
-    voterEl.textContent = voterText;
-    voterEl.hidden = !voterText;
+    voterEl.textContent = r.voterText || "";
+    voterEl.hidden = !r.voterText;
   }
-  var clickable = !!code && code !== "unplugged";
+  var vBtn = $("chargeLimitVotersBtn");
+  if (vBtn) vBtn.hidden = !r.showVotersBtn;
+  var clickable = !!r.targetKey;
   bar.classList.toggle("is-tappable", clickable);
   if (clickable) {
     bar.setAttribute("role", "button");
@@ -772,16 +782,17 @@ function renderChargeLimit(d) {
   }
 }
 
-/* V3.1.0 2E-2：当前充电策略统一归因条（无任何策略激活时完全隐藏；与 Hero 限流条重复的 pd_boost 自动去重） */
+/* V3.4.0 5A：策略归因已二合一收敛进单一主因条 #chargeLimitBar，避免首页双行重复展示 */
 function renderStrategyReason(d) {
   var bar = $("strategyReasonBar");
   if (!bar) return;
   bar.textContent = "";
-  var limitShowsPdBoost = d && d.WIRED_ONLINE === "1" &&
-    (d.LIMIT_CODE === "pd_boost" || d.LIMIT_CODE === "pd_boost_active" || d.LIMIT_CODE === "pd_boost_cap");
-  var items = buildReasonItems(d).filter(function (it) {
-    return !(limitShowsPdBoost && it.key === "pd_boost");
-  });
+  var primary = resolveHeroPrimaryReason(d);
+  if (primary.visible) {
+    bar.hidden = true;
+    return;
+  }
+  var items = buildReasonItems(d);
   if (!items.length) {
     bar.hidden = true;
     return;
@@ -942,6 +953,12 @@ export function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "
   var svs = parseSvoocStat(d);
 
   state.status = d;
+  if (!state.statusLoadedOnce) {
+    state.statusLoadedOnce = true;
+    if (document.documentElement && document.documentElement.classList) {
+      document.documentElement.classList.remove("is-initial-loading");
+    }
+  }
   if ($("aboutVersion")) $("aboutVersion").textContent = d.MOD_VERSION || "—";
 
   var ph = PHASE_MAP[d.CTL_PHASE] || { text: d.CTL_PHASE || "未知", cls: "offline" };
@@ -972,6 +989,8 @@ export function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "
   var svoocIbus = num(d.SVOOC_IBUS_MA, 0);
   if ($("svoocChip")) {
     var scEl = $("svoocChip");
+    // V3.4.0 5A：非 SVOOC 连接时自动隐藏废占位胶囊，严锁单行 <= 3 个有效胶囊
+    scEl.hidden = !svoocActive;
     scEl.className = "chip is-tappable" + (svoocActive ? " accent" : "");
     scEl.textContent = svoocActive
       ? ("SVOOC " + (svoocIbus > 0 ? svoocIbus + "mA" : "加速"))
@@ -1357,6 +1376,9 @@ export function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "
   }
   renderPresets(d);
   renderSubpageSummaries(d);
+  if (typeof window !== "undefined" && typeof window.__menghuaShellSync === "function") {
+    try { window.__menghuaShellSync(); } catch (e) {}
+  }
 }
 
 export async function loadStatus(force) {

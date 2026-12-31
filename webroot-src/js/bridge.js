@@ -1,4 +1,4 @@
-/* 梦华 Ace 5 Pro 工具箱 WebUI —— bridge 模块（由 webroot-src 构建为 webroot/app.js） */
+/* 梦华萤律（Menghua Tempo）WebUI —— bridge 模块（由 webroot-src 构建为 webroot/app.js） */
 import { CSV_NAME_RE, DEFAULT_MODULE_DIR, ERR_MAP, OP_TIMEOUT_MS } from "./constants.js";
 
 /* ui-core 注入的提示函数：避免 bridge 反向依赖 ui-core */
@@ -61,7 +61,7 @@ export function execAsync(cmd, timeoutMs) {
       resolve({ code: -1, out: "", err: "no_ksu" });
       return;
     }
-    var name = "__menghua_ace5pro_cb_" + (++cbSeq) + "_" + Date.now();
+    var name = "__menghua_tempo_cb_" + (++cbSeq) + "_" + Date.now();
     var done = false;
     var timer = setTimeout(function () { finish(-2, "", "timeout"); }, timeoutMs);
 
@@ -105,7 +105,36 @@ export function execAsync(cmd, timeoutMs) {
 }
 
 export function sh(args) {
-  return "sh " + moduleDir + "/bin/menghua_ace5pro_webui.sh " + args;
+  return "sh " + moduleDir + "/bin/menghua_tempo_webui.sh " + args;
+}
+
+/* V3.4.0：跨 APK 包名 UI 偏好持久化（logs/.ui_prefs.json，上限 16KB，离线无 KSU 时静默跳过） */
+export async function readModuleUiPrefs() {
+  if (!hasKsu()) return { ok: false, exists: false, prefs: null };
+  try {
+    var res = await execAsync(sh("ui_prefs get"), 8000);
+    var kv = parseKV(res.out);
+    if (!isCmdOk(res, kv)) return { ok: false, exists: false, prefs: null };
+    if (kv.EXISTS !== "1" || !kv._BODY) return { ok: true, exists: false, prefs: null };
+    var parsed = JSON.parse(String(kv._BODY).trim());
+    if (parsed && typeof parsed === "object") {
+      return { ok: true, exists: true, prefs: parsed };
+    }
+  } catch (e) {}
+  return { ok: false, exists: false, prefs: null };
+}
+
+export async function writeModuleUiPrefs(prefsObj) {
+  if (!hasKsu() || !prefsObj || typeof prefsObj !== "object") return false;
+  try {
+    var json = JSON.stringify(prefsObj);
+    if (!json || json.length > 15360) return false;
+    var res = await execAsync(sh("ui_prefs set " + shQuote(json)), 8000);
+    var kv = parseKV(res.out);
+    return isCmdOk(res, kv);
+  } catch (e) {
+    return false;
+  }
 }
 
 // 串行化所有写配置/节点/删除类操作，避免快速连点导致并发写竞争
@@ -226,7 +255,9 @@ function shellFallbackFeatures() {
     consoleLogcat: false,
     tileBinding: "bright_cap",
     liveNotifyEnabled: false,
+    liveNotifyMode: "detailed",
     notifPermGranted: false,
+    hostFontScale: 1.0,
     sdkInt: 0
   };
 }
@@ -246,13 +277,28 @@ export function getShellFeatures() {
         f.consoleLogcat = !!obj.consoleLogcat;
         f.tileBinding = typeof obj.tileBinding === "string" && obj.tileBinding ? obj.tileBinding : "bright_cap";
         f.liveNotifyEnabled = !!obj.liveNotifyEnabled;
+        f.liveNotifyMode = obj.liveNotifyMode === "compact" ? "compact" : "detailed";
         f.notifPermGranted = !!obj.notifPermGranted;
+        var hfs = Number(obj.hostFontScale);
+        f.hostFontScale = (isFinite(hfs) && hfs > 0.5 && hfs < 3.0) ? hfs : 1.0;
         f.sdkInt = Number(obj.sdkInt) || 0;
         return f;
       }
     }
   } catch (e) {}
   return shellFallbackFeatures();
+}
+
+/* 设置插电实时通知展示模式（detailed | compact）；无桥接返回 error:unsupported */
+export function setShellLiveNotifyMode(mode) {
+  try {
+    if (window.ksu && typeof window.ksu.setLiveNotifyMode === "function") {
+      var next = mode === "compact" ? "compact" : "detailed";
+      var r = window.ksu.setLiveNotifyMode(next);
+      return String(r == null ? "" : r);
+    }
+  } catch (e) {}
+  return "error:unsupported";
 }
 
 /* 设置快捷磁贴绑定模式；无桥接返回 error:unsupported */

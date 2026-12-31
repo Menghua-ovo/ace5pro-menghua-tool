@@ -192,13 +192,22 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
                 true,
             );
             return if rolled {
-                (1, err_out("sync_failed", None))
+                (
+                    1,
+                    format!(
+                        "{}APPLY_STAGE=saved_apply_failed\nNEED_REBOOT=0\nNEED_REPLUG=0\nROLLED_BACK=1\n",
+                        err_out("sync_failed", None)
+                    ),
+                )
             } else {
                 (
                     1,
-                    err_out(
-                        "sync_rollback_failed",
-                        Some("shutdown_voltage_rollback_unconfirmed"),
+                    format!(
+                        "{}APPLY_STAGE=saved_apply_failed\nNEED_REBOOT=0\nNEED_REPLUG=0\nROLLED_BACK=unknown\n",
+                        err_out(
+                            "sync_rollback_failed",
+                            Some("shutdown_voltage_rollback_unconfirmed"),
+                        )
                     ),
                 )
             };
@@ -206,8 +215,9 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
     }
 
     if !conf_update_keys(env, &conf_pairs, true) {
+        let mut rolled_ok = false;
         if shutdown_changed {
-            let _ = crate::service::sync_shutdown_voltage_with_opts(
+            rolled_ok = crate::service::sync_shutdown_voltage_with_opts(
                 env,
                 old_shutdown_enable,
                 old_gauge_shutdown,
@@ -217,7 +227,15 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
                 true,
             );
         }
-        return (1, err_out("write_failed", None));
+        let rb = if rolled_ok { "1" } else { "0" };
+        return (
+            1,
+            format!(
+                "{}APPLY_STAGE=write_failed\nNEED_REBOOT=0\nNEED_REPLUG=0\nROLLED_BACK={}\n",
+                err_out("write_failed", None),
+                rb
+            ),
+        );
     }
 
     // ---- 充电接管总开关热切换（1->0 精准停控充释节点；0->1 拉起 service-daemon）----
@@ -460,10 +478,45 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
         let _ = crate::display_oc::ensure(env);
     }
 
+    // V3.4.0：统一写操作回执（追加，不改既有键）。
+    let touch_touched = cfg.touch_enable != old_touch_en
+        || cfg.touch_rate != old_touch_rate
+        || cfg.touch_auto_switch != old_touch_auto
+        || cfg.touch_rate_global != old_touch_global;
+    let media_touched = cfg.media_volume_steps != old_media;
+    let need_reboot = u8::from(
+        (media_touched && volume_sync_ok == 0)
+            || (touch_touched && touch_apply_ok == 0)
+            || preinit_reboot == 1
+            || pending_lz4kds_reboot
+            || (zram_changed == 1 && zram_rc != 0),
+    );
+    let need_replug = replug;
+    let apply_failed = volume_sync_ok == 0
+        || touch_apply_ok == 0
+        || low_batt_sync_ok == 0
+        || charge_cleanup_ok == 0
+        || (zram_changed == 1 && zram_rc != 0)
+        || preinit_action == "blocked";
+    let apply_stage = if apply_failed {
+        "saved_apply_failed"
+    } else if need_reboot == 1 {
+        "saved_pending_reboot"
+    } else if need_replug == 1 {
+        "saved_pending_replug"
+    } else {
+        "saved_and_applied"
+    };
+    let rolled_back = if zram_changed == 1 && zram_rc != 0 {
+        "unknown"
+    } else {
+        "0"
+    };
+
     (
         0,
         format!(
-            "RESULT=ok\nCODE=ok\nREPLUG_REQUIRED={}\nDEFERRED_HIGH_TEMP={}\nVOLUME_REBOOT_REQUIRED={}\nZRAM_CHANGED={}\nZRAM_APPLY_RC={}\nZRAM_APPLIED_MB={}\nZRAM_APPLIED_ALGO={}\nZRAM_FALLBACK={}\nZRAM_LZ4KDS_PREINIT_SYNCED={}\nZRAM_LZ4KDS_REBOOT_REQUIRED={}\nZRAM_LZ4KDS_ACTION={}\nZRAM_LZ4KDS_BLOCK_REASON={}\nZRAM_LZ4KDS_ALGO_REVERTED={}\nTOUCH_APPLY_OK={}\nVOLUME_SYNC_OK={}\nLOW_BATT_SYNC_OK={}\nCHARGE_CLEANUP_OK={}\n",
+            "RESULT=ok\nCODE=ok\nREPLUG_REQUIRED={}\nDEFERRED_HIGH_TEMP={}\nVOLUME_REBOOT_REQUIRED={}\nZRAM_CHANGED={}\nZRAM_APPLY_RC={}\nZRAM_APPLIED_MB={}\nZRAM_APPLIED_ALGO={}\nZRAM_FALLBACK={}\nZRAM_LZ4KDS_PREINIT_SYNCED={}\nZRAM_LZ4KDS_REBOOT_REQUIRED={}\nZRAM_LZ4KDS_ACTION={}\nZRAM_LZ4KDS_BLOCK_REASON={}\nZRAM_LZ4KDS_ALGO_REVERTED={}\nTOUCH_APPLY_OK={}\nVOLUME_SYNC_OK={}\nLOW_BATT_SYNC_OK={}\nCHARGE_CLEANUP_OK={}\nAPPLY_STAGE={}\nNEED_REBOOT={}\nNEED_REPLUG={}\nROLLED_BACK={}\n",
             replug,
             deferred_ht,
             vol_changed,
@@ -480,7 +533,11 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
             touch_apply_ok,
             volume_sync_ok,
             low_batt_sync_ok,
-            charge_cleanup_ok
+            charge_cleanup_ok,
+            apply_stage,
+            need_reboot,
+            need_replug,
+            rolled_back
         ),
     )
 }
@@ -492,7 +549,13 @@ pub fn cmd_reset_conf(env: &SysEnv) -> (i32, String) {
     };
     let (old, _) = load_config_and_policy(env);
     if !conf_write_default(env, true) {
-        return (1, err_out("write_failed", None));
+        return (
+            1,
+            format!(
+                "{}APPLY_STAGE=write_failed\nNEED_REBOOT=0\nNEED_REPLUG=0\nROLLED_BACK=0\n",
+                err_out("write_failed", None)
+            ),
+        );
     }
     let (cfg, policy) = load_config_and_policy(env);
     // V3.2.0 3G：恢复默认后同步清理内置 LZ4KDS preinit 与一次性暂存标记。
@@ -586,17 +649,29 @@ pub fn cmd_reset_conf(env: &SysEnv) -> (i32, String) {
     } else {
         u8::from(plc_release_ok && crate::sys::controlled_votables_released(env))
     };
+    // V3.4.0：统一写操作回执（追加，不改既有键）。恢复默认会清 preinit，需重启生效。
+    let apply_failed = volume_sync_ok == 0
+        || touch_apply_ok == 0
+        || low_batt_sync_ok == 0
+        || charge_cleanup_ok == 0;
+    let apply_stage = if apply_failed {
+        "saved_apply_failed"
+    } else {
+        "saved_pending_reboot"
+    };
     (
         0,
         format!(
-            "RESULT=ok\nCODE=ok\nREPLUG_REQUIRED={}\nDEFERRED_HIGH_TEMP={}\nVOLUME_REBOOT_REQUIRED={}\nZRAM_CHANGED=0\nZRAM_APPLY_RC=0\nTOUCH_APPLY_OK={}\nVOLUME_SYNC_OK={}\nLOW_BATT_SYNC_OK={}\nCHARGE_CLEANUP_OK={}\n",
+            "RESULT=ok\nCODE=ok\nREPLUG_REQUIRED={}\nDEFERRED_HIGH_TEMP={}\nVOLUME_REBOOT_REQUIRED={}\nZRAM_CHANGED=0\nZRAM_APPLY_RC=0\nTOUCH_APPLY_OK={}\nVOLUME_SYNC_OK={}\nLOW_BATT_SYNC_OK={}\nCHARGE_CLEANUP_OK={}\nAPPLY_STAGE={}\nNEED_REBOOT=1\nNEED_REPLUG={}\nROLLED_BACK=0\n",
             replug,
             deferred_ht,
             vol_changed,
             touch_apply_ok,
             volume_sync_ok,
             low_batt_sync_ok,
-            charge_cleanup_ok
+            charge_cleanup_ok,
+            apply_stage,
+            replug
         ),
     )
 }
@@ -682,11 +757,17 @@ pub(super) fn cmd_zram_lz4kds_enable(env: &SysEnv, args: &[String]) -> (i32, Str
         Ok(()) => (
             0,
             format!(
-                "RESULT=ok\nCODE=ok\nREBOOT_REQUIRED=1\nZRAM_LZ4KDS_BUILTIN_ENABLED=1\nZRAM_LZ4KDS_BUILTIN_SIZE_MB={}\nZRAM_LZ4KDS_BUILTIN_ALGO={}\n",
+                "RESULT=ok\nCODE=ok\nREBOOT_REQUIRED=1\nZRAM_LZ4KDS_BUILTIN_ENABLED=1\nZRAM_LZ4KDS_BUILTIN_SIZE_MB={}\nZRAM_LZ4KDS_BUILTIN_ALGO={}\nAPPLY_STAGE=saved_pending_reboot\nNEED_REBOOT=1\nNEED_REPLUG=0\nROLLED_BACK=0\n",
                 size_mb, algo
             ),
         ),
-        Err(code) => (1, err_out(&code, None)),
+        Err(code) => (
+            1,
+            format!(
+                "{}APPLY_STAGE=write_failed\nNEED_REBOOT=0\nNEED_REPLUG=0\nROLLED_BACK=0\n",
+                err_out(&code, None)
+            ),
+        ),
     }
 }
 
@@ -694,9 +775,15 @@ pub(super) fn cmd_zram_lz4kds_disable(env: &SysEnv) -> (i32, String) {
     match crate::zram_lz4kds::disable_builtin_preinit(env) {
         Ok(()) => (
             0,
-            "RESULT=ok\nCODE=ok\nREBOOT_REQUIRED=1\nZRAM_LZ4KDS_BUILTIN_ENABLED=0\n".to_string(),
+            "RESULT=ok\nCODE=ok\nREBOOT_REQUIRED=1\nZRAM_LZ4KDS_BUILTIN_ENABLED=0\nAPPLY_STAGE=saved_pending_reboot\nNEED_REBOOT=1\nNEED_REPLUG=0\nROLLED_BACK=0\n".to_string(),
         ),
-        Err(code) => (1, err_out(&code, None)),
+        Err(code) => (
+            1,
+            format!(
+                "{}APPLY_STAGE=write_failed\nNEED_REBOOT=0\nNEED_REPLUG=0\nROLLED_BACK=0\n",
+                err_out(&code, None)
+            ),
+        ),
     }
 }
 
@@ -827,7 +914,7 @@ fn valid_conflict_module_id(id: &str) -> bool {
     if id.is_empty() || id.len() > 64 || id.starts_with('.') || id.contains("..") {
         return false;
     }
-    if id == "menghua_ace5pro" {
+    if id == crate::sys::MODULE_ID || id == crate::sys::LEGACY_MODULE_ID {
         return false;
     }
     id.chars()

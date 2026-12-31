@@ -2,10 +2,11 @@
 import { DISPLAY_OC_SKIP_TEXT, FORM_FIELDS, SHELL_INJECT_STATE_TEXT, parseHzCsv, parsePpsUnlockStat } from "./constants.js";
 import { $, enqueueMutation, execAsync, formatCmdError, isCmdOk, num, parseKV, readShellClipboard, sh } from "./bridge.js";
 import { hooks, runtime, setBusy, state } from "./state.js";
-import { layerBackPush, layerBackRequestClose, openModal, popModalFocus, pushModalFocus, setSwitch, syncScrollLock, toast } from "./ui-core.js";
+import { layerBackPush, layerBackRequestClose, openModal, popModalFocus, pushModalFocus, setFieldDraftDiff, setSwitch, syncBottomSafePad, syncScrollLock, toast } from "./ui-core.js";
 import { buildPresetChanges, matchPreset, presetById, validatePreset } from "./presets.js";
 import { SHARE_FIELD_RULES, collectShareValues, encodeShareValues, formatShareValue, parseShareCode, summarizeShareValues } from "./sharecode.js";
-import { appChargeProfileLabel, formatMiB, formatZramRatio, isValidConfPair, lz4kdsBlockReasonText, pdWiredBoostViewState, pps55wViewState, protoPresetLabel, summarizeSetConfOutcome, zramLz4kdsState, zramSelftestItemState, zramSelftestState } from "./strategy.js";
+import { applyTimingLabel, getSettingMeta } from "./registry.js";
+import { appChargeProfileLabel, formatMiB, formatNightWindowSummary, formatZramRatio, isValidConfPair, lz4kdsBlockReasonText, pdWiredBoostViewState, pps55wViewState, protoPresetLabel, summarizeWriteOutcome, zramLz4kdsState, zramSelftestItemState, zramSelftestState } from "./strategy.js";
 import { appLabel } from "./touch.js";
 
 /* V3.0 阶段 E2：关键封顶/壳温字段的 JS 越界边界（不依赖 HTML min/max 属性）。 */
@@ -376,15 +377,18 @@ export function renderNightModeControls(d) {
   var eEl = $("inNightEnd");
   if (sEl && document.activeElement !== sEl) sEl.value = String(d.CFG_NIGHT_START_HM || "23:00");
   if (eEl && document.activeElement !== eEl) eEl.value = String(d.CFG_NIGHT_END_HM || "07:00");
+  var summary = formatNightWindowSummary(d);
+  var pill = $("nightModePill");
+  if (pill) {
+    pill.className = "node-pill" + (summary.tone === "ok" ? " ok" : (summary.tone === "offline" ? " offline" : ""));
+    pill.textContent = summary.pillText;
+  }
+  var winBar = $("nightWindowBar");
+  if (winBar) {
+    winBar.textContent = "设定时段：" + summary.windowText;
+  }
   if ($("nightModeHint")) {
-    if (d.NIGHT_MODE_ACTIVE === "1") {
-      var th = num(d.NIGHT_EFF_THERMAL_TARGET, 380) / 10;
-      var cap = num(d.NIGHT_EFF_CAP_MAX, 0);
-      $("nightModeHint").textContent = "夜间慢充生效中：温控目标 " + th.toFixed(1) + "°C，电流上限 " +
-        (cap > 0 ? (cap + " mA") : "不限") + "。";
-    } else {
-      $("nightModeHint").textContent = "仅在设定时段内生效（支持跨午夜），时段外自动恢复常规策略；时间可直接输入 4 位数字（如 0300）自动补冒号，开始与结束不能相同。";
-    }
+    $("nightModeHint").textContent = summary.hint;
   }
 }
 
@@ -635,31 +639,76 @@ export function restoreHvFieldsFromBaseline() {
   syncFsRecoverMax(base.WARN_ZONE);
 }
 
-export function isFormDirty() {
+export function countDirtyFields() {
   var base = state.formBaseline;
-  if (!base) return false;
+  if (!base) return 0;
+  var count = 0;
   for (var i = 0; i < FORM_FIELDS.length; i++) {
     var f = FORM_FIELDS[i];
     if (f[5] && !state.hvUnlocked) continue;
     var el = $(f[1]);
     if (!el) continue;
     var raw = String(el.value || "").trim();
-    if (!raw) return true;
+    if (!raw) { count++; continue; }
     var n = Number(raw);
-    if (!isFinite(n)) return true;
+    if (!isFinite(n)) { count++; continue; }
     var curInt = Math.round(n * f[3]);
-    if (curInt !== base[f[0]]) return true;
+    if (curInt !== base[f[0]]) count++;
   }
-  return false;
+  return count;
+}
+
+/* V3.4.0 5A：逐字段就近标出「原值 → 草稿新值 · 生效时机」，未改动字段自动隐藏 */
+export function syncFormDraftHints() {
+  var base = state.formBaseline;
+  if (!base) return;
+  for (var i = 0; i < FORM_FIELDS.length; i++) {
+    var f = FORM_FIELDS[i];
+    var confKey = f[0], inputId = f[1], scale = f[3];
+    var el = $(inputId);
+    if (!el) continue;
+    if (f[5] && !state.hvUnlocked) {
+      setFieldDraftDiff(el, "");
+      continue;
+    }
+    var raw = String(el.value || "").trim();
+    var origStr = formatFieldValue(base[confKey], scale);
+    var n = Number(raw);
+    var dirty = !raw || !isFinite(n) || Math.round(n * scale) !== base[confKey];
+    if (!dirty) {
+      setFieldDraftDiff(el, "");
+      continue;
+    }
+    var meta = getSettingMeta(confKey);
+    var unit = (meta && meta.unit) ? meta.unit : "";
+    var timing = applyTimingLabel(meta ? meta.applyTiming : "instant");
+    setFieldDraftDiff(el, "草稿：原 " + origStr + unit + " → " + (raw || "空") + unit + " · " + timing);
+  }
+}
+
+export function isFormDirty() {
+  return countDirtyFields() > 0;
 }
 
 export function setDirty(on) {
   state.dirty = !!on;
-  $("saveBar").classList.toggle("dirty", !!on);
-  document.documentElement.classList.toggle("has-save-bar", !!on);
-  $("dirtyText").textContent = on ? "有未保存的参数更改" : "参数已同步";
-  $("discardBtn").disabled = !on;
-  $("saveConfBtn").disabled = !on;
+  var cnt = on ? Math.max(1, countDirtyFields()) : 0;
+  var sb = $("saveBar");
+  if (sb) sb.classList.toggle("dirty", !!on);
+  if (document.documentElement && document.documentElement.classList) {
+    document.documentElement.classList.toggle("has-save-bar", !!on);
+  }
+  if ($("dirtyText")) $("dirtyText").textContent = on ? ("待应用 " + cnt + " 项修改") : "参数已同步";
+  if ($("discardBtn")) {
+    $("discardBtn").disabled = !on;
+    $("discardBtn").textContent = on ? "放弃修改" : "撤销";
+  }
+  if ($("saveConfBtn")) {
+    $("saveConfBtn").disabled = !on;
+    $("saveConfBtn").textContent = on ? ("应用 " + cnt + " 项") : "应用参数";
+  }
+  syncFormDraftHints();
+  syncBottomSafePad();
 }
 
 export async function applyConfPairs(pairs, opts) {
@@ -693,7 +742,7 @@ export async function applyConfPairs(pairs, opts) {
         }
         renderPresets(state.status);
       }
-      var outcome = summarizeSetConfOutcome(kv, state.status, {
+      var outcome = summarizeWriteOutcome(kv, state.status, {
         successMsg: opts.successMsg,
         formatSize: fmtZramSize
       });

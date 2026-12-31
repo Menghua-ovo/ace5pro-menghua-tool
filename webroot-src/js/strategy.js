@@ -234,6 +234,211 @@ export function summarizeSetConfOutcome(kv, stateStatus, opts) {
   };
 }
 
+/* V3.4.0 阶段 5A：统一写入/应用/恢复三态回执（优先消费后端 7.1 APPLY_STAGE，向后兼容旧 KV） */
+export function summarizeWriteOutcome(kv, stateStatus, opts) {
+  kv = kv || {};
+  opts = opts || {};
+  var base = summarizeSetConfOutcome(kv, stateStatus, opts);
+  var stage = String(kv.APPLY_STAGE || "").trim();
+  var needReboot = kv.NEED_REBOOT === "1" || kv.VOLUME_REBOOT_REQUIRED === "1" || kv.ZRAM_LZ4KDS_REBOOT_REQUIRED === "1";
+  var needReplug = kv.NEED_REPLUG === "1" || kv.REPLUG_REQUIRED === "1";
+  var rolledBack = String(kv.ROLLED_BACK || "").trim();
+
+  if (!stage) {
+    return {
+      stage: base.hasPartialFail ? "saved_apply_failed"
+        : (needReboot ? "saved_pending_reboot"
+          : (needReplug ? "saved_pending_replug" : "saved_and_applied")),
+      message: base.message,
+      hasPartialFail: base.hasPartialFail,
+      partialFails: base.partialFails,
+      needReboot: needReboot,
+      needReplug: needReplug,
+      rolledBack: rolledBack || "0"
+    };
+  }
+
+  if (stage === "write_failed") {
+    var wfMsg = "保存失败，修改仍保留" + (kv.DETAIL ? ("（" + kv.DETAIL + "）") : "");
+    return {
+      stage: "write_failed",
+      message: wfMsg,
+      hasPartialFail: true,
+      partialFails: [wfMsg],
+      needReboot: false,
+      needReplug: false,
+      rolledBack: rolledBack || "1"
+    };
+  }
+
+  if (stage === "saved_apply_failed") {
+    var failMsg = base.hasPartialFail ? base.message : "设置已保存，但子系统立即应用失败";
+    if (rolledBack === "1" && failMsg.indexOf("已恢复原配置") < 0) {
+      failMsg += "；已恢复原配置";
+    } else if (rolledBack === "unknown" && failMsg.indexOf("待确认") < 0) {
+      failMsg += "；恢复结果待确认，请重新读取";
+    }
+    return {
+      stage: "saved_apply_failed",
+      message: failMsg,
+      hasPartialFail: true,
+      partialFails: base.partialFails.length ? base.partialFails : [failMsg],
+      needReboot: needReboot,
+      needReplug: needReplug,
+      rolledBack: rolledBack || "0"
+    };
+  }
+
+  var msg = base.message;
+  if (stage === "saved_pending_reboot" && msg.indexOf("重启") < 0) {
+    msg += "；部分变更需重启后生效";
+  } else if (stage === "saved_pending_replug" && msg.indexOf("拔插") < 0) {
+    msg += "；请物理重新拔插充电线生效";
+  }
+
+  return {
+    stage: stage,
+    message: msg,
+    hasPartialFail: base.hasPartialFail,
+    partialFails: base.partialFails,
+    needReboot: needReboot || stage === "saved_pending_reboot",
+    needReplug: needReplug || stage === "saved_pending_replug",
+    rolledBack: rolledBack || "0"
+  };
+}
+
+/* V3.4.0 F11：四档字号缩放计算（跟随系统走 hostFontScale 并防 WebView textZoom 二次放大） */
+export function computeEffectiveFontScale(mode, hostScale) {
+  var m = String(mode == null ? "system" : mode).trim();
+  if (m === "100") return 1.0;
+  if (m === "115") return 1.15;
+  if (m === "130") return 1.3;
+  var hs = Number(hostScale);
+  if (!isFinite(hs) || hs <= 0) hs = 1.0;
+  var clamped = Math.min(1.35, Math.max(0.85, hs));
+  return Math.round(clamped * 100) / 100;
+}
+
+/* V3.4.0 5A 样板页 ①：首页限流条与策略条二合一单一最高优先级主因裁决（纯函数） */
+export function resolveHeroPrimaryReason(d) {
+  d = d || {};
+  var online = d.WIRED_ONLINE === "1";
+  var code = String(d.LIMIT_CODE || "").trim();
+  var text = String(d.LIMIT_TEXT || "").trim();
+  var lvl = d.LIMIT_LEVEL === "danger" ? "danger"
+    : (d.LIMIT_LEVEL === "warn" ? "warn"
+      : (d.LIMIT_LEVEL === "ok" ? "ok" : "info"));
+  var voter = String(d.LIMIT_VOTER || "").trim();
+  var valMa = Number(d.LIMIT_VAL_MA) || 0;
+  var voterText = voter ? (voter + (valMa > 0 ? (" · " + Math.round(valMa) + "mA") : "")) : "";
+
+  var reasons = buildReasonItems(d);
+  // 1) 保护 / 中断（danger / high_temp / failsafe / bypass / charge_limit）最高优先级
+  var isProtCode = code === "failsafe" || code === "failsafe_breaker" || code === "high_temp" ||
+    code === "low_temp" || code === "plc_bypass" || code === "charge_limit" || code === "app_bypass" ||
+    lvl === "danger";
+  if (online && code && code !== "unplugged" && isProtCode) {
+    return {
+      visible: true,
+      level: lvl,
+      tag: lvl === "danger" ? "保护" : "策略",
+      text: text || "当前处于安全保护或停充状态",
+      voterText: voterText,
+      targetKey: code,
+      extraCount: Math.max(0, reasons.length - 1),
+      showVotersBtn: true
+    };
+  }
+
+  // 2) 活跃策略（固定档 PD 提速 / 临时充满 / 停充 / 夜间慢充 / 前台联动 / 协议互斥）
+  if (reasons.length > 0) {
+    var top = reasons[0];
+    var topLvl = top.tone === "warn" ? "warn" : (top.tone === "ok" ? "ok" : "info");
+    var mergedText = (top.key === "pd_boost" && online && text && (code === "pd_boost" || code === "pd_boost_active" || code === "pd_boost_cap"))
+      ? text
+      : (top.label + (top.detail ? (" · " + top.detail) : ""));
+    return {
+      visible: true,
+      level: topLvl,
+      tag: top.key === "pd_boost" ? "提速" : "策略",
+      text: mergedText,
+      voterText: online ? voterText : "",
+      targetKey: top.key,
+      extraCount: Math.max(0, reasons.length - 1),
+      showVotersBtn: online
+    };
+  }
+
+  // 3) 常规在线限流归因
+  if (online && code && code !== "unplugged") {
+    return {
+      visible: true,
+      level: lvl,
+      tag: "限流",
+      text: text || "—",
+      voterText: voterText,
+      targetKey: code,
+      extraCount: 0,
+      showVotersBtn: true
+    };
+  }
+
+  return {
+    visible: false,
+    level: "info",
+    tag: "",
+    text: "",
+    voterText: "",
+    targetKey: "",
+    extraCount: 0,
+    showVotersBtn: false
+  };
+}
+
+/* V3.4.0 5A 样板页 ②：夜间慢充三态文案（未启用 / 已启用未到时 / 执行中，跨日标「次日」） */
+export function formatNightWindowSummary(d) {
+  d = d || {};
+  var on = d.CFG_NIGHT_MODE_ENABLE === "1";
+  var active = d.NIGHT_MODE_ACTIVE === "1";
+  var start = String(d.CFG_NIGHT_START_HM || "23:00").trim() || "23:00";
+  var end = String(d.CFG_NIGHT_END_HM || "07:00").trim() || "07:00";
+  var sMin = parseHmStrict(start);
+  var eMin = parseHmStrict(end);
+  var crossDay = (sMin !== null && eMin !== null && eMin < sMin);
+  var endLabel = (crossDay ? "次日 " : "") + end;
+  var windowText = start + " 至 " + endLabel;
+
+  if (!on) {
+    return {
+      state: "off",
+      tone: "offline",
+      pillText: "已关闭",
+      windowText: windowText,
+      hint: "已关闭 · 开启后仅在 " + windowText + " 期间收紧温控与电流，时段外自动恢复常规策略；时间支持直接输 4 位数字（如 0300）自动补冒号。"
+    };
+  }
+  if (active) {
+    var th = (Number(d.NIGHT_EFF_THERMAL_TARGET) || Number(d.CFG_NIGHT_THERMAL_TARGET) || 380) / 10;
+    var cap = Number(d.NIGHT_EFF_CAP_MAX);
+    if (!isFinite(cap)) cap = Number(d.CFG_NIGHT_CAP_MAX) || 0;
+    var capTxt = cap > 0 ? ("限流 " + Math.round(cap) + " mA") : "不额外限流";
+    return {
+      state: "active",
+      tone: "ok",
+      pillText: "执行中",
+      windowText: windowText,
+      hint: "执行中（至 " + endLabel + " 结束）：温控目标 " + th.toFixed(1) + "°C，" + capTxt + "。"
+    };
+  }
+  return {
+    state: "scheduled",
+    tone: "info",
+    pillText: "已启用 · 未到时",
+    windowText: windowText,
+    hint: "已启用，尚未到时 · 下次 " + start + " 开始（" + windowText + "），时段外保持常规策略。"
+  };
+}
+
 export function lz4kdsBlockReasonText(code) {
   var raw = String(code == null ? "" : code).trim();
   if (!raw) return "";

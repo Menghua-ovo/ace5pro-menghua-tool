@@ -1,4 +1,4 @@
-package com.menghua.ace5pro;
+package com.menghua.tempo;
 
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -14,35 +14,39 @@ import android.webkit.JavascriptInterface;
 
 import org.json.JSONObject;
 
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 向 WebView 注入 window.ksu 的等价实现。
+ * 向 WebView 注入 window.ksu 的等价实现（「萤律」APK V2.5.3）。
  *
- * WebUI 前端原本依赖 KernelSU 提供的：
+ * WebUI 前端依赖 KernelSU 提供的：
  *   window.ksu.exec(cmd, callbackName)  执行后回调 window[callbackName](errno, stdout, stderr)
  *   window.ksu.moduleInfo()             { moduleDir: "..." }
  *
- * 这里用 su 实现同样语义，前端代码零改动。
+ * 同时提供独立壳扩展能力：快捷磁贴绑定、插电实时通知开关与简洁/详细模式、
+ * 系统字号缩放比例 hostFontScale（配合 WebSettings.setTextZoom(100) 阻断二次乘积暴涨）、
+ * 系统栏图标明暗同步与原生剪贴板读取。
  */
 public final class KsuBridge {
 
-    public static final String MODULE_DIR = "/data/adb/modules/menghua_ace5pro";
     private static final long DEFAULT_TIMEOUT_MS = 25000L;
     private static final long MAX_TIMEOUT_MS = 150000L;
 
     private final MainActivity activity;
     private final ShellExecutor shell;
+    private final String activeModuleDir;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService pool;
 
-    public KsuBridge(MainActivity activity, ShellExecutor shell) {
+    public KsuBridge(MainActivity activity, ShellExecutor shell, String activeModuleDir) {
         this.activity = activity;
         this.shell = shell;
+        this.activeModuleDir = (activeModuleDir != null && activeModuleDir.length() > 0)
+                ? activeModuleDir : ShellState.MODULE_DIR;
         this.pool = Executors.newFixedThreadPool(2, new ThreadFactory() {
             @Override
             public Thread newThread(Runnable r) {
@@ -103,7 +107,7 @@ public final class KsuBridge {
     /** 对应 window.ksu.moduleInfo()。 */
     @JavascriptInterface
     public String moduleInfo() {
-        return "{\"moduleDir\":\"" + MODULE_DIR + "\"}";
+        return "{\"moduleDir\":\"" + activeModuleDir + "\"}";
     }
 
     /**
@@ -178,9 +182,15 @@ public final class KsuBridge {
         }
     }
 
-    // ==================== V2.4.2 阶段 B 新增桥接 ====================
+    /** 系统字体缩放比例（0.85 ~ 1.60），供前端「跟随系统」字号模式使用。 */
+    @JavascriptInterface
+    public float hostFontScale() {
+        return activity.getHostFontScale();
+    }
 
-    /** 壳能力探测（阶段 C 前端启动时调用）。 */
+    // ==================== 壳能力探测与偏好桥接 ====================
+
+    /** 壳能力探测（前端启动及回前台时调用）。 */
     @JavascriptInterface
     public String getShellFeaturesJson() {
         try {
@@ -191,13 +201,20 @@ public final class KsuBridge {
             o.put("consoleLogcat", true);
             o.put("tileBinding", ShellState.getTileBinding(activity));
             o.put("liveNotifyEnabled", ShellState.isLiveNotifyEnabled(activity));
+            o.put("liveNotifyMode", ShellState.getLiveNotifyMode(activity));
             o.put("notifPermGranted", ShellState.hasNotifPermission(activity));
+            o.put("plugged", ShellState.isPlugged(activity));
+            o.put("hostFontScale", (double) activity.getHostFontScale());
             o.put("sdkInt", Build.VERSION.SDK_INT);
+            o.put("appName", "萤律");
+            o.put("packageName", activity.getPackageName());
             return o.toString();
         } catch (Throwable t) {
             return "{\"tile\":false,\"liveNotify\":false,\"clipboardRead\":false,"
                     + "\"consoleLogcat\":false,\"tileBinding\":\"bright_cap\","
-                    + "\"liveNotifyEnabled\":false,\"notifPermGranted\":false,\"sdkInt\":0}";
+                    + "\"liveNotifyEnabled\":false,\"liveNotifyMode\":\"detailed\","
+                    + "\"notifPermGranted\":false,\"plugged\":false,"
+                    + "\"hostFontScale\":1.0,\"sdkInt\":0}";
         }
     }
 
@@ -301,6 +318,26 @@ public final class KsuBridge {
             if (ShellState.isPlugged(activity)) {
                 ShellState.startChargingService(activity);
             }
+            return "ok";
+        } catch (Throwable t) {
+            return "error:" + t.getClass().getSimpleName();
+        }
+    }
+
+    /** 设置插电实时通知展示模式（"compact" 简洁一行 / "detailed" 详细含温度与限流主因）。 */
+    @JavascriptInterface
+    public String setLiveNotifyMode(String mode) {
+        try {
+            String m = mode == null ? "" : mode.trim();
+            if (!ShellState.isValidNotifyMode(m)) {
+                return "error:invalid_mode";
+            }
+            boolean ok = ShellState.prefs(activity).edit()
+                    .putString(ShellState.KEY_LIVE_NOTIFY_MODE, m).commit();
+            if (!ok) {
+                return "error:save_failed";
+            }
+            ShellState.refreshChargingServiceIfRunning(activity);
             return "ok";
         } catch (Throwable t) {
             return "error:" + t.getClass().getSimpleName();

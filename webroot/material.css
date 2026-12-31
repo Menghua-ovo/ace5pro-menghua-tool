@@ -1,5 +1,5 @@
 /* ==========================================================================
-   梦华 Ace 5 Pro 工具箱 · Material 3 风格层
+   梦华萤律（Menghua Tempo）· Material 3 风格层
    仅在 <html data-ui-style="material"> 时生效；MIUIX 仍由 style.css 提供。
    ========================================================================== */
 
@@ -7,35 +7,35 @@ html[data-ui-style="material"] {
   color-scheme: light;
 
   /* Material 3 color tokens (light) */
-  --md-primary: color-mix(in srgb, var(--accent-base, #0b57d0) 82%, #000);
+  --md-primary: color-mix(in srgb, var(--accent-base, #245dc1) 86%, #000);
   --md-on-primary: #ffffff;
-  --md-primary-container: color-mix(in srgb, var(--accent-base, #0b57d0) 26%, #ffffff);
-  --md-on-primary-container: color-mix(in srgb, var(--accent-base, #0b57d0) 55%, #000);
+  --md-primary-container: color-mix(in srgb, var(--accent-base, #245dc1) 20%, #ffffff);
+  --md-on-primary-container: color-mix(in srgb, var(--accent-base, #245dc1) 58%, #000);
   --md-secondary-container: color-mix(in srgb, var(--accent-base, #c2e7ff) 22%, #ffffff);
   --md-on-secondary-container: color-mix(in srgb, var(--accent-base, #001d35) 78%, #000);
-  --md-surface: #f8fafd;
+  --md-surface: #f5f6f8;
   --md-surface-container-lowest: #ffffff;
-  --md-surface-container-low: #f8fafd;
-  --md-surface-container: #f0f4f9;
-  --md-surface-container-high: #e9eef6;
-  --md-surface-container-highest: #e1e6ed;
-  --md-on-surface: #1f1f1f;
-  --md-on-surface-variant: #444746;
-  --md-outline: #747775;
-  --md-outline-variant: #c4c7c5;
-  --md-error: #b3261e;
-  --md-error-container: #f9dedc;
+  --md-surface-container-low: #f5f6f8;
+  --md-surface-container: #eef2f6;
+  --md-surface-container-high: #e6ebf2;
+  --md-surface-container-highest: #dce2ea;
+  --md-on-surface: #1b1d21;
+  --md-on-surface-variant: #586272;
+  --md-outline: #6e7787;
+  --md-outline-variant: #c4c9d1;
+  --md-error: #b62d36;
+  --md-error-container: #fdeaea;
   --md-on-error-container: #410e0b;
-  --md-success: #146c2e;
-  --md-success-container: #c4eed0;
-  --md-warning: #8f4c00;
-  --md-warning-container: #ffdcc2;
+  --md-success: #13734b;
+  --md-success-container: #e4f6ed;
+  --md-warning: #925600;
+  --md-warning-container: #fdf2e0;
   --md-info: #00639b;
   --md-tertiary: #7c4dff;
   --md-inverse-surface: #303030;
   --md-inverse-on-surface: #f2f2f2;
-  --md-card-border: rgba(0, 0, 0, 0.05);
-  --md-hero-tile: rgba(255, 255, 255, 0.58);
+  --md-card-border: rgba(0, 0, 0, 0.06);
+  --md-hero-tile: rgba(255, 255, 255, 0.68);
 
   /* Map the existing MIUIX variables onto Material tokens */
   --mx-bg: var(--md-surface);
@@ -52,12 +52,16 @@ html[data-ui-style="material"] {
   --mx-primary-tint: var(--md-primary-container);
   --mx-primary-text: var(--md-primary);
   --mx-green: var(--md-success);
+  --mx-green-text: var(--md-success);
+  --mx-ok-text: var(--md-success);
   --mx-green-tint: var(--md-success-container);
   --mx-amber: var(--md-warning);
+  --mx-warn-text: var(--md-warning);
   --mx-amber-tint: var(--md-warning-container);
   --mx-curr: var(--md-info);
   --mx-soc: var(--md-tertiary);
   --mx-red: var(--md-error);
+  --mx-danger-text: var(--md-error);
   --mx-red-tint: var(--md-error-container);
   --mx-nav-bg: var(--md-surface-container);
   --mx-nav-border: var(--md-outline-variant);
@@ -66,6 +70,34 @@ html[data-ui-style="material"] {
   --radius-card: 20px;
   --radius-inner: 14px;
   --radius-btn: 20px;
+}
+
+html[data-ui-style="material"][data-theme-preset="tempo_mint"] {
+  --md-primary: #0b6b68;
+  --md-on-primary: #ffffff;
+  --md-primary-container: #d8f2ee;
+  --md-on-primary-container: #063937;
+  --md-secondary-container: #e2f5f2;
+  --md-on-secondary-container: #083d3b;
+}
+
+html[data-ui-style="material"][data-theme="dark"][data-theme-preset="tempo_mint"] {
+  --md-primary: #5ce6cc;
+  --md-on-primary: #072524;
+  --md-primary-container: #0d3a38;
+  --md-on-primary-container: #b5f8ec;
+  --md-secondary-container: #123635;
+  --md-on-secondary-container: #aaf3e6;
+}
+@media (prefers-color-scheme: dark) {
+  html[data-ui-style="material"]:not([data-theme="light"])[data-theme-preset="tempo_mint"] {
+    --md-primary: #5ce6cc;
+    --md-on-primary: #072524;
+    --md-primary-container: #0d3a38;
+    --md-on-primary-container: #b5f8ec;
+    --md-secondary-container: #123635;
+    --md-on-secondary-container: #aaf3e6;
+  }
 }
 
 html[data-ui-style="material"][data-theme="dark"] {
@@ -385,9 +417,9 @@ html[data-ui-style="material"] .hero-kicker {
 }
 
 html[data-ui-style="material"] .hero-num {
-  font-size: 48px;
-  font-weight: 400;
-  letter-spacing: -2px;
+  font-size: clamp(2.2rem, 2.85rem, 3.25rem);
+  font-weight: 500;
+  letter-spacing: -0.04em;
 }
 
 html[data-ui-style="material"] .hero-unit {
@@ -1045,17 +1077,28 @@ html[data-ui-style="material"] .touch-rules-block {
 }
 
 html[data-ui-style="material"] .touch-rule-row {
+  background: transparent;
+}
+
+html[data-ui-style="material"] .touch-rule-main {
   border-radius: 12px;
   background: var(--md-surface-container-high);
+  border-color: var(--md-outline-variant);
+  color: var(--md-on-surface);
 }
 
 html[data-ui-style="material"] .touch-rule-rate {
   border-radius: 8px;
   font-weight: 500;
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
 }
 
 html[data-ui-style="material"] .touch-rule-del {
-  border-radius: 50%;
+  border-radius: 12px;
+  background: var(--md-error-container);
+  color: var(--md-error);
+  border-color: transparent;
 }
 
 html[data-ui-style="material"] .touch-rules-add > input {
@@ -1256,7 +1299,7 @@ html[data-ui-style="material"] .subpage-guide-btn:active {
   filter: brightness(0.95);
 }
 html[data-ui-style="material"] .subpage-title {
-  font-size: 17px;
+  font-size: clamp(0.95rem, 1.0625rem, 1.25rem);
   font-weight: 500;
 }
 html[data-ui-style="material"] .dir-row {
@@ -1736,4 +1779,29 @@ html[data-ui-style="material"] .sub-fold {
 }
 html[data-ui-style="material"] .sub-fold-head {
   color: var(--md-on-surface-variant);
+}
+
+/* ================= V3.4.0 阶段 5A：Material 3 大字防破版与组件适配 ================= */
+html[data-ui-style="material"] .night-window-bar {
+  background: var(--md-surface-container);
+  border-color: var(--md-outline-variant);
+  color: var(--md-on-surface);
+}
+html[data-ui-style="material"] .touch-selected-preview {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+}
+html[data-ui-style="material"] .field-draft-diff {
+  color: var(--md-primary);
+}
+html[data-ui-style="material"][data-font-scale-large="1"] .hero-num {
+  font-size: clamp(1.85rem, 11vw, 2.5rem);
+}
+@media (max-width: 360px) {
+  html[data-ui-style="material"] .hero-num {
+    font-size: clamp(1.85rem, 11vw, 2.35rem);
+  }
+  html[data-ui-style="material"][data-font-scale-large="1"] .hero-num {
+    font-size: 1.75rem;
+  }
 }

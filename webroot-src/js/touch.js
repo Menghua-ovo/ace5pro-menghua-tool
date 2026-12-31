@@ -2,7 +2,7 @@
 import { APP_ALIAS } from "./constants.js";
 import { $, execAsync, num, parseKV, sh } from "./bridge.js";
 import { state } from "./state.js";
-import { layerBackPush, layerBackRequestClose, popModalFocus, pushModalFocus, setSwitch, syncScrollLock, toast } from "./ui-core.js";
+import { createInlineNotice, layerBackPush, layerBackRequestClose, popModalFocus, pushModalFocus, setSwitch, syncScrollLock, toast } from "./ui-core.js";
 
 /* V3.0 阶段 E2：空态提示统一用 DOM API，禁止 HTML 字符串注入。 */
 function setEmptyTip(box, text) {
@@ -110,32 +110,95 @@ function renderTouchRules(kv) {
     var pkg = kv["RULE_" + i + "_PKG"] || "";
     var rate = kv["RULE_" + i + "_RATE"] || "";
     if (!pkg) continue;
+    var itemWrap = document.createElement("div");
+    itemWrap.className = "touch-rule-item";
+    itemWrap.setAttribute("data-rule-pkg", pkg);
+
     var row = document.createElement("div");
     row.className = "touch-rule-row";
-    var name = document.createElement("span");
-    name.className = "touch-rule-pkg";
+
+    /* 物理热区分离：左侧独立编辑按钮（名称+包名+采样率）与右侧独立删除按钮（间隔 >= 8px，热区 >= 44x44px） */
+    var mainBtn = document.createElement("button");
+    mainBtn.type = "button";
+    mainBtn.className = "touch-rule-main";
     var _al = (typeof appLabel === "function") ? appLabel(pkg) : "";
-    name.textContent = _al ? (_al + "  " + pkg) : pkg;
-    if (_al) name.title = pkg;
+    mainBtn.setAttribute("aria-label", "编辑 " + (_al || pkg) + " 采样率（当前 " + rate + "Hz）");
+
+    var textBox = document.createElement("span");
+    textBox.className = "touch-rule-text";
+    var titleEl = document.createElement("span");
+    titleEl.className = "touch-rule-name";
+    titleEl.textContent = _al || pkg;
+    textBox.appendChild(titleEl);
+    if (_al) {
+      var pkgEl = document.createElement("span");
+      pkgEl.className = "touch-rule-pkg";
+      pkgEl.textContent = pkg;
+      textBox.appendChild(pkgEl);
+    }
+
     var badge = document.createElement("span");
     badge.className = "touch-rule-rate";
     badge.textContent = rate + "Hz";
-    var del = document.createElement("button");
-    del.type = "button";
-    del.className = "touch-rule-del";
-    del.textContent = "×";
-    del.setAttribute("data-rule-del", pkg);
-    row.appendChild(name);
-    row.appendChild(badge);
-    row.appendChild(del);
-    /* 点整行（除删除键外）打开采样率编辑 */
+
+    mainBtn.appendChild(textBox);
+    mainBtn.appendChild(badge);
     (function (p, r) {
-      row.addEventListener("click", function (e) {
-        if (e.target && e.target.closest && e.target.closest("[data-rule-del]")) return;
+      mainBtn.addEventListener("click", function () {
         openRuleEdit(p, r);
       });
     })(pkg, rate);
-    list.appendChild(row);
+
+    var del = document.createElement("button");
+    del.type = "button";
+    del.className = "touch-rule-del";
+    del.textContent = "删除";
+    del.setAttribute("data-rule-del", pkg);
+    del.setAttribute("aria-label", "删除 " + (_al || pkg) + " 触控规则");
+
+    row.appendChild(mainBtn);
+    row.appendChild(del);
+    itemWrap.appendChild(row);
+
+    /* 若此前删除失败，就近贴在该行下方展示原因与原行重试按钮，绝不虚删 */
+    var errMsg = state.touchDelErrors && state.touchDelErrors[pkg];
+    if (errMsg) {
+      var errNotice = createInlineNotice("danger", "删除失败，规则仍保留：" + errMsg, {
+        label: "重试",
+        onClick: function () {}
+      });
+      errNotice.classList.add("touch-rule-error");
+      var rBtn = errNotice.querySelector(".inline-notice__btn");
+      if (rBtn) rBtn.setAttribute("data-rule-del-retry", pkg);
+      itemWrap.appendChild(errNotice);
+    }
+    list.appendChild(itemWrap);
+  }
+}
+
+export function setTouchRuleDeleteError(pkg, msg) {
+  if (!pkg) return;
+  if (!state.touchDelErrors) state.touchDelErrors = {};
+  state.touchDelErrors[pkg] = String(msg || "操作未成功");
+}
+
+export function clearTouchRuleDeleteError(pkg) {
+  if (!pkg || !state.touchDelErrors) return;
+  delete state.touchDelErrors[pkg];
+}
+
+export function updateTouchSelectedPreview(pkg, label) {
+  var el = $("touchRuleSelectedName");
+  if (!el) return;
+  var nm = String(label || "").trim();
+  if (!nm && pkg) nm = appLabel(pkg);
+  state.touchSelectedName = nm;
+  if (nm && pkg) {
+    el.textContent = "已选应用：" + nm + "（" + pkg + "）";
+    el.hidden = false;
+  } else {
+    el.textContent = "";
+    el.hidden = true;
   }
 }
 
@@ -275,8 +338,11 @@ function renderAppRows(list, keyword) {
       var pkg = this.getAttribute("data-pkg");
       var inp = $(APP_PICK_TARGET);
       if (inp) inp.value = pkg;
-      var known = appLabel(pkg);
+      var known = label || appLabel(pkg);
       if (known) rememberAppName(pkg, known);
+      if (APP_PICK_TARGET === "inTouchRulePkg") {
+        updateTouchSelectedPreview(pkg, known);
+      }
       closeAppPicker();
       toast("已选择：" + (known ? (known + "（" + pkg + "）") : pkg));
     });

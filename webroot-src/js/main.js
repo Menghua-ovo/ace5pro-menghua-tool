@@ -2,10 +2,10 @@
 import { CSV_SERIES_META, DISPLAY_OC_SKIP_TEXT, FORM_FIELDS, POLL_MS, ZRAM_ALGO_DESC, parseHzCsv } from "./constants.js";
 import { $, enqueueMutation, execAsync, formatCmdError, isCmdOk, isValidCsvName, num, onEl, openExternal, parseKV, sh } from "./bridge.js";
 import { hooks, runtime, setBusy, state } from "./state.js";
-import { afterSlide, bindBackTop, bindLayerBack, bindSwipe, closeModal, closeOptionSheet, dSvgRect, initAccent, initTabs, initTheme, initUiStyle, isOptionSheetOpen, openModal, openOptionSheet, setDiagActivate, setSwitch, switchTab, toast, tryFullscreen } from "./ui-core.js";
-import { applyConfPairs, closePresetSheet, closeShareSheet, confirmShareImport, copyShareCode, fmtZramSize, invalidateShareParse, isFormDirty, loadAppChargeRules, openPresetSheet, openShareSheet, parseShareInput, readNumInput, readShareFromClipboard, renderBrightCap, renderDisplayOc, renderPresets, renderVolumeControls, renderZramControls, requestApplyPreset, restoreAllFieldsFromBaseline, restoreHvFieldsFromBaseline, setDirty, syncFsRecoverMax } from "./tuning.js";
-import { closeSubpage, closeSubpageDom, exitSubpageQuiet, initSubpages, isSubpageOpen, openSubpage, renderSubpageSummaries } from "./subpages.js";
-import { RULE_EDIT, closeAppPicker, closeRuleEdit, doAppSearch, loadAppNames, loadTouchRules, openAppPicker, renderTouchAuto, renderTouchRate } from "./touch.js";
+import { afterSlide, bindBackTop, bindBottomSafePadWatchers, bindLayerBack, bindSwipe, closeModal, closeOptionSheet, dSvgRect, initAccent, initDensity, initFontScale, initTabs, initTheme, initUiStyle, isOptionSheetOpen, openModal, openOptionSheet, setDiagActivate, setFieldError, setSwitch, switchTab, syncUiPrefsFromModule, toast, tryFullscreen } from "./ui-core.js";
+import { applyConfPairs, closePresetSheet, closeShareSheet, confirmShareImport, copyShareCode, fmtZramSize, invalidateShareParse, isFormDirty, loadAppChargeRules, openPresetSheet, openShareSheet, parseShareInput, readNumInput, readShareFromClipboard, renderBrightCap, renderDisplayOc, renderPresets, renderVolumeControls, renderZramControls, requestApplyPreset, restoreAllFieldsFromBaseline, restoreHvFieldsFromBaseline, setDirty, syncFormDraftHints, syncFsRecoverMax } from "./tuning.js";
+import { closeSubpage, closeSubpageDom, confirmLeaveIfDirty, exitSubpageQuiet, initSubpages, isSubpageOpen, openSubpage, renderSubpageSummaries } from "./subpages.js";
+import { RULE_EDIT, clearTouchRuleDeleteError, closeAppPicker, closeRuleEdit, doAppSearch, loadAppNames, loadTouchRules, openAppPicker, renderTouchAuto, renderTouchRate, setTouchRuleDeleteError, updateTouchSelectedPreview } from "./touch.js";
 import { closeCsvModal, closeCsvSheet, loadCsvData, openCsvModal, openCsvSheet, renderCsvChart, renderCsvDetailChart, requestDeleteCsv, scrubCsvAtClientX, syncSeriesChipsUi, updateCsvScrubVisual } from "./sessions.js";
 import { ackOta, closeHealthSheet, loadStatus, openDtboToolbox, openHealthSheet, renderStatus } from "./overview.js";
 import { bindUpdate, bindWizard, closeVoterSheet, copyVoterSnapshot, exportDiagBundle, loadAdvInfo, loadDiag, loadLogs, loadNodes, maybeStartWizard, openVoterSheet, refreshVoterSheet, renderLogs, runConflictScan, triggerLoadDiag } from "./diag.js";
@@ -242,14 +242,21 @@ function bindEvents() {
     navs[i].addEventListener("click", function () {
       var target = this.getAttribute("data-tab");
       if (!target) return;
-      if (isSubpageOpen()) {
-        if (target === state.tab) {
-          closeSubpage();
-          return;
+      var doNav = function () {
+        if (isSubpageOpen()) {
+          if (target === state.tab) {
+            closeSubpage();
+            return;
+          }
+          exitSubpageQuiet();
         }
-        exitSubpageQuiet();
+        switchTab(target);
+      };
+      if (isSubpageOpen() && state.dirty) {
+        confirmLeaveIfDirty(doNav);
+        return;
       }
-      switchTab(target);
+      doNav();
     });
   }
 
@@ -724,8 +731,10 @@ function bindEvents() {
       var res = await execAsync(sh("touch_rules add '" + pkg + "' " + rate));
       var kv = parseKV(res.out);
       if (isCmdOk(res, kv)) {
+        clearTouchRuleDeleteError(pkg);
         toast("已添加 " + pkg + " → " + rate + "Hz");
         if (inp) inp.value = "";
+        updateTouchSelectedPreview("", "");
         await loadTouchRules();
       } else {
         toast(formatCmdError(res, kv, "添加失败"));
@@ -733,20 +742,39 @@ function bindEvents() {
     });
   });
 
-  $("touchRulesList") && $("touchRulesList").addEventListener("click", function (e) {
-    var btn = e.target && e.target.closest ? e.target.closest("[data-rule-del]") : null;
-    if (!btn) return;
-    var pkg = btn.getAttribute("data-rule-del");
+  onEl("inTouchRulePkg", "input", function () {
+    var val = String(this.value || "").trim();
+    updateTouchSelectedPreview(val, "");
+  });
+
+  function execDeleteTouchRule(pkg) {
+    if (!pkg) return;
     enqueueMutation(async function () {
       var res = await execAsync(sh("touch_rules del '" + pkg + "'"));
       var kv = parseKV(res.out);
       if (isCmdOk(res, kv)) {
+        clearTouchRuleDeleteError(pkg);
         toast("已删除 " + pkg);
       } else {
-        toast(formatCmdError(res, kv, "删除失败"));
+        var errMsg = formatCmdError(res, kv, "删除失败");
+        setTouchRuleDeleteError(pkg, errMsg);
+        toast("删除失败，规则仍保留：" + errMsg);
       }
       await loadTouchRules();
     });
+  }
+
+  $("touchRulesList") && $("touchRulesList").addEventListener("click", function (e) {
+    var retryBtn = e.target && e.target.closest ? e.target.closest("[data-rule-del-retry]") : null;
+    if (retryBtn) {
+      e.stopPropagation();
+      execDeleteTouchRule(retryBtn.getAttribute("data-rule-del-retry"));
+      return;
+    }
+    var btn = e.target && e.target.closest ? e.target.closest("[data-rule-del]") : null;
+    if (!btn) return;
+    e.stopPropagation();
+    execDeleteTouchRule(btn.getAttribute("data-rule-del"));
   });
 
   onEl("touchRuleClearBtn", "click", function () {
@@ -1723,22 +1751,23 @@ function bindEvents() {
     }
   });
 
-  // UI-1：限流原因条全码点击跳转 / 唤起 DTBO 工具箱
+  // UI-1 / V3.4.0 5A：单一主因条全码点击跳转（同时兼容策略 key 与限流 code）
   onEl("chargeLimitBar", "click", function (e) {
-    var code = String((state.status && state.status.LIMIT_CODE) || "");
+    var pKey = this.getAttribute("data-primary-key") || "";
+    var code = pKey || String((state.status && state.status.LIMIT_CODE) || "");
     if (!code || code === "unplugged") return;
     if (e && typeof e.stopPropagation === "function") e.stopPropagation();
     if (code === "bright_fcc" || code === "screen_on") {
       jumpToCard("charging", "charging:thermal", "brightCapCard");
     } else if (/pd_boost/i.test(code)) {
       jumpToCard("charging", "charging:proto", "pdBoostCard");
-    } else if (code === "dtbo_3a") {
+    } else if (code === "dtbo_3a" || code === "proto") {
       jumpToCard("charging", "charging:proto", "protoCard");
     } else if (/thermal|temp|tfg|cool/i.test(code)) {
       jumpToCard("charging", "charging:thermal", "thermalTargetCard");
-    } else if (code === "app_bypass" || code === "app_charge") {
+    } else if (code === "app_bypass" || code === "app_charge" || code === "app") {
       jumpToCard("charging", "charging:app", "appChargeCard");
-    } else if (/limit|bypass|plc|suspend/i.test(code)) {
+    } else if (/limit|bypass|plc|suspend|temp_full/i.test(code)) {
       jumpToCard("charging", "charging:limit", "chargeLimitCard");
     } else if (/night/i.test(code)) {
       jumpToCard("charging", "charging:night", "nightModeCard");
@@ -1750,7 +1779,8 @@ function bindEvents() {
   });
   onEl("chargeLimitBar", "keydown", function (e) {
     if (e.key !== "Enter" && e.key !== " ") return;
-    var code = state.status && state.status.LIMIT_CODE;
+    var pKey = this.getAttribute("data-primary-key") || "";
+    var code = pKey || (state.status && state.status.LIMIT_CODE);
     if (code && code !== "unplugged") {
       e.preventDefault();
       this.click();
@@ -1876,6 +1906,9 @@ function bindEvents() {
         this.blur();
       }
     });
+    onEl(inputId, "input", function () {
+      setFieldError(this, "");
+    });
     onEl(inputId, "change", function () {
       if (!state.status) return;
       var sEl = $("inNightStart");
@@ -1884,12 +1917,15 @@ function bindEvents() {
       var e = normalizeHmInput(eEl ? eEl.value : "");
       var vr = validateNightWindow(s, e);
       if (!vr.ok) {
+        setFieldError(this, vr.error);
         toast(vr.error);
         this.value = confKey === "NIGHT_START_HM"
           ? (state.status.CFG_NIGHT_START_HM || "23:00")
           : (state.status.CFG_NIGHT_END_HM || "07:00");
         return;
       }
+      setFieldError(sEl, "");
+      setFieldError(eEl, "");
       var val = confKey === "NIGHT_START_HM" ? s : e;
       this.value = val;
       enqueueMutation(async function () {
@@ -2012,9 +2048,16 @@ document.addEventListener("pointerdown", function once() {
   tryFullscreen();
 }, { passive: true });
 
-// 跨模块回调接线：hooks 供 tuning/diag 触发状态刷新，closers 供返回键栈分发
+// 跨模块回调接线：hooks 供 tuning/diag/subpages 触发状态刷新与草稿放弃，closers 供返回键栈分发
 hooks.loadStatus = loadStatus;
 hooks.loadDiag = loadDiag;
+hooks.discardDrafts = function () {
+  restoreAllFieldsFromBaseline();
+  setDirty(false);
+  syncFormDraftHints();
+  renderPresets(state.status || null);
+  renderSubpageSummaries(state.status || null);
+};
 hooks.onSubpageOpen = function (key) {
   if (key === "diag:adv") {
     loadAdvInfo(false).catch(function () {});
@@ -2040,12 +2083,15 @@ setDiagActivate(function () {
 initUiStyle();
 initTheme();
 initAccent();
+initFontScale();
+initDensity();
 initWallpaper();
 initTabs();
 initSubpages();
 bindEvents();
 bindSwipe();
 bindBackTop();
+bindBottomSafePadWatchers();
 bindAboutLinks();
 bindUpdate();
 bindCardJumps();
@@ -2065,6 +2111,7 @@ bindLayerBack({
 });
 bindWizard();
 bindShellIntegration();
+syncUiPrefsFromModule().catch(function () {});
 loadStatus(true).catch(function () {});
 maybeStartWizard();
 loadTouchRules().catch(function () {});

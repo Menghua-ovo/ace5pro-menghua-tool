@@ -16,7 +16,7 @@ const result = await Bun.build({
   target: "browser",
   minify: false,
   sourcemap: "none",
-  banner: "/* 梦华 Ace 5 Pro 工具箱 MIUIX WebUI 前端控制逻辑（由 webroot-src 构建生成，请勿直接修改） */"
+  banner: "/* 梦华萤律（Menghua Tempo）WebUI 前端控制逻辑（由 webroot-src 构建生成，请勿直接修改） */"
 });
 
 if (!result.success) {
