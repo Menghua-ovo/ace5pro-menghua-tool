@@ -1,8 +1,11 @@
-# 更新日志
+# Changelog / 更新日志
 
-本文件由 release workflow 自动提取对应版本段落，写入 GitHub Release 的说明。
+This file is parsed automatically by the release workflow to populate GitHub Release notes.
+本文件由 release workflow 自动提取对应版本段落，写入 GitHub Release 说明。
 
-格式要求：每个版本用 `## V<版本号>` 开头，下一版本或文件末尾结束。
+Format rules / 格式要求：
+- Every release starts with `## V<version>` and ends at the next `## V<version>` or EOF.
+- Starting from releases after `V3.5.0`, place English first and Simplified Chinese second **under the same `## V<version>` heading** using `### English` and `### 简体中文` (with `####` subheadings; never add another `## ` heading inside a release section, or `awk` extraction will truncate it). Historical releases below remain unchanged.
 
 ---
 

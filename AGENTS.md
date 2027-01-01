@@ -35,6 +35,8 @@ service.sh                    开机服务薄包装：exec bin/menghua_core serv
 post-fs-data.sh               启动早期薄包装：exec bin/menghua_core post-fs-data
 uninstall.sh                  卸载清理薄包装：exec bin/menghua_core uninstall
 menghua_tempo.conf            默认配置（所有可调项，首次安装与缺键回退基准）
+README.md                     默认英文版项目说明（进模块 ZIP 与 module.yaml description）
+README_CN.md                  完整简体中文版项目说明（仅留仓库根供 GitHub 浏览，严禁加入 ZIP 打包白名单）
 banner_custom.jpg             管理器模块横幅图
 bin/menghua_core              Rust 静态主控（纯 std、aarch64-musl、零外部 crate；CI 注入 ZIP，不入仓库）
 bin/menghua_tempo_webui.sh    WebUI 后端薄包装：exec bin/menghua_core webui "$@"（保留 menghua_ace5pro_webui.sh 过渡兼容）
@@ -125,17 +127,22 @@ python3 -m json.tool update.json >/dev/null
 
 | 文档 | 内容 |
 |---|---|
-| `README.md` | 梦华萤律功能总览、欧加分级支持与 5-KMI 矩阵、安装与默认项、5A PPS 对比、生态分工、FAQ |
+| `README.md` | 默认英文版功能总览、欧加分级支持与 5-KMI 矩阵、安装与默认项、5A PPS 对比、生态分工、FAQ（唯一打入模块 ZIP 的 Markdown） |
+| `README_CN.md` | 完整简体中文版功能总览（与 `README.md` 同步维护、顶部互链；仅留仓库根，严禁加入 ZIP 打包白名单） |
 | `apk/README.md` | 「萤律」APK 外壳六大原生能力、架构、构建与已知边界 |
 | `dtbo/README.md` | 早期 5A PPS DTBO 脚本说明与「萤律 DTBO」协同/AVB 风险指引 |
-| `CHANGELOG.md` | 完整版本发行历史（Release 说明自动提取源） |
-| `changelog/<版本>.md` | 管理器可读的精简更新日志（打 Tag 前必须存在，CI 强校验） |
+| `CHANGELOG.md` | 完整版本发行历史（Release 说明自动提取源；后续新版本在同一个 `## V<版本>` 下按 `### English` / `### 简体中文` 双语编写） |
+| `changelog/<版本>.md` | 管理器与 WebUI 更新弹窗可读的精简双语更新日志（打 Tag 前必须存在，CI 强校验） |
 
 ## 修改约定
 
 - 默认简体中文；先结论再理由；不确定就直说不确定，绝不编造节点、符号或未执行的验证结果。
 - 改文件前先读；保持所有源码与脚本纯 LF（无 CRLF、无 UTF-8 BOM）；改完说明改了哪些并跑本地语法/构建/单测校验。
 - 不主动提交、不主动推送、不主动打 Tag——除非用户明确下令。
+- **双语文档与双语更新日志规范**：
+  - 根 `README.md` 为默认英文版、`README_CN.md` 为完整简体中文版，两份顶部互链且保持内容同步；徽章 `<a><img></a>` 不得内部换行（防 GitHub 蓝色下划线尾）；`README_CN.md` 严禁加入 `release.yml` ZIP 白名单，`module.yaml` 保持 `description: README.md` 与 `schemaVersion: 1` 不变。
+  - 从 `V3.5.0` 之后的每个新版本起，`CHANGELOG.md` 采用「英文在前 + 简体中文在后」双语编写，且**必须放在同一个 `## V<版本号>` 段落内，用 `### English` / `### 简体中文`（内用 `####` 分节，严禁出现第二个 `## ` 导致 `release.yml` `awk` 截断）**；`changelog/<版本>.md` 同步写精简双语，确保管理器更新弹窗首屏清晰易读。
+- **发版后群文件同步习惯**：每次正式打 Tag 且 GitHub Actions 完成 Release 后，从 GitHub Releases 下载正式版 `menghua-tempo-<版本>.zip`（及如有更新的 `menghua-tempo-<版本>.apk`）各存一份到 `D:\桌面\` 方便上传 QQ 群文件（不传 `SHA256SUMS.txt`）。
 - 更新日志只记功能与修复变化，酷安首发正文采用纯文本分段排版、不放图片链接。
 - 新功能要同时考虑 **管理器 WebUI 和「萤律」APK**（注意顶栏 insets、返回栈、`data-subcard-style="immersive"` 沉浸融合模式与全局壁纸玻璃态兼容）。
 - 涉及充电/温控/解容/内核侧载的改动必须保留完整降级路径和 fail-closed 保护。
