@@ -102,8 +102,9 @@
 <p align="center">
   <img src="docs/images/webui-voters.jpg" width="31%" alt="Live Votable Voter Inspector sheet: 5A PPS active takeover and force override conclusion" />
   <img src="docs/images/webui-conflicts.jpg" width="31%" alt="One-click module conflict scan and side-by-side resolution" />
+  <img src="docs/images/webui-shell.jpg" width="31%" alt="Tempo companion App integration: one-click install/uninstall, 2x2 widget, tile binding, and live notifications" />
 </p>
-<p align="center"><sub><b>Live Votable Voter Inspector (5A PPS)</b> · <b>Conflict Scan &amp; Resolution</b></sub></p>
+<p align="center"><sub><b>Live Votable Voter Inspector (5A PPS)</b> · <b>Conflict Scan &amp; Resolution</b> · <b>Tempo Companion App Integration</b></sub></p>
 
 ## Device Tiers and Kernel Matrix
 

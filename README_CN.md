@@ -102,8 +102,9 @@
 <p align="center">
   <img src="docs/images/webui-voters.jpg" width="31%" alt="实时 Votable 选票透视抽屉：5A PPS 接管与强制覆盖结论先行" />
   <img src="docs/images/webui-conflicts.jpg" width="31%" alt="冲突模块一键体检与二选一裁决" />
+  <img src="docs/images/webui-shell.jpg" width="31%" alt="「萤律」App 桌面入口与集成：一键装卸、2×2 小组件、磁贴绑定与插电/拔线通知" />
 </p>
-<p align="center"><sub><b>实时 Votable 选票透视（5A PPS 接管）</b> · <b>冲突模块一键体检与裁决</b></sub></p>
+<p align="center"><sub><b>实时 Votable 选票透视（5A PPS 接管）</b> · <b>冲突模块一键体检与裁决</b> · <b>「萤律」桌面入口与通知集成</b></sub></p>
 
 ## 机型支持分级与内核矩阵
 
