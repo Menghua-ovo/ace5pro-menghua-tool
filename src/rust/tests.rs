@@ -22316,6 +22316,8 @@ fn test_v360_p1_05_non_pd_write_fail_preempts_fetch_fail_and_pd_cleanup_blocks_s
     );
 
     // 修复 WIRED_ICL/force_val 为普通文件后，下一拍自动完成 PD 清理重试
+    // （write_sysfs 在写失败路径可能对目标节点执行 chmod 0644，非 root CI 下删目录前需恢复 0755）
+    let _ = fs::set_permissions(&fv_path, <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755));
     fs::remove_dir_all(&fv_path).unwrap();
     fs::write(&fv_path, "3000\n").unwrap();
     let mut obs_retry = obs_to_ufcs;
