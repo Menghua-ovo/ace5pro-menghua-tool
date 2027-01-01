@@ -1,10 +1,10 @@
 {
-  "version": "V3.5.0",
-  "versionCode": 30500,
+  "version": "V3.5.1",
+  "versionCode": 30501,
   "apkVersionCode": 20503,
-  "zipUrl": "https://github.com/Menghua-ovo/menghua-tempo/releases/download/V3.5.0/menghua-tempo-V3.5.0.zip",
-  "changelog": "https://raw.githubusercontent.com/Menghua-ovo/menghua-tempo/main/changelog/V3.5.0.md",
-  "sha256": "9ab0329463da442be7a7b08bf08949b38084ed3c1122ce8a2ecf4e6ab06ec2eb",
-  "apkUrl": "https://github.com/Menghua-ovo/menghua-tempo/releases/download/V3.5.0/menghua-tempo-V3.5.0.apk",
-  "apkSha256": "82936537f81a6b9512d6276d80d611a1695cf200427f1f1b21859be246fb750e"
+  "zipUrl": "https://github.com/Menghua-ovo/menghua-tempo/releases/download/V3.5.1/menghua-tempo-V3.5.1.zip",
+  "changelog": "https://raw.githubusercontent.com/Menghua-ovo/menghua-tempo/main/changelog/V3.5.1.md",
+  "sha256": "16a8f73988cffd369b0dcfaf313e7c6010d4afcb37af5f701aaab163f56cf7b0",
+  "apkUrl": "https://github.com/Menghua-ovo/menghua-tempo/releases/download/V3.5.1/menghua-tempo-V3.5.1.apk",
+  "apkSha256": "12e784c7ce93eb40409bf9d94be2887acb4da6bdc617d79a1fe6aa04875905f4"
 }
