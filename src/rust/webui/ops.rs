@@ -25,8 +25,12 @@ pub fn cmd_stop_and_clear(env: &SysEnv) -> String {
     clear_kernel_hooks(env);
     shell_temp_inject_clear(env);
     ht_hold_clear(env);
-    let _ = crate::touch::restore(env);
-    let _ = crate::service::sync_shutdown_voltage(env, 0, 3100, 3100, 0);
+    let touch_ok = u8::from(crate::touch::restore(env) == 0);
+    let restore_mv =
+        crate::ddrc::effective_restore_target_mv(env, &crate::ddrc::probe_ddrc_summary(env));
+    let shutdown_ok = u8::from(crate::service::sync_shutdown_voltage(
+        env, 0, restore_mv, restore_mv, 0,
+    ));
     crate::low_batt::stop(env, &crate::low_batt::policy_xml());
     crate::display_oc::stop(env);
     let _ = fs::remove_file(env.thermal_file());
@@ -41,7 +45,10 @@ pub fn cmd_stop_and_clear(env: &SysEnv) -> String {
             let _ = writeln!(f, "[{}] STOP_AND_CLEAR", format_ymd_hms());
         }
     }
-    "RESULT=ok\nCODE=ok\n".to_string()
+    format!(
+        "RESULT=ok\nCODE=ok\nTOUCH_RESTORE_OK={}\nSHUTDOWN_RESTORE_OK={}\n",
+        touch_ok, shutdown_ok
+    )
 }
 
 pub fn cmd_clear_forces(env: &SysEnv) -> (i32, String) {
@@ -193,6 +200,7 @@ fn validate_pkg(pkg: &str) -> bool {
 }
 
 /// V3.3.0 4G（N31）：仅用于只读列表类入口（读失败按空列表展示，不参与覆盖写）。
+#[allow(dead_code)]
 fn read_kv_file(path: &Path) -> Vec<(String, String)> {
     crate::sys::try_read_kv_file(path).unwrap_or_default()
 }
@@ -309,6 +317,27 @@ pub fn cmd_touch_rules(env: &SysEnv, args: &[String]) -> (i32, String) {
     }
 }
 
+/// 按 `|` 分隔的多关键词进行大小写不敏感子串匹配（支持前端将中文别名展开为包名候选后交由后端仅筛本机已装包）。
+pub(crate) fn pkg_matches_keyword(pkg: &str, kw: &str) -> bool {
+    let trimmed = kw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let pkg_low = pkg.to_ascii_lowercase();
+    let mut has_token = false;
+    for tok in trimmed.split('|') {
+        let t = tok.trim();
+        if t.is_empty() {
+            continue;
+        }
+        has_token = true;
+        if pkg_low.contains(&t.to_ascii_lowercase()) {
+            return true;
+        }
+    }
+    !has_token
+}
+
 pub fn cmd_touch_apps(args: &[String]) -> (i32, String) {
     let kw = args.first().map(|s| s.as_str()).unwrap_or("").trim();
     let limit = args
@@ -322,17 +351,18 @@ pub fn cmd_touch_apps(args: &[String]) -> (i32, String) {
         cmd.arg("-3");
     }
     let mut pkgs: Vec<String> = Vec::new();
-    if let Some(o) = cmd.output().ok().filter(|o| o.status.success()) {
-        for line in String::from_utf8_lossy(&o.stdout).lines() {
-            let pkg = line.trim().trim_start_matches("package:");
-            if pkg.is_empty() {
-                continue;
-            }
-            if !kw.is_empty() && !pkg.contains(kw) {
-                continue;
-            }
-            pkgs.push(pkg.to_string());
+    let Some(o) = cmd.output().ok().filter(|o| o.status.success()) else {
+        return (1, err_out("read_failed", Some("pm_failed")));
+    };
+    for line in String::from_utf8_lossy(&o.stdout).lines() {
+        let pkg = line.trim().trim_start_matches("package:");
+        if pkg.is_empty() {
+            continue;
         }
+        if !pkg_matches_keyword(pkg, kw) {
+            continue;
+        }
+        pkgs.push(pkg.to_string());
     }
     pkgs.sort();
     pkgs.dedup();
@@ -350,7 +380,10 @@ pub fn cmd_touch_names(env: &SysEnv, args: &[String]) -> (i32, String) {
     let names_path = env.mod_dir.join("app_names.conf");
     match act {
         "list" => {
-            let names = read_kv_file(&names_path);
+            let names = match crate::sys::try_read_kv_literal_file(&names_path) {
+                Ok(v) => v,
+                Err(_) => return (1, err_out("read_failed", None)),
+            };
             let mut out = String::from("RESULT=ok\n");
             for (i, (k, v)) in names.iter().enumerate() {
                 out.push_str(&format!(
@@ -374,7 +407,11 @@ pub fn cmd_touch_names(env: &SysEnv, args: &[String]) -> (i32, String) {
                 return (1, "RESULT=err\nCODE=empty_name\n".into());
             }
             let name = name.replace('=', "/").replace(&['\n', '\r'][..], "");
-            let mut names = read_kv_file(&names_path);
+            // V3.6.0 MHT-P1-15：非 NotFound I/O 读错严禁吞错清空 app_names.conf，且保留名称中的 `#`。
+            let mut names = match crate::sys::try_read_kv_literal_file(&names_path) {
+                Ok(v) => v,
+                Err(_) => return (1, err_out("read_failed", None)),
+            };
             names.retain(|(k, _)| k != pkg);
             names.push((pkg.to_string(), name));
             if write_kv_file(&names_path, &names) {
@@ -388,7 +425,10 @@ pub fn cmd_touch_names(env: &SysEnv, args: &[String]) -> (i32, String) {
             if !validate_pkg(pkg) {
                 return (1, "RESULT=err\nCODE=bad_pkg\n".into());
             }
-            let mut names = read_kv_file(&names_path);
+            let mut names = match crate::sys::try_read_kv_literal_file(&names_path) {
+                Ok(v) => v,
+                Err(_) => return (1, err_out("read_failed", None)),
+            };
             names.retain(|(k, _)| k != pkg);
             if write_kv_file(&names_path, &names) {
                 (0, "RESULT=ok\n".into())
@@ -618,7 +658,10 @@ pub(super) fn cmd_app_charge_rules(env: &SysEnv, args: &[String]) -> (i32, Strin
     let path = env.mod_dir.join("app_charge_rules.conf");
     match act {
         "list" => {
-            let rules = crate::app_charge::read_rules_file(&path);
+            let rules = match crate::app_charge::try_read_rules_file(&path) {
+                Ok(v) => v,
+                Err(_) => return (1, err_out("read_failed", None)),
+            };
             let mut out = String::from("RESULT=ok\n");
             for (i, (pkg, prof)) in rules.iter().enumerate() {
                 out.push_str(&format!(

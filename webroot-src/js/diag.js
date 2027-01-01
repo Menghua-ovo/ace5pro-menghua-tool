@@ -3,10 +3,10 @@ import { UI_CONFLICT_LAST_SCAN_KEY, UPDATE_ERR, UPDATE_HOSTS, UPDATE_URLS } from
 import { $, execAsync, formatCmdError, getShellFeatures, hasKsu, isCmdOk, moduleDir, onEl, openExternal, parseKV, sh, shQuote, shareShellLocalFile } from "./bridge.js";
 import { detectDeviceTier } from "./registry.js";
 import { hooks, readUiPref, setBusy, state, writeUiPref } from "./state.js";
-import { applySubcardStyle, applyThemeMode, applyThemePreset, applyUiDensity, applyUiStyle, openModal, layerBackPush, layerBackRequestClose, popModalFocus, pushModalFocus, syncScrollLock, toast } from "./ui-core.js";
+import { applySubcardStyle, applyThemeMode, applyThemePreset, applyUiDensity, applyUiStyle, createInlineNotice, openModal, layerBackPush, layerBackRequestClose, popModalFocus, pushModalFocus, syncScrollLock, toast } from "./ui-core.js";
 import { loadCsvData, renderCsvSelectFromLines } from "./sessions.js";
 import { PRESET_FIELDS, presetById } from "./presets.js";
-import { VOTABLE_QUICK_NODES, formatClockHm, formatVoterConclusion, formatVotersSnapshot, isVotableNodeName, parseNodeVotersKv, summarizeWriteOutcome } from "./strategy.js";
+import { VOTABLE_QUICK_NODES, formatClockHm, formatVoterConclusion, formatVotersSnapshot, isVotableNodeName, isValidConfPair, parseNodeVotersKv, summarizeWriteOutcome } from "./strategy.js";
 
 var voterState = {
   node: "",
@@ -605,15 +605,45 @@ export function renderAdvInfo(kv) {
 }
 
 export async function loadAdvInfo(refresh) {
-  var res = await execAsync(sh(refresh ? "adv_info refresh" : "adv_info"));
-  var kv = parseKV(res.out);
-  if (!isCmdOk(res, kv)) {
-    if (hasKsu() && refresh) toast(formatCmdError(res, kv, "读取握手信息失败"));
-    renderAdvInfo({});
+  function noticeInCard(key, level, msg, retry) {
+    var card = $("advInfoCard");
+    if (!card) return;
+    var old = card.querySelector('[data-load-err-for="' + key + '"]');
+    if (old && old.parentNode) old.parentNode.removeChild(old);
+    if (!msg) return;
+    var n = createInlineNotice(level || "warn", msg, { label: "重试", onClick: retry || function () {} });
+    n.setAttribute("data-load-err-for", key);
+    var grid = card.querySelector(".kv-grid");
+    if (grid && grid.parentNode) grid.parentNode.insertBefore(n, grid);
+    else card.appendChild(n);
+  }
+  try {
+    var res = await execAsync(sh(refresh ? "adv_info refresh" : "adv_info"));
+    var kv = parseKV(res.out);
+    if (!isCmdOk(res, kv)) {
+      var msg = formatCmdError(res, kv, "读取握手信息失败");
+      noticeInCard("advInfo", "warn", "握手信息读取失败：" + msg + "（显示为上次读数）", function () { loadAdvInfo(refresh); });
+      if (hasKsu() && refresh) toast(msg);
+      return false;
+    }
+    noticeInCard("advInfo", "", "");
+    renderAdvInfo(kv);
+    if (kv.ADV_REFRESH_MISS === "1") {
+      noticeInCard("advInfoMiss", "warn", "本次实时抓取未命中，显示的是上次握手缓存", function () { loadAdvInfo(true); });
+      var dirAdv = $("dirDiagAdvVal");
+      if (dirAdv) {
+        dirAdv.classList.remove("is-ok", "is-muted");
+        dirAdv.classList.add("is-warn");
+        dirAdv.textContent = "上次握手缓存";
+      }
+    } else {
+      noticeInCard("advInfoMiss", "", "");
+    }
+    return true;
+  } catch (e) {
+    noticeInCard("advInfo", "warn", "握手信息读取异常（显示为上次读数）", function () { loadAdvInfo(refresh); });
     return false;
   }
-  renderAdvInfo(kv);
-  return true;
 }
 
 export function triggerLoadDiag(includeCsvChart) {
@@ -692,7 +722,7 @@ function parseModulePropText(t) {
 }
 
 function readLocalModuleProp() {
-  return execAsync("cat " + moduleDir + "/module.prop", 8000).then(function (r) {
+  return execAsync("cat " + shQuote(moduleDir + "/module.prop"), 8000).then(function (r) {
     if (r.code !== 0) return null;
     return parseModulePropText(r.out);
   });
@@ -1155,6 +1185,8 @@ var DIAG_BUNDLE_ERR = {
   archive_empty: "打包结果为空",
   log_dir_unavailable: "模块日志目录不可用",
   tmp_dir_unavailable: "临时目录创建失败",
+  mkdir_failed: "创建 Download 导出目录失败",
+  rename_failed: "诊断包生成后重命名失败，请检查存储空间或挂载状态",
   redact_failed: "脱敏过滤失败，已中止导出"
 };
 
@@ -1334,7 +1366,9 @@ function wizClose() {
 }
 
 function wizMarkDone() {
-  return execAsync(sh("first_run_done"), 8000).catch(function () {});
+  return execAsync(sh("first_run_done"), 8000).then(function (r) {
+    return isCmdOk(r, parseKV(r.out));
+  }, function () { return false; });
 }
 
 function wizItem(parent, title, desc) {
@@ -1629,13 +1663,26 @@ function wizRender() {
   }
 }
 
+var wizSaving = false;
+
+function wizSyncButtons(saving) {
+  var prev = $("wizardPrev"), next = $("wizardNext"), skip = $("wizardSkip");
+  if (prev) prev.disabled = !!saving;
+  if (next) {
+    next.disabled = !!saving;
+    next.textContent = saving ? "正在保存…" : (wizard.page >= wizard.total - 1 ? "完成并进入" : "下一步");
+  }
+  if (skip) skip.disabled = !!saving;
+}
+
 function wizPrev() {
-  if (wizard.page <= 0) return;
+  if (wizSaving || wizard.page <= 0) return;
   wizard.page -= 1;
   wizRender();
 }
 
 function wizNext() {
+  if (wizSaving) return;
   if (wizard.page >= wizard.total - 1) { wizFinish(); return; }
   wizard.page += 1;
   wizRender();
@@ -1656,7 +1703,7 @@ function wizBuildPairs() {
     }
   }
   if (v.pps55wKoOptIn === true) {
-    pairs.push("PPS_55W_KO_ENABLE=1");
+    pairs.push("PPS_5A_ENABLE=1", "PPS_55W_KO_ENABLE=1");
   }
   if (v.pdBoostOptIn === true) {
     pairs.push("PD_WIRED_BOOST_ENABLE=1");
@@ -1665,7 +1712,8 @@ function wizBuildPairs() {
     pairs.push("ZRAM_ENABLE=1", "ZRAM_SIZE_MB=16384", "ZRAM_ALGO=lz4kds");
   } else if (v.zramChoice === "stock") {
     var algos = String(p.PROBE_ZRAM_ALGOS || "").split(/\s+/).filter(Boolean);
-    var defAlgo = String(p.PROBE_ZRAM_DEFAULT_ALGO || "").trim() || (algos.indexOf("zstd") >= 0 ? "zstd" : (algos[0] || "lz4"));
+    var defAlgoRaw = String(p.PROBE_ZRAM_DEFAULT_ALGO || "").trim() || (algos.indexOf("zstd") >= 0 ? "zstd" : (algos[0] || "lz4"));
+    var defAlgo = String(defAlgoRaw).replace(/[^A-Za-z0-9_-]/g, "") || "lz4";
     pairs.push("ZRAM_ENABLE=1", "ZRAM_SIZE_MB=16384", "ZRAM_ALGO=" + defAlgo);
   } else if (v.zramChoice === "off") {
     pairs.push("ZRAM_ENABLE=0");
@@ -1685,53 +1733,78 @@ function wizBuildPairs() {
 }
 
 async function wizFinish() {
+  if (wizSaving) return;
+  wizSaving = true;
+  wizSyncButtons(true);
   var pairs = wizBuildPairs();
-  var quoted = pairs.map(function (x) { return "'" + x + "'"; }).join(" ");
+  var quotedParts = [];
+  for (var qi = 0; qi < pairs.length; qi++) {
+    if (!isValidConfPair(pairs[qi])) {
+      toast("无效的配置项，已取消保存：" + pairs[qi]);
+      wizSaving = false;
+      if ($("wizardLayer") && !$("wizardLayer").hidden) wizSyncButtons(false);
+      return;
+    }
+    quotedParts.push(shQuote(pairs[qi]));
+  }
+  var quoted = quotedParts.join(" ");
   setBusy(true);
   try {
     var res = await execAsync(sh("set_conf " + quoted), 60000);
     var kv = parseKV(res.out);
     var ok = isCmdOk(res, kv);
-    if (!ok) toast(formatCmdError(res, kv, "保存设置失败"));
+    if (!ok) {
+      toast(formatCmdError(res, kv, "保存设置失败（草稿已保留，可重试）"));
+      return;
+    }
     var action = wizApkAction(wizard.probe || {});
-    if (ok) {
-      await wizMarkDone();
-      if (wizard.values.apk === "1" && (action === "install" || action === "update")) {
-        var r2 = await execAsync(sh("install_apk"), 120000);
-        var kv2 = parseKV(r2.out);
-        if (isCmdOk(r2, kv2)) toast(action === "update" ? "壳子已更新" : "壳子已安装");
-        else toast("壳子安装失败：" + (kv2.DETAIL || kv2.ERR || "未知"));
-      }
+    var marked = await wizMarkDone();
+    var apkNote = "";
+    if (wizard.values.apk === "1" && (action === "install" || action === "update")) {
+      var r2 = await execAsync(sh("install_apk"), 120000);
+      var kv2 = parseKV(r2.out);
+      if (isCmdOk(r2, kv2)) apkNote = action === "update" ? "；壳子已更新" : "；壳子已安装";
+      else apkNote = "；壳子安装失败：" + (kv2.DETAIL || kv2.ERR || "未知");
     }
-    wizClose();
-    await hooks.loadStatus(true);
-    if (ok) {
-      var outcome = summarizeWriteOutcome(kv, state.status, { successMsg: "首次设置已应用" });
-      var groups = [];
-      if (outcome.stage === "saved_and_applied") groups.push("已立即生效");
-      if (outcome.needReplug) groups.push("待重新拔插生效");
-      if (outcome.needReboot) groups.push("待重启生效");
-      if (outcome.hasPartialFail) groups.push("存在部分失败项");
-      if (typeof hooks.recordRecentChange === "function") {
-        hooks.recordRecentChange({
-          label: "设置向导",
-          stage: outcome.stage,
-          summary: outcome.message,
-          pageId: "charging:thermal",
-          domain: "charging"
-        });
-      }
-      toast((groups.length ? ("[" + groups.join(" / ") + "] ") : "") + outcome.message);
+    var statusOk = await hooks.loadStatus(true);
+    var outcome = summarizeWriteOutcome(kv, state.status, { successMsg: "首次设置已应用" });
+    var groups = [];
+    if (outcome.stage === "saved_and_applied") groups.push("已立即生效");
+    if (outcome.needReplug) groups.push("待重新拔插生效");
+    if (outcome.needReboot) groups.push("待重启生效");
+    if (outcome.hasPartialFail) groups.push("存在部分失败项");
+    if (typeof hooks.recordRecentChange === "function") {
+      hooks.recordRecentChange({
+        label: "设置向导",
+        stage: outcome.stage,
+        summary: outcome.message,
+        pageId: "charging:thermal",
+        domain: "charging"
+      });
     }
+    var finalMsg = (groups.length ? ("[" + groups.join(" / ") + "] ") : "") + outcome.message + apkNote;
+    if (!marked) finalMsg += "；首启标记写入失败，下次可能再次弹出向导";
+    if (statusOk === false) finalMsg += "；最新状态读取失败，请手动刷新";
+    toast(finalMsg);
+    if (!outcome.hasPartialFail) wizClose();
   } catch (e) {
-    toast("保存失败：" + ((e && e.message) || e));
+    toast("保存失败（草稿已保留）：" + ((e && e.message) || e));
   } finally {
     setBusy(false);
+    wizSaving = false;
+    if ($("wizardLayer") && !$("wizardLayer").hidden) wizSyncButtons(false);
   }
 }
 
 function wizSkip() {
-  wizMarkDone().then(function () {
+  if (wizSaving) return;
+  var skipBtn = $("wizardSkip");
+  if (skipBtn && (skipBtn.hidden || skipBtn.disabled)) return;
+  wizMarkDone().then(function (marked) {
+    if (!marked) {
+      toast("跳过标记写入失败，请稍后重试");
+      return;
+    }
     wizClose();
     toast("已跳过向导，可随时在「诊断 → 日志、诊断包与维护重置」里重新运行");
   });

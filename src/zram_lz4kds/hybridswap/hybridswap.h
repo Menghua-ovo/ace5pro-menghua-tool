@@ -6,6 +6,7 @@
 #ifndef HYBRIDSWAP_H
 #define HYBRIDSWAP_H
 extern int __init hybridswap_pre_init(void);
+extern void __exit hybridswap_exit(void);
 extern ssize_t hybridswap_vmstat_show(struct device *dev,
 		struct device_attribute *attr, char *buf);
 extern ssize_t hybridswap_loglevel_store(struct device *dev,
@@ -18,6 +19,8 @@ extern ssize_t hybridswap_enable_show(struct device *dev,
 		struct device_attribute *attr, char *buf);
 #ifdef CONFIG_HYBRIDSWAP_CORE
 extern void hybridswap_track(struct zram *zram, u32 index, struct mem_cgroup *memcg);
+extern void hybridswap_wakeup_swapd(void);
+extern void hybridswap_sddc_untrack_locked(struct zram *zram, u32 index);
 extern void hybridswap_untrack(struct zram *zram, u32 index);
 extern int hybridswap_fault_out(struct zram *zram, u32 index);
 extern bool hybridswap_delete(struct zram *zram, u32 index);

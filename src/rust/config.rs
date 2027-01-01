@@ -162,6 +162,18 @@ impl Config {
             .unwrap_or(1);
         let engage_max = policy.default_engage_max_temp_01c().0;
         let engage_resume = policy.default_engage_resume_temp_01c().0;
+        // V3.6.0 MHT-P1-14：
+        // 1) 默认开启 PPS_55W_KO_ENABLE=1 且机型支持免 DTBO 55W 解锁时，默认 PPS_CAP_MAX 直接抬至 >=5000，
+        //    根治 render_default_conf_for_policy（恢复默认/首启生成）写出 PPS_CAP_MAX=3000 自锁 33W；
+        // 2) 非 PKR110 外机默认关闭解容（SHUTDOWN_ENABLE=0）与触控（TOUCH_ENABLE=0），探测支持时可手动开启。
+        let pps_55w_ko_enable = 1u8;
+        let default_pps_cap = if pps_55w_ko_enable == 1 && policy.pps_55w_unlockable {
+            policy.pps_cap_max.0.max(5000)
+        } else {
+            policy.pps_cap_max.0
+        };
+        let is_pkr110 = crate::device::is_pkr110_model(&policy.model);
+        let pkr110_only_default = u8::from(is_pkr110);
         Self {
             charge_enable: 1,
             thermal_target: engage_max.min(THERMAL_TARGET_MAX_01C),
@@ -176,7 +188,7 @@ impl Config {
             pps_enable: 1,
             svooc_cv_enable: 1,
             ufcs_cap_max: policy.ufcs_cap_max.0,
-            pps_cap_max: policy.pps_cap_max.0,
+            pps_cap_max: default_pps_cap,
             svooc_cap_max: policy.svooc_cap_max().0,
             soc_cv_only: 85,
             vbat_cv_only: policy.setpoint.0,
@@ -213,18 +225,18 @@ impl Config {
             votable_div: default_div,
             cell_series: 0,
             pps_5a_enable: 1,
-            pps_55w_ko_enable: 1,
+            pps_55w_ko_enable,
             bright_screen_cap_enable: 1,
             bright_screen_cap_max: 8000,
             screen_off_cap_max: 13700,
-            shutdown_enable: 1,
+            shutdown_enable: pkr110_only_default,
             shutdown_term_enable: 0,
             shutdown_voltage: 0,
             gauge_shutdown_voltage: 2800,
             gauge_term_voltage: 2800,
             low_batt_hold_enable: 0,
             low_batt_hold_mode: "native".to_string(),
-            touch_enable: 1,
+            touch_enable: pkr110_only_default,
             touch_rate: 360,
             touch_auto_switch: 0,
             touch_rate_global: 0,
@@ -565,20 +577,22 @@ impl Config {
 
     /// 加载收尾的隐式默认值：
     /// 1. 旧别名 `PPS_55W_UNLOCK` 仅当 `PPS_55W_KO_ENABLE` 未显式出现时继承；
-    /// 2. 原厂 3A DTBO + 开启 55W + conf 省略 `PPS_CAP_MAX` 时，默认上限抬至 5000，
-    ///    避免默认 `policy.pps_cap_max=3000` 自锁；用户显式 `PPS_CAP_MAX` 一律尊重。
+    /// 2. 原厂 3A DTBO 机型省略 `PPS_CAP_MAX` 时：开启 55W 默认抬至 5000 防自锁，
+    ///    显式关闭 55W（`PPS_55W_KO_ENABLE=0`）时回落 `policy.pps_cap_max`（3000）；用户显式 `PPS_CAP_MAX` 一律尊重。
     fn apply_implicit_defaults(&mut self, policy: &DevicePolicy, flags: &RawConfFlags) {
         if !flags.saw_pps_55w_ko_enable {
             if let Some(v) = flags.alias_pps_55w_unlock {
                 self.pps_55w_ko_enable = v;
             }
         }
-        if !flags.saw_pps_cap_max
-            && self.pps_55w_ko_enable == 1
-            && policy.pps_55w_unlockable
-            && self.pps_cap_max < 5000
-        {
-            self.pps_cap_max = 5000;
+        if !flags.saw_pps_cap_max && policy.pps_55w_unlockable {
+            if self.pps_55w_ko_enable == 1 {
+                if self.pps_cap_max < 5000 {
+                    self.pps_cap_max = 5000;
+                }
+            } else {
+                self.pps_cap_max = policy.pps_cap_max.0;
+            }
         }
     }
 
@@ -1393,7 +1407,13 @@ pub fn conf_update_keys(env: &SysEnv, pairs: &[String], already_locked: bool) ->
         }
     }
 
-    let existing = fs::read_to_string(env.conf_read_path()).unwrap_or_default();
+    // V3.6.0 MHT-P1-13：仅 ErrorKind::NotFound 允许按空文件新建，其余任何读取 I/O 错误（权限拒绝、目录顶替等）
+    // 一律中止返回 false，严禁用单键覆写清空已有 80+ 项用户配置。
+    let existing = match fs::read_to_string(env.conf_read_path()) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(_) => return false,
+    };
     let lines: Vec<String> = existing
         .lines()
         .map(|l| l.strip_suffix('\r').unwrap_or(l).to_string())

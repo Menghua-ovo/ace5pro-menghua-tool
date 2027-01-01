@@ -82,11 +82,18 @@ pub fn lookup_rule(rules: &[(String, AppChargeProfile)], pkg: &str) -> Option<Ap
     rules.iter().find(|(k, _)| k == p).map(|(_, v)| *v)
 }
 
-/// 读取规则文件；文件缺失/不可读返回空表，绝不报错。
+/// 读取规则文件（严格区分 `NotFound` 与 I/O 读错，供 WebUI 列表/编辑入口避免吞错清空）。
+pub fn try_read_rules_file(path: &Path) -> Result<Vec<(String, AppChargeProfile)>, std::io::Error> {
+    match fs::read_to_string(path) {
+        Ok(t) => Ok(parse_rules(&t)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// 读取规则文件；文件缺失/不可读返回空表，绝不报错（供 200ms 实时控流环无阻断使用）。
 pub fn read_rules_file(path: &Path) -> Vec<(String, AppChargeProfile)> {
-    fs::read_to_string(path)
-        .map(|t| parse_rules(&t))
-        .unwrap_or_default()
+    try_read_rules_file(path).unwrap_or_default()
 }
 
 /// 按 `(mtime_nanos, len)` 签名缓存的规则表，避免 200ms 控流环每拍解析磁盘文件。
@@ -115,6 +122,9 @@ impl AppChargeRulesCache {
 
 }
 
+/// 前台应用旁路低电量保护恢复回差（+2% 滞环，防阈值边界 19%↔20% 高频抖动）。
+pub const BYPASS_MIN_SOC_HYST: i64 = 2;
+
 #[derive(Clone, Copy, Debug)]
 pub struct AppChargeInput<'a> {
     pub enable: bool,
@@ -127,6 +137,8 @@ pub struct AppChargeInput<'a> {
     pub plc_on: bool,
     pub ui_soc: i64,
     pub mmi_supported: bool,
+    /// 上一拍是否处于 `bypass_low_soc` 回充保护态（启用 +2% 恢复滞环）。
+    pub was_low_soc: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,6 +195,11 @@ pub fn evaluate_app_charge(input: AppChargeInput<'_>) -> AppChargeDecision {
             ..AppChargeDecision::default()
         },
         AppChargeProfile::Bypass => {
+            let resume_soc = if input.was_low_soc {
+                (input.bypass_min_soc + BYPASS_MIN_SOC_HYST).min(100)
+            } else {
+                input.bypass_min_soc
+            };
             if input.plc_on {
                 AppChargeDecision {
                     active: true,
@@ -191,7 +208,7 @@ pub fn evaluate_app_charge(input: AppChargeInput<'_>) -> AppChargeDecision {
                     tag: "bypass",
                     ..AppChargeDecision::default()
                 }
-            } else if input.ui_soc < input.bypass_min_soc {
+            } else if input.ui_soc < resume_soc {
                 AppChargeDecision {
                     active: true,
                     curr_cap: Some(input.cap_ma),

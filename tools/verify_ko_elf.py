@@ -8,7 +8,8 @@
 #
 # 六项门禁（任一失败即 exit 1）：
 #   1. 外部未定义符号 100% 落在 GKI 11 符号白名单内（零新增）；
-#   2. __versions / __version_ext_crcs 非空且全部 CRC 非零；
+#   2. __versions / __version_ext_crcs 非空、格式严格对齐（len(cd)==len(names)*4）、
+#      全部 CRC 非零、100% 覆盖 SHN_UNDEF 符号，并在传入 --symvers 时强校验逐位匹配；
 #   3. .gnu.linkonce.this_module 大小 == --tm-size（6.1=0x440 / 6.6=0x600 /
 #      6.12=0x640 / 6.18=0x680，必须精确匹配，0 不接受）；
 #   4. .rela.gnu.linkonce.this_module 中 init_module / cleanup_module 重定位偏移
@@ -119,14 +120,80 @@ def read_versions(ef):
 
     ext_crcs = get_section(ef, "__version_ext_crcs")
     ext_names = get_section(ef, "__version_ext_names")
+    if (ext_crcs is None) != (ext_names is None):
+        fail("__version_ext_crcs 与 __version_ext_names 必须成对存在")
     if ext_crcs is not None and ext_names is not None:
         cd = ext_crcs.data()
         names = [x for x in ext_names.data().split(b"\0") if x]
+        if len(cd) != len(names) * 4:
+            fail("__version_ext_crcs 长度(%d B) 与 __version_ext_names 数量(%d) 不匹配（期望 %d B）"
+                 % (len(cd), len(names), len(names) * 4))
         for idx, nb in enumerate(names):
-            if (idx + 1) * 4 <= len(cd):
-                crc = struct.unpack_from("<I", cd, idx * 4)[0]
-                entries.append((nb.decode("utf-8", "replace"), crc))
+            crc = struct.unpack_from("<I", cd, idx * 4)[0]
+            entries.append((nb.decode("utf-8", "replace"), crc))
     return entries
+
+
+def parse_symvers_file(path):
+    """解析 Module.symvers / abi/*.symvers，返回 {symbol_name: crc}。"""
+    out = {}
+    with open(path, "r", encoding="utf-8") as fh:
+        for lineno, raw in enumerate(fh, 1):
+            line = raw.split("#", 1)[0].strip()
+            if not line:
+                continue
+            parts = line.split()
+            if len(parts) < 2:
+                fail("symvers 第 %d 行格式非法: %r" % (lineno, raw.strip()))
+            try:
+                crc = int(parts[0], 0)
+            except ValueError:
+                fail("symvers 第 %d 行 CRC 非法: %r" % (lineno, parts[0]))
+            sym = parts[1].strip()
+            if not sym or crc <= 0:
+                fail("symvers 第 %d 行符号或 CRC 无效: %r" % (lineno, raw.strip()))
+            out[sym] = crc
+    if not out:
+        fail("symvers 文件为空: %s" % path)
+    return out
+
+
+def verify_version_coverage(undef, versions, symvers_map=None):
+    """校验 __versions/__version_ext_crcs 非空、无冲突重复、全非零、100% 覆盖 SHN_UNDEF，
+    并在提供 symvers_map 时强制逐位比对 CRC。"""
+    if not versions:
+        fail("缺少 __versions / __version_ext_crcs（MODVERSIONS 未生成）")
+    ver_map = {}
+    zero = []
+    for name, crc in versions:
+        if name in ver_map and ver_map[name] != crc:
+            fail("__versions 存在冲突重复符号 %s: %#010x vs %#010x" % (name, ver_map[name], crc))
+        ver_map[name] = crc
+        if crc == 0:
+            zero.append(name)
+    if zero:
+        fail("存在 0 CRC 符号: %s" % ", ".join(zero))
+
+    missing_ver = sorted(s for s in set(undef) if s not in ver_map)
+    if missing_ver:
+        fail("SHN_UNDEF 符号未在 __versions/__version_ext_crcs 中覆盖: %s" % ", ".join(missing_ver))
+
+    if symvers_map is not None:
+        missing_sym = []
+        mismatched = []
+        for name, crc in sorted(ver_map.items()):
+            if name not in symvers_map:
+                missing_sym.append(name)
+            elif symvers_map[name] != crc:
+                mismatched.append((name, crc, symvers_map[name]))
+        if missing_sym:
+            fail("--symvers 缺少导入符号基线: %s" % ", ".join(missing_sym))
+        if mismatched:
+            detail = ", ".join(
+                "%s(got=%#010x,exp=%#010x)" % (n, g, e) for n, g, e in mismatched
+            )
+            fail("--symvers CRC 不匹配: %s" % detail)
+    return ver_map
 
 
 def read_undef_symbols(ef):
@@ -254,8 +321,9 @@ def build_parser():
     ap.add_argument("--cfi-hash", default="0x36b1c5a6", help="期望 init_module kCFI 哈希（默认 0x36b1c5a6；空/0=跳过数值比对）")
     ap.add_argument("--stack-canary-off", default="1568", help="期望 stack canary 偏移（默认 1568；空/0=跳过比对）")
     ap.add_argument("--allow-sym", action="append", default=[], help="额外放行的特定 KMI 标准 GKI 符号（逗号分隔或重复传入）")
+    ap.add_argument("--symvers", action="append", default=[], help="强校验导入符号 CRC 的 Module.symvers / abi/*.symvers 路径（可重复传入，后者覆盖前者）")
     ap.add_argument("--skip-pac-note", action="store_true", help="跳过 .note.gnu.property PAC 位断言（6.12/6.18/6.1 等 SCS 构建）")
-    ap.add_argument("--self-check", action="store_true", help="只做参数解析/分支自检（不读 ELF），exit 0")
+    ap.add_argument("--self-check", action="store_true", help="执行参数解析与门禁核心分支自检（不读外部 ELF），exit 0")
     return ap
 
 
@@ -278,11 +346,36 @@ def normalize_expectations(args):
         "canary": parse_opt_i64(args.stack_canary_off, "stack-canary-off"),
         "skip_pac_note": bool(args.skip_pac_note),
         "extra_syms": extra_syms,
+        "symvers_files": [p for p in (args.symvers or []) if p],
     }
 
 
 def self_check():
-    """参数解析与分支判定自检：覆盖 5 个 KMI 的实际调用向量。"""
+    """参数解析与核心门禁逻辑自检：覆盖 5 KMI 参数向量、ext_crcs 长度、SHN_UNDEF 覆盖与 --symvers 强校验。"""
+    import os
+    import tempfile
+
+    class _MockSec:
+        def __init__(self, raw):
+            self._raw = raw
+
+        def data(self):
+            return self._raw
+
+    class _MockElf:
+        def __init__(self, secs):
+            self._secs = secs
+
+        def get_section_by_name(self, name):
+            return self._secs.get(name)
+
+    def _expect_fail(fn, label):
+        try:
+            fn()
+        except GateError:
+            return
+        raise AssertionError("expected GateError for: " + label)
+
     ap = build_parser()
     cases = [
         # (argv, 期望 tm, init, exit, cfi, canary, skip_pac)
@@ -310,15 +403,77 @@ def self_check():
     a2 = ap.parse_args(["dummy.ko", "--cfi-hash", ""])
     assert normalize_expectations(a1)["cfi"] is None
     assert normalize_expectations(a2)["cfi"] is None
-    a61 = ap.parse_args(["dummy.ko", "--tm-size", "0x440", "--allow-sym", "gic_nonsecure_priorities"])
+    a61 = ap.parse_args(["dummy.ko", "--tm-size", "0x440", "--allow-sym", "gic_nonsecure_priorities",
+                         "--symvers", "abi/6.1-android14-11-4k.symvers"])
     assert normalize_expectations(a61)["extra_syms"] == {"gic_nonsecure_priorities"}
+    assert normalize_expectations(a61)["symvers_files"] == ["abi/6.1-android14-11-4k.symvers"]
     # --tm-size 0 必须拒绝
+    _expect_fail(lambda: normalize_expectations(ap.parse_args(["dummy.ko", "--tm-size", "0"])), "--tm-size 0")
+
+    # __version_ext_crcs 长度严格断言 + 成对存在断言
+    good_ef = _MockElf({
+        "__version_ext_crcs": _MockSec(struct.pack("<II", 0x11112222, 0x33334444)),
+        "__version_ext_names": _MockSec(b"module_layout\0_printk\0"),
+    })
+    assert read_versions(good_ef) == [("module_layout", 0x11112222), ("_printk", 0x33334444)]
+
+    trunc_ef = _MockElf({
+        "__version_ext_crcs": _MockSec(struct.pack("<I", 0x11112222)),
+        "__version_ext_names": _MockSec(b"module_layout\0_printk\0"),
+    })
+    _expect_fail(lambda: read_versions(trunc_ef), "truncated __version_ext_crcs")
+
+    extra_crc_ef = _MockElf({
+        "__version_ext_crcs": _MockSec(struct.pack("<III", 0x11112222, 0x33334444, 0x55556666)),
+        "__version_ext_names": _MockSec(b"module_layout\0_printk\0"),
+    })
+    _expect_fail(lambda: read_versions(extra_crc_ef), "excess __version_ext_crcs")
+
+    half_ef = _MockElf({
+        "__version_ext_crcs": _MockSec(struct.pack("<I", 0x11112222)),
+    })
+    _expect_fail(lambda: read_versions(half_ef), "unpaired __version_ext_crcs")
+
+    # SHN_UNDEF 全覆盖 + 0 CRC + --symvers 强校验
+    vers_ok = [("module_layout", 0x11112222), ("_printk", 0x33334444)]
+    sym_ok = {"module_layout": 0x11112222, "_printk": 0x33334444, "memset": 0xdcb764ad}
+    assert verify_version_coverage(["module_layout", "_printk"], vers_ok, sym_ok) == {
+        "module_layout": 0x11112222, "_printk": 0x33334444
+    }
+    _expect_fail(
+        lambda: verify_version_coverage(["module_layout", "_printk", "memset"], vers_ok, sym_ok),
+        "SHN_UNDEF missing from __versions",
+    )
+    _expect_fail(
+        lambda: verify_version_coverage(["module_layout"], [("module_layout", 0)], sym_ok),
+        "zero CRC",
+    )
+    _expect_fail(
+        lambda: verify_version_coverage(["module_layout", "_printk"], vers_ok, {"module_layout": 0x11112222}),
+        "symvers missing symbol",
+    )
+    _expect_fail(
+        lambda: verify_version_coverage(
+            ["module_layout", "_printk"],
+            vers_ok,
+            {"module_layout": 0x11112222, "_printk": 0x99999999},
+        ),
+        "symvers CRC mismatch",
+    )
+
+    # parse_symvers_file 解析与非法拦截
+    fd, tmp_path = tempfile.mkstemp(prefix="verify_ko_symvers_", suffix=".symvers")
     try:
-        normalize_expectations(ap.parse_args(["dummy.ko", "--tm-size", "0"]))
-        raise AssertionError("--tm-size 0 必须被拒绝")
-    except GateError:
-        pass
-    print("SELFCHECK=ok (4 KMI 参数向量 + 跳过语义 + tm-size 拒绝)")
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write("# comment\n0x11112222\tmodule_layout\tvmlinux\tEXPORT_SYMBOL\n")
+            fh.write("0x33334444\t_printk\tvmlinux\tEXPORT_SYMBOL\n")
+        parsed = parse_symvers_file(tmp_path)
+        assert parsed == {"module_layout": 0x11112222, "_printk": 0x33334444}
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+
+    print("SELFCHECK=ok (4 KMI 参数向量 + ext_crcs 长度断言 + SHN_UNDEF 全覆盖 + --symvers 强校验)")
     return 0
 
 
@@ -362,19 +517,19 @@ def main(argv):
         fail("发现白名单外未定义符号: %s" % ", ".join(extra))
     print("   未定义符号 %d 个，全部在白名单内" % len(undef))
 
-    # ---- 门禁 2：__versions 非空且 CRC 全非零 ----
-    print("== 门禁 2：__versions 非空且 CRC 全非零 ==")
+    # ---- 门禁 2：__versions 非空、全非零、SHN_UNDEF 全覆盖及 --symvers 强校验 ----
+    print("== 门禁 2：__versions 非空、CRC 全非零且 100% 覆盖 SHN_UNDEF ==")
     versions = read_versions(ef)
-    if not versions:
-        fail("缺少 __versions / __version_ext_crcs（MODVERSIONS 未生成）")
-    zero = []
     for name, crc in versions:
         print("   crc=%#010x  %s" % (crc, name))
-        if crc == 0:
-            zero.append(name)
-    if zero:
-        fail("存在 0 CRC 符号: %s" % ", ".join(zero))
-    print("   __versions 条目 %d 个，全部 CRC 非零" % len(versions))
+    symvers_map = None
+    if exp["symvers_files"]:
+        symvers_map = {}
+        for sp in exp["symvers_files"]:
+            symvers_map.update(parse_symvers_file(sp))
+        print("   已加载 --symvers 基线 %d 条（%s）" % (len(symvers_map), ", ".join(exp["symvers_files"])))
+    verify_version_coverage(undef, versions, symvers_map)
+    print("   __versions 条目 %d 个，全部 CRC 非零且覆盖全部 %d 个 SHN_UNDEF 符号" % (len(versions), len(undef)))
 
     # ---- 门禁 3：this_module 大小 ----
     print("== 门禁 3：this_module 大小 == %#x ==" % exp_tm)

@@ -120,7 +120,28 @@ export var ERR_MAP = {
   restore_failed: "还原原生策略文件失败，已安全保留备份",
   apply_failed: "写入成功，但立即应用到内核节点失败",
   invalid_zram_size: "无效的 ZRAM 容量（0 仅限内置 LZ4KDS 模式代表厂商默认，普通算法请填 512–32768 MB）",
-  read_failed: "读取现有规则文件失败，已中止操作以保护原有列表"
+  read_failed: "读取现有规则文件失败，已中止操作以保护原有列表",
+  cvchg_not_loaded: "充电内核模块（cvchg.ko）未加载",
+  bad_pkg: "包名格式无效（仅支持字母、数字、下划线和点）",
+  bad_rate: "触控采样率无效（需为 60–1000 的整数）",
+  bad_profile: "前台应用充电档位无效",
+  bad_action: "应用名称操作类型无效",
+  unknown_action: "不支持的操作类型",
+  empty_name: "应用名称不能为空",
+  no_apk: "未找到内置 APK 安装包，模块文件可能不完整",
+  bad_apk: "内置 APK 文件为空或不可读，请重刷完整模块包",
+  install_failed: "桌面入口 APK 安装失败（可展开详情查看 pm 返回原因）",
+  uninstall_failed: "桌面入口卸载失败",
+  service_start_failed: "充电控制服务启动失败，请查看运行日志或重启设备",
+  already_applied: "当前已处于防超级省电接管状态，请先恢复原厂策略后再备份",
+  backup_failed: "原厂防超级省电策略备份失败，已取消本次操作",
+  invalid_json: "界面偏好数据格式无效，未写入",
+  archive_failed: "压缩打包失败（tar 命令返回错误）",
+  tmp_dir_unavailable: "临时目录创建失败，请检查存储空间或权限",
+  rename_failed: "诊断包生成后重命名失败，请检查存储空间或挂载状态",
+  empty_image: "图片内容为空，请重新选择图片",
+  invalid_base64: "图片编码数据无效，请换一张图片重试",
+  invalid_path: "壁纸文件路径无效"
 };
 
 export var CSV_SERIES_META = [
@@ -551,7 +572,7 @@ export var SUBPAGE_META = {
     title: "电池全部数据",
     badge: "只读体检",
     guide: {
-      what: "并列对比系统表显健康度与模型反推健康度、设计/满充容量、Qmax 与历史 CSV 积分、双电芯电压与浮充下调量。",
+      what: "并列对比系统表显健康度与模型反推健康度、设计/满充容量、Qmax 与历史 CSV 积分、电芯电压（2S 机型含双芯压差）与浮充下调量。",
       recommend: "日常仅需关注模型反推健康度与趋势变化；不同口径（电量计 / 设备树模型 / 会话库仑积分）天然存在小幅偏差，建议结合多份有效满充会话综合参考。",
       effect: "纯只读展示与本地纯文本摘要复制，不写入任何电池或充电控制节点。"
     }
@@ -641,9 +662,9 @@ export var SUBPAGE_META = {
     title: "触控采样率优化",
     badge: "即时 / 重启",
     guide: {
-      what: "通过 touchHidlTest 写入目标触控采样率并挂载触控 XML 参数，支持按前台应用自动切换省电档与游戏高刷档。",
+      what: "通过 touchHidlTest 写入目标触控采样率；24811 静态触控 XML 仅 PKR110 机型开机挂载，外机自动跳过，支持按前台应用自动切换省电档与游戏高刷档。",
       recommend: "日常推荐全局 240Hz 或 360Hz；若在意续航，展开「按应用切换采样率」设全局 120Hz、仅给竞技游戏单独添加 360Hz 规则。",
-      effect: "采样率与按应用规则即时生效（轮询约 2 秒切换）；XML 触控挂载随总开关在下次重启后生效。"
+      effect: "采样率与按应用规则即时生效（轮询约 2 秒切换）；PKR110 的 24811 静态触控 XML 随总开关在下次重启后生效。"
     }
   },
   "features:volume": {

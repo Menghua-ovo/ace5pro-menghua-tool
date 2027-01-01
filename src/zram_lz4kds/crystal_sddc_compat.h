@@ -85,4 +85,12 @@ zram_memcg_stats_find_locked(struct zram *zram, u64 memcg_id)
 	return NULL;
 }
 
+#ifdef CONFIG_HYBRIDSWAP_CORE
+extern void hybridswap_sddc_untrack_locked(struct zram *zram, u32 index);
+#else
+static inline void hybridswap_sddc_untrack_locked(struct zram *zram, u32 index)
+{
+}
+#endif
+
 #endif /* _CRYSTAL_SDDC_COMPAT_H_ */

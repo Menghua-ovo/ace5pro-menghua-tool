@@ -1,13 +1,15 @@
 /* 梦华萤律（Menghua Tempo）WebUI —— battery-detail 模块（V3.4.0 阶段 5B：第 20 独立二级页）
  * 仅使用安全 DOM API 构建视图与 SVG，纯只读展示电池健康度、容量对比、交叉参考、双电芯与历史趋势。
  */
-import { $, num, onEl } from "./bridge.js";
-import { state } from "./state.js";
-import { buildBatteryHistorySeries, formatClockHm, formatHealthTextReport, formatTrueHealthSummary } from "./strategy.js";
+import { $, execAsync, isCmdOk, num, onEl, parseKV, sh } from "./bridge.js";
+import { hooks, state } from "./state.js";
+import { buildBatteryHistorySeries, formatClockHm, formatHealthTextReport, formatTrueHealthSummary, parseCsvSessionLines, resolveShutdownView } from "./strategy.js";
 import { openSubpage } from "./subpages.js";
-import { toast } from "./ui-core.js";
+import { createInlineNotice, toast } from "./ui-core.js";
 
 var SVG_NS = "http://www.w3.org/2000/svg";
+var bdCsvLoadPromise = null;
+var bdCsvListSynced = false;
 
 function svgEl(tag, attrs, text) {
   var el = document.createElementNS(SVG_NS, tag);
@@ -130,8 +132,51 @@ function renderTrendChart() {
   }
 }
 
+function syncBdErrorNotice(failed) {
+  var view = document.querySelector('.subpage-view[data-subpage="overview:battery_detail"]');
+  if (!view) return;
+  var old = view.querySelector('[data-load-err-for="battery"]');
+  if (!failed) {
+    if (old && old.parentNode) old.parentNode.removeChild(old);
+    return;
+  }
+  if (old) return;
+  var notice = createInlineNotice("warn", "设备状态读取失败，电池实时详情暂不可用（旧读数已隐藏，恢复后自动刷新）", {
+    label: "重试",
+    onClick: function () {
+      if (typeof hooks.loadStatus === "function") hooks.loadStatus(true);
+    }
+  });
+  notice.setAttribute("data-load-err-for", "battery");
+  view.insertBefore(notice, view.firstChild);
+}
+
+function ensureBdSessionsLoaded() {
+  if ((Array.isArray(state.csvSessionsCache) && state.csvSessionsCache.length > 0) || bdCsvListSynced) {
+    return Promise.resolve(true);
+  }
+  if (bdCsvLoadPromise) return bdCsvLoadPromise;
+  bdCsvLoadPromise = execAsync(sh("diag"), 15000).then(function (res) {
+    var kv = parseKV(res && res.out);
+    if (!isCmdOk(res, kv)) return false;
+    var headLines = String((res && res.out) || "").split(/\r?\n---BEGIN---(?:\r?\n|$)/)[0].split(/\r?\n/);
+    state.csvSessionsCache = parseCsvSessionLines(headLines);
+    bdCsvListSynced = true;
+    if (state.subpage === "overview:battery_detail") {
+      renderBatteryDetail(state.statusFailed ? {} : (state.status || {}));
+    }
+    return true;
+  }, function () { return false; }).then(function (ok) {
+    bdCsvLoadPromise = null;
+    return ok;
+  });
+  return bdCsvLoadPromise;
+}
+
 export function renderBatteryDetail(d) {
-  d = d || state.status || {};
+  var failed = !!state.statusFailed;
+  d = failed ? {} : (d || state.status || {});
+  syncBdErrorNotice(failed);
   var th = formatTrueHealthSummary(d);
   var dispSohRaw = (d.HEALTH_SOH && d.HEALTH_SOH !== "0") ? d.HEALTH_SOH : ((d.BATT_SOH && d.BATT_SOH !== "0") ? d.BATT_SOH : "");
   var dispSohNum = Number(dispSohRaw);
@@ -194,7 +239,14 @@ export function renderBatteryDetail(d) {
     ? ("基于近 " + estSamples + " 份有效满充会话库仑积分（与 Qmax 独立参考，不强取均值）")
     : "暂无满足 ΔSOC ≥ 20% 的有效历史充电会话");
 
-  // 第 2 屏 ③：双电芯均衡、FV_DEC 与解容出厂信息
+  // 第 2 屏 ③：电芯电压、FV_DEC 与解容出厂信息
+  var isSingle = Number(d.CELL_SERIES) === 1;
+  setText("bdCellsTitle", isSingle ? "电池电压与浮充下调" : "双电芯电压与浮充下调");
+  setText("bdCell1Label", isSingle ? "电芯电压" : "电芯一电压");
+  var cell2Box = $("bdCell2Cell");
+  var cellDiffBox = $("bdCellDiffCell");
+  if (cell2Box) cell2Box.hidden = isSingle;
+  if (cellDiffBox) cellDiffBox.hidden = isSingle;
   var c1 = Number(d.CELL1_MV);
   var c2 = Number(d.CELL2_MV);
   var hasC1 = d.CELL1_MV !== undefined && d.CELL1_MV !== "" && isFinite(c1) && c1 > 0;
@@ -211,23 +263,25 @@ export function renderBatteryDetail(d) {
   }
   setText("bdFvDec", th.fvDecText);
   setText("bdRmVal", d.HEALTH_RM ? (d.HEALTH_RM + " mAh") : (d.BATT_RM ? (d.BATT_RM + " mAh") : "—"));
-  var cutEn = d.EFF_SHUTDOWN_ENABLE === "1" || d.CFG_SHUTDOWN_ENABLE === "1";
-  var cutS = num(d.CFG_GAUGE_SHUTDOWN_VOLTAGE, num(d.EFF_SHUTDOWN_VOLTAGE, 2800));
-  setText("bdCutoffVal", cutEn ? (cutS + " mV（已接管）") : "未强制（默认 3100 mV）");
+  var cutView = resolveShutdownView(d);
+  setText("bdCutoffVal", cutView.on
+    ? (cutView.mv + " mV（" + (cutView.real ? "实读" : "配置目标") + (cutView.mismatch ? (" · 目标 " + cutView.cfgMv) : "") + "）")
+    : (cutView.real ? ("未强制（实读 " + cutView.mv + " mV）") : "未强制"));
   setText("bdManuVal", d.HEALTH_MANU || "—");
 
   // 第 3 屏：历史趋势 + 本地纯文本健康摘要
   renderTrendChart();
-  var report = formatHealthTextReport(d, state.csvSessionsCache);
+  var report = formatHealthTextReport(d, state.csvSessionsCache, state.lastStatusAt);
   setText("bdSummaryPreview", report.text);
   var copyBtn = $("bdCopySummaryBtn");
-  if (copyBtn) copyBtn.disabled = !report.ready;
+  if (copyBtn) copyBtn.disabled = failed || !report.ready;
 }
 
 export function openBatteryDetail(triggerEl) {
   state.subpageReturnEl = triggerEl || document.activeElement || null;
-  renderBatteryDetail(state.status || {});
+  renderBatteryDetail(state.statusFailed ? {} : (state.status || {}));
   openSubpage("overview:battery_detail");
+  ensureBdSessionsLoaded();
 }
 
 export function bindBatteryDetail() {
@@ -258,7 +312,11 @@ export function bindBatteryDetail() {
     });
   }
   onEl("bdCopySummaryBtn", "click", function () {
-    var report = formatHealthTextReport(state.status || {}, state.csvSessionsCache);
+    if (state.statusFailed) {
+      toast("状态读取失败，请先刷新后再生成摘要");
+      return;
+    }
+    var report = formatHealthTextReport(state.status || {}, state.csvSessionsCache, state.lastStatusAt);
     if (!report.ready) {
       toast("缺少必要读数，暂不复制估算摘要");
       return;

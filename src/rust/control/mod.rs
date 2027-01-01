@@ -705,16 +705,18 @@ impl HwReconciler {
                     let was_pd = matches!(self.mode, ReconcilerMode::PdBoost);
                     self.clear_hooks(env, false);
                     clear_control_forces(env, self.chg_disabled);
-                    if was_pd && !Self::pd_nodes_released(env) {
-                        self.pd_cleanup_pending = true;
-                        log_line("PD_BOOST_CLEANUP_PENDING on adsp switch");
-                    }
+                    let pd_clean_ok = !was_pd || self.cleanup_pd_nodes(env);
                     self.mode = ReconcilerMode::Released;
                     self.forces_applied = false;
                     self.last_hw_ma = -1;
                     self.last_force_check_ms = 0;
                     self.last_pd_icl = -1;
                     self.last_pd_fcc = -1;
+                    if !pd_clean_ok {
+                        self.pd_cleanup_pending = true;
+                        log_line("PD_BOOST_CLEANUP_PENDING on adsp switch");
+                        return;
+                    }
                 }
                 if !env.dry_run
                     && self.mode == ReconcilerMode::AdspAssist
@@ -803,16 +805,20 @@ impl HwReconciler {
                     self.last_hw_ma = -1;
                     force_write = true;
                 }
-                // V3.3.0 4B：从固定档 PD 提速直切 UFCS/PPS/SVOOC 时，必须同拍释放两个 WIRED 投票节点。
+                // V3.3.0 4B / V3.6.0 MHT-P1-05（BC04）：从固定档 PD 提速直切 UFCS/PPS/SVOOC 时，
+                // 必须同拍确认释放两个 WIRED 投票节点；释放失败立即 return 挂起重试，绝不叠加写新协议节点。
                 if self.mode == ReconcilerMode::PdBoost {
-                    if !self.cleanup_pd_nodes(env) {
-                        self.pd_cleanup_pending = true;
-                        log_line("PD_BOOST_CLEANUP_PENDING on active switch");
-                    }
+                    let clean_ok = self.cleanup_pd_nodes(env);
                     self.last_pd_icl = -1;
                     self.last_pd_fcc = -1;
                     self.mode = ReconcilerMode::Released;
+                    self.forces_applied = false;
                     self.last_hw_ma = -1;
+                    if !clean_ok {
+                        self.pd_cleanup_pending = true;
+                        log_line("PD_BOOST_CLEANUP_PENDING on active switch");
+                        return;
+                    }
                     force_write = true;
                 }
                 let act = proto.current_actuator();
@@ -975,7 +981,9 @@ pub(crate) struct Controller {
     env: SysEnv,
     pub(crate) engine: ControlEngine,
     rec: HwReconciler,
+    conf_watch_path: PathBuf,
     conf_meta: Option<(i64, i64, u64)>,
+    screen_cache: Option<(u64, bool)>,
     log_csv: PathBuf,
     csv_file: Option<File>,
     /// All `*_DISABLE` votables temporarily forced to `1` during an active Timer Reset cycle
@@ -997,7 +1005,8 @@ impl Controller {
         let _ = fs::create_dir_all(&env.log_dir);
         let _ = fs::create_dir_all(env.mod_dir.join("logs"));
         let log_csv = env.log_dir.join(format!("cvchg-run-{}.csv", epoch_secs()));
-        let conf_meta = file_meta_sig(&env.conf_path);
+        let conf_watch_path = env.conf_read_path();
+        let conf_meta = file_meta_sig(&conf_watch_path);
         let (cfg, policy) = load_config_and_policy(&env);
         let caps = PlatformCaps::probe(&env);
         let (mut engine, init_logs) = ControlEngine::new(cfg, policy, caps, cvchg_loaded(&env));
@@ -1018,7 +1027,9 @@ impl Controller {
                 last_pd_fcc: -1,
                 ..HwReconciler::default()
             },
+            conf_watch_path,
             conf_meta,
+            screen_cache: None,
             log_csv,
             csv_file: None,
             temp_disabled_nodes: Vec::new(),
@@ -1108,14 +1119,38 @@ impl Controller {
     }
 
     pub(crate) fn reload_conf_if_changed(&mut self) {
-        let cur_meta = file_meta_sig(&self.env.conf_path);
-        if cur_meta == self.conf_meta {
+        let cur_path = self.env.conf_read_path();
+        let cur_meta = file_meta_sig(&cur_path);
+        if cur_path == self.conf_watch_path && cur_meta == self.conf_meta {
             return;
         }
+        self.conf_watch_path = cur_path;
         self.conf_meta = cur_meta;
         let (cfg, new_policy) = load_config_and_policy(&self.env);
         let events = self.engine.apply_config_update(cfg, new_policy, now_ms(), cvchg_loaded(&self.env));
         self.handle_events(events);
+    }
+
+    /// V3.6.0 减负：200ms 控流环屏幕状态采样（物理背光为 0 时零 fork 判灭屏；其余 2000ms 单调节流缓存）。
+    fn sample_screen_on_throttled(&mut self, now_ms: u64) -> bool {
+        if let Some(v) = read_trimmed(std::path::Path::new(
+            "/sys/class/backlight/panel0-backlight/brightness",
+        )) {
+            if let Ok(n) = v.parse::<i64>() {
+                if n <= 0 {
+                    self.screen_cache = Some((now_ms, false));
+                    return false;
+                }
+            }
+        }
+        if let Some((last_ms, cached)) = self.screen_cache {
+            if now_ms >= last_ms && now_ms.saturating_sub(last_ms) < 2000 {
+                return cached;
+            }
+        }
+        let on = screen_is_on(&self.env);
+        self.screen_cache = Some((now_ms, on));
+        on
     }
 
     pub(crate) fn check_nodes(&mut self) -> bool {
@@ -1218,8 +1253,8 @@ impl Controller {
             svooc_init_cap_ma: read_num_val(&self.env.cvchg_param_dir.join("svooc_init_cap_ma")),
             shell_inject_on: self.rec.shell_inject_val.is_some(),
         });
-        // 梦华独占：亮屏/息屏软上限用；未知时按亮屏处理（与 Shell `screen_is_on` 兜底一致）。
-        let screen_on = screen_is_on(&self.env);
+        // 梦华独占：亮屏/息屏软上限用；2s 节流 + 背光零 fork 快路径消除 18,000 次/h getprop fork。
+        let screen_on = self.sample_screen_on_throttled(now);
         TickObs {
             now_ms: now,
             usb_online,
@@ -1696,6 +1731,8 @@ impl Controller {
         self.restore_temp_proto_disable();
         if self.engine.preserve_chg_disable {
             clear_all_forces(&self.env, true);
+        } else if self.engine.cfg.charge_enable != 1 {
+            clear_all_forces(&self.env, false);
         } else if self.engine.clean_unplug_exit && !self.engine.is_high_temp_hold() {
             clear_control_forces(&self.env, false);
         } else {

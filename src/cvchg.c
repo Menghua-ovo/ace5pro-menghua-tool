@@ -90,6 +90,7 @@ static int int_str(char *buf, int v)
 }
 
 static void puc_restore_all(void);
+static atomic_t cvchg_exiting = ATOMIC_INIT(0);
 
 /* 单调递增 ABI 版本号：钩子/参数契约变更时递增，须与 src/rust/sys.rs EXPECTED_KO_ABI 一致，
  * 供守护进程在软重启/热升级后识别并自动 rmmod + insmod 替换驻留的旧版 cvchg.ko。 */
@@ -372,12 +373,17 @@ static int ladder_vbat = 4570;
 
 static int ladder_vbat_set(const char *val, const struct kernel_param *kp)
 {
-	int v = 0, ret = kstrtoint(val, 0, &v);
+	int v = 0, ret;
 
+	if (atomic_read(&cvchg_exiting))
+		return -ENODEV;
+	ret = kstrtoint(val, 0, &v);
 	if (ret)
 		return ret;
 	if (v < 4400 || v > 4600)
 		return -EINVAL;
+	if (atomic_read(&cvchg_exiting))
+		return -ENODEV;
 	WRITE_ONCE(ladder_vbat, v);
 	return 0;
 }
@@ -679,11 +685,16 @@ static int puc_skip(int reason, const char *why, u32 num, u32 extra)
 /* 显式清除 poison（默认 fail-closed：校验失败即永久停写，必须人工 reset）*/
 static int ladder_reset_set(const char *val, const struct kernel_param *kp)
 {
-	int v = 0, ret = kstrtoint(val, 0, &v);
+	int v = 0, ret;
 
+	if (atomic_read(&cvchg_exiting))
+		return -ENODEV;
+	ret = kstrtoint(val, 0, &v);
 	if (ret)
 		return ret;
 	if (v) {
+		if (atomic_read(&cvchg_exiting))
+			return -ENODEV;
 		atomic_set(&puc_poisoned, 0);
 		pr_info("cvchg: puc poison cleared by user\n");
 	}
@@ -807,15 +818,22 @@ static void puc_restore_all(void)
  *   （均不清 poison，清 poison 需显式写 ladder_reset=1）。*/
 static int puc_hook_set(const char *val, const struct kernel_param *kp)
 {
-	int v = 0, ret = kstrtoint(val, 0, &v);
+	int v = 0, ret;
 	int done = 0, skip = 0, prev;
 	unsigned long flags, first_skip = 0;
 
+	if (atomic_read(&cvchg_exiting))
+		return -ENODEV;
+	ret = kstrtoint(val, 0, &v);
 	if (ret)
 		return ret;
 	if (v < 0 || v > 2)
 		return -EINVAL;
 	puc_lock(&flags);
+	if (atomic_read(&cvchg_exiting)) {
+		puc_unlock(flags);
+		return -ENODEV;
+	}
 	prev = READ_ONCE(ladder_hook);
 	WRITE_ONCE(ladder_hook, v);
 	if (v == 0 || (prev == 2 && v == 1))
@@ -2049,30 +2067,47 @@ static struct kprobe warm_pps_ac_kp = {
 /* 通用温区开关切换：对 [start, end) 槽位执行原子重应用或恢复（UFCS/PPS 与 SVOOC 共用） */
 static int warm_hook_set_range(const char *val, int *gate, int start, int end)
 {
-	int v = 0, ret = kstrtoint(val, 0, &v);
+	int v = 0, ret;
 	int i, done = 0, skip = 0, reapplied = 0;
 	bool reapplied_slot[WARM_SLOT_NUM] = { false };
 	s32 reapplied_tgt[WARM_SLOT_NUM] = { 0 };
 	unsigned long flags;
 
+	if (atomic_read(&cvchg_exiting))
+		return -ENODEV;
+	ret = kstrtoint(val, 0, &v);
 	if (ret)
 		return ret;
 	if (v) {
 		warm_lock(&flags);
+		if (atomic_read(&cvchg_exiting)) {
+			warm_unlock(flags);
+			return -ENODEV;
+		}
 		WRITE_ONCE(*gate, 1);
 		for (i = start; i < end; i++) {
 			struct warm_slot *s = &warm_slots[i];
 
-			if (s->captured && !s->active) {
+			if (s->captured && !s->active && !s->poisoned) {
+				s32 cur_hi  = (s32)puc_rd_u32((const void *)s->hi_addr);
 				s32 cur_def = (s32)puc_rd_u32((const void *)s->def_addr);
+				s32 cur_nh  = (s32)puc_rd_u32((const void *)s->nh_addr);
 
-				if (cur_def == s->orig_def) {
+				if (cur_hi == s->over_high &&
+				    cur_def == s->orig_def &&
+				    cur_nh >= 300 && cur_nh <= 560 &&
+				    (warm_val_near(cur_nh, s->orig_def) ||
+				     warm_val_near(cur_nh, s->target_temp))) {
 					WRITE_ONCE(*(s32 *)s->def_addr, s->target_temp);
 					WRITE_ONCE(*(s32 *)s->nh_addr, s->target_temp);
 					s->active = true;
 					reapplied_slot[i] = true;
 					reapplied_tgt[i] = s->target_temp;
 					reapplied++;
+				} else if (cur_hi != s->over_high ||
+					   cur_def < 300 || cur_def > 560 ||
+					   cur_nh < 300 || cur_nh > 560) {
+					s->poisoned = true;
 				}
 			}
 		}
@@ -2087,6 +2122,10 @@ static int warm_hook_set_range(const char *val, int *gate, int start, int end)
 		}
 	} else {
 		warm_lock(&flags);
+		if (atomic_read(&cvchg_exiting)) {
+			warm_unlock(flags);
+			return -ENODEV;
+		}
 		WRITE_ONCE(*gate, 0);
 		warm_restore_range_locked(start, end, &done, &skip);
 		warm_unlock(flags);
@@ -2843,9 +2882,12 @@ static inline bool svooc_ma_valid(int v)
 
 static int svooc_ibus_set(const char *val, const struct kernel_param *kp)
 {
-	int v = 0, ret = kstrtoint(val, 0, &v);
+	int v = 0, ret;
 	unsigned long flags;
 
+	if (atomic_read(&cvchg_exiting))
+		return -ENODEV;
+	ret = kstrtoint(val, 0, &v);
 	if (ret)
 		return ret;
 	if (!svooc_ma_valid(v))
@@ -2853,6 +2895,10 @@ static int svooc_ibus_set(const char *val, const struct kernel_param *kp)
 	if (atomic_read(&svooc_poisoned) && v != 0)
 		return -EIO;
 	svooc_lock(&flags);
+	if (atomic_read(&cvchg_exiting)) {
+		svooc_unlock(flags);
+		return -ENODEV;
+	}
 	WRITE_ONCE(svooc_ibus_ma, v);
 	if (v == 0)
 		svooc_restore_state_locked();
@@ -2877,15 +2923,25 @@ MODULE_PARM_DESC(svooc_ibus_ma, "SVOOC target IBUS in mA (0=passthrough, 300..12
 
 static int svooc_init_cap_set(const char *val, const struct kernel_param *kp)
 {
-	int v = 0, ret = kstrtoint(val, 0, &v);
+	int v = 0, ret;
+	unsigned long flags;
 
+	if (atomic_read(&cvchg_exiting))
+		return -ENODEV;
+	ret = kstrtoint(val, 0, &v);
 	if (ret)
 		return ret;
 	if (!svooc_ma_valid(v))
 		return -EINVAL;
 	if (atomic_read(&svooc_poisoned) && v != 0)
 		return -EIO;
+	svooc_lock(&flags);
+	if (atomic_read(&cvchg_exiting)) {
+		svooc_unlock(flags);
+		return -ENODEV;
+	}
 	WRITE_ONCE(svooc_init_cap_ma, v);
+	svooc_unlock(flags);
 	return 0;
 }
 
@@ -4203,6 +4259,7 @@ static void __init tfg_init_hook(void)
  *   - 邻域 pps_ibat_over_oplus 金丝雀：一旦邻域异常变化或 third 值越出 {orig, target}，
  *     立即触发 canary 熔断并停止写入；关开关或卸载时持锁原子写回原值。
  * ==========================================================================*/
+/* CVCHG_HOOK_G_TYPES_BEGIN */
 #define PPS_IBAT_TARGET_2S    6400
 #define PPS_IBAT_TARGET_1S    11400
 #define PPS_IBAT_CAPTURE_MIN  3000
@@ -4216,6 +4273,9 @@ struct pps_ibat_slot {
 	s32 active_target;
 	bool captured;
 	bool active;
+	bool restore_pending;
+	bool addr_untrusted;
+	bool restore_unconfirmed;
 	bool poisoned;
 	bool canary_logged;
 };
@@ -4248,6 +4308,7 @@ static inline bool pps_ibat_orig_eligible_for_target(s32 orig, int tgt)
 		return orig >= 6500 && orig <= 8500;
 	return false;
 }
+/* CVCHG_HOOK_G_TYPES_END */
 
 /* 识别写通用目的寄存器的 ARM64 序言指令（严格排除 STR/STP/PRFM/CMP/CMN/TST/CCMP/分支/提示/SIMD） */
 static inline bool a64_clobbers_regs(u32 w, u32 *r1, u32 *r2)
@@ -4449,20 +4510,31 @@ static bool pps_ibat_scan_monitor_work(unsigned long fn, int *third_off_out, int
 	return true;
 }
 
+/* CVCHG_HOOK_G_LOGIC_BEGIN */
 static void pps_ibat_restore_locked(int *restored, int *skipped)
 {
 	int done = 0, skip = 0;
 
-	if (pps_ibat.captured && pps_ibat.active) {
-		s32 cur = (s32)puc_rd_u32((const void *)pps_ibat.third_addr);
-
-		if (cur == pps_ibat.active_target) {
-			WRITE_ONCE(*(s32 *)pps_ibat.third_addr, pps_ibat.orig_third);
-			done = 1;
-		} else {
+	if (pps_ibat.captured && (pps_ibat.active || pps_ibat.restore_pending)) {
+		if (pps_ibat.addr_untrusted) {
 			skip = 1;
+			pps_ibat.restore_unconfirmed = true;
+		} else {
+			s32 cur = (s32)puc_rd_u32((const void *)pps_ibat.third_addr);
+
+			if (cur == pps_ibat.active_target) {
+				WRITE_ONCE(*(s32 *)pps_ibat.third_addr, pps_ibat.orig_third);
+				done = 1;
+				pps_ibat.restore_unconfirmed = false;
+			} else if (cur == pps_ibat.orig_third) {
+				pps_ibat.restore_unconfirmed = false;
+			} else {
+				skip = 1;
+				pps_ibat.restore_unconfirmed = true;
+			}
 		}
 		pps_ibat.active = false;
+		pps_ibat.restore_pending = false;
 		pps_ibat.active_target = 0;
 	}
 	*restored = done;
@@ -4479,7 +4551,7 @@ static void pps_ibat_restore(void)
 	pps_ibat_unlock(flags);
 
 	if (skip)
-		pr_warn("cvchg: pps_ibat restore skipped (value changed)\n");
+		pr_warn("cvchg: pps_ibat restore skipped (value changed or addr untrusted)\n");
 	if (done)
 		pr_info("cvchg: pps_ibat threshold restored -> %d mA\n",
 			READ_ONCE(pps_ibat.orig_third));
@@ -4490,7 +4562,7 @@ static void pps_ibat_handle(unsigned long work_base)
 	unsigned long third_a, oplus_a, flags;
 	int gate = READ_ONCE(pps_unlock_55w);
 	int tgt = READ_ONCE(pps_ibat_target_ma);
-	int rc = 0;
+	int rc = 0, trip_restored = 0, trip_skipped = 0;
 	s32 log_orig = 0, log_cur = 0, log_oplus = 0, log_tgt = 0;
 
 	if (!smp_load_acquire(&pps_ibat_scan_ok) || !kaddr_valid(work_base) || (work_base & 7))
@@ -4541,28 +4613,61 @@ static void pps_ibat_handle(unsigned long work_base)
 		log_orig = v_third;
 		log_oplus = v_oplus;
 	} else {
-		s32 cur_third = (s32)puc_rd_u32((const void *)pps_ibat.third_addr);
-		s32 cur_oplus = (s32)puc_rd_u32((const void *)pps_ibat.oplus_addr);
-		s32 exp_act = pps_ibat.active ? pps_ibat.active_target : pps_ibat.orig_third;
+		bool addr_same = (pps_ibat.third_addr == third_a &&
+				  pps_ibat.oplus_addr == oplus_a);
+		s32 exp_act = (pps_ibat.active || pps_ibat.restore_pending) ?
+			      pps_ibat.active_target : pps_ibat.orig_third;
 
-		if (pps_ibat.third_addr != third_a || pps_ibat.oplus_addr != oplus_a ||
-		    cur_oplus != pps_ibat.orig_oplus ||
-		    (cur_third != pps_ibat.orig_third && cur_third != exp_act)) {
+		if (!addr_same) {
 			pps_ibat.poisoned = true;
 			pps_ibat.active = false;
-			pps_ibat.active_target = 0;
+			pps_ibat.addr_untrusted = true;
+			if (pps_ibat.restore_pending) {
+				pps_ibat.restore_pending = false;
+				pps_ibat.active_target = 0;
+				pps_ibat.restore_unconfirmed = true;
+				trip_skipped = 1;
+			} else {
+				pps_ibat.active_target = 0;
+			}
 			rc = -3;
-			log_cur = cur_third;
-			log_oplus = cur_oplus;
 			log_orig = pps_ibat.orig_third;
 			log_tgt = exp_act;
 			pps_ibat_unlock(flags);
 			if (!READ_ONCE(pps_ibat.canary_logged)) {
 				WRITE_ONCE(pps_ibat.canary_logged, true);
-				pr_warn("cvchg: pps_ibat canary tripped (cur=%d oplus=%d orig=%d exp=%d) -> disabled\n",
-					log_cur, log_oplus, log_orig, log_tgt);
+				pr_warn("cvchg: pps_ibat canary tripped (addr changed, orig=%d exp=%d restore_unconfirmed=%d) -> disabled\n",
+					log_orig, log_tgt, trip_skipped);
 			}
 			return;
+		}
+
+		{
+			s32 cur_third = (s32)puc_rd_u32((const void *)pps_ibat.third_addr);
+			s32 cur_oplus = (s32)puc_rd_u32((const void *)pps_ibat.oplus_addr);
+
+			if (cur_oplus != pps_ibat.orig_oplus ||
+			    (cur_third != pps_ibat.orig_third && cur_third != exp_act)) {
+				pps_ibat.poisoned = true;
+				pps_ibat.active = false;
+				if (pps_ibat.restore_pending)
+					pps_ibat_restore_locked(&trip_restored, &trip_skipped);
+				else
+					pps_ibat.active_target = 0;
+				rc = -3;
+				log_cur = cur_third;
+				log_oplus = cur_oplus;
+				log_orig = pps_ibat.orig_third;
+				log_tgt = exp_act;
+				pps_ibat_unlock(flags);
+				if (!READ_ONCE(pps_ibat.canary_logged)) {
+					WRITE_ONCE(pps_ibat.canary_logged, true);
+					pr_warn("cvchg: pps_ibat canary tripped (cur=%d oplus=%d orig=%d exp=%d restored=%d unconfirmed=%d) -> disabled\n",
+						log_cur, log_oplus, log_orig, log_tgt,
+						trip_restored, trip_skipped);
+				}
+				return;
+			}
 		}
 	}
 
@@ -4576,12 +4681,14 @@ static void pps_ibat_handle(unsigned long work_base)
 			if (!pps_ibat.active || pps_ibat.active_target != tgt || cur_third != tgt) {
 				WRITE_ONCE(*(s32 *)pps_ibat.third_addr, (s32)tgt);
 				pps_ibat.active = true;
+				pps_ibat.restore_pending = true;
+				pps_ibat.restore_unconfirmed = false;
 				pps_ibat.active_target = (s32)tgt;
 				rc = 1;
 				log_orig = pps_ibat.orig_third;
 				log_tgt = (s32)tgt;
 			}
-		} else if (pps_ibat.active) {
+		} else if (pps_ibat.active || pps_ibat.restore_pending) {
 			int d = 0, sk = 0;
 
 			pps_ibat_restore_locked(&d, &sk);
@@ -4612,11 +4719,14 @@ static struct kprobe pps_ibat_mon_kp = {
 
 static int pps_unlock_55w_set(const char *val, const struct kernel_param *kp)
 {
-	int v = 0, ret = kstrtoint(val, 0, &v);
+	int v = 0, ret;
 	unsigned long flags;
 	int done = 0, skip = 0, applied = 0;
 	s32 log_orig = 0, log_tgt = 0;
 
+	if (atomic_read(&cvchg_exiting))
+		return -ENODEV;
+	ret = kstrtoint(val, 0, &v);
 	if (ret)
 		return ret;
 	if (v != 0 && v != 1)
@@ -4624,8 +4734,12 @@ static int pps_unlock_55w_set(const char *val, const struct kernel_param *kp)
 
 	if (v) {
 		pps_ibat_lock(&flags);
+		if (atomic_read(&cvchg_exiting)) {
+			pps_ibat_unlock(flags);
+			return -ENODEV;
+		}
 		WRITE_ONCE(pps_unlock_55w, 1);
-		if (pps_ibat.captured && !pps_ibat.poisoned) {
+		if (pps_ibat.captured && !pps_ibat.poisoned && !pps_ibat.addr_untrusted) {
 			int tgt = READ_ONCE(pps_ibat_target_ma);
 
 			if (pps_ibat_target_valid(tgt) &&
@@ -4633,12 +4747,15 @@ static int pps_unlock_55w_set(const char *val, const struct kernel_param *kp)
 			    pps_ibat_orig_eligible_for_target(pps_ibat.orig_third, tgt)) {
 				s32 cur = (s32)puc_rd_u32((const void *)pps_ibat.third_addr);
 				s32 cop = (s32)puc_rd_u32((const void *)pps_ibat.oplus_addr);
-				s32 exp_act = pps_ibat.active ? pps_ibat.active_target : pps_ibat.orig_third;
+				s32 exp_act = (pps_ibat.active || pps_ibat.restore_pending) ?
+					      pps_ibat.active_target : pps_ibat.orig_third;
 
 				if (cop == pps_ibat.orig_oplus &&
 				    (cur == pps_ibat.orig_third || cur == exp_act)) {
 					WRITE_ONCE(*(s32 *)pps_ibat.third_addr, (s32)tgt);
 					pps_ibat.active = true;
+					pps_ibat.restore_pending = true;
+					pps_ibat.restore_unconfirmed = false;
 					pps_ibat.active_target = (s32)tgt;
 					applied = 1;
 					log_orig = pps_ibat.orig_third;
@@ -4654,11 +4771,15 @@ static int pps_unlock_55w_set(const char *val, const struct kernel_param *kp)
 		}
 	} else {
 		pps_ibat_lock(&flags);
+		if (atomic_read(&cvchg_exiting)) {
+			pps_ibat_unlock(flags);
+			return -ENODEV;
+		}
 		WRITE_ONCE(pps_unlock_55w, 0);
 		pps_ibat_restore_locked(&done, &skip);
 		pps_ibat_unlock(flags);
 		if (skip)
-			pr_warn("cvchg: pps_ibat restore skipped (value changed)\n");
+			pr_warn("cvchg: pps_ibat restore skipped (value changed or addr untrusted)\n");
 		if (done)
 			pr_info("cvchg: pps_ibat threshold restored -> %d mA\n",
 				READ_ONCE(pps_ibat.orig_third));
@@ -4683,32 +4804,43 @@ MODULE_PARM_DESC(pps_unlock_55w, "1 = align 33W-SKU pps_ibat_over_third to 55W O
 
 static int pps_ibat_target_ma_set(const char *val, const struct kernel_param *kp)
 {
-	int v = 0, ret = kstrtoint(val, 0, &v);
+	int v = 0, ret;
 	unsigned long flags;
 	int done = 0, skip = 0, applied = 0;
 	s32 log_orig = 0, log_tgt = 0;
 
+	if (atomic_read(&cvchg_exiting))
+		return -ENODEV;
+	ret = kstrtoint(val, 0, &v);
 	if (ret)
 		return ret;
 	if (v != 0 && !pps_ibat_target_valid(v))
 		return -EINVAL;
 
 	pps_ibat_lock(&flags);
+	if (atomic_read(&cvchg_exiting)) {
+		pps_ibat_unlock(flags);
+		return -ENODEV;
+	}
 	WRITE_ONCE(pps_ibat_target_ma, v);
 	if (v == 0) {
 		pps_ibat_restore_locked(&done, &skip);
-	} else if (READ_ONCE(pps_unlock_55w) && pps_ibat.captured && !pps_ibat.poisoned) {
+	} else if (READ_ONCE(pps_unlock_55w) && pps_ibat.captured &&
+		   !pps_ibat.poisoned && !pps_ibat.addr_untrusted) {
 		if (pps_ibat.orig_third < v &&
 		    pps_ibat_orig_eligible_for_target(pps_ibat.orig_third, v)) {
 			s32 cur = (s32)puc_rd_u32((const void *)pps_ibat.third_addr);
 			s32 cop = (s32)puc_rd_u32((const void *)pps_ibat.oplus_addr);
-			s32 exp_act = pps_ibat.active ? pps_ibat.active_target : pps_ibat.orig_third;
+			s32 exp_act = (pps_ibat.active || pps_ibat.restore_pending) ?
+				      pps_ibat.active_target : pps_ibat.orig_third;
 
 			if (cop == pps_ibat.orig_oplus &&
 			    (cur == pps_ibat.orig_third || cur == exp_act)) {
 				if (!pps_ibat.active || pps_ibat.active_target != (s32)v || cur != (s32)v) {
 					WRITE_ONCE(*(s32 *)pps_ibat.third_addr, (s32)v);
 					pps_ibat.active = true;
+					pps_ibat.restore_pending = true;
+					pps_ibat.restore_unconfirmed = false;
 					pps_ibat.active_target = (s32)v;
 					applied = 1;
 					log_orig = pps_ibat.orig_third;
@@ -4725,7 +4857,7 @@ static int pps_ibat_target_ma_set(const char *val, const struct kernel_param *kp
 		pr_info("cvchg: pps_ibat_over_third raised %d -> %d mA\n", log_orig, log_tgt);
 	}
 	if (skip)
-		pr_warn("cvchg: pps_ibat restore skipped (value changed)\n");
+		pr_warn("cvchg: pps_ibat restore skipped (value changed or addr untrusted)\n");
 	if (done)
 		pr_info("cvchg: pps_ibat threshold restored -> %d mA\n",
 			READ_ONCE(pps_ibat.orig_third));
@@ -4750,7 +4882,7 @@ MODULE_PARM_DESC(pps_ibat_target_ma, "55W PPS OCP target in mA: 0 (off), 6400 (2
 static int pps_unlock_stat_get(char *buf, const struct kernel_param *kp)
 {
 	unsigned long flags;
-	bool cap, act, pois;
+	bool cap, act, pois, unconf;
 	s32 orig = 0, cur = 0, tgt;
 	int n = 0;
 
@@ -4758,14 +4890,16 @@ static int pps_unlock_stat_get(char *buf, const struct kernel_param *kp)
 	cap = pps_ibat.captured;
 	act = pps_ibat.active;
 	pois = pps_ibat.poisoned;
+	unconf = pps_ibat.restore_unconfirmed;
 	if (cap) {
 		orig = pps_ibat.orig_third;
-		cur = (s32)puc_rd_u32((const void *)pps_ibat.third_addr);
+		if (!pps_ibat.addr_untrusted)
+			cur = (s32)puc_rd_u32((const void *)pps_ibat.third_addr);
 	}
 	tgt = (s32)READ_ONCE(pps_ibat_target_ma);
 	pps_ibat_unlock(flags);
 
-	/* 8列：scan_ok captured active orig_ma cur_ma target_ma canary patched */
+	/* 9列（向后兼容前8列）：scan_ok captured active orig_ma cur_ma target_ma canary patched restore_unconfirmed */
 	n += int_str(buf + n, smp_load_acquire(&pps_ibat_scan_ok) ? 1 : 0);
 	buf[n++] = ' ';
 	n += int_str(buf + n, cap ? 1 : 0);
@@ -4781,13 +4915,16 @@ static int pps_unlock_stat_get(char *buf, const struct kernel_param *kp)
 	n += int_str(buf + n, pois ? 1 : 0);
 	buf[n++] = ' ';
 	n += int_str(buf + n, atomic_read(&pps_ibat_patched));
+	buf[n++] = ' ';
+	n += int_str(buf + n, unconf ? 1 : 0);
 	buf[n++] = '\n';
 	return n;
 }
 
 static const struct kernel_param_ops pps_unlock_stat_ops = { .get = pps_unlock_stat_get };
 module_param_cb(pps_unlock_stat, &pps_unlock_stat_ops, NULL, 0444);
-MODULE_PARM_DESC(pps_unlock_stat, "read: scan_ok captured active orig_ma cur_ma target_ma canary patched");
+MODULE_PARM_DESC(pps_unlock_stat, "read: scan_ok captured active orig_ma cur_ma target_ma canary patched restore_unconfirmed");
+/* CVCHG_HOOK_G_LOGIC_END */
 
 static void __init pps_ibat_init_hook(void)
 {
@@ -4813,6 +4950,76 @@ static void __init pps_ibat_init_hook(void)
 			pps_ibat_mon_kp.addr, g_pps_ibat_third_off, g_pps_ibat_oplus_off);
 	} else {
 		pr_warn("cvchg: register_kprobe(pps_ibat) failed\n");
+	}
+}
+
+/* 统一反注册全部已挂 kprobe（非 __exit，供 cvchg_init 失败路径与 cvchg_exit 共用，防残留探针 UAF） */
+static void cvchg_unregister_all_kprobes(void)
+{
+	if (tfg_kp_ok) {
+		unregister_kprobe(&tfg_kp);
+		tfg_kp_ok = false;
+	}
+	if (svooc_txbuff_kp_ok) {
+		unregister_kprobe(&svooc_txbuff_kp);
+		svooc_txbuff_kp_ok = false;
+	}
+	if (svooc_curr_kp_ok) {
+		unregister_kprobe(&svooc_curr_kp);
+		svooc_curr_kp_ok = false;
+	}
+	if (svooc_notify_kp_ok) {
+		unregister_kprobe(&svooc_notify_kp);
+		svooc_notify_kp_ok = false;
+	}
+	if (svooc_reset_kp_ok) {
+		unregister_kprobe(&svooc_reset_kp);
+		svooc_reset_kp_ok = false;
+	}
+	if (svooc_warm_kp_ok) {
+		unregister_kprobe(&svooc_warm_kp);
+		svooc_warm_kp_ok = false;
+	}
+	if (svooc_allow_warm_kp_ok) {
+		unregister_kprobe(&svooc_allow_warm_kp);
+		svooc_allow_warm_kp_ok = false;
+	}
+	if (svooc_vphy_warm_kp_ok) {
+		unregister_kprobe(&svooc_vphy_warm_kp);
+		svooc_vphy_warm_kp_ok = false;
+	}
+	if (pdo_kp_ok) {
+		unregister_kprobe(&pdo_err_kp);
+		pdo_kp_ok = false;
+	}
+	if (warm_ufcs_mon_ok) {
+		unregister_kprobe(&warm_ufcs_mon_kp);
+		warm_ufcs_mon_ok = false;
+	}
+	if (warm_ufcs_gw_ok) {
+		unregister_kprobe(&warm_ufcs_gw_kp);
+		warm_ufcs_gw_ok = false;
+	}
+	if (pps_ibat_kp_ok) {
+		unregister_kprobe(&pps_ibat_mon_kp);
+		pps_ibat_kp_ok = false;
+	}
+	if (warm_pps_mon_ok) {
+		unregister_kprobe(&warm_pps_mon_kp);
+		warm_pps_mon_ok = false;
+		warm_pps_on_monitor_work = false;
+	}
+	if (warm_pps_ac_ok) {
+		unregister_kprobe(&warm_pps_ac_kp);
+		warm_pps_ac_ok = false;
+	}
+	if (puc_kp_ok) {
+		unregister_kprobe(&puc_kp);
+		puc_kp_ok = false;
+	}
+	if (vote_kp_ok) {
+		unregister_kprobe(&vote_kp);
+		vote_kp_ok = false;
 	}
 }
 
@@ -4893,11 +5100,15 @@ puc_skip:;
 	/* 钩子 G：33W PPS 机型免 DTBO 运行期 55W 过流门槛对齐（默认关闭） */
 	pps_ibat_init_hook();
 
-	/* 所有钩子都没挂上 -> 模块没有任何作用，拒绝加载（fail-safe） */
-	if (!puc_kp_ok && !vote_kp_ok && !warm_ufcs_mon_ok && !warm_pps_mon_ok &&
-	    !pdo_kp_ok && !svooc_curr_kp_ok && !svooc_notify_kp_ok && !svooc_txbuff_kp_ok &&
+	/* 所有钩子都没挂上 -> 模块没有任何作用，清理全部可能已挂探针后拒绝加载（fail-safe） */
+	if (!puc_kp_ok && !vote_kp_ok &&
+	    !warm_ufcs_mon_ok && !warm_ufcs_gw_ok &&
+	    !warm_pps_mon_ok && !warm_pps_ac_ok &&
+	    !pdo_kp_ok && !svooc_curr_kp_ok && !svooc_notify_kp_ok &&
+	    !svooc_reset_kp_ok && !svooc_txbuff_kp_ok &&
 	    !svooc_warm_kp_ok && !svooc_allow_warm_kp_ok && !svooc_vphy_warm_kp_ok &&
 	    !tfg_kp_ok && !pps_ibat_kp_ok) {
+		cvchg_unregister_all_kprobes();
 		pr_err("cvchg: 所有钩子都未注册成功，拒绝加载\n");
 		return -ENOENT;
 	}
@@ -4919,6 +5130,9 @@ static void __exit cvchg_exit(void)
 {
 	unsigned long sv_flags;
 
+	/* 先阻断所有 sysfs .set 尾部并发写，再反注册全部 kprobe 并持锁恢复原值 */
+	atomic_xchg(&cvchg_exiting, 1);
+
 	WRITE_ONCE(full_hook, false);
 	WRITE_ONCE(ladder_hook, 0);
 	WRITE_ONCE(warm_hook, 0);
@@ -4931,80 +5145,16 @@ static void __exit cvchg_exit(void)
 	WRITE_ONCE(pps_ibat_target_ma, 0);
 
 	/* 先反注册全部 kprobe，确保没有在途回调会在 restore 之后把改写值再写回去 */
-	if (tfg_kp_ok) {
-		unregister_kprobe(&tfg_kp);
-		tfg_kp_ok = false;
-	}
-	if (svooc_txbuff_kp_ok) {
-		unregister_kprobe(&svooc_txbuff_kp);
-		svooc_txbuff_kp_ok = false;
-	}
-	if (svooc_curr_kp_ok) {
-		unregister_kprobe(&svooc_curr_kp);
-		svooc_curr_kp_ok = false;
-	}
-	if (svooc_notify_kp_ok) {
-		unregister_kprobe(&svooc_notify_kp);
-		svooc_notify_kp_ok = false;
-	}
-	if (svooc_reset_kp_ok) {
-		unregister_kprobe(&svooc_reset_kp);
-		svooc_reset_kp_ok = false;
-	}
-	if (svooc_warm_kp_ok) {
-		unregister_kprobe(&svooc_warm_kp);
-		svooc_warm_kp_ok = false;
-	}
-	if (svooc_allow_warm_kp_ok) {
-		unregister_kprobe(&svooc_allow_warm_kp);
-		svooc_allow_warm_kp_ok = false;
-	}
-	if (svooc_vphy_warm_kp_ok) {
-		unregister_kprobe(&svooc_vphy_warm_kp);
-		svooc_vphy_warm_kp_ok = false;
-	}
+	cvchg_unregister_all_kprobes();
+
 	svooc_lock(&sv_flags);
 	svooc_restore_state_locked();
 	svooc_unlock(sv_flags);
 
-	if (pdo_kp_ok) {
-		unregister_kprobe(&pdo_err_kp);
-		pdo_kp_ok = false;
-	}
-	if (warm_ufcs_mon_ok) {
-		unregister_kprobe(&warm_ufcs_mon_kp);
-		warm_ufcs_mon_ok = false;
-	}
-	if (warm_ufcs_gw_ok) {
-		unregister_kprobe(&warm_ufcs_gw_kp);
-		warm_ufcs_gw_ok = false;
-	}
-	if (pps_ibat_kp_ok) {
-		unregister_kprobe(&pps_ibat_mon_kp);
-		pps_ibat_kp_ok = false;
-	}
-	if (warm_pps_mon_ok) {
-		unregister_kprobe(&warm_pps_mon_kp);
-		warm_pps_mon_ok = false;
-		warm_pps_on_monitor_work = false;
-	}
-	if (warm_pps_ac_ok) {
-		unregister_kprobe(&warm_pps_ac_kp);
-		warm_pps_ac_ok = false;
-	}
 	warm_restore_all();
 	pps_ibat_restore();
-
-	if (puc_kp_ok) {
-		unregister_kprobe(&puc_kp);
-		puc_kp_ok = false;
-	}
 	puc_restore_all();
 
-	if (vote_kp_ok) {
-		unregister_kprobe(&vote_kp);
-		vote_kp_ok = false;
-	}
 	pr_info("cvchg: unloaded (full=%d/%d puc=%d/%d warm=%d/%d pdo=%d/%d svooc=%d/%d)\n",
 		atomic_read(&full_seen), atomic_read(&full_blocked),
 		atomic_read(&puc_calls), atomic_read(&puc_patch),

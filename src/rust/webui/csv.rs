@@ -7,11 +7,13 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::batt_health::{align_est_fcc, probe_ref_cap_mah};
 use crate::config::load_config_and_policy;
 use crate::sys::{
     find_cmd, find_module_pids_fast, parse_i64_strict, parse_u64_strict, read_full, write_atomic,
     SysEnv,
 };
+use crate::units::CellSeries;
 
 use super::err_out;
 pub fn validate_csv_name(bn: &str) -> bool {
@@ -115,10 +117,141 @@ pub(crate) fn count_csv_rows(path: &Path) -> Option<usize> {
     read_csv_text(path).map(|text| csv_data_rows(&text))
 }
 
-/// V3.3.0 4G（A08）：行数缓存版本头（旧无版本 `.csv_rows.cache` 一律作废并清理）。
-const CSV_CACHE_HEADER: &str = "#v2";
+/// V3.6.0 MHT-P1-17：5 列 CSV 摘要与 `#v3` 轻量缓存（旧 `#v2`/无版本缓存自动作废重建）。
+const CSV_CACHE_HEADER: &str = "#v3";
 
-pub(crate) fn load_csv_row_cache(cache_path: &Path) -> (HashMap<String, (u64, i64, usize)>, usize) {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CsvCachedSummary {
+    pub size: u64,
+    pub mtime: i64,
+    pub rows: usize,
+    /// 未翻倍前的库仑积分估算满充容量 × 10（0.1 mAh；不满足 `rows>=20 && ΔSOC>=20 && mah>0` 时为 0）。
+    pub raw_est_x10: i64,
+    /// 峰值电池温度（0.1 °C，无有效数据时为 0）。
+    pub peak_temp_01c: i64,
+    /// 单芯峰值电压（mV，与 `cmd_csv_read` `MAX_VBAT_MV` 一致，无有效数据时为 0）。
+    pub peak_vbat_mv: i64,
+    /// `init` 行记录的串联拓扑（1 或 2；0 = 未记录，回退当前 `policy.cell_series`）。
+    pub init_series: u8,
+}
+
+pub(crate) fn summarize_csv_text(text: &str) -> CsvCachedSummary {
+    let mut rows = 0usize;
+    let mut init_series = 0u8;
+    let mut prev_ts = -1.0f64;
+    let mut prev_i = 0.0f64;
+    let mut first_soc = 0.0f64;
+    let mut last_soc = 0.0f64;
+    let mut mah = 0.0f64;
+    let mut max_temp_01c: i64 = 0;
+    let mut max_vbat_mv: i64 = 0;
+
+    for (line_no, raw_line) in text.lines().enumerate() {
+        let l = raw_line.trim();
+        if l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        let cols: Vec<&str> = l.split(',').map(str::trim).collect();
+        let c0 = cols.first().copied().unwrap_or("");
+        let c1 = cols.get(1).copied().unwrap_or("");
+        if line_no == 0
+            && (c0.eq_ignore_ascii_case("epoch")
+                || c0.eq_ignore_ascii_case("timestamp")
+                || c0.eq_ignore_ascii_case("ts")
+                || c0.eq_ignore_ascii_case("time"))
+        {
+            continue;
+        }
+        if c0.eq_ignore_ascii_case("epoch")
+            || c0.eq_ignore_ascii_case("timestamp")
+            || c0.eq_ignore_ascii_case("ts")
+            || c0.eq_ignore_ascii_case("time")
+        {
+            continue;
+        }
+        if c0.eq_ignore_ascii_case("init") || c1.eq_ignore_ascii_case("init") {
+            if rows == 0 && init_series == 0 {
+                for cell in cols.iter().skip(2) {
+                    if let Some(s) = parse_csv_init_series(cell) {
+                        init_series = s;
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        // 数据行计数与 `csv_data_rows` 保持一致；指标提取仅在列合法且时间戳单调时累计。
+        rows += 1;
+        if cols.len() < 5 {
+            continue;
+        }
+        let Ok(ts) = c0.parse::<f64>() else {
+            continue;
+        };
+        if !ts.is_finite() || ts < 0.0 {
+            continue;
+        }
+        let Some(soc_u) = parse_u64_strict(c1).filter(|&v| v <= 100) else {
+            continue;
+        };
+        let Some(vbat_u) = parse_u64_strict(cols[2]).filter(|&v| v > 0) else {
+            continue;
+        };
+        if prev_ts >= 0.0 && ts <= prev_ts {
+            continue;
+        }
+        let ibat = cols[3].parse::<f64>().unwrap_or(0.0).abs();
+        let temp01 = cols[4]
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(|v| v.round() as i64)
+            .unwrap_or(0);
+        if prev_ts < 0.0 {
+            first_soc = soc_u as f64;
+            max_temp_01c = temp01.max(0);
+            max_vbat_mv = vbat_u as i64;
+        } else {
+            if temp01 > max_temp_01c {
+                max_temp_01c = temp01;
+            }
+            if (vbat_u as i64) > max_vbat_mv {
+                max_vbat_mv = vbat_u as i64;
+            }
+            let dt = ts - prev_ts;
+            if dt > 0.0 && dt <= 60.0 {
+                mah += ((ibat + prev_i) * 0.5) * dt / 3600.0;
+            }
+        }
+        prev_ts = ts;
+        prev_i = ibat;
+        last_soc = soc_u as f64;
+    }
+
+    let dsoc = last_soc - first_soc;
+    let raw_est_x10 = if rows >= 20 && dsoc >= 20.0 && mah > 0.0 {
+        let raw_est = mah * 100.0 / dsoc;
+        if raw_est.is_finite() && raw_est > 0.0 {
+            (raw_est * 10.0).round() as i64
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+
+    CsvCachedSummary {
+        size: 0,
+        mtime: 0,
+        rows,
+        raw_est_x10,
+        peak_temp_01c: max_temp_01c.max(0),
+        peak_vbat_mv: max_vbat_mv.max(0),
+        init_series,
+    }
+}
+
+fn load_csv_summary_cache(cache_path: &Path) -> (HashMap<String, CsvCachedSummary>, usize) {
     let mut cache = HashMap::new();
     let mut lines = 0usize;
     if let Some(c_text) = read_full(cache_path) {
@@ -133,18 +266,64 @@ pub(crate) fn load_csv_row_cache(cache_path: &Path) -> (HashMap<String, (u64, i6
             }
             lines += 1;
             let p: Vec<&str> = line.split('|').collect();
-            if p.len() >= 4 {
-                if let (Ok(sz), Ok(mt), Ok(rows)) = (
+            if p.len() >= 8 {
+                if let (
+                    Ok(sz),
+                    Ok(mt),
+                    Ok(rows),
+                    Ok(raw_est_x10),
+                    Ok(peak_t),
+                    Ok(peak_v),
+                    Ok(ser),
+                ) = (
                     p[1].parse::<u64>(),
                     p[2].parse::<i64>(),
                     p[3].parse::<usize>(),
+                    p[4].parse::<i64>(),
+                    p[5].parse::<i64>(),
+                    p[6].parse::<i64>(),
+                    p[7].parse::<u8>(),
                 ) {
-                    cache.insert(p[0].to_string(), (sz, mt, rows));
+                    cache.insert(
+                        p[0].to_string(),
+                        CsvCachedSummary {
+                            size: sz,
+                            mtime: mt,
+                            rows,
+                            raw_est_x10,
+                            peak_temp_01c: peak_t,
+                            peak_vbat_mv: peak_v,
+                            init_series: ser,
+                        },
+                    );
                 }
             }
         }
     }
     (cache, lines)
+}
+
+fn format_cache_entry(bn: &str, s: &CsvCachedSummary) -> String {
+    format!(
+        "{}|{}|{}|{}|{}|{}|{}|{}\n",
+        bn,
+        s.size,
+        s.mtime,
+        s.rows,
+        s.raw_est_x10,
+        s.peak_temp_01c,
+        s.peak_vbat_mv,
+        s.init_series
+    )
+}
+
+pub(crate) fn load_csv_row_cache(cache_path: &Path) -> (HashMap<String, (u64, i64, usize)>, usize) {
+    let (full, lines) = load_csv_summary_cache(cache_path);
+    let rows_map = full
+        .into_iter()
+        .map(|(k, v)| (k, (v.size, v.mtime, v.rows)))
+        .collect();
+    (rows_map, lines)
 }
 
 fn save_csv_row_cache(cache_path: &Path, body: &str) {
@@ -168,43 +347,69 @@ pub(super) fn emit_csv_list_body(env: &SysEnv) -> String {
         return String::new();
     }
 
-    let (cache, cache_lines) = load_csv_row_cache(&cache_path);
+    let (_cfg, policy) = load_config_and_policy(env);
+    let default_series = policy.cell_series;
+    let ref_cap = probe_ref_cap_mah(env);
+    let (cache, cache_lines) = load_csv_summary_cache(&cache_path);
 
     let mut out = String::new();
     let mut new_cache = String::new();
-    let mut hit_gz = 0usize;
+    let mut hit_count = 0usize;
     let mut dirty = false;
 
     for (bn, path, sz, mt) in &files {
-        let rows = if bn.ends_with(".csv.gz") {
-            if let Some(&(c_sz, c_mt, c_rows)) = cache.get(bn) {
-                if c_sz == *sz && c_mt == *mt {
-                    hit_gz += 1;
-                    new_cache.push_str(&format!("{}|{}|{}|{}\n", bn, sz, mt, c_rows));
-                    Some(c_rows)
-                } else {
-                    let r = count_csv_rows(path);
-                    if let Some(n) = r {
-                        dirty = true;
-                        new_cache.push_str(&format!("{}|{}|{}|{}\n", bn, sz, mt, n));
-                    }
-                    r
-                }
-            } else {
-                let r = count_csv_rows(path);
-                if let Some(n) = r {
-                    dirty = true;
-                    new_cache.push_str(&format!("{}|{}|{}|{}\n", bn, sz, mt, n));
-                }
-                r
-            }
+        let sum = if let Some(&c) = cache.get(bn).filter(|c| c.size == *sz && c.mtime == *mt) {
+            hit_count += 1;
+            new_cache.push_str(&format_cache_entry(bn, &c));
+            Some(c)
+        } else if let Some(text) = read_csv_text(path) {
+            let mut s = summarize_csv_text(&text);
+            s.size = *sz;
+            s.mtime = *mt;
+            dirty = true;
+            new_cache.push_str(&format_cache_entry(bn, &s));
+            Some(s)
         } else {
-            count_csv_rows(path)
+            None
         };
-        out.push_str(&format!("CSV={}|{}\n", bn, rows.unwrap_or(0)));
+
+        let (rows, est_cap_mah, peak_temp_s, peak_vbat_s) = match sum {
+            Some(s) => {
+                let eff_series = match s.init_series {
+                    1 => CellSeries::S1,
+                    2 => CellSeries::S2,
+                    _ => default_series,
+                };
+                // 严格复用 batt_health::align_est_fcc 对齐 2S 双电芯串联整机容量（如 4671 mAh）。
+                let est_mah = if s.raw_est_x10 > 0 {
+                    align_est_fcc(s.raw_est_x10 as f64 / 10.0, eff_series, ref_cap)
+                        .map_or(0, |v| v.round() as i64)
+                } else {
+                    0
+                };
+                let temp_s = if s.peak_temp_01c > 0 {
+                    format!("{:.1}", s.peak_temp_01c as f64 / 10.0)
+                } else {
+                    "0".to_string()
+                };
+                // peakVbatV 统一输出单芯峰值电压（V，2 位小数，如 4.48），绝不乘 series。
+                let vbat_s = if s.peak_vbat_mv > 0 {
+                    format!("{:.2}", s.peak_vbat_mv as f64 / 1000.0)
+                } else {
+                    "0".to_string()
+                };
+                (s.rows, est_mah, temp_s, vbat_s)
+            }
+            None => (0, 0, "0".to_string(), "0".to_string()),
+        };
+
+        out.push_str(&format!(
+            "CSV={}|{}|{}|{}|{}\n",
+            bn, rows, est_cap_mah, peak_temp_s, peak_vbat_s
+        ));
     }
 
-    if cache_lines != hit_gz {
+    if cache_lines != hit_count {
         dirty = true;
     }
     if dirty {
@@ -638,9 +843,7 @@ pub fn cmd_csv_delete(env: &SysEnv, bn: &str) -> (i32, String) {
     if fs::remove_file(&path).is_err() || path.exists() {
         return (1, err_out("delete_failed", None));
     }
-    if bn.ends_with(".gz") {
-        prune_csv_cache_entry(env, bn);
-    }
+    prune_csv_cache_entry(env, bn);
     (0, format!("RESULT=ok\nCODE=ok\nFILE={}\n", bn))
 }
 
@@ -655,59 +858,52 @@ pub fn cmd_csv_prune_empty(env: &SysEnv) -> (i32, String) {
         return (0, "RESULT=ok\nCODE=ok\nDELETED=0\nSKIPPED=0\n".to_string());
     }
 
-    let (cache, cache_lines) = load_csv_row_cache(&cache_path);
+    let (cache, cache_lines) = load_csv_summary_cache(&cache_path);
     let mut new_cache = String::new();
-    let mut hit_gz = 0usize;
+    let mut hit_count = 0usize;
     let mut cache_dirty = false;
     let mut deleted = 0usize;
     let mut skipped = 0usize;
 
     for (bn, path, sz, mt) in &files {
-        let is_gz = bn.ends_with(".csv.gz");
-        // V3.3.0 4G（A08/纠偏 2）：`#v2` 缓存命中且已知含真实采样行（>=1）→ 免解压直接保留。
-        if is_gz {
-            if let Some(&(c_sz, c_mt, c_rows)) = cache.get(bn) {
-                if c_sz == *sz && c_mt == *mt && c_rows >= 1 {
-                    hit_gz += 1;
-                    new_cache.push_str(&format!("{}|{}|{}|{}\n", bn, sz, mt, c_rows));
-                    skipped += 1;
-                    continue;
-                }
+        // V3.3.0 4G（A08/纠偏 2）：缓存命中且已知含真实采样行（>=1）→ 免重读/免解压直接保留。
+        if let Some(&c) = cache.get(bn) {
+            if c.size == *sz && c.mtime == *mt && c.rows >= 1 {
+                hit_count += 1;
+                new_cache.push_str(&format_cache_entry(bn, &c));
+                skipped += 1;
+                continue;
             }
         }
-        // 凡拟删除候选（缓存 0 行 / 未命中 / 非 gz）必须绕过缓存实时重读全文并确认 0 条真实数据行。
+        // 凡拟删除候选（缓存 0 行 / 未命中）必须绕过缓存实时重读全文并确认 0 条真实数据行。
         let Some(text) = read_csv_text(path) else {
             skipped += 1;
             continue;
         };
-        let rows = csv_data_rows(&text);
-        if rows == 0 {
+        let mut s = summarize_csv_text(&text);
+        s.size = *sz;
+        s.mtime = *mt;
+        if s.rows == 0 {
             if !active_csv.is_empty() && active_csv == *bn {
                 skipped += 1;
-                if is_gz {
-                    new_cache.push_str(&format!("{}|{}|{}|{}\n", bn, sz, mt, rows));
-                }
+                new_cache.push_str(&format_cache_entry(bn, &s));
                 continue;
             }
             if fs::remove_file(path).is_ok() && !path.exists() {
                 deleted += 1;
-                if is_gz {
-                    cache_dirty = true;
-                }
+                cache_dirty = true;
                 continue;
             }
             skipped += 1;
             continue;
         }
 
-        if is_gz {
-            cache_dirty = true;
-            new_cache.push_str(&format!("{}|{}|{}|{}\n", bn, sz, mt, rows));
-        }
+        cache_dirty = true;
+        new_cache.push_str(&format_cache_entry(bn, &s));
         skipped += 1;
     }
 
-    if cache_lines != hit_gz {
+    if cache_lines != hit_count {
         cache_dirty = true;
     }
     if cache_dirty {

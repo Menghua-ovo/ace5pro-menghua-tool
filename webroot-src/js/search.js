@@ -4,7 +4,7 @@
 import { $, onEl } from "./bridge.js";
 import { getPageMeta, searchRegistry, suggestSearchTerms } from "./registry.js";
 import { state } from "./state.js";
-import { exitSubpageQuiet, isSubpageOpen, openSubpage } from "./subpages.js";
+import { confirmLeaveIfDirty, exitSubpageQuiet, isSubpageOpen, openSubpage } from "./subpages.js";
 import { setThemeSection } from "./wallpaper.js";
 import { layerBackPush, layerBackRequestClose, popModalFocus, pushModalFocus, switchTab, syncScrollLock } from "./ui-core.js";
 
@@ -28,6 +28,9 @@ function highlightTargetElement(elId) {
     if (themePane) {
       setThemeSection(themePane.getAttribute("data-theme-pane"));
     }
+    for (var anc = el; anc; anc = anc.parentElement) {
+      if (anc.tagName === "DETAILS" && anc.open === false) anc.open = true;
+    }
     var row = (el.closest && (el.closest(".gesture-row") || el.closest(".gesture-zoom-block") || el.closest(".miuix-row") || el.closest(".field") || el.closest(".setting-block") || el.closest(".miuix-card"))) || el;
     try { row.scrollIntoView({ block: "center", behavior: "smooth" }); } catch (e) {}
     row.classList.remove("search-hit-pulse");
@@ -40,13 +43,17 @@ function highlightTargetElement(elId) {
 function jumpToSearchResult(item) {
   closeSearchSheet();
   if (!item || !item.pageId) return;
-  if (!openSubpage(item.pageId)) {
-    if (isSubpageOpen()) exitSubpageQuiet();
-    switchTab(item.pageId);
-  }
-  if (item.targetElId) {
-    highlightTargetElement(item.targetElId);
-  }
+  var proceed = function () {
+    if (!openSubpage(item.pageId)) {
+      if (isSubpageOpen()) exitSubpageQuiet();
+      switchTab(item.pageId);
+    }
+    if (item.targetElId) {
+      highlightTargetElement(item.targetElId);
+    }
+  };
+  if (isSubpageOpen() && state.dirty) confirmLeaveIfDirty(proceed);
+  else proceed();
 }
 
 function renderSearchSuggestions(container, terms) {

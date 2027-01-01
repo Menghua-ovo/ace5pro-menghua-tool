@@ -801,22 +801,24 @@ fn term_coeff_table(env: &SysEnv) -> (Option<Vec<TermCoeff>>, TermTableMatch) {
         return (Some(table), TermTableMatch::ExactModel);
     }
 
-    // 正向缓存命中快路径（同 boot_id + dt_root + 路径/mtime/size 且表非空）。
+    let (probed_path, kind) = probe_term_coeff_path_kind(env);
+
+    // 正向缓存命中快路径（同 boot_id + dt_root + 新探测路径一致 + mtime/size 且表非空）。
+    // V3.6.0 BC06：必须核对当前探测出的 probed_path 与缓存 c.path 完全一致，避免设备型号/节点切换后返回陈旧表。
     if let Some(ref c) = cached {
         if c.boot_id == boot_id
             && c.dt_root == dt_root
             && !c.table.is_empty()
+            && probed_path.as_deref() == c.path.as_deref()
             && c.path
                 .as_deref()
                 .is_some_and(|p| file_sig(p) == Some((c.mtime, c.size)))
         {
-            let (_, kind) = probe_term_coeff_path_kind(env);
             return (Some(c.table.clone()), kind);
         }
     }
 
-    let (path, kind) = probe_term_coeff_path_kind(env);
-    match path {
+    match probed_path {
         Some(p) => {
             let Some((mtime, size)) = file_sig(&p) else {
                 return (None, kind);
@@ -1042,6 +1044,19 @@ where
         est_fcc: median(&mut ests),
         avg_ir,
     }
+}
+
+/// 供 `webui/csv.rs` 复用的整机参考容量（`battery_fcc` 优先，回退 `design_cap` 与 `battery_log.batt_fcc`）。
+pub(crate) fn probe_ref_cap_mah(env: &SysEnv) -> Option<i64> {
+    read_trimmed(&env.batt_dir.join("battery_fcc"))
+        .and_then(|s| parse_i64_strict(&s))
+        .filter(|&v| v > 0)
+        .or_else(|| design_cap(env))
+        .or_else(|| {
+            crate::sys::read_battery_log(env)
+                .map(|b| b.batt_fcc)
+                .filter(|&v| v > 0)
+        })
 }
 
 /// `webui status` 追加的 16 个 4A KV 行（不可用输出空值，布尔/计数输出 0）。

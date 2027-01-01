@@ -126,12 +126,37 @@ public final class ShellState {
             if (sp.getBoolean(KEY_LEGACY_MIG_DONE, false)) {
                 return;
             }
-            String migFile = modDir + "/logs/.shell_prefs_mig";
+            // 迁移文件候选：活跃模块目录（可能是旧 ID）、新 ID 目录、旧 ID 目录、以及
+            // 刷机后尚未重启时位于 modules_update 的待生效新模块目录。
+            String[] migCandidates = {
+                    modDir + "/logs/.shell_prefs_mig",
+                    MODULE_DIR + "/logs/.shell_prefs_mig",
+                    LEGACY_MODULE_DIR + "/logs/.shell_prefs_mig",
+                    "/data/adb/modules_update/menghua_tempo/logs/.shell_prefs_mig"
+            };
+            StringBuilder cmd = new StringBuilder();
+            cmd.append("for _f in");
+            for (int i = 0; i < migCandidates.length; i++) {
+                cmd.append(" '").append(migCandidates[i]).append("'");
+            }
+            cmd.append("; do if [ -f \"$_f\" ]; then echo '__MIG_BEGIN__'; "
+                    + "cat \"$_f\"; echo '__MIG_END__'; break; fi; done; ");
+            cmd.append("if [ -d '").append(MODULE_DIR).append("/webroot' ]; "
+                    + "then echo '__NEW_DIR_READY__'; fi");
             ShellExecutor.Result r = shell.exec(
-                    "[ -f '" + migFile + "' ] && cat '" + migFile + "' || true", 5000L);
+                    cmd.toString(), 5000L);
+            String out = (r.out == null) ? "" : r.out;
+            int begin = out.indexOf("__MIG_BEGIN__");
+            int end = out.indexOf("__MIG_END__");
+            String migBody = "";
+            if (begin >= 0 && end > begin) {
+                migBody = out.substring(begin + "__MIG_BEGIN__".length(), end).trim();
+            }
+            boolean consumed = migBody.length() > 0;
+            boolean newDirReady = out.contains("__NEW_DIR_READY__");
             SharedPreferences.Editor ed = sp.edit();
-            if (r.code == 0 && r.out != null && r.out.length() > 0) {
-                Map<String, String> kv = parseKv(r.out);
+            if (consumed) {
+                Map<String, String> kv = parseKv(migBody);
                 String tb = kv.get(KEY_TILE_BINDING);
                 if (tb == null) {
                     tb = kv.get("TILE_BINDING");
@@ -153,7 +178,11 @@ public final class ShellState {
                     ed.putString(KEY_LIVE_NOTIFY_MODE, nm);
                 }
             }
-            ed.putBoolean(KEY_LEGACY_MIG_DONE, true).commit();
+            // 仅当成功消费迁移文件，或确认新模块目录已就绪且无待迁文件时才锁定已完成；
+            // 否则（刷完模块尚未重启、迁移文件仍在 modules_update）保持未完成，下次启动重试。
+            if (consumed || newDirReady) {
+                ed.putBoolean(KEY_LEGACY_MIG_DONE, true).commit();
+            }
         } catch (Throwable ignored) {
         }
     }
@@ -267,10 +296,13 @@ public final class ShellState {
                 return cur;
             }
             String gen = java.util.UUID.randomUUID().toString().replace("-", "");
-            sp.edit().putString(KEY_SHORTCUT_TOKEN, gen).commit();
+            if (!sp.edit().putString(KEY_SHORTCUT_TOKEN, gen).commit()) {
+                return null;
+            }
             return gen;
         } catch (Throwable t) {
-            return "tempo_fallback_local";
+            // Fail-Closed：令牌不可用时不回退任何硬编码值，调用方必须拒绝执行。
+            return null;
         }
     }
 
@@ -286,6 +318,9 @@ public final class ShellState {
                 return;
             }
             String tok = getOrCreateShortcutToken(c);
+            if (tok == null) {
+                return;
+            }
             android.graphics.drawable.Icon ic = android.graphics.drawable.Icon
                     .createWithResource(c, R.mipmap.ic_launcher);
 
@@ -337,7 +372,7 @@ public final class ShellState {
             return "未启用模块控充，无法开启本次充满";
         }
         String phase = kv.get("CTL_PHASE");
-        if ("high_temp".equals(phase) || "failsafe".equals(phase) || "failsafe_latched".equals(phase)) {
+        if (isProtectPhase(phase)) {
             return "当前处于高温/过压保护期，已拒绝提速操作";
         }
         boolean curOn = "1".equals(kv.get("TEMP_FULL_ONCE_ACTIVE"));
@@ -375,8 +410,7 @@ public final class ShellState {
         boolean isGamingNow = matchesPreset(gamingIdx, kv);
         int targetIdx = isGamingNow ? dailyIdx : gamingIdx;
         String phase = kv.get("CTL_PHASE");
-        if (!isGamingNow ? false : ("high_temp".equals(phase) || "failsafe".equals(phase)
-                || "failsafe_latched".equals(phase))) {
+        if (isGamingNow && isProtectPhase(phase)) {
             return "当前处于高温/过压保护期，暂不切高功率档位";
         }
         String[] pairs = presetArgs(targetIdx);
@@ -498,6 +532,70 @@ public final class ShellState {
             c.stopService(new Intent(c, ChargingNotifyService.class));
         } catch (Throwable ignored) {
         }
+    }
+
+    // ==================== 统一充电相位映射（N02：通知与桌面小组件共用） ====================
+
+    /** 是否处于高温退回 / 过压保护 / 过压熔断（failsafe_latched）等保护态。 */
+    public static boolean isProtectPhase(String phase) {
+        return "high_temp".equals(phase)
+                || "failsafe".equals(phase)
+                || "failsafe_latched".equals(phase);
+    }
+
+    /** 简洁通知首词：常规控充态统一为「充电中」，保护/暂停/旁路保留直观状态名。 */
+    public static String phaseLeadCompact(String phase) {
+        if (phase == null) return "充电中";
+        if ("charge_limit".equals(phase)) return "已达停充上限";
+        if ("terminated".equals(phase)) return "已充满";
+        if ("bypass".equals(phase) || "app_bypass".equals(phase)) return "旁路供电";
+        if ("high_temp".equals(phase)) return "高温退回";
+        if ("failsafe".equals(phase) || "failsafe_latched".equals(phase)) return "过压保护停充";
+        if ("stopped".equals(phase)) return "未启用模块控充";
+        if ("low_temp".equals(phase)) return "低温保护";
+        return "充电中";
+    }
+
+    /** 详细通知相位文案。 */
+    public static String phaseLabel(String phase) {
+        if (phase == null) {
+            return "充电中";
+        }
+        if ("engaged".equals(phase)) return "恒压控制中";
+        if ("cv_only".equals(phase)) return "恒压收尾";
+        if ("high_temp".equals(phase)) return "高温退回";
+        if ("bypass".equals(phase)) return "旁路供电";
+        if ("failsafe".equals(phase)) return "过压锁存停充";
+        if ("terminated".equals(phase)) return "已充满/终止";
+        if ("stopped".equals(phase)) return "未启用模块控充";
+        if ("waiting_plug".equals(phase)) return "等待插电";
+        if ("boot_delay".equals(phase)) return "开机延迟";
+        if ("drop_latched".equals(phase)) return "掉电锁存";
+        if ("no_cap".equals(phase)) return "无可用上限";
+        if ("unsupported".equals(phase)) return "协议不支持";
+        if ("hard_red".equals(phase)) return "硬红线保护";
+        if ("emerg".equals(phase)) return "紧急限流";
+        if ("bus_drop".equals(phase)) return "总线掉压";
+        if ("charge_limit".equals(phase)) return "已达停充上限";
+        if ("app_bypass".equals(phase)) return "应用联动旁路";
+        if ("failsafe_latched".equals(phase)) return "过压熔断退回";
+        if ("low_temp".equals(phase)) return "低温保护";
+        if ("adsp_assist".equals(phase)) return "温控加速";
+        if ("pd_boost".equals(phase)) return "PD 提速控充";
+        if ("waiting_hv".equals(phase)) return "5V 涓流未升压";
+        if ("idle".equals(phase)) return "待机";
+        return "充电中";
+    }
+
+    /** 桌面小组件徽章文案（含 failsafe_latched 过压熔断告警态）。 */
+    public static String phaseBadge(String phase) {
+        if ("failsafe_latched".equals(phase)) return "过压熔断";
+        if ("failsafe".equals(phase)) return "过压保护";
+        if ("high_temp".equals(phase)) return "高温退回";
+        if ("low_temp".equals(phase)) return "低温保护";
+        if ("charge_limit".equals(phase)) return "停充保持";
+        if ("bypass".equals(phase) || "app_bypass".equals(phase)) return "旁路供电";
+        return "控充中";
     }
 
     /** 解析 webui status 的 KEY=VALUE 输出（首个键生效）。 */

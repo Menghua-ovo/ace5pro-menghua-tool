@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::device::{parse_kmi_key, PlatformCaps, ProtoDisableMode};
 
-pub const MODULE_VERSION: &str = "v3.5.1";
+pub const MODULE_VERSION: &str = "v3.5.2";
 /// V3.4.0 模块新名片（`module.prop` 的 `id=`）。
 pub const MODULE_ID: &str = "menghua_tempo";
 /// V3.4.0 前身模块 ID（跨 ID 升级后旧目录保留至重启清理）。
@@ -582,6 +582,10 @@ impl SysEnv {
         self.mod_dir.join("logs/.wait.pid")
     }
 
+    pub fn touch_loop_pid_file(&self) -> PathBuf {
+        self.log_dir.join(".touch_loop.pid")
+    }
+
     pub fn shell_back_cache_file(&self) -> PathBuf {
         self.mod_dir.join("logs/.shell_back_tz")
     }
@@ -723,6 +727,31 @@ pub fn try_read_kv_file(path: &Path) -> std::io::Result<Vec<(String, String)>> {
     for raw in txt.lines() {
         let line = raw.split('#').next().unwrap_or("").trim();
         if let Some((k, v)) = line.split_once('=') {
+            let k = k.trim();
+            let v = v.trim();
+            if !k.is_empty() {
+                out.push((k.to_string(), v.to_string()));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// V3.6.0 MHT-P1-15：原样读取 KV 映射文件（专供 `app_names.conf` 等值中可能包含 `#` 的文件）。
+/// 仅 `NotFound` 返回 `Ok(vec![])`，其余任何 I/O 异常返回 `Err`；仅忽略以 `#` 开头的整行注释，绝不截断值内 `#`。
+pub fn try_read_kv_literal_file(path: &Path) -> std::io::Result<Vec<(String, String)>> {
+    let txt = match fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
+    let mut out = Vec::new();
+    for raw in txt.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
             let k = k.trim();
             let v = v.trim();
             if !k.is_empty() {
@@ -936,9 +965,30 @@ fn probe_libc_gmtoff(_now_secs: i64) -> Option<i64> {
     None
 }
 
-/// Probe local timezone offset once. Returns `(offset_secs, lock_permanently)`.
-/// Does NOT lock permanently when returning `0` without `TZ` or `/etc/localtime` so early-boot
-/// Android services that run before `persist.sys.timezone` is ready can refresh after boot.
+/// 纯函数：判断 0 偏移（UTC+0）是否已被系统时区配置确认（避免英国冬令时/UTC 设备夜间慢充永久失效，
+/// 同时防止 Android 早启 `persist.sys.timezone` 尚未就绪前过早锁死假 UTC）。
+pub(crate) fn tz_zero_offset_confirmed(
+    has_tz_env: bool,
+    has_etc_localtime: bool,
+    persist_tz_prop: &str,
+) -> bool {
+    has_tz_env || has_etc_localtime || !persist_tz_prop.trim().is_empty()
+}
+
+fn read_persist_sys_timezone() -> String {
+    Command::new(find_cmd("getprop"))
+        .arg("persist.sys.timezone")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
+/// Probe local timezone offset once. Returns `(offset_secs, confirmed_ready)`.
+/// Does NOT mark ready when returning `0` without `TZ`, `/etc/localtime`, or a non-empty
+/// `persist.sys.timezone` so early-boot services can refresh once Android timezone is initialized,
+/// while genuine `UTC+0` / `Europe/London` devices with `persist.sys.timezone` set lock properly.
 fn probe_local_tz_offset(now: i64) -> (i64, bool) {
     let has_tz_env = std::env::var("TZ")
         .ok()
@@ -950,31 +1000,36 @@ fn probe_local_tz_offset(now: i64) -> (i64, bool) {
             return (off, true);
         }
     }
+    let persist_tz = if !has_tz_env && !has_etc_localtime {
+        read_persist_sys_timezone()
+    } else {
+        String::new()
+    };
+    let zero_ok = tz_zero_offset_confirmed(has_tz_env, has_etc_localtime, &persist_tz);
     // Android static musl fallback: query system `date +%z`
     if let Ok(out) = Command::new(find_cmd("date")).arg("+%z").output() {
         if out.status.success() {
             if let Some(off) = parse_tz_offset_hhmm(&String::from_utf8_lossy(&out.stdout)) {
-                return (off, off != 0 || has_tz_env || has_etc_localtime);
+                return (off, off != 0 || zero_ok);
             }
         }
+    }
+    if probe_libc_gmtoff(now) == Some(0) && zero_ok {
+        return (0, true);
     }
     (0, false)
 }
 
-/// Force an immediate timezone re-probe if an earlier boot probe returned unlocked UTC (`0`).
+/// Force an immediate timezone re-probe (both after boot completion and on manual timezone refresh).
 pub fn refresh_local_tz_offset() -> i64 {
-    if !LOCAL_TZ_LOCKED.load(Ordering::Acquire) {
-        LOCAL_TZ_OFFSET.store(TZ_UNSET, Ordering::Relaxed);
-        LOCAL_TZ_LAST_PROBE_MS.store(0, Ordering::Release);
-    }
+    LOCAL_TZ_LAST_PROBE_MS.store(0, Ordering::Release);
     local_tz_offset_secs()
 }
 
-/// Detect local timezone offset in seconds east of UTC (cached per process).
-/// On desktop Linux uses `localtime_r`; on Android static musl (no `/etc/localtime`)
-/// falls back to `date +%z`. If early boot reads `0` without `TZ`/`/etc/localtime`,
-/// allows re-probing after `boot_completed` or every 10 minutes (monotonic `now_ms()`)
-/// instead of locking UTC forever or breaking on cold-boot RTC=1970 / wall-clock jumps.
+/// Detect local timezone offset in seconds east of UTC (low-frequency cached per process).
+/// Re-probes at most once every `TZ_REPROBE_INTERVAL_MS` (10 min, monotonic `now_ms()`) even after
+/// initial lock so DST transitions and user timezone changes take effect automatically without
+/// breaking genuine `UTC+0` locales or losing a previously confirmed offset on transient probe error.
 pub fn local_tz_offset_secs() -> i64 {
     if let Ok(v) = std::env::var("CVCHG_TZ_OFFSET_SECS") {
         if let Some(n) = parse_i64_strict(&v) {
@@ -982,9 +1037,6 @@ pub fn local_tz_offset_secs() -> i64 {
                 return n;
             }
         }
-    }
-    if LOCAL_TZ_LOCKED.load(Ordering::Acquire) {
-        return LOCAL_TZ_OFFSET.load(Ordering::Relaxed);
     }
     let mono_ms = now_ms();
     let cached = LOCAL_TZ_OFFSET.load(Ordering::Relaxed);
@@ -995,13 +1047,19 @@ pub fn local_tz_offset_secs() -> i64 {
     {
         return cached;
     }
-    let (off, lock) = probe_local_tz_offset(epoch_secs() as i64);
-    LOCAL_TZ_OFFSET.store(off, Ordering::Relaxed);
+    let (off, ready) = probe_local_tz_offset(epoch_secs() as i64);
     LOCAL_TZ_LAST_PROBE_MS.store(mono_ms, Ordering::Release);
-    if lock {
+    if ready {
+        LOCAL_TZ_OFFSET.store(off, Ordering::Relaxed);
         LOCAL_TZ_LOCKED.store(true, Ordering::Release);
+        off
+    } else if LOCAL_TZ_LOCKED.load(Ordering::Acquire) && cached != TZ_UNSET {
+        // 已确认过时区但本次低频复探瞬时失败：保留上次有效偏移与锁定状态。
+        cached
+    } else {
+        LOCAL_TZ_OFFSET.store(off, Ordering::Relaxed);
+        off
     }
-    off
 }
 
 pub fn unix_to_civil_with_offset(secs: u64, offset_secs: i64) -> (i64, u32, u32, u32, u32, u32) {
@@ -1170,6 +1228,7 @@ pub fn classify_module_argv(mod_dir: &str, argv: &[String]) -> Option<&'static s
             Some("wait") => Some("wait"),
             Some("touch") => Some("touch"),
             Some("low-batt") => Some("low-batt"),
+            Some("display-oc") => Some("display-oc"),
             _ => None,
         };
     }
@@ -1247,7 +1306,27 @@ pub fn send_signal(_pid: u32, _sig: i32) -> bool {
     false
 }
 
-/// Acquire a directory-based lock with stale-PID reclaim and RAII Drop release.
+/// V3.6.0 MHT-P1-13：纯函数判定 `DirLock` 记录的存活 PID `argv` 是否仍为本模块（或当前单测进程）持有。
+/// 空 `cmdline`（内核线程复用）或无关系统守护复用该 PID 时返回 `false`，允许安全回收陈旧锁防死锁。
+pub(crate) fn lock_holder_argv_is_ours(argv: Option<&[String]>, self_exe: Option<&str>) -> bool {
+    let Some(args) = argv.filter(|a| !a.is_empty()) else {
+        return false;
+    };
+    if let Some(exe) = self_exe.filter(|s| !s.is_empty()) {
+        if args[0].trim() == exe {
+            return true;
+        }
+    }
+    args.iter().any(|a| {
+        a.contains("menghua_core")
+            || a.contains("/bin/cvchg")
+            || a.ends_with("cvchg")
+            || a.contains("menghua_tempo")
+            || a.contains("menghua_ace5pro")
+    })
+}
+
+/// Acquire a directory-based lock with stale-PID (including PID-reuse) reclaim and RAII Drop release.
 pub struct DirLock {
     dir: PathBuf,
     pid: u32,
@@ -1257,6 +1336,9 @@ pub struct DirLock {
 impl DirLock {
     pub fn acquire(dir: PathBuf, max_tries: usize) -> Option<Self> {
         let my_pid = std::process::id();
+        let self_exe = std::env::current_exe()
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned());
         if let Some(parent) = dir.parent() {
             let _ = fs::create_dir_all(parent);
         }
@@ -1274,7 +1356,12 @@ impl DirLock {
                 let lp = read_trimmed(&pid_file).unwrap_or_default();
                 let stale = if !lp.is_empty() {
                     match lp.parse::<u32>() {
-                        Ok(p) => !pid_alive(p),
+                        Ok(p) if p == my_pid => false,
+                        Ok(p) if !pid_alive(p) => true,
+                        Ok(p) => {
+                            let argv = read_proc_argv(p);
+                            !lock_holder_argv_is_ours(argv.as_deref(), self_exe.as_deref())
+                        }
                         Err(_) => true,
                     }
                 } else {
@@ -1460,6 +1547,17 @@ fn clear_votable_nodes_unlocked(env: &SysEnv, nodes: &[&str], keep_chg_disable: 
             chmod_mode(&fv_path, 0o444);
         }
     }
+}
+
+/// Clear only control-plane + stock handover votables while leaving `PROTO_DISABLE_NODES` intact.
+/// Caller MUST already hold `conf_lock_dir`.
+pub fn clear_control_forces_unlocked(env: &SysEnv, keep_chg_disable: bool) {
+    if env.dry_run {
+        return;
+    }
+    clear_votable_nodes_unlocked(env, CONTROL_VOT_NODES, keep_chg_disable);
+    clear_votable_nodes_unlocked(env, STOCK_HANDOVER_NODES, keep_chg_disable);
+    let _ = mmi_restore(env);
 }
 
 /// Clear only control-plane + stock handover votables while leaving `PROTO_DISABLE_NODES` intact.
@@ -2124,7 +2222,12 @@ pub(crate) fn pid_file_role_matches(expected_role: &str, role: Option<&str>) -> 
     role == Some(expected_role) || (expected_role == "wait" && role == Some("service"))
 }
 
-fn check_pid_file_role(pid_file: &Path, mod_dir: &str, expected_role: &str, my_pid: u32) -> u32 {
+pub(crate) fn check_pid_file_role(
+    pid_file: &Path,
+    mod_dir: &str,
+    expected_role: &str,
+    my_pid: u32,
+) -> u32 {
     let Some(s) = read_trimmed(pid_file) else {
         return 0;
     };
@@ -2152,13 +2255,14 @@ pub fn find_module_pids_fast(env: &SysEnv) -> ModulePids {
     let svc_pid = check_pid_file_role(&env.service_lock_dir().join("pid"), &md, "service", my_pid);
     let ctl_pid = check_pid_file_role(&env.cvchg_lock_dir().join("pid"), &md, "run", my_pid);
     let wait_pid = check_pid_file_role(&env.wait_pid_file(), &md, "wait", my_pid);
+    let touch_pid = check_pid_file_role(&env.touch_loop_pid_file(), &md, "touch", my_pid);
 
     if svc_pid != 0 && (ctl_pid != 0 || wait_pid != 0) {
         return ModulePids {
             svc_pid,
             ctl_pid,
             wait_pid,
-            touch_pid: 0,
+            touch_pid,
         };
     }
     find_module_pids(env)
@@ -2295,6 +2399,16 @@ pub(crate) fn kill_wait_done(
         || (include_service && wait_is_ancestor)
 }
 
+/// 纯函数：给定模块子进程角色与 `include_service`，决定是否应纳入 `kill_module_procs` 终止范围。
+/// V3.6.0 MHT-P1-13：`include_service == true`（卸载 / `stop_and_clear` / `restart_service`）时，
+/// 必须同步终止 `touch` / `low-batt` / `display-oc` 子守护，彻底杜绝恢复硬件状态后的 2s 竞态回写。
+pub(crate) fn should_kill_module_role(role: &str, include_service: bool) -> bool {
+    role == "run"
+        || role == "wait"
+        || (include_service
+            && matches!(role, "service" | "touch" | "low-batt" | "display-oc"))
+}
+
 pub fn kill_module_procs(env: &SysEnv, include_service: bool) {
     let md = env.mod_dir.to_string_lossy();
     let my_pid = std::process::id();
@@ -2318,8 +2432,7 @@ pub fn kill_module_procs(env: &SysEnv, include_service: bool) {
                 }
                 if let Some(argv) = read_proc_argv(pid) {
                     if let Some(role) = classify_module_argv(&md, &argv) {
-                        if role == "run" || role == "wait" || (include_service && role == "service")
-                        {
+                        if should_kill_module_role(role, include_service) {
                             raw_pids.push((pid, role));
                         }
                     }
@@ -2348,10 +2461,16 @@ pub fn kill_module_procs(env: &SysEnv, include_service: bool) {
         if targets.is_empty() {
             return;
         }
-        for p in targets {
+        for &p in &targets {
             let _ = send_signal(p, sig);
         }
         if sig == 9 {
+            for _ in 0..5 {
+                if targets.iter().all(|&p| !pid_alive(p)) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
             break;
         }
         for _ in 0..15 {
@@ -2364,12 +2483,14 @@ pub fn kill_module_procs(env: &SysEnv, include_service: bool) {
                 pids.svc_pid,
                 ancestors.contains(&pids.wait_pid),
             );
+            let sub_done = targets.iter().all(|&p| !pid_alive(p));
             let done = if include_service {
                 (pids.svc_pid == 0 || ancestors.contains(&pids.svc_pid))
                     && pids.ctl_pid == 0
                     && wait_done
+                    && sub_done
             } else {
-                pids.ctl_pid == 0 && wait_done
+                pids.ctl_pid == 0 && wait_done && sub_done
             };
             if done {
                 return;

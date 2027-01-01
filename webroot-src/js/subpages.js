@@ -5,9 +5,9 @@ import { $, num } from "./bridge.js";
 import { SUBPAGE_KEYS, SUBPAGE_META } from "./constants.js";
 import { getPageMeta, isPkr110Device } from "./registry.js";
 import { hooks, state } from "./state.js";
-import { layerBackDropQuiet, layerBackPush, layerBackRequestClose, openModal, switchTab, syncNativeBackIntercept } from "./ui-core.js";
+import { afterLayerBackQuiet, layerBackDropQuiet, layerBackPush, layerBackRequestClose, openModal, peekLayerBackId, registerLayerBackGuard, switchTab, syncNativeBackIntercept } from "./ui-core.js";
 import { matchPreset } from "./presets.js";
-import { pdWiredBoostViewState, pps55wViewState, protoPresetLabel, zramLz4kdsState } from "./strategy.js";
+import { pdWiredBoostViewState, pps55wViewState, protoPresetLabel, resolveShutdownView, volumePendingState, zramLz4kdsState } from "./strategy.js";
 
 export { SUBPAGE_KEYS, SUBPAGE_META };
 
@@ -235,7 +235,7 @@ export function confirmLeaveIfDirty(onProceed) {
       if (typeof hooks.discardDrafts === "function") {
         try { hooks.discardDrafts(); } catch (e) {}
       }
-      if (typeof onProceed === "function") onProceed();
+      if (typeof onProceed === "function") afterLayerBackQuiet(onProceed);
     },
     { confirmText: "放弃并离开", cancelText: "留在此页" }
   );
@@ -254,6 +254,16 @@ export function requestSubpageBack() {
   confirmLeaveIfDirty(function () {
     closeSubpage();
   });
+}
+
+/* 系统返回 / Esc / 顶栏返回统一守卫：脏草稿先确认，绝不留下悬空 #saveBar */
+export function guardSubpageLeave() {
+  if (!isSubpageOpen() || !state.dirty) return false;
+  if (peekLayerBackId() !== "subpage") layerBackPush("subpage");
+  confirmLeaveIfDirty(function () {
+    closeSubpage();
+  });
+  return true;
 }
 
 function handleSubpageBackClick() {
@@ -432,9 +442,11 @@ export function renderSubpageSummaries(d) {
   // 10. 媒体音量总阶数（目标与实测不一致时用次行副文本说明，绝不把待重启值写成已生效）
   var volCfg = Math.round(num(d.CFG_MEDIA_VOLUME_STEPS, 30));
   var volAct = Math.round(num(d.MEDIA_VOLUME_ACTIVE, 0));
+  var volPending = volumePendingState(volCfg, volAct, d.MEDIA_VOLUME_PROP_MANAGED === "1");
   if (volCfg === 0) {
-    setDirVal("dirFeaturesVolumeVal", "原厂", "muted", "");
-  } else if (volAct === volCfg && d.MEDIA_VOLUME_PROP_MANAGED === "1") {
+    if (volPending) setDirVal("dirFeaturesVolumeVal", "待重启恢复原厂", "warn", "当前 " + volAct + " 阶，重启后恢复原厂");
+    else setDirVal("dirFeaturesVolumeVal", "原厂", "muted", "");
+  } else if (!volPending) {
     setDirVal("dirFeaturesVolumeVal", volCfg + " 阶 · 已生效", "ok", "");
   } else {
     setDirVal(
@@ -446,10 +458,13 @@ export function renderSubpageSummaries(d) {
   }
 
   // 11. 电池解容（底压校准）
-  if (d.CFG_SHUTDOWN_ENABLE !== "0") {
-    var sdMv = Math.round(num(d.CFG_GAUGE_SHUTDOWN_VOLTAGE, 2800));
+  var sd = resolveShutdownView(d);
+  if (sd.on) {
     var termTag = d.CFG_SHUTDOWN_TERM_ENABLE === "1" ? " · 含截止" : "";
-    setDirVal("dirFeaturesJierongVal", sdMv + "mV" + termTag, "ok");
+    var sdTxt = sd.mv + "mV" + (sd.real ? " · 实读" : "") + (sd.mismatch ? ("（目标 " + sd.cfgMv + "）") : "") + termTag;
+    setDirVal("dirFeaturesJierongVal", sdTxt, (sd.real && !sd.mismatch) ? "ok" : "warn");
+  } else if (sd.real) {
+    setDirVal("dirFeaturesJierongVal", "未强制 · 实读 " + sd.mv + "mV", "muted");
   } else {
     setDirVal("dirFeaturesJierongVal", "已关闭", "muted");
   }
@@ -502,6 +517,7 @@ export function renderSubpageSummaries(d) {
 export function initSubpages() {
   mountGuideCards();
   syncTopbar();
+  registerLayerBackGuard("subpage", guardSubpageLeave);
 
   // 委托监听「充电」「功能」「诊断」「设置」四页全部目录入口按钮
   for (var i = 0; i < MANAGED_TABS.length; i++) {

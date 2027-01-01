@@ -11,6 +11,9 @@ if [ -z "$MODDIR" ]; then
     [ -d "$MODDIR" ] || { [ -d /data/adb/modules/menghua_ace5pro ] && MODDIR=/data/adb/modules/menghua_ace5pro; }
 fi
 CORE="$MODDIR/bin/menghua_core"
+if [ -f "$CORE" ] && [ ! -x "$CORE" ]; then
+    chmod 0755 "$CORE" 2>/dev/null || true
+fi
 if [ ! -x "$CORE" ]; then
     echo "menghua_tempo: missing $CORE" >&2
     exit 1

@@ -1,6 +1,6 @@
 /* 梦华萤律（Menghua Tempo）WebUI —— main 模块（由 webroot-src 构建为 webroot/app.js） */
 import { CSV_SERIES_META, DISPLAY_OC_SKIP_TEXT, FORM_FIELDS, POLL_MS, ZRAM_ALGO_DESC, parseHzCsv } from "./constants.js";
-import { $, enqueueMutation, execAsync, formatCmdError, isCmdOk, isValidCsvName, num, onEl, openExternal, parseKV, sh } from "./bridge.js";
+import { $, enqueueMutation, execAsync, formatCmdError, isCmdOk, isValidCsvName, num, onEl, openExternal, parseKV, sh, shArgs } from "./bridge.js";
 import { isBuiltinLz4kdsAllowed, isPkr110Device } from "./registry.js";
 import { hooks, runtime, setBusy, state } from "./state.js";
 import { afterSlide, bindBackTop, bindBottomSafePadWatchers, bindEdgeBackSwipe, bindLayerBack, bindSwipe, closeModal, closeOptionSheet, dSvgRect, initAccent, initDensity, initFontScale, initInteractionGestures, initSubcardStyle, initTabs, initTheme, initUiStyle, isOptionSheetOpen, openModal, openOptionSheet, setDiagActivate, setFieldError, setSwitch, switchTab, syncUiPrefsFromModule, toast, tryFullscreen } from "./ui-core.js";
@@ -15,7 +15,7 @@ import { applyHomeLayout, closeHomeEditSheet, closePendingSheet, initPersonalize
 import { bindUpdate, bindWizard, closeVoterSheet, copyVoterSnapshot, exportDiagBundle, loadAdvInfo, loadDiag, loadLogs, loadNodes, maybeStartWizard, openVoterSheet, refreshVoterSheet, renderLogs, runConflictScan, shareLastDiagBundle, triggerLoadDiag } from "./diag.js";
 import { bindShellIntegration, refreshShellApkProbe } from "./shell.js";
 import { closeCropModal, initWallpaper } from "./wallpaper.js";
-import { appChargeProfileLabel, formatClockHm, normalizeHmInput, pps55wViewState, resolveLimitNodeCandidate, resolveLimitNodeName, validateNightWindow } from "./strategy.js";
+import { appChargeProfileLabel, cellSeriesLabel, formatClockHm, normalizeHmInput, pps55wViewState, resolveLimitNodeCandidate, resolveLimitNodeName, validateNightWindow } from "./strategy.js";
 
 function copyAboutText(val, label) {
   var tipOk = "已复制" + (label ? (label + "：") : "：") + val;
@@ -147,7 +147,8 @@ function bindCardJumps() {
     var d = state.status || {};
     var at = state.lastStatusAt ? formatClockHm(state.lastStatusAt) : "—";
     var ib = d.IBAT_MA || "—";
-    toast("采样 " + at + " · 2S 整包功率 · 电池电流 " + ib + " mA（负值充入 / 正值流出）");
+    var cs = cellSeriesLabel(d);
+    toast("采样 " + at + " · " + (cs ? (cs + " ") : "") + "整包功率 · 电池电流 " + ib + " mA（负值充入 / 正值流出）");
   });
 
   // Hero 4 枚状态胶囊全量跳转
@@ -425,20 +426,18 @@ function bindEvents() {
       var next = prevVal === "1" ? "0" : "1";
       setSwitch("chargeEnableSwitch", next === "1");
       state.status.CFG_CHARGE_ENABLE = next;
-      var ok = await applyConfPairs(["CHARGE_ENABLE=" + next], {
+      await applyConfPairs(["CHARGE_ENABLE=" + next], {
         quiet: true,
         revertOnFail: true,
         keepDirty: true,
+        successMsg: next === "1"
+          ? "已启用充电接管控制（约 3 秒内恢复接管）"
+          : "已关闭充电接管控制：仅停用充电控流与 cvchg.ko，ZRAM / 触控 / 高刷 / 解容等独立功能不受影响",
         onRollback: function () {
           if (state.status) state.status.CFG_CHARGE_ENABLE = prevVal;
           setSwitch("chargeEnableSwitch", prevVal === "1");
         }
       });
-      if (ok) {
-        toast(next === "1"
-          ? "已启用充电接管控制（约 3 秒内恢复接管）"
-          : "已关闭充电接管控制：仅停用充电控流与 cvchg.ko，ZRAM / 触控 / 高刷 / 解容等独立功能不受影响");
-      }
     });
   });
 
@@ -449,16 +448,16 @@ function bindEvents() {
       var next = prevVal === "1" ? "0" : "1";
       setSwitch("shutdownTermSwitch", next === "1");
       state.status.CFG_SHUTDOWN_TERM_ENABLE = next;
-      var ok = await applyConfPairs(["SHUTDOWN_TERM_ENABLE=" + next], {
+      await applyConfPairs(["SHUTDOWN_TERM_ENABLE=" + next], {
         quiet: true,
         revertOnFail: true,
         keepDirty: true,
+        successMsg: next === "1" ? "已开启高级：同时修改电量计截止电压" : "已关闭：电量计截止电压释放回原厂",
         onRollback: function () {
           if (state.status) state.status.CFG_SHUTDOWN_TERM_ENABLE = prevVal;
           setSwitch("shutdownTermSwitch", prevVal === "1");
         }
       });
-      if (ok) toast(next === "1" ? "已开启高级：同时修改电量计截止电压" : "已关闭：电量计截止电压释放回原厂");
     });
   });
 
@@ -471,16 +470,18 @@ function bindEvents() {
       var mode = state.status.CFG_LOW_BATT_HOLD_MODE === "dumpsys" ? "dumpsys" : "native";
       setSwitch("lowBattSwitch", next === "1");
       state.status.CFG_LOW_BATT_HOLD_ENABLE = next;
-      var ok = await applyConfPairs(["LOW_BATT_HOLD_ENABLE=" + next], {
+      await applyConfPairs(["LOW_BATT_HOLD_ENABLE=" + next], {
         quiet: true,
         revertOnFail: true,
         keepDirty: true,
+        successMsg: next === "1"
+          ? (mode === "native" ? "已开启防超级省电（原生策略）" : "已开启防超级省电（电量伪装）")
+          : "已关闭防超级省电",
         onRollback: function () {
           if (state.status) state.status.CFG_LOW_BATT_HOLD_ENABLE = prevVal;
           setSwitch("lowBattSwitch", prevVal === "1");
         }
       });
-      if (ok) toast(next === "1" ? (mode === "native" ? "已开启防超级省电（原生策略）" : "已开启防超级省电（电量伪装）") : "已关闭防超级省电");
     });
   });
 
@@ -495,17 +496,17 @@ function bindEvents() {
       enqueueMutation(async function () {
         var prev = state.status.CFG_LOW_BATT_HOLD_MODE === "dumpsys" ? "dumpsys" : "native";
         state.status.CFG_LOW_BATT_HOLD_MODE = mode;
-        renderStatus(state.status);
-        var ok = await applyConfPairs(["LOW_BATT_HOLD_MODE=" + mode], {
+        renderStatus(state.status, { cached: true });
+        await applyConfPairs(["LOW_BATT_HOLD_MODE=" + mode], {
           quiet: true,
           revertOnFail: true,
           keepDirty: true,
+          successMsg: mode === "native" ? "已切换为原生策略" : "已切换为电量伪装",
           onRollback: function () {
             if (state.status) state.status.CFG_LOW_BATT_HOLD_MODE = prev;
-            renderStatus(state.status);
+            renderStatus(state.status, { cached: true });
           }
         });
-        if (ok) toast(mode === "native" ? "已切换为原生策略" : "已切换为电量伪装");
       });
     });
   })();
@@ -536,7 +537,7 @@ function bindEvents() {
     var prevRate = num(state.status.CFG_TOUCH_RATE, 360);
     state.status.CFG_TOUCH_RATE = String(rate);
     state.touchCustomOpen = false;
-    renderTouchRate(rate, state.status.TOUCH_AVAILABLE === "1", state.status.CFG_TOUCH_ENABLE === "1");
+    renderTouchRate(rate, state.status.TOUCH_AVAILABLE === "1", state.status.CFG_TOUCH_ENABLE === "1", num(state.status.TOUCH_RATE, rate));
     enqueueMutation(async function () {
       await applyConfPairs(["TOUCH_RATE=" + rate], {
         quiet: true,
@@ -545,7 +546,7 @@ function bindEvents() {
         successMsg: "触控采样率已设置为 " + rate + "Hz",
         onRollback: function () {
           if (state.status) state.status.CFG_TOUCH_RATE = String(prevRate);
-          renderTouchRate(prevRate, state.status.TOUCH_AVAILABLE === "1", state.status.CFG_TOUCH_ENABLE === "1");
+          renderTouchRate(prevRate, state.status.TOUCH_AVAILABLE === "1", state.status.CFG_TOUCH_ENABLE === "1", num(state.status.TOUCH_RATE, prevRate));
         }
       });
     });
@@ -560,15 +561,18 @@ function bindEvents() {
       state.status.CFG_TOUCH_ENABLE = next;
       var pairs = ["TOUCH_ENABLE=" + next];
       if (next === "1") pairs.push("TOUCH_RATE=" + num(state.status.CFG_TOUCH_RATE, 360));
+      var touchXml = (isPkr110Device(state.status) && (state.status.DEVICE_MODEL || state.status.DEVICE_TIER))
+        ? "；PKR110 静态触控 XML 需重启后生效"
+        : "；当前机型不挂载 24811 静态触控 XML";
       await applyConfPairs(pairs, {
         quiet: true,
         revertOnFail: true,
         keepDirty: true,
         successMsg: next === "1"
           ? (state.status.TOUCH_AVAILABLE === "1"
-              ? "触控优化已开启；采样率立即生效，XML 触控参数需重启后生效"
-              : "触控优化已开启；未检测到 touchHidlTest，仅 XML 触控参数会在重启后尝试挂载")
-          : "触控优化已关闭；已恢复原厂 120Hz，XML 挂载将在下次开机时跳过",
+              ? ("触控优化已开启；采样率立即生效" + touchXml)
+              : ("触控优化已开启；未检测到 touchHidlTest" + touchXml))
+          : ("触控优化已关闭；已恢复原厂 120Hz" + touchXml),
         onRollback: function () {
           if (state.status) state.status.CFG_TOUCH_ENABLE = prevVal;
           setSwitch("touchSwitch", prevVal === "1");
@@ -734,7 +738,7 @@ function bindEvents() {
     var pkg = RULE_EDIT.pkg, rate = RULE_EDIT.rate;
     if (!pkg) return;
     enqueueMutation(async function () {
-      var res = await execAsync(sh("touch_rules add '" + pkg + "' " + rate));
+      var res = await execAsync(shArgs(["touch_rules", "add", pkg, String(rate)]));
       var kv = parseKV(res.out);
       if (isCmdOk(res, kv)) {
         toast(pkg + " \u2192 " + rate + "Hz");
@@ -752,7 +756,7 @@ function bindEvents() {
       var pkg = inp ? String(inp.value || "").trim() : "";
       if (!/^[A-Za-z0-9_.]+$/.test(pkg)) { toast("包名格式不对"); return; }
       var rate = state.touchRuleRate || 120;
-      var res = await execAsync(sh("touch_rules add '" + pkg + "' " + rate));
+      var res = await execAsync(shArgs(["touch_rules", "add", pkg, String(rate)]));
       var kv = parseKV(res.out);
       if (isCmdOk(res, kv)) {
         clearTouchRuleDeleteError(pkg);
@@ -774,7 +778,7 @@ function bindEvents() {
   function execDeleteTouchRule(pkg) {
     if (!pkg) return;
     enqueueMutation(async function () {
-      var res = await execAsync(sh("touch_rules del '" + pkg + "'"));
+      var res = await execAsync(shArgs(["touch_rules", "del", pkg]));
       var kv = parseKV(res.out);
       if (isCmdOk(res, kv)) {
         clearTouchRuleDeleteError(pkg);
@@ -877,6 +881,9 @@ function bindEvents() {
       if (!ok && state.status) {
         state.status.CFG_MEDIA_VOLUME_STEPS = String(prev);
         renderVolumeControls(state.status);
+      } else if (ok) {
+        var vinp = $("inVolumeSteps");
+        if (vinp && vinp.dataset) delete vinp.dataset.userEdited;
       }
     });
   }
@@ -897,6 +904,8 @@ function bindEvents() {
       }
       var steps = Number(v);
       if (!isFinite(steps) || (steps !== 0 && (steps < 5 || steps > 100))) return;
+      var vinp2 = $("inVolumeSteps");
+      if (vinp2 && vinp2.dataset) delete vinp2.dataset.userEdited;
       applyVolumeSteps(steps);
     });
   })();
@@ -917,6 +926,9 @@ function bindEvents() {
       e.preventDefault();
       if ($("volumeApplyBtn")) $("volumeApplyBtn").click();
     }
+  });
+  onEl("inVolumeSteps", "input", function () {
+    if (this && this.dataset) this.dataset.userEdited = "1";
   });
 
   // Tab 2 ZRAM：开关 / 容量 / 算法；开启或变更后由后端立即重建 zram0
@@ -1742,7 +1754,7 @@ function bindEvents() {
       if ($("healthSheet") && !$("healthSheet").hidden) { closeHealthSheet(); return; }
       if ($("csvSheet") && !$("csvSheet").hidden) { closeCsvSheet(); return; }
       if ($("csvModalBackdrop") && !$("csvModalBackdrop").hidden) { closeCsvModal(); return; }
-      if (isSubpageOpen()) closeSubpage();
+      if (isSubpageOpen()) requestSubpageBack();
     }
   });
 
@@ -1754,7 +1766,7 @@ function bindEvents() {
     if (!isValidCsvName(bn)) { toast("无效的记录文件名"); return; }
     setBusy(true);
     try {
-      var res = await execAsync(sh("export csv '" + bn + "'"));
+      var res = await execAsync(shArgs(["export", "csv", bn]));
       var kv = parseKV(res.out);
       toast(isCmdOk(res, kv) ? ("已导出: " + kv.PATH) : formatCmdError(res, kv, "导出失败"));
     } finally { setBusy(false); }
@@ -1897,7 +1909,8 @@ function bindEvents() {
       ],
       onSelect: function (v) {
         enqueueMutation(async function () {
-          var res = await execAsync(sh("proto_preset set " + v));
+          if (["auto", "ufcs", "pps", "svooc"].indexOf(v) < 0) { toast("无效的协议预设"); return; }
+          var res = await execAsync(shArgs(["proto_preset", "set", v]));
           var kv = parseKV(res.out);
           if (!isCmdOk(res, kv)) { toast(formatCmdError(res, kv, "设置协议预设失败")); return; }
           if (kv.DEFERRED_HIGH_TEMP === "1") toast("已记录；高温退回原厂期间暂不同步硬件节点");
@@ -2075,7 +2088,7 @@ function bindEvents() {
       var pkg = inp ? String(inp.value || "").trim() : "";
       if (!/^[A-Za-z0-9_.]{1,128}$/.test(pkg)) { toast("请输入合法包名（字母/数字/_/.)"); return; }
       var prof = state.appChargeProfile || "gentle";
-      var res = await execAsync(sh("app_charge_rules add " + pkg + " " + prof));
+      var res = await execAsync(shArgs(["app_charge_rules", "add", pkg, prof]));
       var kv = parseKV(res.out);
       if (!isCmdOk(res, kv)) { toast(formatCmdError(res, kv, "保存规则失败")); return; }
       toast("规则已保存：" + pkg + " · " + appChargeProfileLabel(prof));
@@ -2101,8 +2114,9 @@ function bindEvents() {
     if (!btn) return;
     var pkg = btn.getAttribute("data-del-pkg");
     if (!pkg) return;
+    if (!/^[A-Za-z0-9_.]{1,128}$/.test(pkg)) { toast("包名格式无效"); return; }
     enqueueMutation(async function () {
-      var res = await execAsync(sh("app_charge_rules del " + pkg));
+      var res = await execAsync(shArgs(["app_charge_rules", "del", pkg]));
       var kv = parseKV(res.out);
       if (!isCmdOk(res, kv)) { toast(formatCmdError(res, kv, "删除规则失败")); return; }
       toast("已删除规则：" + pkg);
@@ -2147,7 +2161,7 @@ hooks.openPresetSheet = openPresetSheet;
 hooks.openBatteryDetail = openBatteryDetail;
 hooks.requestSubpageBack = requestSubpageBack;
 window.addEventListener("mht:home-warn-change", function () {
-  if (state.status) renderStatus(state.status);
+  if (state.status) renderStatus(state.status, { cached: true });
   refreshPendingBadge(state.status || {});
 });
 hooks.discardDrafts = function () {
@@ -2159,7 +2173,7 @@ hooks.discardDrafts = function () {
 };
 hooks.onSubpageOpen = function (key) {
   if (key === "overview:battery_detail") {
-    renderBatteryDetail(state.status || {});
+    renderBatteryDetail(state.statusFailed ? {} : (state.status || {}));
   } else if (key === "diag:adv") {
     loadAdvInfo(false).catch(function () {});
   } else if (key === "diag:hooks") {
@@ -2247,9 +2261,17 @@ syncUiPrefsFromModule().then(function (migrated) {
 loadStatus(true).catch(function () {});
 setTimeout(function () { refreshShellApkProbe(); }, 600);
 maybeStartWizard();
-loadTouchRules().catch(function () {});
-loadAppChargeRules().catch(function () {});
-loadAppNames().then(function () { loadTouchRules().catch(function () {}); }).catch(function () {});
+loadAppNames()
+  .then(function () {
+    return Promise.all([
+      loadTouchRules().catch(function () {}),
+      loadAppChargeRules().catch(function () {})
+    ]);
+  })
+  .catch(function () {
+    loadTouchRules().catch(function () {});
+    loadAppChargeRules().catch(function () {});
+  });
 
 setInterval(function () {
   if (!document.hidden) loadStatus(false);

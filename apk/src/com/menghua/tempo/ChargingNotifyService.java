@@ -55,6 +55,11 @@ public final class ChargingNotifyService extends Service {
     private static final int NOTIF_SUMMARY_ID = 20403;
     private static final long INTERVAL_SCREEN_ON_MS = 4000L;
     private static final long INTERVAL_SCREEN_OFF_MS = 20000L;
+    /** 连续读取失败达到该次数后开始指数退避，避免 Root 失权时无限 4s 空转。 */
+    private static final int FAIL_BACKOFF_START = 3;
+    /** 连续失败上限：达到后停止服务（不发小结），等待下一次合法触发再启动。 */
+    private static final int FAIL_STOP_LIMIT = 15;
+    private static final long FAIL_BACKOFF_MAX_MS = 60000L;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ShellExecutor shell = new ShellExecutor();
@@ -65,6 +70,10 @@ public final class ChargingNotifyService extends Service {
     private BroadcastReceiver powerReceiver;
     private volatile boolean running = false;
     private volatile boolean screenOn = true;
+    /** 用户/调用方显式停服（通知按钮、ACTION_STOP、关闭开关）时置 true，onDestroy 不再补发小结。 */
+    private volatile boolean manualStopRequested = false;
+    /** 仅在调度线程与主线程竞争读，全部读写都在 notifLock 内完成。 */
+    private int consecutiveFailures = 0;
 
     // 本次插电会话轻量内存统计（供拔线瞬间推送一行小战报，不写盘、不常驻）
     private long sessionStartMs = 0L;
@@ -131,6 +140,7 @@ public final class ChargingNotifyService extends Service {
         }
 
         if (ACTION_STOP_BUTTON.equals(action)) {
+            manualStopRequested = true;
             try {
                 ShellState.prefs(this).edit()
                         .putBoolean(ShellState.KEY_LIVE_NOTIFY, false).commit();
@@ -140,10 +150,14 @@ public final class ChargingNotifyService extends Service {
             return START_NOT_STICKY;
         }
         if (ACTION_STOP.equals(action)) {
+            manualStopRequested = true;
             stopLive(true);
             return START_NOT_STICKY;
         }
         if (!ShellState.isLiveNotifyEnabled(this) || !ShellState.isPlugged(this)) {
+            if (!ShellState.isLiveNotifyEnabled(this)) {
+                manualStopRequested = true;
+            }
             stopLive(false);
             return START_NOT_STICKY;
         }
@@ -157,13 +171,15 @@ public final class ChargingNotifyService extends Service {
     }
 
     private void resetSessionStats() {
-        sessionStartMs = System.currentTimeMillis();
-        sessionStartSoc = -1;
-        sessionLastSoc = -1;
-        sessionPeakW = 0.0;
-        sessionPeakTempC = 0.0;
-        sessionSamples = 0;
-        summarySentForSession = false;
+        synchronized (notifLock) {
+            sessionStartMs = System.currentTimeMillis();
+            sessionStartSoc = -1;
+            sessionLastSoc = -1;
+            sessionPeakW = 0.0;
+            sessionPeakTempC = 0.0;
+            sessionSamples = 0;
+            summarySentForSession = false;
+        }
     }
 
     private void handleQuickActionAsync(final String action) {
@@ -204,7 +220,14 @@ public final class ChargingNotifyService extends Service {
 
     @Override
     public void onDestroy() {
+        boolean needFallbackSummary = false;
         synchronized (notifLock) {
+            boolean wasRunning = running;
+            if (wasRunning && !manualStopRequested && !summarySentForSession
+                    && !ShellState.isPlugged(this)) {
+                summarySentForSession = true;
+                needFallbackSummary = true;
+            }
             running = false;
             try {
                 NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
@@ -213,6 +236,12 @@ public final class ChargingNotifyService extends Service {
                 }
             } catch (Throwable ignored) {
             }
+        }
+        if (needFallbackSummary) {
+            // stopService / am stopservice 直达 onDestroy 会跳过 stopLive()，
+            // 非手动停服且确认已拔线时兜底补发一次拔线小结并刷新桌面小组件。
+            maybePostUnplugSummary();
+            TempoWidgetProvider.requestAsyncUpdate(getApplicationContext(), false);
         }
         synchronized (this) {
             if (pending != null) {
@@ -301,6 +330,9 @@ public final class ChargingNotifyService extends Service {
                     String a = intent.getAction();
                     if (Intent.ACTION_POWER_DISCONNECTED.equals(a)) {
                         stopLive(true);
+                        TempoWidgetProvider.requestAsyncUpdate(getApplicationContext(), false);
+                    } else if (Intent.ACTION_POWER_CONNECTED.equals(a)) {
+                        TempoWidgetProvider.requestAsyncUpdate(getApplicationContext(), false);
                     } else if (Intent.ACTION_SCREEN_ON.equals(a)) {
                         screenOn = true;
                         scheduleNext(0L);
@@ -312,6 +344,7 @@ public final class ChargingNotifyService extends Service {
             };
             IntentFilter f = new IntentFilter();
             f.addAction(Intent.ACTION_POWER_DISCONNECTED);
+            f.addAction(Intent.ACTION_POWER_CONNECTED);
             f.addAction(Intent.ACTION_SCREEN_ON);
             f.addAction(Intent.ACTION_SCREEN_OFF);
             if (Build.VERSION.SDK_INT >= 33) {
@@ -351,7 +384,30 @@ public final class ChargingNotifyService extends Service {
     }
 
     private long intervalMs() {
-        return screenOn ? INTERVAL_SCREEN_ON_MS : INTERVAL_SCREEN_OFF_MS;
+        long base = screenOn ? INTERVAL_SCREEN_ON_MS : INTERVAL_SCREEN_OFF_MS;
+        int failures;
+        synchronized (notifLock) {
+            failures = consecutiveFailures;
+        }
+        if (failures < FAIL_BACKOFF_START) {
+            return base;
+        }
+        int shift = Math.min(failures - FAIL_BACKOFF_START + 1, 4);
+        long backoff = base << shift;
+        return backoff > FAIL_BACKOFF_MAX_MS ? FAIL_BACKOFF_MAX_MS : backoff;
+    }
+
+    /** 记录一次 status 读取失败；达到上限后停止服务，杜绝 Root 失权时无限空转。 */
+    private void onSampleFailed() {
+        int failures;
+        synchronized (notifLock) {
+            consecutiveFailures++;
+            failures = consecutiveFailures;
+        }
+        if (failures >= FAIL_STOP_LIMIT) {
+            Log.w(TAG, "status 连续读取失败 " + failures + " 次，停止实时通知服务");
+            postStop(false);
+        }
     }
 
     private void refreshOnce() {
@@ -371,7 +427,11 @@ public final class ChargingNotifyService extends Service {
                 ShellState.buildWebuiCmd(modDir, "status") + " 2>&1", 15000L);
         Map<String, String> kv = r.code == 0 ? ShellState.parseKv(r.out) : null;
         if (kv == null || !"ok".equals(kv.get("RESULT"))) {
+            onSampleFailed();
             return;
+        }
+        synchronized (notifLock) {
+            consecutiveFailures = 0;
         }
         if ("0".equals(kv.get("WIRED_ONLINE"))) {
             postStop(true);
@@ -439,8 +499,22 @@ public final class ChargingNotifyService extends Service {
             if (!ShellState.isPlugSummaryEnabled(this) || !ShellState.hasNotifPermission(this)) {
                 return;
             }
-            long elapsedSec = (System.currentTimeMillis() - sessionStartMs) / 1000L;
-            if (sessionSamples < 3 || elapsedSec < 30L) {
+            long startMs;
+            int startSoc;
+            int lastSoc;
+            double peakW;
+            double peakTempC;
+            int samples;
+            synchronized (notifLock) {
+                startMs = sessionStartMs;
+                startSoc = sessionStartSoc;
+                lastSoc = sessionLastSoc;
+                peakW = sessionPeakW;
+                peakTempC = sessionPeakTempC;
+                samples = sessionSamples;
+            }
+            long elapsedSec = (System.currentTimeMillis() - startMs) / 1000L;
+            if (samples < 3 || elapsedSec < 30L) {
                 return;
             }
             String durText;
@@ -451,13 +525,13 @@ public final class ChargingNotifyService extends Service {
             } else {
                 durText = elapsedSec + "秒";
             }
-            String socRange = (sessionStartSoc >= 0 && sessionLastSoc >= 0)
-                    ? (sessionStartSoc + "% → " + sessionLastSoc + "%")
-                    : (sessionLastSoc >= 0 ? ("至 " + sessionLastSoc + "%") : "已拔线");
+            String socRange = (startSoc >= 0 && lastSoc >= 0)
+                    ? (startSoc + "% → " + lastSoc + "%")
+                    : (lastSoc >= 0 ? ("至 " + lastSoc + "%") : "已拔线");
             String title = "本次充电结束：" + socRange + "（" + durText + "）";
             String body = String.format(Locale.US,
                     "峰值 %.1f W · 最高温 %.1f°C · 点击查看会话曲线",
-                    sessionPeakW, sessionPeakTempC);
+                    peakW, peakTempC);
 
             Intent open = new Intent(this, MainActivity.class);
             open.setAction("com.menghua.tempo.action.OPEN_TARGET");
@@ -500,20 +574,22 @@ public final class ChargingNotifyService extends Service {
             boolean compact = ShellState.NOTIFY_MODE_COMPACT.equals(
                     ShellState.getLiveNotifyMode(this));
 
-            // 累加本次会话峰值统计
-            if (soc >= 0) {
-                if (sessionStartSoc < 0) {
-                    sessionStartSoc = soc;
+            // 累加本次会话峰值统计（与 stopLive/onDestroy/maybePostUnplugSummary 共享 notifLock）
+            synchronized (notifLock) {
+                if (soc >= 0) {
+                    if (sessionStartSoc < 0) {
+                        sessionStartSoc = soc;
+                    }
+                    sessionLastSoc = soc;
                 }
-                sessionLastSoc = soc;
+                if (!netDischarging && powerW > sessionPeakW) {
+                    sessionPeakW = powerW;
+                }
+                if (tempC > sessionPeakTempC) {
+                    sessionPeakTempC = tempC;
+                }
+                sessionSamples++;
             }
-            if (!netDischarging && powerW > sessionPeakW) {
-                sessionPeakW = powerW;
-            }
-            if (tempC > sessionPeakTempC) {
-                sessionPeakTempC = tempC;
-            }
-            sessionSamples++;
 
             String rawPhase = kv.get("CTL_PHASE");
             String phase = chargeDisabled ? "未启用模块控充" : phaseLabel(rawPhase);
@@ -605,47 +681,14 @@ public final class ChargingNotifyService extends Service {
         }
     }
 
-    /** 简洁模式首词：常规控充态统一为「充电中」，保护/暂停/旁路保留直观状态名。 */
+    /** 简洁模式首词：统一走 ShellState 共享相位映射（N02），与桌面小组件同源。 */
     private static String compactPhaseLead(String phase) {
-        if (phase == null) return "充电中";
-        if ("charge_limit".equals(phase)) return "已达停充上限";
-        if ("terminated".equals(phase)) return "已充满";
-        if ("bypass".equals(phase) || "app_bypass".equals(phase)) return "旁路供电";
-        if ("high_temp".equals(phase)) return "高温退回";
-        if ("failsafe".equals(phase) || "failsafe_latched".equals(phase)) return "过压保护停充";
-        if ("stopped".equals(phase)) return "未启用模块控充";
-        if ("low_temp".equals(phase)) return "低温保护";
-        return "充电中";
+        return ShellState.phaseLeadCompact(phase);
     }
 
+    /** 详细模式相位文案：统一走 ShellState 共享相位映射（N02）。 */
     private static String phaseLabel(String phase) {
-        if (phase == null) {
-            return "充电中";
-        }
-        if ("engaged".equals(phase)) return "恒压控制中";
-        if ("cv_only".equals(phase)) return "恒压收尾";
-        if ("high_temp".equals(phase)) return "高温退回";
-        if ("bypass".equals(phase)) return "旁路供电";
-        if ("failsafe".equals(phase)) return "过压锁存停充";
-        if ("terminated".equals(phase)) return "已充满/终止";
-        if ("stopped".equals(phase)) return "未启用模块控充";
-        if ("waiting_plug".equals(phase)) return "等待插电";
-        if ("boot_delay".equals(phase)) return "开机延迟";
-        if ("drop_latched".equals(phase)) return "掉电锁存";
-        if ("no_cap".equals(phase)) return "无可用上限";
-        if ("unsupported".equals(phase)) return "协议不支持";
-        if ("hard_red".equals(phase)) return "硬红线保护";
-        if ("emerg".equals(phase)) return "紧急限流";
-        if ("bus_drop".equals(phase)) return "总线掉压";
-        if ("charge_limit".equals(phase)) return "已达停充上限";
-        if ("app_bypass".equals(phase)) return "应用联动旁路";
-        if ("failsafe_latched".equals(phase)) return "过压熔断退回";
-        if ("low_temp".equals(phase)) return "低温保护";
-        if ("adsp_assist".equals(phase)) return "温控加速";
-        if ("pd_boost".equals(phase)) return "PD 提速控充";
-        if ("waiting_hv".equals(phase)) return "5V 涓流未升压";
-        if ("idle".equals(phase)) return "待机";
-        return "充电中";
+        return ShellState.phaseLabel(phase);
     }
 
     private Notification buildNotification(String title, String text, boolean useBigText,
@@ -676,8 +719,7 @@ public final class ChargingNotifyService extends Service {
         // 动态快捷切档双按钮（仅在控充已启用且非高温/过压保护期展示）
         if (kv != null && !"0".equals(kv.get("CFG_CHARGE_ENABLE"))) {
             String ph = kv.get("CTL_PHASE");
-            boolean inProt = "high_temp".equals(ph) || "failsafe".equals(ph)
-                    || "failsafe_latched".equals(ph);
+            boolean inProt = ShellState.isProtectPhase(ph);
             if (!inProt) {
                 boolean tempFullOn = "1".equals(kv.get("TEMP_FULL_ONCE_ACTIVE"));
                 boolean limitPaused = "charge_limit".equals(ph);

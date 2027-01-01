@@ -119,7 +119,28 @@
     restore_failed: "还原原生策略文件失败，已安全保留备份",
     apply_failed: "写入成功，但立即应用到内核节点失败",
     invalid_zram_size: "无效的 ZRAM 容量（0 仅限内置 LZ4KDS 模式代表厂商默认，普通算法请填 512–32768 MB）",
-    read_failed: "读取现有规则文件失败，已中止操作以保护原有列表"
+    read_failed: "读取现有规则文件失败，已中止操作以保护原有列表",
+    cvchg_not_loaded: "充电内核模块（cvchg.ko）未加载",
+    bad_pkg: "包名格式无效（仅支持字母、数字、下划线和点）",
+    bad_rate: "触控采样率无效（需为 60–1000 的整数）",
+    bad_profile: "前台应用充电档位无效",
+    bad_action: "应用名称操作类型无效",
+    unknown_action: "不支持的操作类型",
+    empty_name: "应用名称不能为空",
+    no_apk: "未找到内置 APK 安装包，模块文件可能不完整",
+    bad_apk: "内置 APK 文件为空或不可读，请重刷完整模块包",
+    install_failed: "桌面入口 APK 安装失败（可展开详情查看 pm 返回原因）",
+    uninstall_failed: "桌面入口卸载失败",
+    service_start_failed: "充电控制服务启动失败，请查看运行日志或重启设备",
+    already_applied: "当前已处于防超级省电接管状态，请先恢复原厂策略后再备份",
+    backup_failed: "原厂防超级省电策略备份失败，已取消本次操作",
+    invalid_json: "界面偏好数据格式无效，未写入",
+    archive_failed: "压缩打包失败（tar 命令返回错误）",
+    tmp_dir_unavailable: "临时目录创建失败，请检查存储空间或权限",
+    rename_failed: "诊断包生成后重命名失败，请检查存储空间或挂载状态",
+    empty_image: "图片内容为空，请重新选择图片",
+    invalid_base64: "图片编码数据无效，请换一张图片重试",
+    invalid_path: "壁纸文件路径无效"
   };
   var CSV_SERIES_META = [
     { key: "power", label: "功率", unit: "W", color: "var(--mx-primary)", dec: 1 },
@@ -511,7 +532,7 @@
       title: "电池全部数据",
       badge: "只读体检",
       guide: {
-        what: "并列对比系统表显健康度与模型反推健康度、设计/满充容量、Qmax 与历史 CSV 积分、双电芯电压与浮充下调量。",
+        what: "并列对比系统表显健康度与模型反推健康度、设计/满充容量、Qmax 与历史 CSV 积分、电芯电压（2S 机型含双芯压差）与浮充下调量。",
         recommend: "日常仅需关注模型反推健康度与趋势变化；不同口径（电量计 / 设备树模型 / 会话库仑积分）天然存在小幅偏差，建议结合多份有效满充会话综合参考。",
         effect: "纯只读展示与本地纯文本摘要复制，不写入任何电池或充电控制节点。"
       }
@@ -601,9 +622,9 @@
       title: "触控采样率优化",
       badge: "即时 / 重启",
       guide: {
-        what: "通过 touchHidlTest 写入目标触控采样率并挂载触控 XML 参数，支持按前台应用自动切换省电档与游戏高刷档。",
+        what: "通过 touchHidlTest 写入目标触控采样率；24811 静态触控 XML 仅 PKR110 机型开机挂载，外机自动跳过，支持按前台应用自动切换省电档与游戏高刷档。",
         recommend: "日常推荐全局 240Hz 或 360Hz；若在意续航，展开「按应用切换采样率」设全局 120Hz、仅给竞技游戏单独添加 360Hz 规则。",
-        effect: "采样率与按应用规则即时生效（轮询约 2 秒切换）；XML 触控挂载随总开关在下次重启后生效。"
+        effect: "采样率与按应用规则即时生效（轮询约 2 秒切换）；PKR110 的 24811 静态触控 XML 随总开关在下次重启后生效。"
       }
     },
     "features:volume": {
@@ -818,7 +839,15 @@
     });
   }
   function sh(args) {
-    return "sh " + moduleDir + "/bin/menghua_tempo_webui.sh " + args;
+    var script = shQuote(moduleDir + "/bin/menghua_tempo_webui.sh");
+    return "sh " + script + (args ? " " + args : "");
+  }
+  function shArgs(argv) {
+    var parts = [];
+    var list = Array.isArray(argv) ? argv : [];
+    for (var i = 0;i < list.length; i++)
+      parts.push(shQuote(list[i]));
+    return "sh " + shQuote(moduleDir + "/bin/menghua_tempo_webui.sh") + (parts.length ? " " + parts.join(" ") : "");
   }
   async function readModuleUiPrefs() {
     if (!hasKsu())
@@ -894,8 +923,12 @@
   function formatCmdError(res, kv, fallbackMsg) {
     var code = kv && (kv.CODE || kv.ERR) || res && res.err || "";
     var base = ERR_MAP[code] || fallbackMsg + (code ? ": " + code : res && res.code !== 0 ? " (exit=" + res.code + ")" : "");
+    var detailMap = {
+      restore_first: "请先恢复原厂策略",
+      shutdown_voltage_rollback_unconfirmed: "回滚结果待确认，请重新读取状态"
+    };
     if (kv && kv.DETAIL)
-      return base + " (" + kv.DETAIL + ")";
+      return base + " (" + (detailMap[kv.DETAIL] || kv.DETAIL) + ")";
     return base;
   }
   function openExternal(scheme, fallback, label) {
@@ -907,51 +940,74 @@
     }
     var settled = false;
     var timers = [];
+    var amFailRe = /Error|Exception|does not exist|Unable to find|Activity class|not found/i;
     function done() {
       settled = true;
       for (var i = 0;i < timers.length; i++)
         clearTimeout(timers[i]);
       timers.length = 0;
     }
-    function toFallback() {
-      if (settled)
-        return;
-      done();
+    function navFallbackWindow() {
+      var w = null;
       try {
-        window.open(fb, "_blank", "noopener");
-      } catch (e) {
+        w = window.open(fb, "_blank", "noopener");
+      } catch (e) {}
+      if (!w) {
         try {
           location.href = fb;
         } catch (e2) {}
       }
-      notifyToast("未能唤起 App，已改用浏览器打开" + (label ? "（" + label + "）" : ""));
     }
-    if (hasKsu()) {
-      execAsync("am start -a android.intent.action.VIEW -d " + shQuote(s) + " 2>&1", 8000).then(function(r) {
-        var outErr = String(r && r.out || "") + String(r && r.err || "");
-        if (r && r.code === 0 && !/Error:/i.test(outErr)) {
+    function openBrowserOnly() {
+      if (hasKsu()) {
+        execAsync("am start -a android.intent.action.VIEW -d " + shQuote(fb) + " 2>&1", 8000).then(function(r) {
+          var outErr = String(r && r.out || "") + String(r && r.err || "");
+          if (r && r.code === 0 && !amFailRe.test(outErr))
+            return;
+          navFallbackWindow();
+        }, navFallbackWindow);
+      } else {
+        navFallbackWindow();
+      }
+    }
+    function toFallback() {
+      if (settled)
+        return;
+      done();
+      openBrowserOnly();
+      notifyToast("未能唤起 App，已尝试改用浏览器打开" + (label ? "（" + label + "）" : ""));
+    }
+    function tryTopNavigation() {
+      try {
+        location.href = s;
+      } catch (e) {
+        toFallback();
+        return;
+      }
+      timers.push(setTimeout(function() {
+        if (document.hidden) {
           done();
           return;
         }
         toFallback();
-      })["catch"](function() {
-        toFallback();
-      });
+      }, 1500));
+    }
+    if (/^https:\/\//i.test(s)) {
+      openBrowserOnly();
       return;
     }
-    try {
-      location.href = s;
-    } catch (e) {
-      toFallback();
+    if (hasKsu()) {
+      execAsync("am start -a android.intent.action.VIEW -d " + shQuote(s) + " 2>&1", 8000).then(function(r) {
+        var outErr = String(r && r.out || "") + String(r && r.err || "");
+        if (r && r.code === 0 && !amFailRe.test(outErr)) {
+          done();
+          return;
+        }
+        tryTopNavigation();
+      })["catch"](tryTopNavigation);
       return;
     }
-    timers.push(setTimeout(function() {
-      if (document.hidden) {
-        done();
-        return;
-      }
-      toFallback();
-    }, 1500));
+    tryTopNavigation();
   }
   var appIconCache = {};
   var appIconCacheCount = 0;
@@ -1062,12 +1118,14 @@
       if (window.ksu && typeof window.ksu.getAppIconBase64 === "function") {
         var uri = String(window.ksu.getAppIconBase64(clean) || "");
         var valid = uri.indexOf("data:image/") === 0 ? uri : "";
-        if (appIconCacheCount >= 256) {
-          appIconCache = {};
-          appIconCacheCount = 0;
+        if (valid) {
+          if (appIconCacheCount >= 256) {
+            appIconCache = {};
+            appIconCacheCount = 0;
+          }
+          appIconCache[clean] = valid;
+          appIconCacheCount++;
         }
-        appIconCache[clean] = valid;
-        appIconCacheCount++;
         return valid;
       }
     } catch (e) {}
@@ -1091,7 +1149,7 @@
       groupSlot: "diag_health",
       title: "电池全部数据",
       techName: "batt_health / deep_spec",
-      shortHint: "查看去虚标健康度、容量对比、双电芯压差与历史趋势。",
+      shortHint: "查看去虚标健康度、容量对比、电芯电压/压差与历史趋势。",
       keywords: ["电池", "健康度", "SOH", "FCC", "Qmax", "FV_DEC", "双电芯", "冰川", "压差", "循环", "趋势"],
       applyTiming: "instant",
       density: "both",
@@ -1208,7 +1266,7 @@
       groupSlot: "features_perf",
       title: "触控采样率优化",
       techName: "TOUCH_RATE / touch_rules",
-      shortHint: "设置全局触控采样率并按前台应用自动切换，XML 开关重启生效。",
+      shortHint: "设置全局触控采样率并按前台应用自动切换；24811 静态触控 XML 仅 PKR110 开机挂载。",
       keywords: ["触控", "采样率", "360", "240", "120", "touch", "游戏"],
       applyTiming: "instant",
       density: "both",
@@ -1351,7 +1409,7 @@
     { id: "thermal_target", confKey: "THERMAL_TARGET", pageId: "charging:thermal", targetElId: "inThermalTarget", groupSlot: "charging_core", title: "温控目标", techName: "THERMAL_TARGET", unit: "°C", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["温度", "温控", "thermal"] },
     { id: "bright_cap_max", confKey: "BRIGHT_SCREEN_CAP_MAX", pageId: "charging:thermal", targetElId: "inBrightCapMax", groupSlot: "charging_core", title: "亮屏电流上限", techName: "BRIGHT_SCREEN_CAP_MAX", unit: "mA", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["亮屏", "快充", "电流"] },
     { id: "screen_off_cap_max", confKey: "SCREEN_OFF_CAP_MAX", pageId: "charging:thermal", targetElId: "inScreenOffCap", groupSlot: "charging_core", title: "息屏电流上限", techName: "SCREEN_OFF_CAP_MAX", unit: "mA", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["息屏", "快充", "电流"] },
-    { id: "pps_55w_ko", confKey: "PPS_55W_KO_ENABLE", pageId: "charging:proto", targetElId: "pps55wKoSwitch", groupSlot: "charging_proto", title: "55W PPS 激活", techName: "PPS_55W_KO_ENABLE", unit: "", applyTiming: "replug", density: "both", deviceScope: "universal", keywords: ["55W", "PPS", "5A"] },
+    { id: "pps_55w_ko", confKey: "PPS_55W_KO_ENABLE", pageId: "charging:proto", targetElId: "pps5aSwitch", groupSlot: "charging_proto", title: "55W PPS 激活", techName: "PPS_55W_KO_ENABLE", unit: "", applyTiming: "replug", density: "both", deviceScope: "universal", keywords: ["55W", "PPS", "5A", "PPS_5A_ENABLE"] },
     { id: "pd_wired_boost", confKey: "PD_WIRED_BOOST_ENABLE", pageId: "charging:proto", targetElId: "pdBoostSwitch", groupSlot: "charging_proto", title: "固定档 PD 9V 提速", techName: "PD_WIRED_BOOST_ENABLE", unit: "", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["PD", "9V", "充电宝", "提速"] },
     { id: "pd_wired_icl", confKey: "PD_WIRED_ICL_MA", pageId: "charging:proto", targetElId: "inPdWiredIcl", groupSlot: "charging_proto", title: "有线输入电流上限", techName: "WIRED_ICL", unit: "mA", applyTiming: "instant", density: "expert", deviceScope: "universal", keywords: ["ICL", "WIRED_ICL", "PD", "输入电流"] },
     { id: "pd_wired_fcc", confKey: "PD_WIRED_FCC_MA", pageId: "charging:proto", targetElId: "inPdWiredFcc", groupSlot: "charging_proto", title: "电池充电电流上限", techName: "WIRED_FCC", unit: "mA", applyTiming: "instant", density: "expert", deviceScope: "universal", keywords: ["FCC", "WIRED_FCC", "PD", "电池电流"] },
@@ -1530,6 +1588,7 @@
     busy: false,
     statusLoadedOnce: false,
     statusFailed: false,
+    statusErrorText: "",
     lastStatusAt: 0,
     lastProtection: null,
     fontScaleMode: "system",
@@ -1566,7 +1625,8 @@
   var hooks = {
     loadStatus: null,
     loadDiag: null,
-    onSubpageOpen: null
+    onSubpageOpen: null,
+    onAmoledApplied: null
   };
   function readUiPref(key, fallback) {
     try {
@@ -1631,6 +1691,68 @@
   }
   function isValidConfPair(pair) {
     return /^[A-Z][A-Z0-9_]*=(?:[A-Za-z0-9_-]+|(?:[01]\d|2[0-3]):[0-5]\d)$/.test(String(pair == null ? "" : pair));
+  }
+  function cellSeriesLabel(d) {
+    var n = Number(d && d.CELL_SERIES);
+    return n === 1 ? "1S" : n === 2 ? "2S" : "";
+  }
+  function resolveShutdownView(d) {
+    d = d || {};
+    var effNum = Number(d.EFF_SHUTDOWN_VOLTAGE);
+    var effMv = d.EFF_SHUTDOWN_VOLTAGE !== undefined && d.EFF_SHUTDOWN_VOLTAGE !== "" && isFinite(effNum) && effNum > 0 ? Math.round(effNum) : 0;
+    var real = d.EFF_SHUTDOWN_VOLTAGE_SRC === "votable" && effMv > 0;
+    var cfgNum = Number(d.CFG_GAUGE_SHUTDOWN_VOLTAGE);
+    var cfgMv = d.CFG_GAUGE_SHUTDOWN_VOLTAGE !== undefined && d.CFG_GAUGE_SHUTDOWN_VOLTAGE !== "" && isFinite(cfgNum) && cfgNum > 0 ? Math.round(cfgNum) : 2800;
+    var mv = real ? effMv : effMv > 0 ? effMv : cfgMv;
+    var on = d.CFG_SHUTDOWN_ENABLE === "1";
+    return {
+      mv,
+      real,
+      on,
+      cfgMv,
+      mismatch: on && real && Math.abs(effMv - cfgMv) > 1
+    };
+  }
+  function volumePendingState(cfg, active, managed) {
+    var c = Number(cfg);
+    var a = Number(active);
+    if (!isFinite(c) || c < 0 || !isFinite(a) || a <= 0)
+      return false;
+    if (c === 0)
+      return a !== 15;
+    return c > 0 && !(a === c && managed === true);
+  }
+  function parseCsvSessionLines(lines) {
+    var arr = Array.isArray(lines) ? lines : String(lines == null ? "" : lines).split(/\r?\n/);
+    var list = [];
+    for (var i = 0;i < arr.length; i++) {
+      var line = String(arr[i] || "");
+      if (line.indexOf("CSV=") !== 0)
+        continue;
+      var seg = line.slice(4).split("|");
+      var nm = String(seg[0] || "").trim();
+      if (!nm)
+        continue;
+      list.push({
+        name: nm,
+        rows: Number(seg[1]) || 0,
+        tsMs: parseCsvTimestampMs(nm),
+        estCapMah: seg.length > 2 ? Number(seg[2]) || 0 : 0,
+        peakTempC: seg.length > 3 ? Number(seg[3]) || 0 : 0,
+        peakVbatV: seg.length > 4 ? Number(seg[4]) || 0 : 0
+      });
+    }
+    return list;
+  }
+  function chargeOffTileStates(d) {
+    if (!d || d.CFG_CHARGE_ENABLE !== "0")
+      return null;
+    return [
+      { id: "ovPps55w", tone: "offline", mainText: "控充已停用", subText: "充电总开关已关闭 · 未接管" },
+      { id: "ovLimitNight", tone: "offline", mainText: "已停用", subText: "充电总开关已关闭 · 停充/夜间未接管" },
+      { id: "ovAppProto", tone: "offline", mainText: "已停用", subText: "充电总开关已关闭 · 联动未接管" },
+      { id: "ovThermalBright", tone: "offline", mainText: "已停用", subText: "充电总开关已关闭 · 温控/亮屏未接管" }
+    ];
   }
   function parseHmStrict(s) {
     var m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(s == null ? "" : s).trim());
@@ -1875,12 +1997,16 @@
     } else if (stage === "saved_pending_replug" && msg.indexOf("拔插") < 0) {
       msg += "；请物理重新拔插充电线生效";
     }
+    var finalStage = stage === "saved_and_applied" && needReboot ? "saved_pending_reboot" : stage;
+    if (finalStage === "saved_pending_reboot" && msg.indexOf("重启") < 0) {
+      msg += "；部分变更需重启后生效";
+    }
     return {
-      stage,
+      stage: finalStage,
       message: msg,
       hasPartialFail: base.hasPartialFail,
       partialFails: base.partialFails,
-      needReboot: needReboot || stage === "saved_pending_reboot",
+      needReboot: needReboot || finalStage === "saved_pending_reboot",
       needReplug: needReplug || stage === "saved_pending_replug",
       rolledBack: rolledBack || "0"
     };
@@ -2399,7 +2525,9 @@
     var c2 = Number(d.CELL2_MV);
     var cdiff = Number(d.CELL_DIFF_MV);
     var cellsText = "—";
-    if (d.CELL1_MV !== undefined && d.CELL1_MV !== "" && d.CELL2_MV !== undefined && d.CELL2_MV !== "" && isFinite(c1) && isFinite(c2) && c1 > 0 && c2 > 0) {
+    if (Number(d.CELL_SERIES) === 1 && d.CELL1_MV !== undefined && d.CELL1_MV !== "" && isFinite(c1) && c1 > 0) {
+      cellsText = Math.round(c1) + " mV（单电芯）";
+    } else if (d.CELL1_MV !== undefined && d.CELL1_MV !== "" && d.CELL2_MV !== undefined && d.CELL2_MV !== "" && isFinite(c1) && isFinite(c2) && c1 > 0 && c2 > 0) {
       var diffVal = d.CELL_DIFF_MV !== undefined && d.CELL_DIFF_MV !== "" && isFinite(cdiff) && cdiff >= 0 ? Math.round(cdiff) : Math.abs(Math.round(c1 - c2));
       cellsText = Math.round(c1) + " / " + Math.round(c2) + " mV（压差 " + diffVal + " mV）";
     }
@@ -2908,7 +3036,7 @@
       scenario: "daily_charging",
       pillText: "",
       pillCls: "",
-      kicker: "2S 实时包功率",
+      kicker: (cellSeriesLabel(d) ? cellSeriesLabel(d) + " " : "") + "实时包功率",
       powerText: absW,
       isProtection: false,
       blockBoostActions: false,
@@ -2991,8 +3119,12 @@
     var rebootFeatures = [];
     var volCfg = Math.round(Number(d.CFG_MEDIA_VOLUME_STEPS));
     var volAct = Math.round(Number(d.MEDIA_VOLUME_ACTIVE));
-    if (isFinite(volCfg) && volCfg > 0 && isFinite(volAct) && volAct > 0 && volCfg !== volAct) {
-      rebootFeatures.push({ label: "媒体音量阶数", pageId: "features:volume", detail: "已保存 " + volCfg + " 阶（当前 " + volAct + " 阶）" });
+    if (volumePendingState(volCfg, volAct, d.MEDIA_VOLUME_PROP_MANAGED === "1")) {
+      rebootFeatures.push({
+        label: "媒体音量阶数",
+        pageId: "features:volume",
+        detail: volCfg === 0 ? "已保存恢复原厂（当前 " + volAct + " 阶）" : "已保存 " + volCfg + " 阶（当前 " + volAct + " 阶）"
+      });
     }
     if (d.ZRAM_LZ4KDS_BUILTIN_ENABLED === "1" && d.ZRAM_LZ4KDS_BUILTIN_REBOOT_PENDING === "1") {
       rebootFeatures.push({ label: "内置 LZ4KDS 侧载", pageId: "features:zram", detail: "preinit 已写入，重启后加载" });
@@ -3103,7 +3235,7 @@
         actionLabel: "去裁决"
       });
     }
-    if (d.OTA_NEED_ACK === "1") {
+    if (d.OTA_ALERT === "1") {
       items.push({
         id: "pending_ota",
         kind: "ota",
@@ -3188,7 +3320,7 @@
     });
     return pts;
   }
-  function formatHealthTextReport(d, sessions) {
+  function formatHealthTextReport(d, sessions, sampleAtMs) {
     d = d || {};
     var th = formatTrueHealthSummary(d);
     var dispSoh = d.HEALTH_SOH && d.HEALTH_SOH !== "0" ? d.HEALTH_SOH + "%" : d.BATT_SOH && d.BATT_SOH !== "0" ? d.BATT_SOH + "%" : "";
@@ -3204,7 +3336,7 @@
     }
     var lines = [
       "【梦华萤律 · 电池健康只读摘要】",
-      "采样时间：" + formatClockHm(Date.now()) + (d.DEVICE_MODEL ? " · 机型：" + d.DEVICE_MODEL : ""),
+      "采样时间：" + (sampleAtMs ? formatClockHm(sampleAtMs) : "—") + (d.DEVICE_MODEL ? " · 机型：" + d.DEVICE_MODEL : ""),
       "系统表显健康度：" + (dispSoh || "—") + (cycle ? " · 循环 " + cycle + " 次" : ""),
       "模型反推健康度：" + (coeffOk && th.rawSohText !== "—" ? th.rawSohText : "暂不能估算（未匹配设备树补偿表）"),
       "容量对比：设计 " + th.designCapText + " / 表显满充 " + (fcc ? fcc + " mAh" : "—") + " / 模型反推 " + (coeffOk ? th.rawFccText : "—")
@@ -3214,7 +3346,7 @@
     if (th.csvTrendText !== "—")
       lines.push("CSV 会话库仑积分参考：" + th.csvTrendText);
     if (th.cellsText !== "—")
-      lines.push("双电芯电压：" + th.cellsText);
+      lines.push((Number(d.CELL_SERIES) === 1 ? "电芯电压：" : "双电芯电压：") + th.cellsText);
     if (th.fvDecText !== "—")
       lines.push("浮充下调量 FV_DEC：" + th.fvDecText);
     var validSessions = Array.isArray(sessions) ? sessions.length : 0;
@@ -3231,6 +3363,41 @@
   var layerBackPendingTimer = 0;
   var layerBackQuietSkip = 0;
   var layerBackClosers = null;
+  var layerBackGuards = {};
+  var layerBackQuietCbs = [];
+  function registerLayerBackGuard(id, fn) {
+    layerBackGuards[id] = typeof fn === "function" ? fn : null;
+  }
+  function peekLayerBackId() {
+    return layerBackStack.length ? layerBackStack[layerBackStack.length - 1].id : null;
+  }
+  function runLayerBackGuard(id) {
+    var g = layerBackGuards[id];
+    if (typeof g !== "function")
+      return false;
+    try {
+      return g() === true;
+    } catch (e) {
+      return false;
+    }
+  }
+  function afterLayerBackQuiet(fn) {
+    if (typeof fn !== "function")
+      return;
+    if (layerBackQuietSkip <= 0) {
+      fn();
+      return;
+    }
+    layerBackQuietCbs.push(fn);
+  }
+  function flushLayerBackQuietCbs() {
+    while (layerBackQuietSkip <= 0 && layerBackQuietCbs.length) {
+      var cb = layerBackQuietCbs.shift();
+      try {
+        cb();
+      } catch (e) {}
+    }
+  }
   function clearLayerBackPending() {
     layerBackPending = null;
     if (layerBackPendingTimer) {
@@ -3319,6 +3486,8 @@
       clearLayerBackPending();
       if (layerBackQuietSkip > 0) {
         layerBackQuietSkip--;
+        if (layerBackQuietSkip <= 0)
+          flushLayerBackQuietCbs();
         syncNativeBackIntercept();
         return;
       }
@@ -3326,12 +3495,20 @@
       syncNativeBackIntercept();
       if (!item || !item.id)
         return;
+      if (runLayerBackGuard(item.id)) {
+        setTimeout(syncNativeBackIntercept, 40);
+        return;
+      }
       var fn = layerBackClosers && layerBackClosers[item.id];
       if (typeof fn === "function")
         fn();
       setTimeout(syncNativeBackIntercept, 40);
     });
     window.__menghuaHandleBack = function() {
+      if (layerBackStack.length && runLayerBackGuard(layerBackStack[layerBackStack.length - 1].id))
+        return true;
+      if (!layerBackStack.length && state.subpage && runLayerBackGuard("subpage"))
+        return true;
       if (layerBackStack.length) {
         var top = layerBackStack[layerBackStack.length - 1];
         if (top && layerBackRequestClose(top.id))
@@ -4382,6 +4559,23 @@
       window.dispatchEvent(new CustomEvent("mht:appearance-change"));
     } catch (e) {}
   }
+  function applyAmoledDark(on, opts) {
+    opts = opts || {};
+    var isOn = !!on;
+    writeUiPref("mht_amoled_dark", isOn ? "1" : "0");
+    var root = document.documentElement;
+    if (root)
+      root.classList.toggle("amoled-dark", isOn);
+    setSwitch("amoledDarkSwitch", isOn);
+    if (typeof hooks.onAmoledApplied === "function") {
+      try {
+        hooks.onAmoledApplied(isOn);
+      } catch (e) {}
+    }
+    syncNativeSystemBars();
+    if (!opts.skipSync)
+      scheduleUiPrefsSync();
+  }
   function syncNativeSystemBars() {
     try {
       var ksu = window.ksu;
@@ -5025,11 +5219,8 @@
       applyUiStyle(p.uiStyle, false, true);
     if (p.themeMode === "auto" || p.themeMode === "light" || p.themeMode === "dark")
       applyThemeMode(p.themeMode, false, true);
-    if (p.amoledDark === "1" || p.amoledDark === "0") {
-      writeUiPref("mht_amoled_dark", p.amoledDark);
-      if (document.documentElement)
-        document.documentElement.classList.toggle("amoled-dark", p.amoledDark === "1");
-    }
+    if (p.amoledDark === "1" || p.amoledDark === "0")
+      applyAmoledDark(p.amoledDark === "1", { skipSync: true });
     var isLegacyDefaultOnly = (!p.v || Number(p.v) < 3) && p.themePreset === "default" && String(p.accent || "").toLowerCase() === ACCENT_DEFAULT;
     if (p.themePreset === "tempo_mint" || isLegacyDefaultOnly || isTempoMintHex(p.accent)) {
       applyThemePreset("tempo_mint", false, true);
@@ -5080,10 +5271,11 @@
       return;
     var sb = $("saveBar");
     var sbH = 0;
+    var z = state.uiZoom && isFinite(state.uiZoom) && state.uiZoom > 0 ? state.uiZoom : 1;
     if (sb && root.classList && root.classList.contains("has-save-bar")) {
       var rect = typeof sb.getBoundingClientRect === "function" ? sb.getBoundingClientRect() : null;
       var measured = rect && rect.height ? Math.ceil(rect.height) : sb.offsetHeight || 68;
-      sbH = Math.max(60, measured);
+      sbH = Math.max(60, Math.ceil(measured / z));
     }
     root.style.setProperty("--save-bar-h", sbH + "px");
     var kbInset = 0;
@@ -5091,7 +5283,6 @@
       if (typeof window !== "undefined" && window.visualViewport) {
         var vv = window.visualViewport;
         var diff = Math.round((window.innerHeight || 0) - (vv.height || 0) - (vv.offsetTop || 0));
-        var z = state.uiZoom && isFinite(state.uiZoom) && state.uiZoom > 0 ? state.uiZoom : 1;
         if (diff > 60)
           kbInset = Math.round(diff / z);
       }
@@ -5985,6 +6176,27 @@
   // webroot-src/js/touch.js
   var iconLoadQueue = [];
   var iconLoadRaf = 0;
+  var appSearchSeq = 0;
+  function insertLoadNotice(box, key, level, msg, retry) {
+    if (!box)
+      return;
+    var old = box.querySelector('[data-load-err-for="' + key + '"]');
+    if (old && old.parentNode)
+      old.parentNode.removeChild(old);
+    var notice = createInlineNotice(level || "danger", msg, {
+      label: "重试",
+      onClick: retry || function() {}
+    });
+    notice.setAttribute("data-load-err-for", key);
+    box.insertBefore(notice, box.firstChild);
+  }
+  function clearLoadNotice(box, key) {
+    if (!box)
+      return;
+    var old = box.querySelector('[data-load-err-for="' + key + '"]');
+    if (old && old.parentNode)
+      old.parentNode.removeChild(old);
+  }
   function flushIconLoadQueue() {
     iconLoadRaf = 0;
     var batch = 6;
@@ -6036,7 +6248,7 @@
     tip.textContent = text;
     box.appendChild(tip);
   }
-  function renderTouchRate(rate, available, enabled) {
+  function renderTouchRate(rate, available, enabled, observedRate) {
     var group = $("touchRateGroup");
     if (!group)
       return;
@@ -6062,14 +6274,19 @@
     var applyBtn = $("touchRateApplyBtn");
     if (applyBtn)
       applyBtn.disabled = !available;
+    var target = $("touchRateTarget");
+    if (target)
+      target.textContent = enabled ? rate + "Hz" : rate + "Hz（未启用）";
     var cur = $("touchRateCurrent");
     if (cur) {
+      var obs = observedRate === undefined || observedRate === null || observedRate === "" ? rate : num(observedRate, rate);
+      var appliedOk = !state.status || state.status.TOUCH_APPLIED !== "0";
       if (!available)
         cur.textContent = "未检测到 touchHidlTest";
       else if (!enabled)
-        cur.textContent = rate + "Hz（已关闭）";
+        cur.textContent = obs + "Hz（已关闭）";
       else
-        cur.textContent = rate + "Hz";
+        cur.textContent = obs + "Hz" + (appliedOk ? "" : "（下发未完成）");
     }
   }
   function renderTouchAuto(d) {
@@ -6078,7 +6295,7 @@
     var g = num(d.CFG_TOUCH_RATE_GLOBAL, num(d.CFG_TOUCH_RATE, 360));
     var cur = $("touchGlobalCurrent");
     if (cur)
-      cur.textContent = on ? "全局 " + g + "Hz" : "未启用";
+      cur.textContent = on ? "全局目标 " + g + "Hz" : "未启用";
     var grp = $("touchGlobalGroup");
     if (grp) {
       var btns = grp.querySelectorAll("[data-touch-global]");
@@ -6225,22 +6442,62 @@
     }
   }
   async function loadTouchRules() {
-    var res = await execAsync(sh("touch_rules list"));
-    var kv = parseKV(res.out);
-    renderTouchRules(kv);
-    return kv;
+    try {
+      var res = await execAsync(sh("touch_rules list"));
+      var kv = parseKV(res.out);
+      if (!isCmdOk(res, kv)) {
+        var list = $("touchRulesList");
+        insertLoadNotice(list, "touchRules", "danger", "读取触控规则失败：" + formatCmdError(res, kv, "读取失败") + "（原列表已保留）", function() {
+          loadTouchRules();
+        });
+        return null;
+      }
+      renderTouchRules(kv);
+      return kv;
+    } catch (e) {
+      var list2 = $("touchRulesList");
+      insertLoadNotice(list2, "touchRules", "danger", "读取触控规则异常（原列表已保留）", function() {
+        loadTouchRules();
+      });
+      return null;
+    }
+  }
+  function isForeignAliasLabel(pkg, label) {
+    if (!label)
+      return false;
+    for (var other in APP_ALIAS) {
+      if (!APP_ALIAS.hasOwnProperty(other) || other === pkg)
+        continue;
+      if (APP_ALIAS[other] === label)
+        return true;
+    }
+    return false;
   }
   function appLabel(pkg) {
     if (!pkg)
       return "";
-    if (state.appNames && state.appNames[pkg])
-      return state.appNames[pkg];
-    return APP_ALIAS[pkg] || "";
+    var saved = state.appNames && state.appNames[pkg];
+    var builtin = APP_ALIAS[pkg] || "";
+    if (saved) {
+      if (builtin && saved !== builtin && isForeignAliasLabel(pkg, saved)) {
+        return builtin;
+      }
+      return saved;
+    }
+    return builtin;
   }
   async function loadAppNames() {
     try {
       var res = await execAsync(sh("touch_names list"));
       var kv = parseKV(res.out);
+      if (!isCmdOk(res, kv)) {
+        state.appNamesFailed = true;
+        insertLoadNotice($("touchRulesList"), "appNames", "warn", "应用名称读取失败，已保留现有名称（规则列表不受影响）", function() {
+          loadAppNames();
+        });
+        state.appNames = state.appNames || {};
+        return state.appNames;
+      }
       var n = num(kv.NAME_COUNT, 0);
       var map = {};
       for (var i = 1;i <= n; i++) {
@@ -6250,8 +6507,14 @@
           map[p] = v;
       }
       state.appNames = map;
+      state.appNamesFailed = false;
+      clearLoadNotice($("touchRulesList"), "appNames");
       return map;
     } catch (e) {
+      state.appNamesFailed = true;
+      insertLoadNotice($("touchRulesList"), "appNames", "warn", "应用名称读取异常，已保留现有名称（规则列表不受影响）", function() {
+        loadAppNames();
+      });
       state.appNames = state.appNames || {};
       return state.appNames;
     }
@@ -6264,7 +6527,7 @@
     if (state.appNames && state.appNames[pkg] === name)
       return;
     try {
-      await execAsync(sh("touch_names setname '" + pkg.replace(/'/g, "") + "' '" + name.replace(/'/g, "") + "'"));
+      await execAsync(sh("touch_names setname " + shQuote(pkg) + " " + shQuote(name)));
       if (!state.appNames)
         state.appNames = {};
       state.appNames[pkg] = name;
@@ -6272,9 +6535,19 @@
   }
   async function fetchApps(keyword) {
     var kw = String(keyword || "").trim();
-    var cmd = kw ? "touch_apps '" + kw.replace(/'/g, "") + "' 80" : "touch_apps";
+    var query = kw;
+    if (kw) {
+      var aliases = aliasMatch(kw);
+      if (aliases.length) {
+        query = [kw].concat(aliases.slice(0, 32)).join("|");
+      }
+    }
+    var cmd = query ? "touch_apps " + shQuote(query) + " 80" : "touch_apps";
     var res = await execAsync(sh(cmd));
     var kv = parseKV(res.out);
+    if (!isCmdOk(res, kv)) {
+      throw new Error(formatCmdError(res, kv, "搜索应用失败"));
+    }
     var n = num(kv.APP_COUNT, 0);
     var out = [];
     for (var i = 1;i <= n; i++) {
@@ -6295,11 +6568,25 @@
     if (!kw)
       return out;
     var k = kw.toLowerCase();
+    var seen = {};
     for (var pkg in APP_ALIAS) {
       if (!APP_ALIAS.hasOwnProperty(pkg))
         continue;
-      if (APP_ALIAS[pkg].toLowerCase().indexOf(k) >= 0)
+      if (APP_ALIAS[pkg].toLowerCase().indexOf(k) >= 0) {
+        seen[pkg] = 1;
         out.push(pkg);
+      }
+    }
+    if (state.appNames) {
+      for (var sp in state.appNames) {
+        if (!state.appNames.hasOwnProperty(sp) || seen[sp])
+          continue;
+        var sv = appLabel(sp);
+        if (sv && sv.toLowerCase().indexOf(k) >= 0) {
+          seen[sp] = 1;
+          out.push(sp);
+        }
+      }
     }
     return out;
   }
@@ -6310,25 +6597,26 @@
       return;
     box.textContent = "";
     var kw = String(keyword || "").trim().toLowerCase();
+    var aliasSet = {};
+    var aliases = aliasMatch(kw);
+    for (var ai = 0;ai < aliases.length; ai++)
+      aliasSet[aliases[ai]] = 1;
     var seen = {};
-    var merged = [];
+    var front = [];
+    var rest = [];
     for (var j = 0;j < list.length; j++) {
       var it = list[j];
       var pk = typeof it === "string" ? it : it.pkg;
       if (!pk || seen[pk])
         continue;
       seen[pk] = 1;
-      merged.push({ pkg: pk, label: typeof it === "string" ? "" : it.label || "", sys: typeof it === "string" ? false : !!it.sys });
+      var rowItem = { pkg: pk, label: typeof it === "string" ? "" : it.label || "", sys: typeof it === "string" ? false : !!it.sys };
+      if (aliasSet[pk])
+        front.push(rowItem);
+      else
+        rest.push(rowItem);
     }
-    var aliases = aliasMatch(kw);
-    var front = [];
-    for (var i = 0;i < aliases.length; i++) {
-      if (!seen[aliases[i]]) {
-        seen[aliases[i]] = 1;
-        front.push({ pkg: aliases[i], label: appLabel(aliases[i]), sys: false });
-      }
-    }
-    merged = front.concat(merged);
+    var merged = front.concat(rest);
     if (!merged.length) {
       var e = document.createElement("div");
       e.className = "sess-empty";
@@ -6339,43 +6627,58 @@
     for (var k = 0;k < merged.length; k++) {
       var item = merged[k];
       var p = item.pkg;
-      var label = item.label || appLabel(p);
-      var row = document.createElement("div");
+      var labelText = item.label || appLabel(p);
+      var row = document.createElement("button");
+      row.type = "button";
       row.className = "app-picker-item";
       row.setAttribute("data-pkg", p);
+      if (labelText)
+        row.setAttribute("aria-label", labelText + "（" + p + "）");
       var nm = document.createElement("span");
       nm.className = "app-picker-name";
-      nm.textContent = label || p.split(".").pop();
+      nm.textContent = labelText || p.split(".").pop();
       var pg = document.createElement("span");
       pg.className = "app-picker-pkg";
       pg.textContent = p;
-      attachAppIconSlot(row, p, label);
+      attachAppIconSlot(row, p, labelText);
       row.appendChild(nm);
       row.appendChild(pg);
-      row.addEventListener("click", function() {
-        var pkg = this.getAttribute("data-pkg");
-        var inp = $(APP_PICK_TARGET);
-        if (inp)
-          inp.value = pkg;
-        var known = label || appLabel(pkg);
-        if (known)
-          rememberAppName(pkg, known);
-        if (APP_PICK_TARGET === "inTouchRulePkg") {
-          updateTouchSelectedPreview(pkg, known);
-        }
-        closeAppPicker();
-        toast("已选择：" + (known ? known + "（" + pkg + "）" : pkg));
-      });
+      (function(pkg, initialLabel) {
+        row.addEventListener("click", function() {
+          var inp = $(APP_PICK_TARGET);
+          if (inp)
+            inp.value = pkg;
+          var known = initialLabel || appLabel(pkg);
+          if (known)
+            rememberAppName(pkg, known);
+          if (APP_PICK_TARGET === "inTouchRulePkg") {
+            updateTouchSelectedPreview(pkg, known);
+          }
+          closeAppPicker();
+          toast("已选择：" + (known ? known + "（" + pkg + "）" : pkg));
+        });
+      })(p, labelText);
       box.appendChild(row);
     }
   }
   function doAppSearch(kw) {
     var box = $("appPickerList");
+    var mySeq = ++appSearchSeq;
     setEmptyTip(box, "搜索中…");
     fetchApps(kw).then(function(list) {
+      if (mySeq !== appSearchSeq)
+        return;
       renderAppRows(list, kw);
-    }).catch(function() {
-      setEmptyTip(box, "搜索失败");
+    }).catch(function(e) {
+      if (mySeq !== appSearchSeq)
+        return;
+      var msg = e && e.message ? e.message : "搜索应用失败";
+      var hasRows = !!(box && box.querySelector(".app-picker-item"));
+      if (!hasRows)
+        setEmptyTip(box, msg);
+      insertLoadNotice(box, "appSearch", "danger", msg + (hasRows ? "（已保留上次结果）" : ""), function() {
+        doAppSearch($("appPickerSearch") ? $("appPickerSearch").value : "");
+      });
     });
   }
   function openAppPicker(targetId) {
@@ -6601,21 +6904,22 @@
     var managed = d.MEDIA_VOLUME_PROP_MANAGED === "1";
     var presets = [0, 30, 50];
     var isPreset = presets.indexOf(cfg) >= 0;
+    var showCustom = state.volumeCustomOpen || !isPreset && cfg !== 0;
+    if (showCustom)
+      state.volumeCustomOpen = true;
+    var volPending = volumePendingState(cfg, active, managed);
     var volName = cfg === 0 ? "原厂" : cfg === 30 ? "适中" : cfg === 50 ? "均衡" : cfg + " 阶";
     var btns = $("volumeStepsGroup") ? $("volumeStepsGroup").querySelectorAll(".chip-btn") : [];
     for (var i = 0;i < btns.length; i++) {
       var v = btns[i].getAttribute("data-vol-steps");
-      var on = v === "custom" ? !isPreset && cfg !== 0 : String(cfg) === v;
+      var on = v === "custom" ? showCustom : !showCustom && String(cfg) === v;
       btns[i].classList.toggle("active", on);
-    }
-    if (state.volumeCustomOpen || !isPreset && cfg !== 0) {
-      if (!state.volumeCustomOpen)
-        state.volumeCustomOpen = true;
+      btns[i].setAttribute("aria-pressed", on ? "true" : "false");
     }
     if ($("volumeCustomRow"))
-      $("volumeCustomRow").hidden = !state.volumeCustomOpen;
+      $("volumeCustomRow").hidden = !showCustom;
     var inVol = $("inVolumeSteps");
-    if (inVol && document.activeElement !== inVol && state.volumeCustomOpen) {
+    if (inVol && document.activeElement !== inVol && showCustom && !(inVol.dataset && inVol.dataset.userEdited)) {
       inVol.value = cfg >= 5 ? String(cfg) : "";
     }
     if ($("volumeCurrent")) {
@@ -6625,19 +6929,26 @@
       var pill = $("volumePill");
       pill.className = "badge";
       if (cfg === 0) {
-        pill.textContent = "原厂";
-      } else if (active === cfg && managed) {
+        if (volPending) {
+          pill.className = "badge warn";
+          pill.textContent = "待重启恢复原厂 · 当前 " + active + " 阶";
+        } else {
+          pill.textContent = "原厂";
+        }
+      } else if (!volPending && active === cfg && managed) {
         pill.textContent = volName + " · 已生效";
       } else if (active > 0) {
+        pill.className = "badge warn";
         pill.textContent = "待重启 · 当前 " + active + " 阶";
       } else {
+        pill.className = "badge warn";
         pill.textContent = volName + " · 待重启";
       }
     }
     if ($("volumeTip")) {
       if (cfg === 0) {
-        $("volumeTip").textContent = "当前为原厂：不做修改（不写 system.prop），沿用系统默认 15 阶；选择下方档位即由模块接管。";
-      } else if (active === cfg && managed) {
+        $("volumeTip").textContent = volPending ? "已保存恢复原厂（移除模块 system.prop），重启后生效；当前系统仍为 " + active + " 阶。" : "当前为原厂：不做修改（不写 system.prop），沿用系统默认 15 阶；选择下方档位即由模块接管。";
+      } else if (!volPending && active === cfg && managed) {
         $("volumeTip").textContent = "已生效：" + (cfg === 30 || cfg === 50 ? volName + "（" + cfg + " 阶）" : "总档位 " + cfg) + "，系统属性 ro.config.media_vol_steps=" + (cfg - 1) + "。修改后需重启才会切换。";
       } else {
         $("volumeTip").textContent = "已保存为 " + (cfg === 30 || cfg === 50 ? volName + "（" + cfg + " 阶）" : cfg + " 阶") + "（写入属性值 " + (cfg - 1) + "），重启后生效；当前系统仍为 " + (active > 0 ? active + " 阶" : "未知") + "。";
@@ -6902,10 +7213,45 @@
     }
   }
   async function loadAppChargeRules() {
-    var res = await execAsync(sh("app_charge_rules list"));
-    var kv = parseKV(res.out);
-    renderAppChargeRules(kv);
-    return kv;
+    try {
+      var res = await execAsync(sh("app_charge_rules list"));
+      var kv = parseKV(res.out);
+      if (!isCmdOk(res, kv)) {
+        var host = $("appChargeRulesList");
+        if (host) {
+          var old = host.querySelector('[data-load-err-for="appChargeRules"]');
+          if (old && old.parentNode)
+            old.parentNode.removeChild(old);
+          var notice = createInlineNotice("danger", "读取前台应用充电规则失败：" + formatCmdError(res, kv, "读取失败") + "（原列表已保留）", {
+            label: "重试",
+            onClick: function() {
+              loadAppChargeRules();
+            }
+          });
+          notice.setAttribute("data-load-err-for", "appChargeRules");
+          host.insertBefore(notice, host.firstChild);
+        }
+        return null;
+      }
+      renderAppChargeRules(kv);
+      return kv;
+    } catch (e) {
+      var host2 = $("appChargeRulesList");
+      if (host2) {
+        var old2 = host2.querySelector('[data-load-err-for="appChargeRules"]');
+        if (old2 && old2.parentNode)
+          old2.parentNode.removeChild(old2);
+        var notice2 = createInlineNotice("danger", "读取前台应用充电规则异常（原列表已保留）", {
+          label: "重试",
+          onClick: function() {
+            loadAppChargeRules();
+          }
+        });
+        notice2.setAttribute("data-load-err-for", "appChargeRules");
+        host2.insertBefore(notice2, host2.firstChild);
+      }
+      return null;
+    }
   }
   function renderAppChargeRules(kv) {
     var host = $("appChargeRulesList");
@@ -7235,7 +7581,7 @@
             opts.onRollback();
           return false;
         }
-        quotedPairs.push("'" + pairs[pi] + "'");
+        quotedPairs.push(shQuote(pairs[pi]));
       }
       var res = await execAsync(sh("set_conf " + quotedPairs.join(" ")));
       var kv = parseKV(res.out);
@@ -7273,7 +7619,9 @@
         }
         if (!opts.keepDirty)
           setDirty(isFormDirty());
-        await hooks.loadStatus(true);
+        var statusOk = await hooks.loadStatus(true);
+        if (statusOk === false)
+          toast("配置已提交，但最新状态读取失败，请手动刷新");
         return true;
       } else {
         var errTxt = formatCmdError(res, kv, "保存失败");
@@ -8134,7 +8482,7 @@
         } catch (e) {}
       }
       if (typeof onProceed === "function")
-        onProceed();
+        afterLayerBackQuiet(onProceed);
     }, { confirmText: "放弃并离开", cancelText: "留在此页" });
   }
   function closeSubpage() {
@@ -8150,6 +8498,16 @@
     confirmLeaveIfDirty(function() {
       closeSubpage();
     });
+  }
+  function guardSubpageLeave() {
+    if (!isSubpageOpen() || !state.dirty)
+      return false;
+    if (peekLayerBackId() !== "subpage")
+      layerBackPush("subpage");
+    confirmLeaveIfDirty(function() {
+      closeSubpage();
+    });
+    return true;
   }
   function handleSubpageBackClick() {
     requestSubpageBack();
@@ -8296,17 +8654,24 @@
     }
     var volCfg = Math.round(num(d.CFG_MEDIA_VOLUME_STEPS, 30));
     var volAct = Math.round(num(d.MEDIA_VOLUME_ACTIVE, 0));
+    var volPending = volumePendingState(volCfg, volAct, d.MEDIA_VOLUME_PROP_MANAGED === "1");
     if (volCfg === 0) {
-      setDirVal("dirFeaturesVolumeVal", "原厂", "muted", "");
-    } else if (volAct === volCfg && d.MEDIA_VOLUME_PROP_MANAGED === "1") {
+      if (volPending)
+        setDirVal("dirFeaturesVolumeVal", "待重启恢复原厂", "warn", "当前 " + volAct + " 阶，重启后恢复原厂");
+      else
+        setDirVal("dirFeaturesVolumeVal", "原厂", "muted", "");
+    } else if (!volPending) {
       setDirVal("dirFeaturesVolumeVal", volCfg + " 阶 · 已生效", "ok", "");
     } else {
       setDirVal("dirFeaturesVolumeVal", volAct > 0 ? "当前 " + volAct + " 阶" : volCfg + " 阶 · 待重启", "warn", volAct > 0 ? "当前 " + volAct + " 阶，重启后目标 " + volCfg + " 阶" : "已保存 " + volCfg + " 阶，重启后生效");
     }
-    if (d.CFG_SHUTDOWN_ENABLE !== "0") {
-      var sdMv = Math.round(num(d.CFG_GAUGE_SHUTDOWN_VOLTAGE, 2800));
+    var sd = resolveShutdownView(d);
+    if (sd.on) {
       var termTag = d.CFG_SHUTDOWN_TERM_ENABLE === "1" ? " · 含截止" : "";
-      setDirVal("dirFeaturesJierongVal", sdMv + "mV" + termTag, "ok");
+      var sdTxt = sd.mv + "mV" + (sd.real ? " · 实读" : "") + (sd.mismatch ? "（目标 " + sd.cfgMv + "）" : "") + termTag;
+      setDirVal("dirFeaturesJierongVal", sdTxt, sd.real && !sd.mismatch ? "ok" : "warn");
+    } else if (sd.real) {
+      setDirVal("dirFeaturesJierongVal", "未强制 · 实读 " + sd.mv + "mV", "muted");
     } else {
       setDirVal("dirFeaturesJierongVal", "已关闭", "muted");
     }
@@ -8350,6 +8715,7 @@
   function initSubpages() {
     mountGuideCards();
     syncTopbar();
+    registerLayerBackGuard("subpage", guardSubpageLeave);
     for (var i = 0;i < MANAGED_TABS.length; i++) {
       var idxEl = $(TAB_INDEX_ID[MANAGED_TABS[i]]);
       if (!idxEl)
@@ -8512,20 +8878,8 @@
     return "";
   }
   function syncCsvSheet(csvLines, current) {
-    var list = [], i;
-    for (i = 0;i < csvLines.length; i++) {
-      var seg = csvLines[i].slice(4).split("|");
-      var nm0 = seg[0] || "";
-      var rows0 = Number(seg[1]) || 0;
-      list.push({
-        name: nm0,
-        rows: rows0,
-        tsMs: parseCsvTimestampMs(nm0),
-        estCapMah: Number(seg[2]) || 0,
-        peakTempC: Number(seg[3]) || 0,
-        peakVbatV: Number(seg[4]) || 0
-      });
-    }
+    var list = parseCsvSessionLines(csvLines);
+    var i;
     state.csvSessionsCache = list;
     var box = $("csvOptions");
     if (box) {
@@ -9323,7 +9677,7 @@
       return false;
     }
     var myGen = ++csvLoadGen;
-    var res = await execAsync(sh("csv_read '" + filename + "'"));
+    var res = await execAsync(sh("csv_read " + shQuote(filename)));
     if (myGen !== csvLoadGen)
       return false;
     var kv = parseKV(res.out);
@@ -9361,7 +9715,7 @@
       enqueueMutation(async function() {
         setBusy(true);
         try {
-          var res = await execAsync(sh("csv_delete '" + filename + "'"));
+          var res = await execAsync(sh("csv_delete " + shQuote(filename)));
           var kv = parseKV(res.out);
           if (!isCmdOk(res, kv)) {
             toast(formatCmdError(res, kv, "删除记录失败"));
@@ -9456,6 +9810,42 @@
   var polling = false;
   var statusGen = 0;
   var lastNoticeKey = null;
+  function touchXmlText(d) {
+    var modelKnown = !!(d && (d.DEVICE_MODEL || d.DEVICE_TIER));
+    var xmlCapable = modelKnown && isPkr110Device(d);
+    return xmlCapable ? "触控 XML 在开机时按开关状态挂载。" : "当前机型不挂载 24811 静态触控 XML（仅 PKR110 适配）。";
+  }
+  function syncStatusErrorNotice(msg) {
+    var host = $("notices");
+    if (!host)
+      return;
+    var old = host.querySelector('[data-load-err-for="status"]');
+    if (old && old.parentNode)
+      old.parentNode.removeChild(old);
+    if (!msg)
+      return;
+    var n = createInlineNotice("danger", "状态读取失败：" + msg + "（旧数值已隐藏）", {
+      label: "重试",
+      onClick: function() {
+        loadStatus(true);
+      }
+    });
+    n.setAttribute("data-load-err-for", "status");
+    host.appendChild(n);
+  }
+  function markSubpageSummariesFailed() {
+    var els = document.querySelectorAll('[id^="dir"][id$="Val"]');
+    for (var i = 0;i < els.length; i++) {
+      els[i].textContent = "读取失败";
+      els[i].classList.remove("is-ok", "is-warn", "is-muted");
+      els[i].classList.add("is-warn");
+      var sub = $(els[i].id + "Sub");
+      if (sub) {
+        sub.textContent = "";
+        sub.hidden = true;
+      }
+    }
+  }
   function updateProtoRowNodeState(pillId, enabled, disActive, disVal, isHt) {
     var el = $(pillId);
     if (!el)
@@ -9721,7 +10111,8 @@
       var svcUp = num(d.SVC_PID, 0) > 0;
       var zwUp = num(d.ZW_PID, 0) > 0;
       svcPill.className = "badge is-tappable " + (svcUp ? "ok" : "warn");
-      svcPill.textContent = svcUp ? zwUp ? "守护活跃 · 控充中 ›" : "守护运行中 ›" : "服务未运行 ›";
+      var chargeOnNow = d.CFG_CHARGE_ENABLE !== "0";
+      svcPill.textContent = svcUp ? zwUp && chargeOnNow ? "守护活跃 · 控充中 ›" : "守护运行中 ›" : "服务未运行 ›";
     }
     var isPkr110 = isPkr110Device(d);
     var lzTitleEl = $("ovLz4kdsTitle");
@@ -9747,38 +10138,46 @@
       var universalSub = !isPkr110 && defaultAlgo && defaultMb !== "—" ? "系统默认 " + defaultMb + " · " + defaultAlgo + (ratioTxt !== "—" ? " (" + ratioTxt + ")" : "") : ratioTxt !== "—" ? "系统默认 · " + ratioTxt : isPkr110 ? "点击配置 ZRAM / LZ4KDS" : "点击配置 ZRAM 容量与算法";
       setOvTile("ovLz4kds", "offline", "未启用", universalSub);
     }
-    var p55 = pps55wViewState(d);
-    setOvTile("ovPps55w", p55.tone, p55.label, p55.sub);
-    var limOn = d.CFG_CHARGE_LIMIT_ENABLE === "1";
-    var nightOn = d.CFG_NIGHT_MODE_ENABLE === "1";
-    if (d.TEMP_FULL_ONCE_ACTIVE === "1") {
-      setOvTile("ovLimitNight", "ok", "临时充满 100%", "本次忽略停充 · 拔线还原");
-    } else if (limOn || nightOn) {
-      var parts = [];
-      if (limOn)
-        parts.push("停充 " + Math.round(num(d.CFG_CHARGE_LIMIT_SOC, 85)) + "%");
-      if (nightOn)
-        parts.push("夜间 " + String(d.CFG_NIGHT_START_HM || "23:00"));
-      var actSub = d.CHARGE_LIMIT_ACT_MODE === "suspend_mmi" ? "停充生效中" : d.CHARGE_LIMIT_ACT_MODE === "plc_passthrough" ? "PLC 旁路让渡中" : d.NIGHT_MODE_ACTIVE === "1" ? "夜间慢充生效中" : "已就绪 · 按条件触发";
-      setOvTile("ovLimitNight", "ok", parts.join(" · "), actSub);
+    var offTiles = chargeOffTileStates(d);
+    if (offTiles) {
+      for (var oti = 0;oti < offTiles.length; oti++) {
+        var ot = offTiles[oti];
+        setOvTile(ot.id, ot.tone, ot.mainText, ot.subText);
+      }
     } else {
-      setOvTile("ovLimitNight", "offline", "未开启", "按需配置停充与夜间慢充");
+      var p55 = pps55wViewState(d);
+      setOvTile("ovPps55w", p55.tone, p55.label, p55.sub);
+      var limOn = d.CFG_CHARGE_LIMIT_ENABLE === "1";
+      var nightOn = d.CFG_NIGHT_MODE_ENABLE === "1";
+      if (d.TEMP_FULL_ONCE_ACTIVE === "1") {
+        setOvTile("ovLimitNight", "ok", "临时充满 100%", "本次忽略停充 · 拔线还原");
+      } else if (limOn || nightOn) {
+        var parts = [];
+        if (limOn)
+          parts.push("停充 " + Math.round(num(d.CFG_CHARGE_LIMIT_SOC, 85)) + "%");
+        if (nightOn)
+          parts.push("夜间 " + String(d.CFG_NIGHT_START_HM || "23:00"));
+        var actSub = d.CHARGE_LIMIT_ACT_MODE === "suspend_mmi" ? "停充生效中" : d.CHARGE_LIMIT_ACT_MODE === "plc_passthrough" ? "PLC 旁路让渡中" : d.NIGHT_MODE_ACTIVE === "1" ? "夜间慢充生效中" : "已就绪 · 按条件触发";
+        setOvTile("ovLimitNight", "ok", parts.join(" · "), actSub);
+      } else {
+        setOvTile("ovLimitNight", "offline", "未开启", "按需配置停充与夜间慢充");
+      }
+      var preset = String(d.PROTO_PRESET_ACTIVE || "auto");
+      var appOn = d.CFG_APP_CHARGE_ENABLE === "1";
+      var appCnt = Math.round(num(d.APP_CHARGE_RULE_COUNT, 0));
+      if (preset !== "auto") {
+        setOvTile("ovAppProto", "warn", "仅本次 · " + protoPresetLabel(preset), appOn ? "前台联动 " + appCnt + " 条规则" : "拔线 4s 自动还原");
+      } else if (appOn) {
+        setOvTile("ovAppProto", "ok", d.APP_CHARGE_ACTIVE === "1" ? "命中 · " + appChargeProfileLabel(d.APP_CHARGE_PROFILE) : "前台联动 · " + appCnt + " 条", "协议协商：自动");
+      } else {
+        setOvTile("ovAppProto", "offline", "自动协商", "前台联动未开启");
+      }
+      var thVal = (num(d.CFG_THERMAL_TARGET, 500) / 10).toFixed(1) + "°C";
+      var brOn = d.CFG_BRIGHT_SCREEN_CAP_ENABLE === "1";
+      var brMa = Math.round(num(d.CFG_BRIGHT_SCREEN_CAP_MAX, 8000));
+      var brLabel = brOn ? "亮屏 " + (brMa % 1000 === 0 ? brMa / 1000 + "A" : brMa + "mA") : "亮屏原厂";
+      setOvTile("ovThermalBright", "ok", thVal + " · " + brLabel, "息屏上限 " + Math.round(num(d.CFG_SCREEN_OFF_CAP_MAX, 13700)) + " mA");
     }
-    var preset = String(d.PROTO_PRESET_ACTIVE || "auto");
-    var appOn = d.CFG_APP_CHARGE_ENABLE === "1";
-    var appCnt = Math.round(num(d.APP_CHARGE_RULE_COUNT, 0));
-    if (preset !== "auto") {
-      setOvTile("ovAppProto", "warn", "仅本次 · " + protoPresetLabel(preset), appOn ? "前台联动 " + appCnt + " 条规则" : "拔线 4s 自动还原");
-    } else if (appOn) {
-      setOvTile("ovAppProto", "ok", d.APP_CHARGE_ACTIVE === "1" ? "命中 · " + appChargeProfileLabel(d.APP_CHARGE_PROFILE) : "前台联动 · " + appCnt + " 条", "协议协商：自动");
-    } else {
-      setOvTile("ovAppProto", "offline", "自动协商", "前台联动未开启");
-    }
-    var thVal = (num(d.CFG_THERMAL_TARGET, 500) / 10).toFixed(1) + "°C";
-    var brOn = d.CFG_BRIGHT_SCREEN_CAP_ENABLE === "1";
-    var brMa = Math.round(num(d.CFG_BRIGHT_SCREEN_CAP_MAX, 8000));
-    var brLabel = brOn ? "亮屏 " + (brMa % 1000 === 0 ? brMa / 1000 + "A" : brMa + "mA") : "亮屏原厂";
-    setOvTile("ovThermalBright", "ok", thVal + " · " + brLabel, "息屏上限 " + Math.round(num(d.CFG_SCREEN_OFF_CAP_MAX, 13700)) + " mA");
     var tOn = d.CFG_TOUCH_ENABLE !== "0";
     var tTxt = tOn ? Math.round(num(d.CFG_TOUCH_RATE, 360)) + "Hz" : "触控关";
     var vCfg = Math.round(num(d.CFG_MEDIA_VOLUME_STEPS, 30));
@@ -9939,14 +10338,14 @@
       }
     }
     if (d.CFG_TOUCH_ENABLE === "1" && d.TOUCH_AVAILABLE !== "1") {
-      addNotice("warn", "未检测到 touchHidlTest，触控采样率写入不可用；触控 XML 仍会按开关状态在开机时尝试挂载。");
+      addNotice("warn", "未检测到 touchHidlTest，触控采样率写入不可用；" + touchXmlText(d));
     } else if (d.CFG_TOUCH_ENABLE === "1" && d.TOUCH_AVAILABLE === "1" && num(d.TOUCH_LOOP_PID, 0) === 0) {
       addNotice("warn", "触控采样服务未运行，请重启模块服务或设备后再试。");
     }
     var volCfgN = Math.round(num(d.CFG_MEDIA_VOLUME_STEPS, 30));
     var volActiveN = Math.round(num(d.MEDIA_VOLUME_ACTIVE, 0));
-    if (volCfgN > 0 && volActiveN > 0 && volCfgN !== volActiveN) {
-      addNotice("warn", "媒体音量已保存为 " + volCfgN + " 阶，当前系统仍为 " + volActiveN + " 阶；重启后生效。");
+    if (volumePendingState(volCfgN, volActiveN, d.MEDIA_VOLUME_PROP_MANAGED === "1")) {
+      addNotice("warn", volCfgN === 0 ? "媒体音量已保存恢复原厂，当前系统仍为 " + volActiveN + " 阶；重启后生效。" : "媒体音量已保存为 " + volCfgN + " 阶，当前系统仍为 " + volActiveN + " 阶；重启后生效。");
     }
     if (d.CFG_ZRAM_ENABLE === "1" && d.ZRAM_SUPPORTED !== "1") {
       addNotice("warn", "ZRAM 已启用但未检测到可用的 /sys/block/zram0，当前内核或设备不支持 ZRAM 接管。");
@@ -10180,11 +10579,10 @@
     if ($("healthCycle"))
       $("healthCycle").textContent = cycleVal || "—";
     if ($("healthCutoff")) {
-      var _cutEn = d.CFG_SHUTDOWN_ENABLE === "1";
-      var _cutS = num(d.CFG_GAUGE_SHUTDOWN_VOLTAGE, num(d.CFG_SHUTDOWN_VOLTAGE, 2800));
-      var _cutT = num(d.CFG_GAUGE_TERM_VOLTAGE, _cutS);
+      var _sd = resolveShutdownView(d);
+      var _cutT = num(d.CFG_GAUGE_TERM_VOLTAGE, _sd.mv);
       var _cutTermEn = d.CFG_SHUTDOWN_TERM_ENABLE === "1";
-      $("healthCutoff").textContent = _cutEn ? _cutS + " / " + (_cutTermEn ? _cutT : "原厂") : "3100 / 3100";
+      $("healthCutoff").textContent = _sd.on ? _sd.mv + " / " + (_cutTermEn ? _cutT : "原厂") : _sd.real ? "未强制 / 实读 " + _sd.mv : "未强制";
     }
   }
   function renderChargeLimit(d) {
@@ -10258,6 +10656,10 @@
     bar.hidden = false;
   }
   function renderJierongDiag(d) {
+    var sdView = resolveShutdownView(d);
+    if ($("jierongEff")) {
+      $("jierongEff").textContent = sdView.mv + " mV（" + (sdView.real ? "实读" : "配置回退") + (sdView.mismatch ? " · 目标 " + sdView.cfgMv : "") + "）";
+    }
     var v0 = num(d.UV_ORIG_VBAT0_MV, 0);
     var v1 = num(d.UV_ORIG_VBAT1_MV, 0);
     if ($("jierongOrig")) {
@@ -10372,7 +10774,8 @@
       toast("操作失败，请稍后重试");
     });
   }
-  function renderStatus(d) {
+  function renderStatus(d, opts) {
+    opts = opts || {};
     d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "0" ? "0" : "1";
     d.CFG_VOOC_ENABLE = d.CFG_VOOC_ENABLE === "0" ? "0" : "1";
     d.CFG_PPS_ENABLE = d.CFG_PPS_ENABLE === "0" ? "0" : "1";
@@ -10389,13 +10792,16 @@
     var tfgInfo = parseTfgState(d);
     var tfgT = tfgInfo.sampled ? tfgInfo.temp : -1;
     var svs = parseSvoocStat(d);
-    state.status = d;
-    state.statusFailed = false;
-    state.lastStatusAt = Date.now();
-    if (!state.statusLoadedOnce) {
-      state.statusLoadedOnce = true;
-      if (document.documentElement && document.documentElement.classList) {
-        document.documentElement.classList.remove("is-initial-loading");
+    if (!opts.cached) {
+      state.status = d;
+      state.statusFailed = false;
+      state.statusErrorText = "";
+      state.lastStatusAt = Date.now();
+      if (!state.statusLoadedOnce) {
+        state.statusLoadedOnce = true;
+        if (document.documentElement && document.documentElement.classList) {
+          document.documentElement.classList.remove("is-initial-loading");
+        }
       }
     }
     if ($("aboutVersion"))
@@ -10581,16 +10987,16 @@
     if ($("chargeEnableHint")) {
       $("chargeEnableHint").textContent = d.CFG_CHARGE_ENABLE === "0" ? "当前仅运行独立功能（ZRAM / 触控 / 高刷 / 解容），充电节点已释放" : "关闭后自动释放充电节点并停止 cvchg.ko，可随时重新开启";
     }
-    var _sdV = num(d.CFG_GAUGE_SHUTDOWN_VOLTAGE, 2800);
+    var _sdView = resolveShutdownView(d);
     if ($("shutdownPill")) {
       var sdEl = $("shutdownPill");
       sdEl.className = "node-pill";
-      if (d.CFG_SHUTDOWN_ENABLE === "1") {
-        sdEl.classList.add("ok");
-        sdEl.textContent = _sdV + " mV";
+      if (_sdView.on) {
+        sdEl.classList.add(_sdView.real && !_sdView.mismatch ? "ok" : "warn");
+        sdEl.textContent = _sdView.mv + " mV" + (_sdView.real ? "" : " · 实读回退") + (_sdView.mismatch ? "（目标 " + _sdView.cfgMv + "）" : "");
       } else {
         sdEl.classList.add("offline");
-        sdEl.textContent = "原厂 3100 mV";
+        sdEl.textContent = _sdView.real ? "未强制 · 实读 " + _sdView.mv + " mV" : "未强制（原厂）";
       }
     }
     var _termEn = d.CFG_SHUTDOWN_TERM_ENABLE === "1";
@@ -10669,7 +11075,7 @@
     renderShellInjectControls(d);
     renderBypassBuckControls(d);
     renderTouchAuto(d);
-    renderTouchRate(touchCfgRate, touchAvail, touchOn);
+    renderTouchRate(touchCfgRate, touchAvail, touchOn, touchEffRate);
     var touchRestoreFail = !touchOn && (d.TOUCH_RESTORE_FAILED === "1" || d.TOUCH_NOTE === "restore_failed");
     if ($("touchNodePill")) {
       var tpEl = $("touchNodePill");
@@ -10707,14 +11113,16 @@
         tpill.textContent = touchEffRate + " Hz";
     }
     if ($("touchTip")) {
+      var touchXml = touchXmlText(d);
+      var touchMismatch = touchEffRate !== touchCfgRate;
       if (!touchAvail) {
-        $("touchTip").textContent = "未检测到 touchHidlTest，采样率写入不可用；触控 XML 仍会按开关状态在开机时尝试挂载。";
+        $("touchTip").textContent = "未检测到 touchHidlTest，采样率写入不可用；" + touchXml;
       } else if (touchRestoreFail) {
         $("touchTip").textContent = "触控优化已关闭，但立即恢复原厂 120Hz 失败；请重新切换开关重试或重启手机恢复。";
       } else if (!touchOn) {
-        $("touchTip").textContent = "已关闭采样率写入，恢复原厂 120Hz 并关闭游戏增强位；XML 触控优化将在下次开机时跳过。";
+        $("touchTip").textContent = "已关闭采样率写入，恢复原厂 120Hz 并关闭游戏增强位；" + touchXml;
       } else {
-        $("touchTip").textContent = "当前写入 " + touchEffRate + "Hz；XML 触控参数在开机时挂载，切换开关后需重启生效。";
+        $("touchTip").textContent = "当前下发 " + touchEffRate + "Hz；" + touchXml + (touchMismatch ? " 当前下发与全局目标不一致（可能命中应用规则或等待写入）。" : "");
       }
     }
     var hookLoaded = d.HOOK_LOADED === "1";
@@ -10863,6 +11271,40 @@
       } catch (e) {}
     }
   }
+  function renderStatusFailure(msg) {
+    state.statusFailed = true;
+    state.statusErrorText = msg || "读取设备状态失败";
+    state.statusLoadedOnce = true;
+    if (document.documentElement && document.documentElement.classList) {
+      document.documentElement.classList.remove("is-initial-loading");
+    }
+    var failSc = resolveOverviewScenario(null, { readFailed: true, lastProtection: state.lastProtection });
+    var pill = $("phasePill");
+    if (pill)
+      pill.className = "status-pill " + (hasKsu() ? failSc.pillCls : "offline");
+    var ptext = $("phaseText");
+    if (ptext)
+      ptext.textContent = hasKsu() ? failSc.pillText : "预览模式";
+    if (hasKsu()) {
+      if ($("heroPower"))
+        $("heroPower").textContent = "—";
+      if ($("heroKicker"))
+        $("heroKicker").textContent = failSc.kicker;
+      var clearIds = ["ibatVal", "tempVal", "targetVal", "thermalCeil", "socRingVal", "socChip", "protoChip", "hookChip", "svoocChip", "healthSoh", "healthCycle", "healthCutoff", "battSoh"];
+      for (var ci = 0;ci < clearIds.length; ci++) {
+        if ($(clearIds[ci]))
+          $(clearIds[ci]).textContent = "—";
+      }
+    }
+    var limitBar = $("chargeLimitBar");
+    if (limitBar)
+      limitBar.hidden = true;
+    renderOtaAlert({});
+    renderNotices({});
+    markSubpageSummariesFailed();
+    syncStatusErrorNotice(state.statusErrorText);
+    return false;
+  }
   async function loadStatus(force) {
     if (runtime.csvScrubbing)
       return;
@@ -10878,27 +11320,12 @@
       var kv = parseKV(res.out);
       if (isCmdOk(res, kv)) {
         renderStatus(kv);
+        return true;
       } else {
-        state.statusFailed = true;
-        var failSc = resolveOverviewScenario(null, { readFailed: true, lastProtection: state.lastProtection });
-        $("phasePill").className = "status-pill " + (hasKsu() ? failSc.pillCls : "offline");
-        $("phaseText").textContent = hasKsu() ? failSc.pillText : "预览模式";
-        if (hasKsu()) {
-          if ($("heroPower"))
-            $("heroPower").textContent = "—";
-          if ($("heroKicker"))
-            $("heroKicker").textContent = failSc.kicker;
-          if ($("ibatVal"))
-            $("ibatVal").textContent = "—";
-          if ($("tempVal"))
-            $("tempVal").textContent = "—";
-          if ($("targetVal"))
-            $("targetVal").textContent = "—";
-          if ($("thermalCeil"))
-            $("thermalCeil").textContent = "—";
-        }
-        renderNotices({});
+        return renderStatusFailure(formatCmdError(res, kv, "读取设备状态失败"));
       }
+    } catch (e) {
+      return renderStatusFailure("状态读取异常");
     } finally {
       if (myStatusGen === statusGen)
         polling = false;
@@ -10927,6 +11354,8 @@
 
   // webroot-src/js/battery-detail.js
   var SVG_NS2 = "http://www.w3.org/2000/svg";
+  var bdCsvLoadPromise = null;
+  var bdCsvListSynced = false;
   function svgEl(tag, attrs, text) {
     var el = document.createElementNS(SVG_NS2, tag);
     if (attrs) {
@@ -11046,8 +11475,57 @@
       metaEl.textContent = rangeLabel + "共 " + pts.length + " 份样本 · 最新 " + fmtTick(latest.value) + " " + unit + "（范围 " + fmtTick(Math.min.apply(null, vals)) + "–" + fmtTick(Math.max.apply(null, vals)) + " " + unit + "）";
     }
   }
+  function syncBdErrorNotice(failed) {
+    var view = document.querySelector('.subpage-view[data-subpage="overview:battery_detail"]');
+    if (!view)
+      return;
+    var old = view.querySelector('[data-load-err-for="battery"]');
+    if (!failed) {
+      if (old && old.parentNode)
+        old.parentNode.removeChild(old);
+      return;
+    }
+    if (old)
+      return;
+    var notice = createInlineNotice("warn", "设备状态读取失败，电池实时详情暂不可用（旧读数已隐藏，恢复后自动刷新）", {
+      label: "重试",
+      onClick: function() {
+        if (typeof hooks.loadStatus === "function")
+          hooks.loadStatus(true);
+      }
+    });
+    notice.setAttribute("data-load-err-for", "battery");
+    view.insertBefore(notice, view.firstChild);
+  }
+  function ensureBdSessionsLoaded() {
+    if (Array.isArray(state.csvSessionsCache) && state.csvSessionsCache.length > 0 || bdCsvListSynced) {
+      return Promise.resolve(true);
+    }
+    if (bdCsvLoadPromise)
+      return bdCsvLoadPromise;
+    bdCsvLoadPromise = execAsync(sh("diag"), 15000).then(function(res) {
+      var kv = parseKV(res && res.out);
+      if (!isCmdOk(res, kv))
+        return false;
+      var headLines = String(res && res.out || "").split(/\r?\n---BEGIN---(?:\r?\n|$)/)[0].split(/\r?\n/);
+      state.csvSessionsCache = parseCsvSessionLines(headLines);
+      bdCsvListSynced = true;
+      if (state.subpage === "overview:battery_detail") {
+        renderBatteryDetail(state.statusFailed ? {} : state.status || {});
+      }
+      return true;
+    }, function() {
+      return false;
+    }).then(function(ok) {
+      bdCsvLoadPromise = null;
+      return ok;
+    });
+    return bdCsvLoadPromise;
+  }
   function renderBatteryDetail(d) {
-    d = d || state.status || {};
+    var failed = !!state.statusFailed;
+    d = failed ? {} : d || state.status || {};
+    syncBdErrorNotice(failed);
     var th = formatTrueHealthSummary(d);
     var dispSohRaw = d.HEALTH_SOH && d.HEALTH_SOH !== "0" ? d.HEALTH_SOH : d.BATT_SOH && d.BATT_SOH !== "0" ? d.BATT_SOH : "";
     var dispSohNum = Number(dispSohRaw);
@@ -11100,6 +11578,15 @@
     setText("bdCsvRefVal", th.csvTrendText);
     var estSamples = Math.round(num(d.CSV_EST_SAMPLES, 0));
     setText("bdCsvRefMeta", estSamples > 0 ? "基于近 " + estSamples + " 份有效满充会话库仑积分（与 Qmax 独立参考，不强取均值）" : "暂无满足 ΔSOC ≥ 20% 的有效历史充电会话");
+    var isSingle = Number(d.CELL_SERIES) === 1;
+    setText("bdCellsTitle", isSingle ? "电池电压与浮充下调" : "双电芯电压与浮充下调");
+    setText("bdCell1Label", isSingle ? "电芯电压" : "电芯一电压");
+    var cell2Box = $("bdCell2Cell");
+    var cellDiffBox = $("bdCellDiffCell");
+    if (cell2Box)
+      cell2Box.hidden = isSingle;
+    if (cellDiffBox)
+      cellDiffBox.hidden = isSingle;
     var c1 = Number(d.CELL1_MV);
     var c2 = Number(d.CELL2_MV);
     var hasC1 = d.CELL1_MV !== undefined && d.CELL1_MV !== "" && isFinite(c1) && c1 > 0;
@@ -11114,21 +11601,21 @@
     }
     setText("bdFvDec", th.fvDecText);
     setText("bdRmVal", d.HEALTH_RM ? d.HEALTH_RM + " mAh" : d.BATT_RM ? d.BATT_RM + " mAh" : "—");
-    var cutEn = d.EFF_SHUTDOWN_ENABLE === "1" || d.CFG_SHUTDOWN_ENABLE === "1";
-    var cutS = num(d.CFG_GAUGE_SHUTDOWN_VOLTAGE, num(d.EFF_SHUTDOWN_VOLTAGE, 2800));
-    setText("bdCutoffVal", cutEn ? cutS + " mV（已接管）" : "未强制（默认 3100 mV）");
+    var cutView = resolveShutdownView(d);
+    setText("bdCutoffVal", cutView.on ? cutView.mv + " mV（" + (cutView.real ? "实读" : "配置目标") + (cutView.mismatch ? " · 目标 " + cutView.cfgMv : "") + "）" : cutView.real ? "未强制（实读 " + cutView.mv + " mV）" : "未强制");
     setText("bdManuVal", d.HEALTH_MANU || "—");
     renderTrendChart();
-    var report = formatHealthTextReport(d, state.csvSessionsCache);
+    var report = formatHealthTextReport(d, state.csvSessionsCache, state.lastStatusAt);
     setText("bdSummaryPreview", report.text);
     var copyBtn = $("bdCopySummaryBtn");
     if (copyBtn)
-      copyBtn.disabled = !report.ready;
+      copyBtn.disabled = failed || !report.ready;
   }
   function openBatteryDetail(triggerEl) {
     state.subpageReturnEl = triggerEl || document.activeElement || null;
-    renderBatteryDetail(state.status || {});
+    renderBatteryDetail(state.statusFailed ? {} : state.status || {});
     openSubpage("overview:battery_detail");
+    ensureBdSessionsLoaded();
   }
   function bindBatteryDetail() {
     var rangeBtns = document.querySelectorAll("[data-bd-range]");
@@ -11158,7 +11645,11 @@
       });
     }
     onEl("bdCopySummaryBtn", "click", function() {
-      var report = formatHealthTextReport(state.status || {}, state.csvSessionsCache);
+      if (state.statusFailed) {
+        toast("状态读取失败，请先刷新后再生成摘要");
+        return;
+      }
+      var report = formatHealthTextReport(state.status || {}, state.csvSessionsCache, state.lastStatusAt);
       if (!report.ready) {
         toast("缺少必要读数，暂不复制估算摘要");
         return;
@@ -11198,6 +11689,10 @@
     section: "color",
     uploading: false
   };
+  function cropUiZoom() {
+    var z = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ui-zoom"));
+    return isFinite(z) && z > 0 ? z : 1;
+  }
   var cropState = {
     open: false,
     slot: "bg",
@@ -11279,7 +11774,6 @@
     root.style.setProperty("--hero-scrim", (wpState.heroScrim / 100).toFixed(2));
     root.classList.toggle("has-wallpaper", !!wpState.exists);
     root.classList.toggle("wp-glass", !!wpState.exists && !!wpState.glass);
-    root.classList.toggle("amoled-dark", !!wpState.amoled);
     syncNativeSystemBars();
     root.classList.toggle("prog-blur", !!wpState.progBlur);
     root.classList.toggle("wp-high-contrast", !!wpState.exists && !!wpState.highContrast);
@@ -11324,7 +11818,6 @@
     if ($("heroScrimVal"))
       $("heroScrimVal").textContent = wpState.heroScrim + "%";
     setSwitch("wpGlassSwitch", wpState.glass);
-    setSwitch("amoledDarkSwitch", wpState.amoled);
     setSwitch("progBlurSwitch", wpState.progBlur);
     setSwitch("wpHighContrastSwitch", wpState.highContrast);
     var clearBtn = $("wpClearBtn");
@@ -11560,7 +12053,7 @@
     var offset = 0;
     var chunkSize = 192 * 1024;
     for (var guard = 0;guard < 160; guard++) {
-      var res = await execAsync(sh("wallpaper read_sys_chunk '" + fileName + "' " + offset + " " + chunkSize), 15000);
+      var res = await execAsync(sh("wallpaper read_sys_chunk " + shQuote(fileName) + " " + offset + " " + chunkSize), 15000);
       var kv = parseKV(res.out);
       if (!isCmdOk(res, kv)) {
         throw new Error(formatCmdError(res, kv, "读取系统壁纸数据失败"));
@@ -11665,13 +12158,13 @@
   async function uploadSlotBase64(b64, slot) {
     var prefix = slot === "hero" ? "hero_" : "";
     var first = b64.slice(0, CHUNK_LEN);
-    var res = await execAsync(sh("wallpaper " + prefix + "chunk_begin '" + first + "'"), 15000);
+    var res = await execAsync(sh("wallpaper " + prefix + "chunk_begin " + shQuote(first)), 15000);
     var kv = parseKV(res.out);
     if (!isCmdOk(res, kv))
       throw new Error(formatCmdError(res, kv, "上传图片初始化失败"));
     for (var pos = CHUNK_LEN;pos < b64.length; pos += CHUNK_LEN) {
       var piece = b64.slice(pos, pos + CHUNK_LEN);
-      res = await execAsync(sh("wallpaper " + prefix + "chunk_append '" + piece + "'"), 15000);
+      res = await execAsync(sh("wallpaper " + prefix + "chunk_append " + shQuote(piece)), 15000);
       kv = parseKV(res.out);
       if (!isCmdOk(res, kv))
         throw new Error(formatCmdError(res, kv, "上传图片分片失败"));
@@ -11759,8 +12252,9 @@
       if (cropState.dragging && e.touches.length === 1) {
         var nx = e.touches[0].clientX;
         var ny = e.touches[0].clientY;
-        cropState.offsetX += nx - cropState.lastX;
-        cropState.offsetY += ny - cropState.lastY;
+        var z = cropUiZoom();
+        cropState.offsetX += (nx - cropState.lastX) / z;
+        cropState.offsetY += (ny - cropState.lastY) / z;
         cropState.lastX = nx;
         cropState.lastY = ny;
         renderCropCanvas();
@@ -11787,8 +12281,9 @@
     window.addEventListener("mousemove", function(e) {
       if (!cropState.dragging || !cropState.open)
         return;
-      cropState.offsetX += e.clientX - cropState.lastX;
-      cropState.offsetY += e.clientY - cropState.lastY;
+      var z = cropUiZoom();
+      cropState.offsetX += (e.clientX - cropState.lastX) / z;
+      cropState.offsetY += (e.clientY - cropState.lastY) / z;
       cropState.lastX = e.clientX;
       cropState.lastY = e.clientY;
       renderCropCanvas();
@@ -11865,6 +12360,11 @@
     wpState.cardAlpha = clampInt(readUiPref(WP_CARD_ALPHA_KEY, "62"), 25, 95, 62);
     wpState.glass = readUiPref(WP_GLASS_KEY, "1") !== "0";
     wpState.amoled = readUiPref(WP_AMOLED_KEY, "0") === "1";
+    hooks.onAmoledApplied = function(on) {
+      wpState.amoled = !!on;
+      syncAppearanceSummary();
+    };
+    applyAmoledDark(wpState.amoled, { skipSync: true });
     wpState.progBlur = readUiPref(WP_PROG_BLUR_KEY, "1") !== "0";
     wpState.highContrast = readUiPref(WP_HI_CONTRAST_KEY, "0") === "1";
     wpState.heroStyle = readUiPref(HERO_STYLE_KEY, "classic") === "immersive" ? "immersive" : "classic";
@@ -11947,10 +12447,7 @@
       applyVisualVars();
     });
     onEl("amoledDarkSwitch", "click", function() {
-      wpState.amoled = !wpState.amoled;
-      writeUiPref(WP_AMOLED_KEY, wpState.amoled ? "1" : "0");
-      applyVisualVars();
-      scheduleUiPrefsSync();
+      applyAmoledDark(!wpState.amoled);
     });
     onEl("progBlurSwitch", "click", function() {
       wpState.progBlur = !wpState.progBlur;
@@ -12004,6 +12501,10 @@
       if (themePane) {
         setThemeSection(themePane.getAttribute("data-theme-pane"));
       }
+      for (var anc = el;anc; anc = anc.parentElement) {
+        if (anc.tagName === "DETAILS" && anc.open === false)
+          anc.open = true;
+      }
       var row = el.closest && (el.closest(".gesture-row") || el.closest(".gesture-zoom-block") || el.closest(".miuix-row") || el.closest(".field") || el.closest(".setting-block") || el.closest(".miuix-card")) || el;
       try {
         row.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -12020,14 +12521,20 @@
     closeSearchSheet();
     if (!item || !item.pageId)
       return;
-    if (!openSubpage(item.pageId)) {
-      if (isSubpageOpen())
-        exitSubpageQuiet();
-      switchTab(item.pageId);
-    }
-    if (item.targetElId) {
-      highlightTargetElement(item.targetElId);
-    }
+    var proceed = function() {
+      if (!openSubpage(item.pageId)) {
+        if (isSubpageOpen())
+          exitSubpageQuiet();
+        switchTab(item.pageId);
+      }
+      if (item.targetElId) {
+        highlightTargetElement(item.targetElId);
+      }
+    };
+    if (isSubpageOpen() && state.dirty)
+      confirmLeaveIfDirty(proceed);
+    else
+      proceed();
   }
   function renderSearchSuggestions(container, terms) {
     var wrap = document.createElement("div");
@@ -12783,15 +13290,7 @@
       return;
     applyUiStyle(combo.uiStyle || "miuix", false, true);
     applyThemeMode(combo.themeMode || "auto", false, true);
-    writeUiPref("mht_amoled_dark", combo.amoledDark === "1" ? "1" : "0");
-    if (document.documentElement) {
-      document.documentElement.classList.toggle("amoled-dark", combo.amoledDark === "1");
-    }
-    var amSw = $("amoledDarkSwitch");
-    if (amSw) {
-      amSw.classList.toggle("on", combo.amoledDark === "1");
-      amSw.setAttribute("aria-checked", combo.amoledDark === "1" ? "true" : "false");
-    }
+    applyAmoledDark(combo.amoledDark === "1");
     if (combo.themePreset === "tempo_mint") {
       applyThemePreset("tempo_mint", false, true);
     } else {
@@ -13580,16 +14079,57 @@
     setAdvText("advImpedance", impBits.join(" · "));
   }
   async function loadAdvInfo(refresh) {
-    var res = await execAsync(sh(refresh ? "adv_info refresh" : "adv_info"));
-    var kv = parseKV(res.out);
-    if (!isCmdOk(res, kv)) {
-      if (hasKsu() && refresh)
-        toast(formatCmdError(res, kv, "读取握手信息失败"));
-      renderAdvInfo({});
+    function noticeInCard(key, level, msg, retry) {
+      var card = $("advInfoCard");
+      if (!card)
+        return;
+      var old = card.querySelector('[data-load-err-for="' + key + '"]');
+      if (old && old.parentNode)
+        old.parentNode.removeChild(old);
+      if (!msg)
+        return;
+      var n = createInlineNotice(level || "warn", msg, { label: "重试", onClick: retry || function() {} });
+      n.setAttribute("data-load-err-for", key);
+      var grid = card.querySelector(".kv-grid");
+      if (grid && grid.parentNode)
+        grid.parentNode.insertBefore(n, grid);
+      else
+        card.appendChild(n);
+    }
+    try {
+      var res = await execAsync(sh(refresh ? "adv_info refresh" : "adv_info"));
+      var kv = parseKV(res.out);
+      if (!isCmdOk(res, kv)) {
+        var msg = formatCmdError(res, kv, "读取握手信息失败");
+        noticeInCard("advInfo", "warn", "握手信息读取失败：" + msg + "（显示为上次读数）", function() {
+          loadAdvInfo(refresh);
+        });
+        if (hasKsu() && refresh)
+          toast(msg);
+        return false;
+      }
+      noticeInCard("advInfo", "", "");
+      renderAdvInfo(kv);
+      if (kv.ADV_REFRESH_MISS === "1") {
+        noticeInCard("advInfoMiss", "warn", "本次实时抓取未命中，显示的是上次握手缓存", function() {
+          loadAdvInfo(true);
+        });
+        var dirAdv = $("dirDiagAdvVal");
+        if (dirAdv) {
+          dirAdv.classList.remove("is-ok", "is-muted");
+          dirAdv.classList.add("is-warn");
+          dirAdv.textContent = "上次握手缓存";
+        }
+      } else {
+        noticeInCard("advInfoMiss", "", "");
+      }
+      return true;
+    } catch (e) {
+      noticeInCard("advInfo", "warn", "握手信息读取异常（显示为上次读数）", function() {
+        loadAdvInfo(refresh);
+      });
       return false;
     }
-    renderAdvInfo(kv);
-    return true;
   }
   function triggerLoadDiag(includeCsvChart) {
     if (state.csvLoading)
@@ -13679,7 +14219,7 @@
     return out;
   }
   function readLocalModuleProp() {
-    return execAsync("cat " + moduleDir + "/module.prop", 8000).then(function(r) {
+    return execAsync("cat " + shQuote(moduleDir + "/module.prop"), 8000).then(function(r) {
       if (r.code !== 0)
         return null;
       return parseModulePropText(r.out);
@@ -14203,6 +14743,8 @@
     archive_empty: "打包结果为空",
     log_dir_unavailable: "模块日志目录不可用",
     tmp_dir_unavailable: "临时目录创建失败",
+    mkdir_failed: "创建 Download 导出目录失败",
+    rename_failed: "诊断包生成后重命名失败，请检查存储空间或挂载状态",
     redact_failed: "脱敏过滤失败，已中止导出"
   };
   var diagBundleBusy = false;
@@ -14380,7 +14922,11 @@
     }
   }
   function wizMarkDone() {
-    return execAsync(sh("first_run_done"), 8000).catch(function() {});
+    return execAsync(sh("first_run_done"), 8000).then(function(r) {
+      return isCmdOk(r, parseKV(r.out));
+    }, function() {
+      return false;
+    });
   }
   function wizItem(parent, title, desc) {
     var item = document.createElement("div");
@@ -14655,13 +15201,27 @@
       body.appendChild(qqBtn);
     }
   }
+  var wizSaving = false;
+  function wizSyncButtons(saving) {
+    var prev = $("wizardPrev"), next = $("wizardNext"), skip = $("wizardSkip");
+    if (prev)
+      prev.disabled = !!saving;
+    if (next) {
+      next.disabled = !!saving;
+      next.textContent = saving ? "正在保存…" : wizard.page >= wizard.total - 1 ? "完成并进入" : "下一步";
+    }
+    if (skip)
+      skip.disabled = !!saving;
+  }
   function wizPrev() {
-    if (wizard.page <= 0)
+    if (wizSaving || wizard.page <= 0)
       return;
     wizard.page -= 1;
     wizRender();
   }
   function wizNext() {
+    if (wizSaving)
+      return;
     if (wizard.page >= wizard.total - 1) {
       wizFinish();
       return;
@@ -14684,7 +15244,7 @@
       }
     }
     if (v.pps55wKoOptIn === true) {
-      pairs.push("PPS_55W_KO_ENABLE=1");
+      pairs.push("PPS_5A_ENABLE=1", "PPS_55W_KO_ENABLE=1");
     }
     if (v.pdBoostOptIn === true) {
       pairs.push("PD_WIRED_BOOST_ENABLE=1");
@@ -14693,7 +15253,8 @@
       pairs.push("ZRAM_ENABLE=1", "ZRAM_SIZE_MB=16384", "ZRAM_ALGO=lz4kds");
     } else if (v.zramChoice === "stock") {
       var algos = String(p.PROBE_ZRAM_ALGOS || "").split(/\s+/).filter(Boolean);
-      var defAlgo = String(p.PROBE_ZRAM_DEFAULT_ALGO || "").trim() || (algos.indexOf("zstd") >= 0 ? "zstd" : algos[0] || "lz4");
+      var defAlgoRaw = String(p.PROBE_ZRAM_DEFAULT_ALGO || "").trim() || (algos.indexOf("zstd") >= 0 ? "zstd" : algos[0] || "lz4");
+      var defAlgo = String(defAlgoRaw).replace(/[^A-Za-z0-9_-]/g, "") || "lz4";
       pairs.push("ZRAM_ENABLE=1", "ZRAM_SIZE_MB=16384", "ZRAM_ALGO=" + defAlgo);
     } else if (v.zramChoice === "off") {
       pairs.push("ZRAM_ENABLE=0");
@@ -14712,61 +15273,91 @@
     return pairs;
   }
   async function wizFinish() {
+    if (wizSaving)
+      return;
+    wizSaving = true;
+    wizSyncButtons(true);
     var pairs = wizBuildPairs();
-    var quoted = pairs.map(function(x) {
-      return "'" + x + "'";
-    }).join(" ");
+    var quotedParts = [];
+    for (var qi = 0;qi < pairs.length; qi++) {
+      if (!isValidConfPair(pairs[qi])) {
+        toast("无效的配置项，已取消保存：" + pairs[qi]);
+        wizSaving = false;
+        if ($("wizardLayer") && !$("wizardLayer").hidden)
+          wizSyncButtons(false);
+        return;
+      }
+      quotedParts.push(shQuote(pairs[qi]));
+    }
+    var quoted = quotedParts.join(" ");
     setBusy(true);
     try {
       var res = await execAsync(sh("set_conf " + quoted), 60000);
       var kv = parseKV(res.out);
       var ok = isCmdOk(res, kv);
-      if (!ok)
-        toast(formatCmdError(res, kv, "保存设置失败"));
+      if (!ok) {
+        toast(formatCmdError(res, kv, "保存设置失败（草稿已保留，可重试）"));
+        return;
+      }
       var action = wizApkAction(wizard.probe || {});
-      if (ok) {
-        await wizMarkDone();
-        if (wizard.values.apk === "1" && (action === "install" || action === "update")) {
-          var r2 = await execAsync(sh("install_apk"), 120000);
-          var kv2 = parseKV(r2.out);
-          if (isCmdOk(r2, kv2))
-            toast(action === "update" ? "壳子已更新" : "壳子已安装");
-          else
-            toast("壳子安装失败：" + (kv2.DETAIL || kv2.ERR || "未知"));
-        }
+      var marked = await wizMarkDone();
+      var apkNote = "";
+      if (wizard.values.apk === "1" && (action === "install" || action === "update")) {
+        var r2 = await execAsync(sh("install_apk"), 120000);
+        var kv2 = parseKV(r2.out);
+        if (isCmdOk(r2, kv2))
+          apkNote = action === "update" ? "；壳子已更新" : "；壳子已安装";
+        else
+          apkNote = "；壳子安装失败：" + (kv2.DETAIL || kv2.ERR || "未知");
       }
-      wizClose();
-      await hooks.loadStatus(true);
-      if (ok) {
-        var outcome = summarizeWriteOutcome(kv, state.status, { successMsg: "首次设置已应用" });
-        var groups = [];
-        if (outcome.stage === "saved_and_applied")
-          groups.push("已立即生效");
-        if (outcome.needReplug)
-          groups.push("待重新拔插生效");
-        if (outcome.needReboot)
-          groups.push("待重启生效");
-        if (outcome.hasPartialFail)
-          groups.push("存在部分失败项");
-        if (typeof hooks.recordRecentChange === "function") {
-          hooks.recordRecentChange({
-            label: "设置向导",
-            stage: outcome.stage,
-            summary: outcome.message,
-            pageId: "charging:thermal",
-            domain: "charging"
-          });
-        }
-        toast((groups.length ? "[" + groups.join(" / ") + "] " : "") + outcome.message);
+      var statusOk = await hooks.loadStatus(true);
+      var outcome = summarizeWriteOutcome(kv, state.status, { successMsg: "首次设置已应用" });
+      var groups = [];
+      if (outcome.stage === "saved_and_applied")
+        groups.push("已立即生效");
+      if (outcome.needReplug)
+        groups.push("待重新拔插生效");
+      if (outcome.needReboot)
+        groups.push("待重启生效");
+      if (outcome.hasPartialFail)
+        groups.push("存在部分失败项");
+      if (typeof hooks.recordRecentChange === "function") {
+        hooks.recordRecentChange({
+          label: "设置向导",
+          stage: outcome.stage,
+          summary: outcome.message,
+          pageId: "charging:thermal",
+          domain: "charging"
+        });
       }
+      var finalMsg = (groups.length ? "[" + groups.join(" / ") + "] " : "") + outcome.message + apkNote;
+      if (!marked)
+        finalMsg += "；首启标记写入失败，下次可能再次弹出向导";
+      if (statusOk === false)
+        finalMsg += "；最新状态读取失败，请手动刷新";
+      toast(finalMsg);
+      if (!outcome.hasPartialFail)
+        wizClose();
     } catch (e) {
-      toast("保存失败：" + (e && e.message || e));
+      toast("保存失败（草稿已保留）：" + (e && e.message || e));
     } finally {
       setBusy(false);
+      wizSaving = false;
+      if ($("wizardLayer") && !$("wizardLayer").hidden)
+        wizSyncButtons(false);
     }
   }
   function wizSkip() {
-    wizMarkDone().then(function() {
+    if (wizSaving)
+      return;
+    var skipBtn = $("wizardSkip");
+    if (skipBtn && (skipBtn.hidden || skipBtn.disabled))
+      return;
+    wizMarkDone().then(function(marked) {
+      if (!marked) {
+        toast("跳过标记写入失败，请稍后重试");
+        return;
+      }
       wizClose();
       toast("已跳过向导，可随时在「诊断 → 日志、诊断包与维护重置」里重新运行");
     });
@@ -14835,11 +15426,17 @@
   var shellState = {
     features: null,
     probe: null,
+    probeFailed: false,
+    probeError: "",
+    probeSeq: 0,
     apkBusy: false,
     tileBusy: false,
     liveBusy: false,
     summaryBusy: false,
-    pendingPermTarget: ""
+    pendingPermTarget: "",
+    permPending: false,
+    pendingLiveIntent: false,
+    userLiveBeforePerm: false
   };
   function updateDirSummary(f, p) {
     var dirShell = $("dirSettingsShellVal");
@@ -14889,15 +15486,15 @@
     var inApp = !!(f && f.available);
     if (!p) {
       if (badge) {
-        badge.className = "badge" + (inApp ? " ok" : "");
-        badge.textContent = inApp ? "当前在 App 内运行" : hasKsu() ? "检测中…" : "离线预览";
+        badge.className = "badge" + (shellState.probeFailed ? " warn" : inApp ? " ok" : "");
+        badge.textContent = shellState.probeFailed ? "检测失败" : inApp ? "当前在 App 内运行" : hasKsu() ? "检测中…" : "离线预览";
       }
       if (desc) {
-        desc.textContent = inApp ? "当前正在「萤律」独立桌面入口内运行；已启用桌面 2×2 零耗电小组件、长按图标快捷菜单、插电通知双按钮与原生分享。" : "正在检测本机「萤律」桌面入口与模块内置安装包状态…";
+        desc.textContent = shellState.probeFailed ? shellState.probeError + "（可点击重试或稍后再试）" : inApp ? "当前正在「萤律」独立桌面入口内运行；已启用桌面 2×2 零耗电小组件、长按图标快捷菜单、插电通知双按钮与原生分享。" : "正在检测本机「萤律」桌面入口与模块内置安装包状态…";
       }
       if (installBtn) {
         installBtn.disabled = shellState.apkBusy || !hasKsu();
-        installBtn.textContent = inApp ? "重新安装内置版" : "一键安装桌面入口";
+        installBtn.textContent = shellState.probeFailed ? "重新检测" : inApp ? "重新安装内置版" : "一键安装桌面入口";
       }
       if (uninstallBtn) {
         uninstallBtn.hidden = !inApp;
@@ -14952,23 +15549,48 @@
       uninstallBtn.hidden = !installed;
       uninstallBtn.disabled = shellState.apkBusy || !hasKsu();
     }
+    if (shellState.probeFailed) {
+      if (badge) {
+        badge.className = "badge warn";
+        badge.textContent = "刷新失败";
+      }
+      if (desc)
+        desc.textContent = shellState.probeError + "（当前显示上次探测结果）";
+    }
   }
   async function refreshShellApkProbe() {
     if (!hasKsu()) {
       renderShellDesktopEntry();
       return null;
     }
+    var mySeq = ++shellState.probeSeq;
     try {
       var res = await execAsync(sh("probe"), 1e4);
+      if (mySeq !== shellState.probeSeq)
+        return null;
       var kv = parseKV(res.out);
       if (isCmdOk(res, kv)) {
+        shellState.probeFailed = false;
+        shellState.probeError = "";
         shellState.probe = kv;
         renderShellDesktopEntry();
         updateDirSummary(shellState.features || getShellFeatures(), kv);
         return kv;
       }
-    } catch (e) {}
+      shellState.probeFailed = true;
+      shellState.probeError = formatCmdError(res, kv, "检测桌面入口失败");
+    } catch (e) {
+      if (mySeq !== shellState.probeSeq)
+        return null;
+      shellState.probeFailed = true;
+      shellState.probeError = "检测桌面入口异常";
+    }
     renderShellDesktopEntry();
+    var dir = $("dirSettingsShellVal");
+    if (dir) {
+      dir.className = "dir-val is-warn";
+      dir.textContent = "检测失败，点击重试";
+    }
     return null;
   }
   function renderShellIntegration(features) {
@@ -15012,7 +15634,7 @@
     }
     var unpluggedTip = $("liveNotifyUnpluggedTip");
     if (unpluggedTip) {
-      var plugged = !!(state.status && state.status.WIRED_ONLINE === "1");
+      var plugged = !state.statusFailed && !!(state.status && state.status.WIRED_ONLINE === "1");
       unpluggedTip.hidden = plugged || !f.liveNotifyEnabled;
     }
     return f;
@@ -15023,6 +15645,12 @@
       installBtn.addEventListener("click", function() {
         if (shellState.apkBusy || !hasKsu())
           return;
+        if (shellState.probeFailed && !shellState.probe) {
+          shellState.probeFailed = false;
+          renderShellDesktopEntry();
+          refreshShellApkProbe();
+          return;
+        }
         var inApp = !!(shellState.features && shellState.features.available);
         enqueueMutation(async function() {
           shellState.apkBusy = true;
@@ -15139,7 +15767,7 @@
     if (!sw)
       return;
     sw.addEventListener("click", function() {
-      if (shellState.liveBusy)
+      if (shellState.liveBusy || shellState.permPending)
         return;
       var f = shellState.features;
       if (!f || !f.liveNotify) {
@@ -15168,6 +15796,8 @@
       }
       shellState.liveBusy = true;
       shellState.pendingPermTarget = "live";
+      shellState.pendingLiveIntent = true;
+      shellState.permPending = true;
       setSwitch("liveNotifySwitch", false);
       var r = "";
       try {
@@ -15178,6 +15808,7 @@
       shellState.liveBusy = false;
       if (r === "ok") {
         shellState.pendingPermTarget = "";
+        shellState.permPending = false;
         f.liveNotifyEnabled = true;
         setSwitch("liveNotifySwitch", true);
         renderShellIntegration(f);
@@ -15186,8 +15817,12 @@
         f.liveNotifyEnabled = false;
         setSwitch("liveNotifySwitch", false);
         toast("请在系统弹窗中授予通知权限");
+        setTimeout(function() {
+          shellState.permPending = false;
+        }, 30000);
       } else {
         shellState.pendingPermTarget = "";
+        shellState.permPending = false;
         f.liveNotifyEnabled = false;
         setSwitch("liveNotifySwitch", false);
         toast("开启失败：" + (r || "error:unknown"));
@@ -15199,7 +15834,7 @@
     if (!sw)
       return;
     sw.addEventListener("click", function() {
-      if (shellState.summaryBusy)
+      if (shellState.summaryBusy || shellState.permPending)
         return;
       var f = shellState.features || getShellFeatures();
       if (!f || !f.liveNotify) {
@@ -15209,8 +15844,10 @@
       var curOn = f.plugSummaryEnabled !== false;
       var nextOn = !curOn;
       shellState.summaryBusy = true;
-      if (nextOn)
+      if (nextOn) {
         shellState.pendingPermTarget = "summary";
+        shellState.userLiveBeforePerm = !!f.liveNotifyEnabled;
+      }
       var r = "";
       try {
         r = setShellPlugSummary(nextOn);
@@ -15220,6 +15857,7 @@
       shellState.summaryBusy = false;
       if (r === "ok") {
         shellState.pendingPermTarget = "";
+        shellState.permPending = false;
         f.plugSummaryEnabled = nextOn;
         setSwitch("plugSummarySwitch", nextOn);
         toast(nextOn ? "拔线充电小结通知已开启" : "拔线充电小结通知已关闭");
@@ -15227,11 +15865,17 @@
         f.plugSummaryEnabled = false;
         setSwitch("plugSummarySwitch", false);
         toast("请在系统弹窗中授予通知权限");
+        shellState.permPending = true;
+        setTimeout(function() {
+          shellState.permPending = false;
+        }, 30000);
       } else if (r === "error:unsupported") {
         shellState.pendingPermTarget = "";
+        shellState.permPending = false;
         toast("请更新至最新版「萤律」桌面入口以启用拔线充电小结");
       } else {
         shellState.pendingPermTarget = "";
+        shellState.permPending = false;
         setSwitch("plugSummarySwitch", curOn);
         toast("设置拔线小结失败：" + (r || "error:unknown"));
       }
@@ -15241,33 +15885,44 @@
     window.__menghuaShellNotifyPerm = function(granted) {
       try {
         var target = shellState.pendingPermTarget;
+        var liveBefore = !!shellState.userLiveBeforePerm;
         shellState.pendingPermTarget = "";
-        if (!shellState.features)
-          shellState.features = getShellFeatures();
+        shellState.permPending = false;
+        var f = getShellFeatures();
+        shellState.features = f;
         if (granted === true) {
-          shellState.features.notifPermGranted = true;
+          f.notifPermGranted = true;
           if (target === "summary") {
-            setShellPlugSummary(true);
-            shellState.features.plugSummaryEnabled = true;
-            setSwitch("plugSummarySwitch", true);
-            toast("通知权限已授予，拔线小结已开启");
-          } else {
-            shellState.features.liveNotifyEnabled = true;
-            setSwitch("liveNotifySwitch", true);
+            if (f.liveNotifyEnabled === true && !liveBefore) {
+              var rlOff = setShellLiveNotify(false);
+              if (rlOff === "ok")
+                f.liveNotifyEnabled = false;
+            }
+            var rsOn = setShellPlugSummary(true);
+            f.plugSummaryEnabled = rsOn === "ok";
+            toast(rsOn === "ok" ? "通知权限已授予，拔线小结已开启" : "拔线小结开启失败");
+          } else if (target === "live") {
+            var rlOn = setShellLiveNotify(shellState.pendingLiveIntent !== false);
+            f.liveNotifyEnabled = rlOn === "ok" && shellState.pendingLiveIntent !== false;
             toast("通知权限已授予，插电时将自动显示实时通知");
           }
+          shellState.features = getShellFeatures();
           renderShellIntegration(shellState.features);
         } else {
           if (target === "summary") {
-            shellState.features.plugSummaryEnabled = false;
-            setSwitch("plugSummarySwitch", false);
-          } else {
-            shellState.features.liveNotifyEnabled = false;
-            setSwitch("liveNotifySwitch", false);
+            setShellPlugSummary(false);
+            f.plugSummaryEnabled = false;
+          } else if (target === "live") {
+            setShellLiveNotify(false);
+            f.liveNotifyEnabled = false;
           }
-          shellState.features.notifPermGranted = false;
+          f.notifPermGranted = false;
+          shellState.features = getShellFeatures();
+          renderShellIntegration(shellState.features);
           toast("未授予通知权限，可在系统应用设置中开启");
         }
+        shellState.pendingLiveIntent = false;
+        shellState.userLiveBeforePerm = false;
       } catch (e) {}
     };
   }
@@ -15453,7 +16108,8 @@
       var d = state.status || {};
       var at = state.lastStatusAt ? formatClockHm(state.lastStatusAt) : "—";
       var ib = d.IBAT_MA || "—";
-      toast("采样 " + at + " · 2S 整包功率 · 电池电流 " + ib + " mA（负值充入 / 正值流出）");
+      var cs = cellSeriesLabel(d);
+      toast("采样 " + at + " · " + (cs ? cs + " " : "") + "整包功率 · 电池电流 " + ib + " mA（负值充入 / 正值流出）");
     });
     bindTappableAction("protoChip", function() {
       var d = state.status || {};
@@ -15756,19 +16412,17 @@
         var next = prevVal === "1" ? "0" : "1";
         setSwitch("chargeEnableSwitch", next === "1");
         state.status.CFG_CHARGE_ENABLE = next;
-        var ok = await applyConfPairs(["CHARGE_ENABLE=" + next], {
+        await applyConfPairs(["CHARGE_ENABLE=" + next], {
           quiet: true,
           revertOnFail: true,
           keepDirty: true,
+          successMsg: next === "1" ? "已启用充电接管控制（约 3 秒内恢复接管）" : "已关闭充电接管控制：仅停用充电控流与 cvchg.ko，ZRAM / 触控 / 高刷 / 解容等独立功能不受影响",
           onRollback: function() {
             if (state.status)
               state.status.CFG_CHARGE_ENABLE = prevVal;
             setSwitch("chargeEnableSwitch", prevVal === "1");
           }
         });
-        if (ok) {
-          toast(next === "1" ? "已启用充电接管控制（约 3 秒内恢复接管）" : "已关闭充电接管控制：仅停用充电控流与 cvchg.ko，ZRAM / 触控 / 高刷 / 解容等独立功能不受影响");
-        }
       });
     });
     onEl("shutdownTermSwitch", "click", function() {
@@ -15779,18 +16433,17 @@
         var next = prevVal === "1" ? "0" : "1";
         setSwitch("shutdownTermSwitch", next === "1");
         state.status.CFG_SHUTDOWN_TERM_ENABLE = next;
-        var ok = await applyConfPairs(["SHUTDOWN_TERM_ENABLE=" + next], {
+        await applyConfPairs(["SHUTDOWN_TERM_ENABLE=" + next], {
           quiet: true,
           revertOnFail: true,
           keepDirty: true,
+          successMsg: next === "1" ? "已开启高级：同时修改电量计截止电压" : "已关闭：电量计截止电压释放回原厂",
           onRollback: function() {
             if (state.status)
               state.status.CFG_SHUTDOWN_TERM_ENABLE = prevVal;
             setSwitch("shutdownTermSwitch", prevVal === "1");
           }
         });
-        if (ok)
-          toast(next === "1" ? "已开启高级：同时修改电量计截止电压" : "已关闭：电量计截止电压释放回原厂");
       });
     });
     onEl("lowBattSwitch", "click", function() {
@@ -15802,18 +16455,17 @@
         var mode = state.status.CFG_LOW_BATT_HOLD_MODE === "dumpsys" ? "dumpsys" : "native";
         setSwitch("lowBattSwitch", next === "1");
         state.status.CFG_LOW_BATT_HOLD_ENABLE = next;
-        var ok = await applyConfPairs(["LOW_BATT_HOLD_ENABLE=" + next], {
+        await applyConfPairs(["LOW_BATT_HOLD_ENABLE=" + next], {
           quiet: true,
           revertOnFail: true,
           keepDirty: true,
+          successMsg: next === "1" ? mode === "native" ? "已开启防超级省电（原生策略）" : "已开启防超级省电（电量伪装）" : "已关闭防超级省电",
           onRollback: function() {
             if (state.status)
               state.status.CFG_LOW_BATT_HOLD_ENABLE = prevVal;
             setSwitch("lowBattSwitch", prevVal === "1");
           }
         });
-        if (ok)
-          toast(next === "1" ? mode === "native" ? "已开启防超级省电（原生策略）" : "已开启防超级省电（电量伪装）" : "已关闭防超级省电");
       });
     });
     (function bindSuperPsMode() {
@@ -15830,19 +16482,18 @@
         enqueueMutation(async function() {
           var prev = state.status.CFG_LOW_BATT_HOLD_MODE === "dumpsys" ? "dumpsys" : "native";
           state.status.CFG_LOW_BATT_HOLD_MODE = mode;
-          renderStatus(state.status);
-          var ok = await applyConfPairs(["LOW_BATT_HOLD_MODE=" + mode], {
+          renderStatus(state.status, { cached: true });
+          await applyConfPairs(["LOW_BATT_HOLD_MODE=" + mode], {
             quiet: true,
             revertOnFail: true,
             keepDirty: true,
+            successMsg: mode === "native" ? "已切换为原生策略" : "已切换为电量伪装",
             onRollback: function() {
               if (state.status)
                 state.status.CFG_LOW_BATT_HOLD_MODE = prev;
-              renderStatus(state.status);
+              renderStatus(state.status, { cached: true });
             }
           });
-          if (ok)
-            toast(mode === "native" ? "已切换为原生策略" : "已切换为电量伪装");
         });
       });
     })();
@@ -15876,7 +16527,7 @@
       var prevRate = num(state.status.CFG_TOUCH_RATE, 360);
       state.status.CFG_TOUCH_RATE = String(rate);
       state.touchCustomOpen = false;
-      renderTouchRate(rate, state.status.TOUCH_AVAILABLE === "1", state.status.CFG_TOUCH_ENABLE === "1");
+      renderTouchRate(rate, state.status.TOUCH_AVAILABLE === "1", state.status.CFG_TOUCH_ENABLE === "1", num(state.status.TOUCH_RATE, rate));
       enqueueMutation(async function() {
         await applyConfPairs(["TOUCH_RATE=" + rate], {
           quiet: true,
@@ -15886,7 +16537,7 @@
           onRollback: function() {
             if (state.status)
               state.status.CFG_TOUCH_RATE = String(prevRate);
-            renderTouchRate(prevRate, state.status.TOUCH_AVAILABLE === "1", state.status.CFG_TOUCH_ENABLE === "1");
+            renderTouchRate(prevRate, state.status.TOUCH_AVAILABLE === "1", state.status.CFG_TOUCH_ENABLE === "1", num(state.status.TOUCH_RATE, prevRate));
           }
         });
       });
@@ -15902,11 +16553,12 @@
         var pairs = ["TOUCH_ENABLE=" + next];
         if (next === "1")
           pairs.push("TOUCH_RATE=" + num(state.status.CFG_TOUCH_RATE, 360));
+        var touchXml = isPkr110Device(state.status) && (state.status.DEVICE_MODEL || state.status.DEVICE_TIER) ? "；PKR110 静态触控 XML 需重启后生效" : "；当前机型不挂载 24811 静态触控 XML";
         await applyConfPairs(pairs, {
           quiet: true,
           revertOnFail: true,
           keepDirty: true,
-          successMsg: next === "1" ? state.status.TOUCH_AVAILABLE === "1" ? "触控优化已开启；采样率立即生效，XML 触控参数需重启后生效" : "触控优化已开启；未检测到 touchHidlTest，仅 XML 触控参数会在重启后尝试挂载" : "触控优化已关闭；已恢复原厂 120Hz，XML 挂载将在下次开机时跳过",
+          successMsg: next === "1" ? state.status.TOUCH_AVAILABLE === "1" ? "触控优化已开启；采样率立即生效" + touchXml : "触控优化已开启；未检测到 touchHidlTest" + touchXml : "触控优化已关闭；已恢复原厂 120Hz" + touchXml,
           onRollback: function() {
             if (state.status)
               state.status.CFG_TOUCH_ENABLE = prevVal;
@@ -16074,7 +16726,7 @@
       if (!pkg)
         return;
       enqueueMutation(async function() {
-        var res = await execAsync(sh("touch_rules add '" + pkg + "' " + rate));
+        var res = await execAsync(shArgs(["touch_rules", "add", pkg, String(rate)]));
         var kv = parseKV(res.out);
         if (isCmdOk(res, kv)) {
           toast(pkg + " → " + rate + "Hz");
@@ -16094,7 +16746,7 @@
           return;
         }
         var rate = state.touchRuleRate || 120;
-        var res = await execAsync(sh("touch_rules add '" + pkg + "' " + rate));
+        var res = await execAsync(shArgs(["touch_rules", "add", pkg, String(rate)]));
         var kv = parseKV(res.out);
         if (isCmdOk(res, kv)) {
           clearTouchRuleDeleteError(pkg);
@@ -16116,7 +16768,7 @@
       if (!pkg)
         return;
       enqueueMutation(async function() {
-        var res = await execAsync(sh("touch_rules del '" + pkg + "'"));
+        var res = await execAsync(shArgs(["touch_rules", "del", pkg]));
         var kv = parseKV(res.out);
         if (isCmdOk(res, kv)) {
           clearTouchRuleDeleteError(pkg);
@@ -16221,6 +16873,10 @@
         if (!ok && state.status) {
           state.status.CFG_MEDIA_VOLUME_STEPS = String(prev);
           renderVolumeControls(state.status);
+        } else if (ok) {
+          var vinp = $("inVolumeSteps");
+          if (vinp && vinp.dataset)
+            delete vinp.dataset.userEdited;
         }
       });
     }
@@ -16247,6 +16903,9 @@
         var steps = Number(v);
         if (!isFinite(steps) || steps !== 0 && (steps < 5 || steps > 100))
           return;
+        var vinp2 = $("inVolumeSteps");
+        if (vinp2 && vinp2.dataset)
+          delete vinp2.dataset.userEdited;
         applyVolumeSteps(steps);
       });
     })();
@@ -16268,6 +16927,10 @@
         if ($("volumeApplyBtn"))
           $("volumeApplyBtn").click();
       }
+    });
+    onEl("inVolumeSteps", "input", function() {
+      if (this && this.dataset)
+        this.dataset.userEdited = "1";
     });
     onEl("zramSwitch", "click", function() {
       enqueueMutation(async function() {
@@ -17187,7 +17850,7 @@
           return;
         }
         if (isSubpageOpen())
-          closeSubpage();
+          requestSubpageBack();
       }
     });
     onEl("exportCsvBtn", "click", async function() {
@@ -17205,7 +17868,7 @@
       }
       setBusy(true);
       try {
-        var res = await execAsync(sh("export csv '" + bn + "'"));
+        var res = await execAsync(shArgs(["export", "csv", bn]));
         var kv = parseKV(res.out);
         toast(isCmdOk(res, kv) ? "已导出: " + kv.PATH : formatCmdError(res, kv, "导出失败"));
       } finally {
@@ -17362,7 +18025,11 @@
         ],
         onSelect: function(v) {
           enqueueMutation(async function() {
-            var res = await execAsync(sh("proto_preset set " + v));
+            if (["auto", "ufcs", "pps", "svooc"].indexOf(v) < 0) {
+              toast("无效的协议预设");
+              return;
+            }
+            var res = await execAsync(shArgs(["proto_preset", "set", v]));
             var kv = parseKV(res.out);
             if (!isCmdOk(res, kv)) {
               toast(formatCmdError(res, kv, "设置协议预设失败"));
@@ -17560,7 +18227,7 @@
           return;
         }
         var prof = state.appChargeProfile || "gentle";
-        var res = await execAsync(sh("app_charge_rules add " + pkg + " " + prof));
+        var res = await execAsync(shArgs(["app_charge_rules", "add", pkg, prof]));
         var kv = parseKV(res.out);
         if (!isCmdOk(res, kv)) {
           toast(formatCmdError(res, kv, "保存规则失败"));
@@ -17595,8 +18262,12 @@
       var pkg = btn.getAttribute("data-del-pkg");
       if (!pkg)
         return;
+      if (!/^[A-Za-z0-9_.]{1,128}$/.test(pkg)) {
+        toast("包名格式无效");
+        return;
+      }
       enqueueMutation(async function() {
-        var res = await execAsync(sh("app_charge_rules del " + pkg));
+        var res = await execAsync(shArgs(["app_charge_rules", "del", pkg]));
         var kv = parseKV(res.out);
         if (!isCmdOk(res, kv)) {
           toast(formatCmdError(res, kv, "删除规则失败"));
@@ -17638,7 +18309,7 @@
   hooks.requestSubpageBack = requestSubpageBack;
   window.addEventListener("mht:home-warn-change", function() {
     if (state.status)
-      renderStatus(state.status);
+      renderStatus(state.status, { cached: true });
     refreshPendingBadge(state.status || {});
   });
   hooks.discardDrafts = function() {
@@ -17650,7 +18321,7 @@
   };
   hooks.onSubpageOpen = function(key) {
     if (key === "overview:battery_detail") {
-      renderBatteryDetail(state.status || {});
+      renderBatteryDetail(state.statusFailed ? {} : state.status || {});
     } else if (key === "diag:adv") {
       loadAdvInfo(false).catch(function() {});
     } else if (key === "diag:hooks") {
@@ -17745,11 +18416,15 @@
     refreshShellApkProbe();
   }, 600);
   maybeStartWizard();
-  loadTouchRules().catch(function() {});
-  loadAppChargeRules().catch(function() {});
   loadAppNames().then(function() {
+    return Promise.all([
+      loadTouchRules().catch(function() {}),
+      loadAppChargeRules().catch(function() {})
+    ]);
+  }).catch(function() {
     loadTouchRules().catch(function() {});
-  }).catch(function() {});
+    loadAppChargeRules().catch(function() {});
+  });
   setInterval(function() {
     if (!document.hidden)
       loadStatus(false);

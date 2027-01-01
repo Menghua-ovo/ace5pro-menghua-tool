@@ -1184,7 +1184,11 @@ static bool crystal_sddc_job_matches_locked(struct crystal_sddc *sddc,
 		return false;
 	if (crystal_sddc_test_flag(zram, key->index, ZRAM_SAME) ||
 	    crystal_sddc_test_flag(zram, key->index, ZRAM_WB) ||
-	    crystal_sddc_test_flag(zram, key->index, ZRAM_UNDER_WB))
+	    crystal_sddc_test_flag(zram, key->index, ZRAM_UNDER_WB)
+#ifdef CONFIG_HYBRIDSWAP_CORE
+	    || crystal_sddc_test_flag(zram, key->index, ZRAM_BATCHING_OUT)
+#endif
+	    )
 		return false;
 
 	return key->prio == ZRAM_PRIMARY_COMP &&
@@ -1579,7 +1583,11 @@ crystal_sddc_rank_candidate(struct crystal_sddc *sddc,
 	if (state_entry == XA_ZERO_ENTRY || xa_is_err(state_entry) ||
 	    crystal_sddc_test_flag(zram, candidate->index, ZRAM_SAME) ||
 	    crystal_sddc_test_flag(zram, candidate->index, ZRAM_WB) ||
-	    crystal_sddc_test_flag(zram, candidate->index, ZRAM_UNDER_WB))
+	    crystal_sddc_test_flag(zram, candidate->index, ZRAM_UNDER_WB)
+#ifdef CONFIG_HYBRIDSWAP_CORE
+	    || crystal_sddc_test_flag(zram, candidate->index, ZRAM_BATCHING_OUT)
+#endif
+	    )
 		goto unlock;
 
 	state = state_entry;
@@ -1711,7 +1719,11 @@ static bool crystal_sddc_source_snapshot(struct crystal_sddc *sddc,
 	state = state_entry;
 	if (crystal_sddc_test_flag(zram, candidate->index, ZRAM_SAME) ||
 	    crystal_sddc_test_flag(zram, candidate->index, ZRAM_WB) ||
-	    crystal_sddc_test_flag(zram, candidate->index, ZRAM_UNDER_WB))
+	    crystal_sddc_test_flag(zram, candidate->index, ZRAM_UNDER_WB)
+#ifdef CONFIG_HYBRIDSWAP_CORE
+	    || crystal_sddc_test_flag(zram, candidate->index, ZRAM_BATCHING_OUT)
+#endif
+	    )
 		goto unlock;
 
 	source->key.index = candidate->index;
@@ -1794,7 +1806,11 @@ crystal_sddc_promote_source(struct crystal_sddc *sddc,
 	    crystal_sddc_priority(zram, source->key.index) != source->key.prio ||
 	    crystal_sddc_test_flag(zram, source->key.index, ZRAM_SAME) ||
 	    crystal_sddc_test_flag(zram, source->key.index, ZRAM_WB) ||
-	    crystal_sddc_test_flag(zram, source->key.index, ZRAM_UNDER_WB))
+	    crystal_sddc_test_flag(zram, source->key.index, ZRAM_UNDER_WB)
+#ifdef CONFIG_HYBRIDSWAP_CORE
+	    || crystal_sddc_test_flag(zram, source->key.index, ZRAM_BATCHING_OUT)
+#endif
+	    )
 		goto fail_unlock;
 
 	ref->handle = source->key.handle;
@@ -1816,6 +1832,9 @@ crystal_sddc_promote_source(struct crystal_sddc *sddc,
 	if (!crystal_sddc_ref_publish(sddc, ref))
 		goto fail_state;
 
+	/* Point of no return: detach from hybridswap LRU using the original
+	 * obj_size before clearing handle/obj_size to 0. */
+	hybridswap_sddc_untrack_locked(zram, source->key.index);
 	crystal_sddc_clear_storage_flags(zram, source->key.index);
 	zram->table[source->key.index].handle = 0;
 	crystal_sddc_set_obj_size(zram, source->key.index, 0);
@@ -1915,6 +1934,9 @@ static bool crystal_sddc_commit_target(struct crystal_sddc *sddc,
 	crystal_sddc_zram_account_sub_locked(zram, target->index);
 	if (!crystal_sddc_state_install_locked(sddc, target->index, state))
 		goto restore_account;
+	/* Point of no return: detach from hybridswap LRU using the original
+	 * obj_size before replacing handle/obj_size with the SDDC entry. */
+	hybridswap_sddc_untrack_locked(zram, target->index);
 	crystal_sddc_clear_storage_flags(zram, target->index);
 	zs_free(zram->mem_pool, old_handle);
 	atomic64_sub(old_size, &zram->stats.compr_data_size);
@@ -2910,7 +2932,11 @@ void crystal_sddc_job_key_locked(struct zram *zram, u32 index,
 	if (state_entry ||
 	    crystal_sddc_test_flag(zram, index, ZRAM_SAME) ||
 	    crystal_sddc_test_flag(zram, index, ZRAM_WB) ||
-	    crystal_sddc_test_flag(zram, index, ZRAM_UNDER_WB))
+	    crystal_sddc_test_flag(zram, index, ZRAM_UNDER_WB)
+#ifdef CONFIG_HYBRIDSWAP_CORE
+	    || crystal_sddc_test_flag(zram, index, ZRAM_BATCHING_OUT)
+#endif
+	    )
 		return;
 
 	handle = zram->table[index].handle;

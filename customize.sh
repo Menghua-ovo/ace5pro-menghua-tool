@@ -301,9 +301,11 @@ if [ "$_cross_id" = "1" ]; then
         mkdir -p "$MODPATH/webroot" 2>/dev/null || _mig_ok=0
         _mh_cp_checked "$_old_mod_dir/webroot/$_img" "$MODPATH/webroot/$_img" "webroot/$_img" || _mig_ok=0
     done
-    # 4) 状态、归属凭证、备份与历史曲线（存在 + 字节一致双校验）
+    # 4) 状态、归属凭证、防省电 6 文件、冲突裁决、备份与历史曲线（存在 + 字节一致双校验）
     mkdir -p "$MODPATH/logs" 2>/dev/null || _mig_ok=0
-    for _sf in .ota_baseline .first_run_done .ui_prefs.json .zram_managed .touch_state .low_batt_policy_bak.xml .low_batt_applied .csv_rows.cache; do
+    for _sf in .ota_baseline .first_run_done .ui_prefs.json .zram_managed .touch_state \
+               devicepolicy.orig.xml .devicepolicy.orig .devicepolicy.applied .devicepolicy.ver .devicepolicy.fp .low_batt_faked \
+               conflict_decisions.conf .low_batt_policy_bak.xml .low_batt_applied .csv_rows.cache; do
         [ -f "$_old_mod_dir/logs/$_sf" ] || continue
         if _mh_cp_checked "$_old_mod_dir/logs/$_sf" "$MODPATH/logs/$_sf" "logs/$_sf"; then
             if [ "$(wc -c < "$_old_mod_dir/logs/$_sf" 2>/dev/null | tr -d '[:space:]')" != "$(wc -c < "$MODPATH/logs/$_sf" 2>/dev/null | tr -d '[:space:]')" ]; then
@@ -404,6 +406,7 @@ if [ "$_cross_id" != "1" ] && [ -n "$_upgrade_src" ]; then
               "$MODPATH/logs/.thermal" \
               "$MODPATH/logs/.state" \
               "$MODPATH/logs/.touch_state" \
+              "$MODPATH/logs/.touch_loop.pid" \
               "$MODPATH/logs/.touch_fg" \
               "$MODPATH/logs/.touch_fg.ts" \
               "$MODPATH/logs/.low_batt.pid" \
@@ -413,6 +416,7 @@ if [ "$_cross_id" != "1" ] && [ -n "$_upgrade_src" ]; then
               "$MODPATH/logs/.session_adv" \
               "$MODPATH/logs/.temp_full_once" \
               "$MODPATH/logs/.wait.pid" \
+              "$MODPATH/logs/.dt_chg_fv" \
               "$MODPATH/logs/.dt_term_coeff_cache" \
               "$MODPATH/logs/.zram_managed" \
               "$MODPATH/logs/.csv_rows.cache" \
@@ -492,25 +496,18 @@ else
         ui_print "- 检测到外部 ZRAM/LZ4KDS 模块活跃，本模块已自动避让并清理自身 preinit 与 metadata 副本（原模块文件完整保留）"
     fi
 fi
-# ---- V3.4.0：跨 ID 搬家收尾（preinit 接力 / 防双守护退役 / APK 替换升级）----
+# ---- V3.4.0 / V3.6.0 MHT-P1-10：跨 ID 搬家收尾（先 S4.6 退役删旧 preinit -> 再 S4.5 清 metadata 刷新 -> S4.7 APK 双写偏好）----
 if [ "$_cross_id" = "1" ]; then
-    # S4.5 preinit 接力：清理旧名 metadata + 刷新 ksud initrc
-    if [ -f "$_old_mod_dir/preinit/preinit.conf" ] || [ -f "$MODPATH/preinit/preinit.conf" ]; then
-        for _base in /metadata/vold/ksu/preinit /metadata/watchdog/ksu/preinit /metadata/ksu/preinit; do
-            rm -rf "$_base/menghua_ace5pro" 2>/dev/null
-            if [ -d "$_base/menghua_ace5pro" ]; then
-                _mig_ok=0
-                ui_print "- 警告: 旧 preinit 元数据清理失败: $_base/menghua_ace5pro"
-            fi
-        done
-        if [ -x /data/adb/ksu/bin/ksud ]; then
-            /data/adb/ksu/bin/ksud initrc refresh >/dev/null 2>&1 || ui_print "- 提示: ksud initrc refresh 未返回成功，重启后由内核侧加载"
-        fi
-    fi
-    # S4.6 防双守护 / 防旧 uninstall.sh 误回滚
+    _had_old_preinit=0
+    [ -f "$_old_mod_dir/preinit/preinit.conf" ] && _had_old_preinit=1
+    # S4.6 必须先于 S4.5 执行：先移除旧模块 preinit/ 并打上退役标记，防止紧随其后的 ksud initrc refresh
+    # 扫描仍处于启用态的 $_old_mod_dir 把旧 menghua_ace5pro preinit 重新刷回 /metadata。
     if [ "$_mig_ok" = "1" ] && [ "$_upgrade_ok" = "1" ]; then
+        rm -rf "$_old_mod_dir/preinit" 2>/dev/null
         rm -f "$_old_mod_dir/uninstall.sh" \
               "$_old_mod_dir/logs/.zram_managed" \
+              "$_old_mod_dir/logs/.devicepolicy.applied" \
+              "$_old_mod_dir/logs/.low_batt_faked" \
               "$_old_mod_dir/logs/.low_batt_applied" \
               "$_old_mod_dir/logs/.touch_state" 2>/dev/null
         touch "$_old_mod_dir/disable" "$_old_mod_dir/remove" 2>/dev/null
@@ -519,9 +516,31 @@ if [ "$_cross_id" = "1" ]; then
         touch "$_old_mod_dir/disable" 2>/dev/null
         ui_print "- 警告: 跨 ID 迁移校验未完全通过，已仅停用旧模块并完整保留 $_old_mod_dir 供手工核查"
     fi
-    # S4.7 APK 壳替换升级（零双桌面图标）
+    # S4.5 preinit 接力：旧目录已打 disable 后再清理旧名 metadata + 刷新 ksud initrc
+    if [ "$_had_old_preinit" = "1" ] || [ -f "$MODPATH/preinit/preinit.conf" ]; then
+        for _base in /metadata/vold/ksu/preinit /metadata/watchdog/ksu/preinit /metadata/ksu/preinit; do
+            rm -rf "$_base/menghua_ace5pro" 2>/dev/null
+            if [ -d "$_base/menghua_ace5pro" ]; then
+                _mig_ok=0
+                ui_print "- 警告: 旧 preinit 元数据清理失败: $_base/menghua_ace5pro"
+            fi
+        done
+        if [ -f "$MODPATH/preinit/preinit.conf" ]; then
+            mkdir -p "$MODPATH/logs" 2>/dev/null
+            printf 'cross_id_mig\n' > "$MODPATH/logs/.lz4kds_refresh_pending" 2>/dev/null
+            chmod 0644 "$MODPATH/logs/.lz4kds_refresh_pending" 2>/dev/null
+        fi
+        if [ -x /data/adb/ksu/bin/ksud ]; then
+            /data/adb/ksu/bin/ksud initrc refresh >/dev/null 2>&1 || ui_print "- 提示: ksud initrc refresh 未返回成功，重启后由开机自愈接力"
+        fi
+    fi
+    # S4.7 壳偏好导出（先落盘双写，真正的 pm install / 延迟 pm uninstall 移至脚本最末尾
+    # set_perm_recursive 之后执行，防止从旧壳 com.menghua.ace5pro 在线更新时 pm uninstall
+    # 强杀父进程组导致 customize.sh 未赋权即被腰斩）
+    _need_apk_swap=0
     if command -v pm >/dev/null 2>&1; then
         if pm path com.menghua.ace5pro >/dev/null 2>&1; then
+            _need_apk_swap=1
             for _pf in /data/data/com.menghua.ace5pro/shared_prefs/menghua_shell_prefs.xml \
                        /data/user/0/com.menghua.ace5pro/shared_prefs/menghua_shell_prefs.xml; do
                 [ -r "$_pf" ] || continue
@@ -529,40 +548,19 @@ if [ "$_cross_id" = "1" ]; then
                 _ln=$(sed -n 's/.*<boolean name="live_notify_enabled" value="\([^"]*\)".*/\1/p' "$_pf" 2>/dev/null | head -n 1)
                 _lm=$(sed -n 's/.*<string name="live_notify_mode">\([^<]*\)<\/string>.*/\1/p' "$_pf" 2>/dev/null | head -n 1)
                 _mig_prefs="$MODPATH/logs/.shell_prefs_mig"
+                mkdir -p "$MODPATH/logs" 2>/dev/null
                 : > "$_mig_prefs" 2>/dev/null
                 [ -n "$_tb" ] && printf 'tile_binding=%s\n' "$_tb" >> "$_mig_prefs"
                 [ -n "$_ln" ] && printf 'live_notify_enabled=%s\n' "$_ln" >> "$_mig_prefs"
                 [ -n "$_lm" ] && printf 'live_notify_mode=%s\n' "$_lm" >> "$_mig_prefs"
                 chmod 0644 "$_mig_prefs" 2>/dev/null
+                if [ -d "$_old_mod_dir" ] && [ "$_old_mod_dir" != "$MODPATH" ]; then
+                    mkdir -p "$_old_mod_dir/logs" 2>/dev/null
+                    cp -f "$_mig_prefs" "$_old_mod_dir/logs/.shell_prefs_mig" 2>/dev/null
+                    chmod 0644 "$_old_mod_dir/logs/.shell_prefs_mig" 2>/dev/null
+                fi
                 break
             done
-            if [ -s "$MODPATH/apk/menghua_tempo.apk" ]; then
-                _inst=$(pm install -r "$MODPATH/apk/menghua_tempo.apk" 2>&1)
-                case "$_inst" in
-                    *Success*) ;;
-                    *)
-                        _sz=$(wc -c < "$MODPATH/apk/menghua_tempo.apk" 2>/dev/null | tr -d '[:space:]')
-                        if [ -n "$_sz" ] && [ "$_sz" -gt 0 ] 2>/dev/null; then
-                            _inst=$(pm install -r -S "$_sz" < "$MODPATH/apk/menghua_tempo.apk" 2>&1)
-                        fi
-                        ;;
-                esac
-                case "$_inst" in
-                    *Success*)
-                        if pm path com.menghua.tempo >/dev/null 2>&1; then
-                            pm uninstall com.menghua.ace5pro >/dev/null 2>&1
-                            ui_print "- 已自动升级为「萤律」桌面应用并移除旧版「梦华工具箱」壳（重启后首次打开「萤律」请重新授予一次 Root 权限）"
-                        else
-                            ui_print "- 新壳安装返回成功但未检测到包名，已保留旧壳"
-                        fi
-                        ;;
-                    *)
-                        ui_print "- 新壳安装未成功，已保留旧壳不卸载；可在开机后向导或模块目录 apk/ 手动安装"
-                        ;;
-                esac
-            else
-                ui_print "- 未找到内置 apk/menghua_tempo.apk，已保留旧壳；可在开机后向导安装「萤律」"
-            fi
         else
             ui_print "- 如需桌面入口「萤律」、快捷磁贴与实时通知，可在开机后向导或模块目录 apk/ 安装"
         fi
@@ -1084,3 +1082,39 @@ set_perm "$MODPATH/post-fs-data.sh" 0 0 0755
 [ -f "$MODPATH/action.sh" ] && set_perm "$MODPATH/action.sh" 0 0 0755
 [ -d "$MODPATH/apk" ] && set_perm_recursive "$MODPATH/apk" 0 0 0755 0644
 set_perm "$_new_conf" 0 0 0644
+
+# S4.7 延迟收尾：所有文件赋权与配置落盘完成后再装新壳并脱离进程组延迟 3s 卸载旧壳，
+# 确保通过旧壳 com.menghua.ace5pro 发起的在线更新（ksud module install）100% 正常返回后再卸旧壳。
+if [ "${_need_apk_swap:-0}" = "1" ] && command -v pm >/dev/null 2>&1; then
+    if [ -s "$MODPATH/apk/menghua_tempo.apk" ]; then
+        _inst=$(pm install -r "$MODPATH/apk/menghua_tempo.apk" 2>&1)
+        case "$_inst" in
+            *Success*) ;;
+            *)
+                _sz=$(wc -c < "$MODPATH/apk/menghua_tempo.apk" 2>/dev/null | tr -d '[:space:]')
+                if [ -n "$_sz" ] && [ "$_sz" -gt 0 ] 2>/dev/null; then
+                    _inst=$(pm install -r -S "$_sz" < "$MODPATH/apk/menghua_tempo.apk" 2>&1)
+                fi
+                ;;
+        esac
+        case "$_inst" in
+            *Success*)
+                if pm path com.menghua.tempo >/dev/null 2>&1; then
+                    if command -v setsid >/dev/null 2>&1; then
+                        setsid sh -c 'sleep 3; pm uninstall com.menghua.ace5pro >/dev/null 2>&1' </dev/null >/dev/null 2>&1 &
+                    else
+                        ( sleep 3; pm uninstall com.menghua.ace5pro >/dev/null 2>&1 ) </dev/null >/dev/null 2>&1 &
+                    fi
+                    ui_print "- 已自动升级为「萤律」桌面应用并计划 3 秒后移除旧版「梦华工具箱」壳（重启后首次打开「萤律」请重新授予一次 Root 权限）"
+                else
+                    ui_print "- 新壳安装返回成功但未检测到包名，已保留旧壳"
+                fi
+                ;;
+            *)
+                ui_print "- 新壳安装未成功，已保留旧壳不卸载；可在开机后向导或模块目录 apk/ 手动安装"
+                ;;
+        esac
+    else
+        ui_print "- 未找到内置 apk/menghua_tempo.apk，已保留旧壳；可在开机后向导安装「萤律」"
+    fi
+fi

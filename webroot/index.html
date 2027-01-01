@@ -26,6 +26,7 @@
         if (s === "material" || s === "miuix") root.setAttribute("data-ui-style", s);
         var t = localStorage.getItem("mht_theme");
         if (t === "light" || t === "dark") root.setAttribute("data-theme", t);
+        if (localStorage.getItem("mht_amoled_dark") === "1") root.classList.add("amoled-dark");
         var d = localStorage.getItem("mht_density");
         root.setAttribute("data-density", d === "simple" ? "simple" : "expert");
         var p = localStorage.getItem("mht_theme_preset");
@@ -65,8 +66,8 @@
     })();
   </script>
   <link rel="stylesheet" href="https://mui.kernelsu.org/internal/insets.css">
-  <link rel="stylesheet" href="style.css?v=30501">
-  <link rel="stylesheet" href="material.css?v=30501">
+  <link rel="stylesheet" href="style.css?v=30502">
+  <link rel="stylesheet" href="material.css?v=30502">
 </head>
 <body>
   <div class="wp-layer" id="wpLayer" aria-hidden="true" hidden>
@@ -191,7 +192,7 @@
         </svg>
         <div class="hero-top">
           <div class="hero-metric" id="heroPowerBox" role="button" tabindex="0" aria-label="点击查看功率口径与采样时刻">
-            <span class="hero-kicker" id="heroKicker">2S 实时包功率</span>
+            <span class="hero-kicker" id="heroKicker">实时包功率</span>
             <div class="hero-num-line">
               <span class="hero-num" id="heroPower">0.0</span>
               <span class="hero-unit">W</span>
@@ -521,14 +522,14 @@
           <section class="miuix-card" id="bdCellsCard">
             <div class="card-head">
               <div>
-                <h2>双电芯电压与浮充下调</h2>
+                <h2 id="bdCellsTitle">电芯电压与浮充下调</h2>
                 <p>同一时刻电芯实读压差与原厂循环老化扣压（纯只读）</p>
               </div>
             </div>
             <div class="kv-grid">
-              <div class="kv-cell"><span>电芯一电压</span><b id="bdCell1">—</b></div>
-              <div class="kv-cell"><span>电芯二电压</span><b id="bdCell2">—</b></div>
-              <div class="kv-cell wide"><span>实时双芯压差</span><b id="bdCellDiff">暂无压差</b></div>
+              <div class="kv-cell"><span id="bdCell1Label">电芯一电压</span><b id="bdCell1">—</b></div>
+              <div class="kv-cell" id="bdCell2Cell"><span>电芯二电压</span><b id="bdCell2">—</b></div>
+              <div class="kv-cell wide" id="bdCellDiffCell"><span>实时双芯压差</span><b id="bdCellDiff">暂无压差</b></div>
               <div class="kv-cell wide"><span>浮充电压下调量 (FV_DEC)</span><b id="bdFvDec">—</b></div>
               <div class="kv-cell"><span>剩余容量 (RM)</span><b id="bdRmVal">—</b></div>
               <div class="kv-cell"><span>软件关机电压</span><b id="bdCutoffVal">—</b></div>
@@ -1095,7 +1096,7 @@
             </div>
             <div class="app-rule-editor">
               <div class="touch-custom-row">
-                <input id="inAppChargeRulePkg" type="text" placeholder="包名，例如 com.tencent.tmgp.sgame" autocomplete="off">
+                <input id="inAppChargeRulePkg" type="text" placeholder="包名，例如 com.tencent.tmgp.sgame" autocomplete="off" aria-label="应用充电规则包名">
                 <button class="miuix-btn neutral small" id="appChargeRulePickBtn" type="button">选择应用</button>
               </div>
               <button type="button" class="mx-row" id="appChargeProfileTrigger" aria-haspopup="dialog" aria-expanded="false">
@@ -1601,7 +1602,7 @@
                 <button type="button" class="chip-btn" data-zram-mb="custom">自定义</button>
               </div>
               <div class="touch-custom-row" id="zramCustomRow" hidden>
-                <input id="inZramSize" type="number" inputmode="numeric" min="512" max="32768" step="256" placeholder="512–32768 MB">
+                <input id="inZramSize" type="number" inputmode="numeric" min="512" max="32768" step="256" placeholder="512–32768 MB" aria-label="ZRAM 容量 (MB)">
                 <button class="miuix-btn primary small" id="zramSizeApplyBtn" type="button">应用</button>
               </div>
             </div>
@@ -1787,7 +1788,7 @@
             <div class="card-head">
               <div>
                 <h2>触控采样率优化</h2>
-                <p>touch_policy · 采样率通过 touchHidlTest 写入；触控 XML 在开机时挂载，开关变更后重启生效</p>
+                <p>touch_policy · 采样率通过 touchHidlTest 写入；24811 静态触控 XML 仅适配 PKR110</p>
               </div>
               <span class="badge" id="touchPill">—</span>
             </div>
@@ -1798,7 +1799,7 @@
                   <b>启用触控优化</b>
                   <small class="node-pill" id="touchNodePill">—</small>
                 </div>
-                <span>开启后写入采样率与游戏增强位；关闭时恢复原厂 120Hz 并关闭增强位。触控配置在下次开机时按开关状态挂载。</span>
+                <span>开启后写入采样率与游戏增强位；关闭时恢复原厂 120Hz 并关闭增强位。静态触控 XML 仅 PKR110 机型在下次开机时按开关状态挂载。</span>
               </div>
               <button class="miuix-switch" id="touchSwitch" type="button" role="switch" aria-checked="true" aria-label="启用触控优化"><span></span></button>
             </div>
@@ -1806,7 +1807,7 @@
             <div class="touch-rate-block">
               <div class="touch-rate-label">
                 <span>触控采样率</span>
-                <small id="touchRateCurrent">—</small>
+                <small>当前 <span id="touchRateCurrent">—</span> · 目标 <span id="touchRateTarget">—</span></small>
               </div>
               <div class="touch-rate-group" id="touchRateGroup" role="group" aria-label="触控采样率">
                 <button type="button" class="chip-btn" data-touch-rate="120">120Hz</button>
@@ -1815,7 +1816,7 @@
                 <button type="button" class="chip-btn" data-touch-rate="custom">自定义</button>
               </div>
               <div class="touch-custom-row" id="touchCustomRow" hidden>
-                <input id="inTouchRate" type="number" inputmode="numeric" min="60" max="1000" step="1" placeholder="60–1000">
+                <input id="inTouchRate" type="number" inputmode="numeric" min="60" max="1000" step="1" placeholder="60–1000" aria-label="自定义触控采样率 (Hz)">
                 <button class="miuix-btn primary small" id="touchRateApplyBtn" type="button">应用</button>
               </div>
               <p class="touch-tip" id="touchTip">120/240/360Hz 可直接切换；自定义范围 60–1000Hz，实际可用档位由触控固件决定。</p>
@@ -1864,7 +1865,7 @@
                     <p class="touch-tip">暂无规则。点下方按钮把当前前台应用加进来。</p>
                   </div>
                   <div class="touch-rules-add">
-                    <input id="inTouchRulePkg" type="text" placeholder="包名，如 com.tencent.tmgp.sgame">
+                    <input id="inTouchRulePkg" type="text" placeholder="包名，如 com.tencent.tmgp.sgame" aria-label="触控规则应用包名">
                     <p class="touch-selected-preview" id="touchRuleSelectedName" hidden></p>
                     <div class="touch-rate-group" id="touchRuleRateGroup" role="group" aria-label="规则档位">
                       <button type="button" class="chip-btn" data-rule-rate="120">120</button>
@@ -1906,7 +1907,7 @@
                 <button type="button" class="chip-btn" data-vol-steps="custom">自定义</button>
               </div>
               <div class="touch-custom-row" id="volumeCustomRow" hidden>
-                <input id="inVolumeSteps" type="number" inputmode="numeric" min="5" max="100" step="1" placeholder="5–100">
+                <input id="inVolumeSteps" type="number" inputmode="numeric" min="5" max="100" step="1" placeholder="5–100" aria-label="媒体音量总档位数">
                 <button class="miuix-btn primary small" id="volumeApplyBtn" type="button">应用</button>
               </div>
               <div class="volume-tag-row">
@@ -1942,9 +1943,9 @@
                 <input id="inShutdownVolt" type="number" step="10" min="2600" max="3100">
               </label>
               <div class="field">
-                <span>电量计截止电压 (mV) <small class="node-pill">高级</small> <small class="node-pill" id="shutdownTermPill">—</small></span>
-                <div class="field-switch-row">
-                  <input id="inTermVolt" type="number" step="10" min="2600" max="3100">
+              <span><label for="inTermVolt">电量计截止电压 (mV)</label> <small class="node-pill">高级</small> <small class="node-pill" id="shutdownTermPill">—</small></span>
+              <div class="field-switch-row">
+                  <input id="inTermVolt" type="number" step="10" min="2600" max="3100" aria-label="电量计截止电压 (mV)">
                   <button class="miuix-switch mini" id="shutdownTermSwitch" type="button" role="switch" aria-checked="false" aria-label="同时修改电量计截止电压" title="同时修改电量计截止电压"><span></span></button>
                 </div>
               </div>
@@ -1955,6 +1956,7 @@
             </p>
             <div class="kv-grid" id="jierongDiag">
               <div class="kv-cell"><span>原厂关机电压</span><b id="jierongOrig">—</b></div>
+              <div class="kv-cell"><span>当前生效关机电压</span><b id="jierongEff">—</b></div>
               <div class="kv-cell"><span>解容冲突检测</span><b id="jierongConflict">—</b></div>
               <div class="kv-cell wide"><span>低电压防关机保护</span><b id="jierongGuard">—</b></div>
             </div>
@@ -2612,7 +2614,7 @@
             <div class="shell-switch-row">
               <div class="setting-label">
                 <b>拔线充电小结通知</b>
-                <small>拔下充电器瞬间推送一行静音快充战报（起止电量、耗时、峰值功率与最高温），点开直达曲线页</small>
+                <small>拔下充电器瞬间推送一行静音快充战报（起止电量、耗时、峰值功率与最高温），点开直达曲线页。需同时开启上方「充电实时常驻通知」在充电期间持续采样，并授予系统通知权限；有效充电满 30 秒后生成</small>
               </div>
               <button class="miuix-switch" id="plugSummarySwitch" type="button" role="switch" aria-checked="true" aria-label="启用拔线充电小结通知"><span></span></button>
             </div>
@@ -3249,7 +3251,7 @@
     <div class="mx-sheet" role="dialog" aria-modal="true" aria-labelledby="appPickerTitle">
       <h2 class="mx-sheet__title" id="appPickerTitle">选择本机应用</h2>
       <div class="app-picker-search">
-        <input id="appPickerSearch" type="search" placeholder="搜索应用名或包名" autocomplete="off">
+        <input id="appPickerSearch" type="search" placeholder="搜索应用名或包名" autocomplete="off" aria-label="搜索应用名或包名">
       </div>
       <div class="app-picker-list" id="appPickerList">
         <div class="sess-empty">加载中…</div>
@@ -3287,7 +3289,7 @@
         <div class="health-kv"><span>系统表显满充容量 FCC</span><b id="hsFcc">—</b></div>
         <div class="health-kv advice is-highlight"><span>未补偿原始容量</span><b id="hsRawFcc">—</b></div>
         <div class="health-kv"><span>化学容量 Qmax</span><b id="hsQmax">—</b></div>
-        <div class="health-kv advice"><span>双电芯独立电压</span><b id="hsCellsMv">—</b></div>
+        <div class="health-kv advice"><span id="hsCellsLabel">电芯独立电压</span><b id="hsCellsMv">—</b></div>
         <div class="health-kv advice"><span>原厂循环老化扣压</span><b id="hsFvDec">—</b></div>
         <div class="health-kv advice"><span>历史满充估算容量</span><b id="hsCsvTrend">—</b></div>
         <div class="health-kv"><span>循环次数</span><b id="hsCycle">—</b></div>
@@ -3497,7 +3499,7 @@
     <div class="mx-sheet" role="dialog" aria-modal="true" aria-labelledby="searchSheetTitle">
       <h2 class="mx-sheet__title" id="searchSheetTitle">全局搜索</h2>
       <div class="app-picker-search">
-        <input id="globalSearchInput" type="search" placeholder="搜功能名或缩写（如 电流 / ICL / 旁路 / 144 / 压缩）" autocomplete="off">
+        <input id="globalSearchInput" type="search" placeholder="搜功能名或缩写（如 电流 / ICL / 旁路 / 144 / 压缩）" autocomplete="off" aria-label="全局搜索功能名或缩写">
       </div>
       <div class="search-results-list" id="globalSearchResults"></div>
       <div class="mx-sheet__actions">
@@ -3551,6 +3553,6 @@
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="app.js?v=30501"></script>
+  <script src="app.js?v=30502"></script>
 </body>
 </html>

@@ -9,6 +9,90 @@ Format rules / 格式要求：
 
 ---
 
+## V3.5.2
+
+`versionCode=30502` (Companion **Tempo** APK upgraded to **`V2.5.4` / `versionCode=20504`** · 伴侣「萤律」APK 同步升级 **`V2.5.4` / `20504`** · Standalone `ace5pro-lz4kds-zram` synced to **`v1.1.2`**)
+
+### English
+
+#### Fixed — Kernel Drivers & Memory Safety (`zram_lz4kds` + `cvchg.ko`)
+
+- **ColorOS RAM Expansion (`HybridSwap`) fault-out `-EIO` & `HybridSwap × crystal_sddc` memory safety** (synced byte-for-byte with standalone `ace5pro-lz4kds-zram v1.1.2`):
+  - Added `#ifdef CONFIG_HYBRIDSWAP_CORE` `hybridswap_fault_out(zram, index)` inside `zram_read_page()` under `zram_slot_lock` so pages swapped out to eswap fault back in cleanly instead of hitting the `-EIO` stub `read_from_bdev()`; added null guards for `zram->hs_swap` in `zram_get_memcg()` and `hybridswap_fault_out_check()`;
+  - Isolated `crystal_sddc` slots from `HybridSwap` writeback (`zram_test_skip` + `move_to_hybridswap` guard), added `hybridswap_sddc_untrack_locked()` at the point of no return in `crystal_sddc_promote_source()` and `crystal_sddc_commit_target()` to keep `zram_stored_size` and LRU accurate, removed mid-slot-lock unlocking and sleeping `GFP_KERNEL` allocation from `hybridswap_track()` (splitting out post-unlock `hybridswap_wakeup_swapd()`), moved `hybridswap_untrack()` to the top of `zram_free_page()`, added `ZRAM_BATCHING_OUT` checks across SDDC paths, and guarded `move_to_zram()` against Linux 6.6 `IS_ERR_VALUE(handle)` OOM panics;
+  - Eliminated `disksize_store()` lockless selftest UAF and `crystal_sddc_stop()` / `init_lock` AB-BA deadlock by unifying all 4 lifecycle paths under a single `sddc_lifecycle_lock -> init_lock` hierarchy with `downgrade_write(&zram->init_lock)` during selftests, and added missing `hybridswap_exit()` / `kcompressd_exit()` teardown calls.
+- **`cvchg.ko` Hook G canary recovery & init/exit UAF hardening**:
+  - Split `poisoned`, `restore_pending`, `addr_untrusted`, and `restore_unconfirmed` in Hook G (`src/cvchg.c`): validates addresses before dereferencing, immediately restores `orig_third` on neighbor `oplus` drift when `cur_third == active_target`, avoids blind writes on external overwrites or address drift while reporting `restore_unconfirmed` as a backward-compatible 9th column in `pps_unlock_stat` (`ko_abi=10` unchanged);
+  - Added auxiliary probe checks (`!warm_ufcs_gw_ok && !warm_pps_ac_ok && !svooc_reset_kp_ok`) and unified `cvchg_unregister_all_kprobes()` cleanup on `cvchg_init()` failure, added `!s->poisoned` + `over_high`/`nh` canary verification in `warm_hook_set_range()`, and guarded all 8 custom sysfs `.set` callbacks with `cvchg_exiting` during unload.
+
+#### Fixed — Charging Control Engine, Daemon & Multi-Device Safety (Rust)
+
+- **Closed all 4 `CHARGE_ENABLE=0` bypasses**: hot-reloading `CHARGE_ENABLE=0` now exits all 5 control phases cleanly (preserving hardware `CHG_DISABLE=1` while an online `FailsafeLatch` is active), unplugged `1 -> 0` transitions synchronously release nodes and unload owned `cvchg.ko`, `webui/conf.rs` waits for controller exit before cleanup and clears `.state`/`.thermal`, and `webui/status.rs` suppresses stale `LIMIT_*` attribution when disabled or stopped.
+- **Write-failure preemption, `PdBoost` stability, offline `mmi=0` deadlock & `AdspVoocAssist` screen-on cap**:
+  - Preempted `FETCH_FAIL` early-returns when `write_fail` is set across all phases; blocked same-tick protocol writes when `PdBoost` node cleanup fails (`pd_cleanup_pending`);
+  - Clamped `PdBoost` `floor_bus` by cell topology (`1S`/`2S`) to eliminate 9V thermal sawtooth oscillation and 1S lockup while keeping `ThermalState` on soft yield;
+  - Re-evaluated `Hold(ChargeLimit / AppChargeBypass)` under `usb_online == Some(true)` (guarded by `obs.batt.is_some()`) to break `mmi_charging_enable=0` offline deadlocks, and added `+2%` hysteresis to `bypass_min_soc`;
+  - Wired `bright_cap_for_screen` into `AdspVoocAssist`, routed `PROTO_SWITCH` through standard `ENGAGE` (`v_high_ok()`) without clearing session OVP memory, and separated `usb_online=None` read glitches from `Some(false)` physical unplugs.
+- **Multi-device safe defaults & daemon robustness**:
+  - Fixed `Config::default_for` so DTBO-free 55W PPS devices default to `PPS_CAP_MAX=5000` (no 33W self-lock on reset/first boot), and non-`PKR110` devices default to `SHUTDOWN_ENABLE=0` and `TOUCH_ENABLE=0`;
+  - Made `run_service` child wait interruptible on `SIGTERM`, migrated legacy `menghua_ace5pro.conf` before fallback generation, hardened `ServiceLock`/`DirLock` against PID reuse, blocked `conf_update_keys` from wiping config on non-`NotFound` I/O errors, fixed `UTC+0` / DST timezone handling, cleared `.dt_chg_fv` in transient cleanup, and killed `touch`/`low-batt`/`display-oc` child daemons before uninstall restore.
+
+#### Fixed — Install Migration, Online-Update Safety, Receipts & Privacy Redaction
+
+- **Root-caused SukiSU in-app cross-ID online-update truncation**: moved `customize.sh` S4.7 APK swap after `set_perm_recursive` / `.first_run_done` / `system.prop` and detached `pm uninstall com.menghua.ace5pro` with a 3-second delay so `ksud module install` finishes cleanly before the legacy APK exits; added `chmod 0755` self-healing to `service.sh` and `post-fs-data.sh`.
+- **Cross-ID migration, `low_batt.rs` & `update-binary` safety**: migrated all 6 `low_batt.rs` recovery files and `logs/conflict_decisions.conf`, retired old `menghua_ace5pro` before `ksud initrc refresh`, mirrored `logs/.shell_prefs_mig` to both directories; hardened `low_batt.rs` structured XML emptiness check, `absent` branch `chown/chmod/restorecon`, Fail-Closed `pid_is_ours`, and parent-exit fake-level reset; fixed `update-binary` default ID (`menghua_tempo`), `preinit/preinit.conf` rollback, and verified-only backup deletion.
+- **WebUI receipts & true privacy redaction**: exempted `zram rc=7` auto-yield from false apply errors and rolled back orphan `preinit/` on refresh failure, fixed inverted `MEDIA_VOLUME_STEPS` `NEED_REBOOT`, guarded `cmd_proto_preset` on `CHARGE_ENABLE=0`, matched conflict modules by `module.prop` `id=`, stopped `ops.rs` list commands from swallowing I/O errors as empty, fixed `uv_unlock` 1S topology & full 4-node conflict yield, and upgraded `bundle.rs` with mid-line KV redaction, IMEI/ICCID/MAC/IPv4 (ROM-version-safe) scrubbing, stable per-bundle `app_001` package anonymization, and fallback export directory support.
+
+#### Fixed — Companion **Tempo** APK (`V2.5.4` / `20504`)
+
+- Bridged `WindowInsets.Type.ime()` to `--window-inset-ime` in `MainActivity.updateInsets()`, staged shared diagnostic files via Root into `getCacheDir()/share/` with lexical allowlist & symlink rejection (fixing Android 14 `targetSdk=34` FUSE share failures), added `MAIN/LAUNCHER` `<queries>` and stopped caching empty icon strings, split notification permission callbacks by target (`live` vs `summary`), synchronized `ChargingNotifyService` session stats with `onDestroy()` unplug-summary fallback & failure backoff, fixed `TempoWidgetProvider` with `goAsync()` + cooldown + `failsafe_latched` badge + `WIRED_ONLINE` priority + unexported `WIDGET_REFRESH`, hardened `ShortcutActionActivity` & `ShellExecutor` (`resetShell()` vs `destroy()`, stream close on timeout, APatch `su` path), added WebView CSP (`frame-src 'none'`), and made `apk/build.py` deterministic with isolated ASCII temp dirs.
+
+#### Fixed & Improved — WebUI, Performance & Automated Gates
+
+- Fixed `touch.js` app-picker `var label` closure bug, auto-healed previously poisoned `app_names.conf` labels (e.g. `com.miHoYo.hkrpg` wrongly overwritten as `崩坏3B服`), switched Chinese alias search to `|` multi-token case-insensitive filtering strictly against installed packages (`ops.rs::pkg_matches_keyword`) so uninstalled apps no longer appear, and converted rows to accessible `<button type="button">`; implemented 5-column `CSV=` summary (`estCapMah` aligned via `align_est_fcc()` + single-cell `peakVbatV`) with `#v3` cache and lazy loading on Battery Details so the 30d/90d/all trend chart renders real data; aligned `OTA_ALERT` in Pending Center; fixed `auto` dark + `tempo_mint` + AMOLED light inversion, stray `}` in `style.css`, semantic badge overrides, 17 undefined CSS variables, dark `.miuix-btn.danger` contrast (`4.95:1`), Hero `.chip.accent` fallback, M3 ZRAM 3×2 grid, zoom tails, and accessibility labels; fixed wizard failure preservation, Esc/Back dirty guards, stale-status isolation, search `<details>` expansion, unified `applyAmoledDark()`, 1S/non-`PKR110` copy, and `ERR_MAP` coverage.
+- Eliminated 200ms `getprop` forks in `control/mod.rs` and 2.5s full `/proc` scans in `status.rs`, deduplicated redundant `touchHidlTest` writes (`M01`), lowered `module.yaml` `androidMinApi` to `34` (Android 14), pinned CI upstream kernel repos to immutable 40-char commit SHAs, added `verify_ko_elf.py --self-check` & `--symvers` + Host C Hook G unit tests (`tools/test_cvchg_hook_g.py`), and added 5 new `N04` regression gate groups in `selftest.mjs` (`1552` checks).
+
+### 简体中文
+
+#### 修复 — 内核驱动与内存安全（`zram_lz4kds` + `cvchg.ko`）
+
+- **根治 ColorOS 内存拓展（`HybridSwap`）换出页读回 `-EIO` 与 `HybridSwap × crystal_sddc` 内存安全**（与独立仓 `ace5pro-lz4kds-zram v1.1.2` 源码逐字节同步）：
+  - 在 `zram_drv.c::zram_read_page()` 槽锁内补齐 `#ifdef CONFIG_HYBRIDSWAP_CORE` 的 `hybridswap_fault_out(zram, index)` 调用路径，消除换出页落入桩 `read_from_bdev()` 必返 `-EIO` 的 P0 缺陷，并在 `zram_get_memcg()` / `hybridswap_fault_out_check()` 补 `zram->hs_swap` 判空；
+  - 建立 `HybridSwap` 与 `crystal_sddc` 双向隔离：`zram_test_skip` 跳过 SDDC 槽、`crystal_sddc_promote_source` / `crystal_sddc_commit_target` 在不可回退点调用 `hybridswap_sddc_untrack_locked()` 精确摘除 LRU 杜绝 `zram_stored_size` 漂移、移除 `hybridswap_track()` 持槽锁中途解锁与 `GFP_KERNEL` 休眠分配（拆出锁外 `hybridswap_wakeup_swapd()`）、将 `hybridswap_untrack()` 置顶于 `zram_free_page()`、SDDC 全路径补判 `ZRAM_BATCHING_OUT`，并在 `move_to_zram()` 增加 `IS_ERR_VALUE(handle)` 拦截 Linux 6.6 OOM 崩溃；
+  - 全驱动 4 处统一 `sddc_lifecycle_lock -> init_lock` 单一锁序，`disksize_store()` 改用 `downgrade_write(&zram->init_lock)` 持读锁保护自检、自检失败回滚与 `zram_reset_device()` 在无 `init_lock` 态先 `crystal_sddc_stop()` 再写锁销毁，同步根治并发 `reset_store` UAF 与 AB-BA 死锁；补齐 `hybridswap_exit()` 与 `kcompressd_exit()` 卸载清理。
+- **`cvchg.ko` Hook G 金丝雀恢复闭环与加载/卸载防 UAF 加固**：
+  - 拆分 `poisoned` / `restore_pending` / `addr_untrusted` / `restore_unconfirmed`：先核验地址再读内存；邻接 `oplus` 变更且 `cur_third == active_target` 时立即写回原值；外部覆写或地址漂移时拒绝盲写/解引用旧地址，并在 `pps_unlock_stat` 向后兼容追加第 9 列 `restore_unconfirmed`（保持 `ko_abi=10` 兼容）；
+  - `cvchg_init()` 补检辅探针（`!warm_ufcs_gw_ok && !warm_pps_ac_ok && !svooc_reset_kp_ok`）并在任何失败退出前调用统一 `cvchg_unregister_all_kprobes()`；`warm_hook_set_range()` 补 `!s->poisoned` 与 `over_high`/`nh` 金丝雀校验；全部 8 个自定义 sysfs `.set` 入口接入 `cvchg_exiting` 退出双拦截。
+
+#### 修复 — 充电控流引擎、守护进程与多机型安全底线（Rust）
+
+- **彻底根治 `CHARGE_ENABLE=0` 四重旁路**：热重载关开关统一退出全部 5 个相位（在线 `FailsafeLatch` 过压锁存期间仍保留 `CHG_DISABLE=1` 安全红线）、拔线态 `1 -> 0` 同步清节点并卸载自有 `cvchg.ko`、`webui/conf.rs` 同步等待控制器退出并删 `.state`/`.thermal`、`webui/status.rs` 对死会话/关总开关屏蔽残留 `LIMIT_*`。
+- **写失败抢占、`PdBoost` 稳态、`mmi=0` 离线死锁与原装 SuperVOOC 亮屏限流**：
+  - 非 PD 写失败 `write_fail` 提至 `FETCH_FAIL` 缺样早退前最高优门控立即退相；`PdBoost` 切协议清理失败置 `pd_cleanup_pending` 后立即 `return` 阻断双投票叠加；
+  - 按 `1S/2S` 电芯拓扑钳位 `PdBoost` `floor_bus`，根治 9V 温控锯齿震荡与 1S 锁死，软上限让渡保留 `ThermalState`；
+  - `step_offline` 在 `usb_online == Some(true)` 且 `obs.batt.is_some()` 时重评停充/应用旁路 `Hold` 消除 `mmi=0` 离线死锁，为 `bypass_min_soc` 增加 `+2%` 滞环；
+  - `AdspVoocAssist` 接入亮/息屏电流上限；`PROTO_SWITCH` 改走标准 `ENGAGE`（`v_high_ok()`）且不误清会话过压保护记忆；区分 `usb_online=None` 读错与 `Some(false)` 物理拔线。
+- **多机型安全默认值与守护健壮性**：
+  - `Config::default_for` 对免 DTBO 55W 机型默认 `PPS_CAP_MAX=5000`（消除重置/首启自锁 33W），非 `PKR110` 外机默认 `SHUTDOWN_ENABLE=0` 与 `TOUCH_ENABLE=0`；
+  - 修复 `run_service` 可中断等待 `SIGTERM`、首启优先迁移旧 `menghua_ace5pro.conf`、`ServiceLock`/`DirLock` PID 复用回收、`conf_update_keys` 读错拒绝覆写、`UTC+0`/DST 时区跟随、清理 `.dt_chg_fv`、卸载前先终止 `touch`/`low-batt`/`display-oc` 子守护。
+
+#### 修复 — 安装迁移、在线更新自杀截断、后端回执与隐私真脱敏
+
+- **根治旧壳在线更新自杀截断 `customize.sh`**：将 `S4.7` 新旧壳替换移至 `customize.sh` 最末尾（全部 `set_perm_recursive`、`.first_run_done`、`system.prop` 完成后），并将 `pm uninstall com.menghua.ace5pro` 改为脱离进程组延迟 3 秒执行，确保通过旧壳在 SukiSU 发起在线更新时 `ksud module install` 100% 完整收尾；同时为 `service.sh` 与 `post-fs-data.sh` 补齐 `chmod 0755` 自愈兜底。
+- **跨 ID 搬家、`low_batt.rs` 与 `update-binary` 防护**：补齐 `low_batt.rs` 6 个真实恢复文件与 `logs/conflict_decisions.conf`，调整为先 S4.6 退役旧 `menghua_ace5pro` 并删旧 `preinit/` 再 S4.5 刷 `ksud`，双写新旧目录 `logs/.shell_prefs_mig`；修复 `low_batt.rs` 结构化 XML 判空防误删、`absent` 写回补 `chown/chmod/restorecon`、`pid_is_ours` Fail-Closed 二次校验与父亡复位假 `2%`；修复 `update-binary` 默认 ID（`menghua_tempo`）、`preinit.conf` 回滚与核验成功才删备份。
+- **WebUI 回执闭环与诊断包真脱敏**：豁免 `zram rc=7` 正常让渡误报并清理刷新失败孤儿 `preinit/`，修正 `MEDIA_VOLUME_STEPS` `NEED_REBOOT` 反转，`cmd_proto_preset` 守 `CHARGE_ENABLE=0`，冲突模块按 `module.prop` `id=` 定位，`ops.rs` 列表命令读错返回 `CODE=read_failed` 不再吞错伪造空列表，`uv_unlock` 适配 1S 与外部冲突整组 4 节点让渡；`bundle.rs` 升级逐段键值脱敏、IMEI/ICCID/连字符 MAC/IPv4（豁免 ROM 版本号）、第三方包名与中文名稳定代号匿名（`app_001`）、主目录不可写回退 `export_dir` 与 3 份 CSV 上限。
+
+#### 修复 — 伴侣「萤律」APK（`V2.5.4` / `20504`）
+
+- `MainActivity.updateInsets()` 桥接 `WindowInsets.Type.ime()` → `--window-inset-ime`；`KsuBridge.shareLocalFile()` 改为纯词法白名单 + Root 拒软链拷贝至 `getCacheDir()/share/` 转属主 + `ClipData` 授权，彻底解决 Android 14 `targetSdk=34` FUSE 拦截诊断包分享；补 `MAIN/LAUNCHER` `<queries>` 且失败不永久缓存空图标；通知权限回调按「实时通知 / 拔线小结」分流；`ChargingNotifyService` 会话字段全部加锁、`onDestroy()` 兜底发拔线小结并新增连续失败退避；`TempoWidgetProvider` 补 `goAsync()` + 1500ms 冷却 + `8000ms` 超时 + `failsafe_latched` 过压熔断徽章 + `WIRED_ONLINE` 优先 + 移除导出 `WIDGET_REFRESH` 防本地 DoS；`ShortcutActionActivity` 单飞等待完成再 `finish()` 且 token 异常 Fail-Closed；`ShellExecutor` 拆 `resetShell()` / `destroy()`、超时关流防死锁并补 APatch `su` 路径；WebView 增补严格 CSP（`frame-src 'none'`）；`apk/build.py` 升级独立纯 ASCII 临时目录与固定时间戳确定性构建。
+
+#### 修复与优化 — WebUI、运行减负与自动化防回退门禁
+
+- 修复 `touch.js` 应用选择器 `var label` 闭包串名污染，对旧版遗留的错名记录（如 `com.miHoYo.hkrpg` 被写成 `崩坏3B服`）自动按内置表自愈纠正，同时将中文别名搜索改为 `|` 多包名大小写不敏感传给后端仅筛本机已装应用（彻底消除搜中文蹦出未安装应用）并将列表项改为 `<button type="button">`；打通电池详情 30/90 天历史趋势图（后端 `csv.rs` 升级 5 列摘要与 `#v3` 缓存，`estCapMah` 复用 `align_est_fcc()` 2S 整机口径、`peakVbatV` 统一单芯电压，进页自动懒加载）；待处理中心对齐 `OTA_ALERT`；修复 `auto` 深色 + `tempo_mint` + AMOLED 纯黑倒转白底、孤立 `}`、4 处语义徽章被覆盖、17 处未定义 CSS 变量、深色危险按钮对比度（`4.95:1`）、Hero `.chip.accent` 兜底、M3 ZRAM 3×2 网格、缩放尾巴与全部 8 处无障碍输入框标签；收口向导失败留草稿/防连点/55W 补写 `PPS_5A_ENABLE=1`、返回与 Esc 未保存确认、`status` 读失败隔离旧值、搜索自动展开 `<details>`、`applyAmoledDark()` 单一入口、1S/外机文案、触控/解容/音量/关充磁贴口径、`shArgs` 与 `ERR_MAP` 补全。
+- 消除 200ms 控流环 `getprop` fork 与 2.5s 热轮询全扫 `/proc`、落地 `M01` 触控去重、`module.yaml` 下调 `androidMinApi: 34` 放行 Android 14、CI 全部上游内核仓锁定不可变 40 位 SHA、新增 `verify_ko_elf.py --self-check` & `--symvers`、Hook G 宿主 C 单测（`tools/test_cvchg_hook_g.py`）与 `selftest.mjs` 五组 `N04` 硬门禁（总计 `1552` 项检查）。
+
+---
+
 ## V3.5.1
 
 `versionCode=30501` (Companion **Tempo** APK remains **`V2.5.3` / `versionCode=20503`** · 伴侣「萤律」APK 维持 **`V2.5.3` / `20503`**)

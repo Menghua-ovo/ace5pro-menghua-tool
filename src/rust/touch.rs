@@ -352,10 +352,12 @@ pub fn refresh_fg_if_due(env: &SysEnv, now_secs: i64) -> bool {
     true
 }
 
-/// V3.3.0 4G（B04）：带可中止超时的 `dumpsys` 子进程（stdout 落临时文件防管道阻塞；超时 kill+wait 回收）。
+/// V3.3.0 4G（B04）/ V3.6.0 MHT-P1-15：带可中止超时与 PID 隔离临时文件的 `dumpsys` 子进程。
 fn run_dumpsys_timeout(env: &SysEnv, bin: &Path, timeout_ms: u64) -> Option<String> {
     let _ = fs::create_dir_all(&env.log_dir);
-    let out_path = env.log_dir.join(".touch_fg.out");
+    let out_path = env
+        .log_dir
+        .join(format!(".touch_fg.out.{}", std::process::id()));
     let _ = fs::remove_file(&out_path);
     let f = fs::File::create(&out_path).ok()?;
     let mut child = Command::new(bin)
@@ -548,6 +550,7 @@ pub fn apply_once(env: &SysEnv) -> i32 {
                 env,
                 &format!("apply warning: some registers failed rate={}", rate),
             );
+            return 1;
         }
     } else {
         // V3.3.0 4G（A05）：从未实际接管过采样率时绝不盲写 120Hz、绝不创建 .touch_state。
@@ -611,6 +614,15 @@ pub fn restore(env: &SysEnv) -> i32 {
 
 fn ensure_loop(env: &SysEnv) -> bool {
     let md = env.mod_dir.to_string_lossy().to_string();
+    if crate::sys::check_pid_file_role(
+        &env.touch_loop_pid_file(),
+        &md,
+        "touch",
+        std::process::id(),
+    ) != 0
+    {
+        return true;
+    }
     if let Ok(entries) = fs::read_dir("/proc") {
         for e in entries.flatten() {
             let Some(pid) = e
@@ -656,8 +668,40 @@ fn ensure_loop(env: &SysEnv) -> bool {
         .is_ok()
 }
 
+struct TouchLoopPidGuard {
+    path: PathBuf,
+    pid_s: String,
+}
+
+impl TouchLoopPidGuard {
+    fn create(env: &SysEnv) -> Self {
+        let path = env.touch_loop_pid_file();
+        let pid_s = std::process::id().to_string();
+        let _ = write_atomic(&path, &format!("{}\n", pid_s), 0o644, false);
+        Self { path, pid_s }
+    }
+}
+
+impl Drop for TouchLoopPidGuard {
+    fn drop(&mut self) {
+        if read_trimmed(&self.path).as_deref() == Some(self.pid_s.as_str()) {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// 纯函数（V3.6.0 第 6 板块 `M01`）：判断亮屏下是否可跳过重复 `touchHidlTest` 5 寄存器下发。
+pub(crate) fn should_skip_redundant_touch_apply(
+    screen_on: bool,
+    last_applied_rate: Option<i64>,
+    target_rate: i64,
+) -> bool {
+    screen_on && last_applied_rate == Some(target_rate)
+}
+
 /// 常驻触控循环（由 `touch --loop <service_pid>` 拉起）。
 pub fn run_loop(env: &SysEnv, parent_pid: u32) -> i32 {
+    let _pid_guard = TouchLoopPidGuard::create(env);
     let _ = fs::remove_file(env.log_dir.join(".touch_fg"));
     let _ = fs::remove_file(env.log_dir.join(".touch_fg.ts"));
     log_touch(
@@ -672,6 +716,7 @@ pub fn run_loop(env: &SysEnv, parent_pid: u32) -> i32 {
     let mut last_en = 255u8;
     let mut last_avail = 255u8;
     let mut touch_bin: Option<PathBuf> = None;
+    let mut last_applied_rate: Option<i64> = None;
     loop {
         if parent_pid > 1 && !pid_alive(parent_pid) {
             log_touch(env, &format!("touch loop exit: parent {} gone", parent_pid));
@@ -697,6 +742,7 @@ pub fn run_loop(env: &SysEnv, parent_pid: u32) -> i32 {
             AppChargeFgAction::None => {}
         }
         let Some(bin) = touch_bin.clone() else {
+            last_applied_rate = None;
             if last_avail != 0 {
                 log_touch(env, "touchHidlTest not found; waiting");
                 last_avail = 0;
@@ -709,15 +755,20 @@ pub fn run_loop(env: &SysEnv, parent_pid: u32) -> i32 {
         let (sig, rate, applied, note) = if cfg.enable == 1 {
             let (rate, _fg) = eff_touch_rate(env, &cfg, on);
             if !on {
+                last_applied_rate = None;
                 (
                     format!("1|1|{}|0|screen_off", rate),
                     rate,
                     0u8,
                     "screen_off",
                 )
-            } else if apply_rate(&bin, rate) {
+            } else if should_skip_redundant_touch_apply(on, last_applied_rate, rate)
+                || apply_rate(&bin, rate)
+            {
+                last_applied_rate = Some(rate);
                 (format!("1|1|{}|1|applied", rate), rate, 1u8, "applied")
             } else {
+                last_applied_rate = None;
                 (
                     format!("1|1|{}|0|apply_error", rate),
                     rate,
@@ -726,6 +777,7 @@ pub fn run_loop(env: &SysEnv, parent_pid: u32) -> i32 {
                 )
             }
         } else {
+            last_applied_rate = None;
             // V3.3.0 4G（A05）：关闭态首轮且无本轮有效 `.touch_state` 接管记录时，
             // 绝不盲写 120Hz、绝不创建 `.touch_state`。
             let owned = last_en == 1 || owned_state(env);

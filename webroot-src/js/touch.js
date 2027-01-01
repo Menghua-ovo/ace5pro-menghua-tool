@@ -1,11 +1,30 @@
 /* 梦华萤律（Menghua Tempo）WebUI —— touch 模块（由 webroot-src 构建为 webroot/app.js） */
 import { APP_ALIAS } from "./constants.js";
-import { $, execAsync, getShellAppIcon, getShellFeatures, num, parseKV, sh } from "./bridge.js";
+import { $, execAsync, formatCmdError, getShellAppIcon, getShellFeatures, isCmdOk, num, parseKV, sh, shQuote } from "./bridge.js";
 import { state } from "./state.js";
 import { createInlineNotice, layerBackPush, layerBackRequestClose, popModalFocus, pushModalFocus, setSwitch, syncScrollLock, toast } from "./ui-core.js";
 
 var iconLoadQueue = [];
 var iconLoadRaf = 0;
+var appSearchSeq = 0;
+
+function insertLoadNotice(box, key, level, msg, retry) {
+  if (!box) return;
+  var old = box.querySelector('[data-load-err-for="' + key + '"]');
+  if (old && old.parentNode) old.parentNode.removeChild(old);
+  var notice = createInlineNotice(level || "danger", msg, {
+    label: "重试",
+    onClick: retry || function () {}
+  });
+  notice.setAttribute("data-load-err-for", key);
+  box.insertBefore(notice, box.firstChild);
+}
+
+function clearLoadNotice(box, key) {
+  if (!box) return;
+  var old = box.querySelector('[data-load-err-for="' + key + '"]');
+  if (old && old.parentNode) old.parentNode.removeChild(old);
+}
 
 function flushIconLoadQueue() {
   iconLoadRaf = 0;
@@ -59,7 +78,7 @@ function setEmptyTip(box, text) {
   box.appendChild(tip);
 }
 
-export function renderTouchRate(rate, available, enabled) {
+export function renderTouchRate(rate, available, enabled, observedRate) {
   var group = $("touchRateGroup");
   if (!group) return;
   var isPreset = rate === 120 || rate === 240 || rate === 360;
@@ -81,11 +100,15 @@ export function renderTouchRate(rate, available, enabled) {
   }
   var applyBtn = $("touchRateApplyBtn");
   if (applyBtn) applyBtn.disabled = !available;
+  var target = $("touchRateTarget");
+  if (target) target.textContent = enabled ? (rate + "Hz") : (rate + "Hz（未启用）");
   var cur = $("touchRateCurrent");
   if (cur) {
+    var obs = (observedRate === undefined || observedRate === null || observedRate === "") ? rate : num(observedRate, rate);
+    var appliedOk = !state.status || state.status.TOUCH_APPLIED !== "0";
     if (!available) cur.textContent = "未检测到 touchHidlTest";
-    else if (!enabled) cur.textContent = rate + "Hz（已关闭）";
-    else cur.textContent = rate + "Hz";
+    else if (!enabled) cur.textContent = obs + "Hz（已关闭）";
+    else cur.textContent = obs + "Hz" + (appliedOk ? "" : "（下发未完成）");
   }
 }
 
@@ -94,7 +117,7 @@ export function renderTouchAuto(d) {
   setSwitch("touchAutoSwitch", on);
   var g = num(d.CFG_TOUCH_RATE_GLOBAL, num(d.CFG_TOUCH_RATE, 360));
   var cur = $("touchGlobalCurrent");
-  if (cur) cur.textContent = on ? ("全局 " + g + "Hz") : "未启用";
+  if (cur) cur.textContent = on ? ("全局目标 " + g + "Hz") : "未启用";
   var grp = $("touchGlobalGroup");
   if (grp) {
     var btns = grp.querySelectorAll("[data-touch-global]");
@@ -249,17 +272,44 @@ export function updateTouchSelectedPreview(pkg, label) {
 }
 
 export async function loadTouchRules() {
-  var res = await execAsync(sh("touch_rules list"));
-  var kv = parseKV(res.out);
-  renderTouchRules(kv);
-  return kv;
+  try {
+    var res = await execAsync(sh("touch_rules list"));
+    var kv = parseKV(res.out);
+    if (!isCmdOk(res, kv)) {
+      var list = $("touchRulesList");
+      insertLoadNotice(list, "touchRules", "danger", "读取触控规则失败：" + formatCmdError(res, kv, "读取失败") + "（原列表已保留）", function () { loadTouchRules(); });
+      return null;
+    }
+    renderTouchRules(kv);
+    return kv;
+  } catch (e) {
+    var list2 = $("touchRulesList");
+    insertLoadNotice(list2, "touchRules", "danger", "读取触控规则异常（原列表已保留）", function () { loadTouchRules(); });
+    return null;
+  }
+}
+
+function isForeignAliasLabel(pkg, label) {
+  if (!label) return false;
+  for (var other in APP_ALIAS) {
+    if (!APP_ALIAS.hasOwnProperty(other) || other === pkg) continue;
+    if (APP_ALIAS[other] === label) return true;
+  }
+  return false;
 }
 
 export function appLabel(pkg) {
   if (!pkg) return "";
-  /* 优先级：用户映射 app_names.conf > 内置别名表 */
-  if (state.appNames && state.appNames[pkg]) return state.appNames[pkg];
-  return APP_ALIAS[pkg] || "";
+  /* 优先级：用户映射 app_names.conf > 内置别名表；若命中旧版闭包串名污染（恰好为其他内置包名别称），自动回退内置正确中文名 */
+  var saved = state.appNames && state.appNames[pkg];
+  var builtin = APP_ALIAS[pkg] || "";
+  if (saved) {
+    if (builtin && saved !== builtin && isForeignAliasLabel(pkg, saved)) {
+      return builtin;
+    }
+    return saved;
+  }
+  return builtin;
 }
 
 /* 读 app_names.conf（用户维护的应用名） */
@@ -267,6 +317,12 @@ export async function loadAppNames() {
   try {
     var res = await execAsync(sh("touch_names list"));
     var kv = parseKV(res.out);
+    if (!isCmdOk(res, kv)) {
+      state.appNamesFailed = true;
+      insertLoadNotice($("touchRulesList"), "appNames", "warn", "应用名称读取失败，已保留现有名称（规则列表不受影响）", function () { loadAppNames(); });
+      state.appNames = state.appNames || {};
+      return state.appNames;
+    }
     var n = num(kv.NAME_COUNT, 0);
     var map = {};
     for (var i = 1; i <= n; i++) {
@@ -275,8 +331,12 @@ export async function loadAppNames() {
       if (p) map[p] = v;
     }
     state.appNames = map;
+    state.appNamesFailed = false;
+    clearLoadNotice($("touchRulesList"), "appNames");
     return map;
   } catch (e) {
+    state.appNamesFailed = true;
+    insertLoadNotice($("touchRulesList"), "appNames", "warn", "应用名称读取异常，已保留现有名称（规则列表不受影响）", function () { loadAppNames(); });
     state.appNames = state.appNames || {};
     return state.appNames;
   }
@@ -289,18 +349,28 @@ async function rememberAppName(pkg, name) {
   if (!pkg || !name) return;
   if (state.appNames && state.appNames[pkg] === name) return;
   try {
-    await execAsync(sh("touch_names setname '" + pkg.replace(/'/g, "") + "' '" + name.replace(/'/g, "") + "'"));
+    await execAsync(sh("touch_names setname " + shQuote(pkg) + " " + shQuote(name)));
     if (!state.appNames) state.appNames = {};
     state.appNames[pkg] = name;
   } catch (e) { /* 静默 */ }
 }
 
-/* 应用列表：不在前端缓存全量（30KB 会被 exec 截断），改为按关键词向后端要 */
+/* 应用列表：不在前端缓存全量（30KB 会被 exec 截断），改为按关键词向后端要；中文搜索先在本地展开为包名候选并由后端严格按本机已装包过滤 */
 async function fetchApps(keyword) {
   var kw = String(keyword || "").trim();
-  var cmd = kw ? ("touch_apps '" + kw.replace(/'/g, "") + "' 80") : "touch_apps";
+  var query = kw;
+  if (kw) {
+    var aliases = aliasMatch(kw);
+    if (aliases.length) {
+      query = [kw].concat(aliases.slice(0, 32)).join("|");
+    }
+  }
+  var cmd = query ? ("touch_apps " + shQuote(query) + " 80") : "touch_apps";
   var res = await execAsync(sh(cmd));
   var kv = parseKV(res.out);
+  if (!isCmdOk(res, kv)) {
+    throw new Error(formatCmdError(res, kv, "搜索应用失败"));
+  }
   var n = num(kv.APP_COUNT, 0);
   var out = [];
   for (var i = 1; i <= n; i++) {
@@ -315,14 +385,28 @@ async function fetchApps(keyword) {
   return out;
 }
 
-/* 中文别名 -> 包名（后端只认包名，中文关键词先在这里翻译成包名再补进结果） */
+/* 中文别名 -> 包名（后端只认包名，中文关键词先在这里翻译成候选包名，交由后端按本机已装包过滤） */
 function aliasMatch(kw) {
   var out = [];
   if (!kw) return out;
   var k = kw.toLowerCase();
+  var seen = {};
   for (var pkg in APP_ALIAS) {
     if (!APP_ALIAS.hasOwnProperty(pkg)) continue;
-    if (APP_ALIAS[pkg].toLowerCase().indexOf(k) >= 0) out.push(pkg);
+    if (APP_ALIAS[pkg].toLowerCase().indexOf(k) >= 0) {
+      seen[pkg] = 1;
+      out.push(pkg);
+    }
+  }
+  if (state.appNames) {
+    for (var sp in state.appNames) {
+      if (!state.appNames.hasOwnProperty(sp) || seen[sp]) continue;
+      var sv = appLabel(sp);
+      if (sv && sv.toLowerCase().indexOf(k) >= 0) {
+        seen[sp] = 1;
+        out.push(sp);
+      }
+    }
   }
   return out;
 }
@@ -335,24 +419,24 @@ function renderAppRows(list, keyword) {
   box.textContent = "";
   var kw = String(keyword || "").trim().toLowerCase();
 
-  /* 中文别名命中项排前面 */
+  /* 严格只渲染后端返回的本机已安装应用，不再把未安装的内置别名盲塞进列表；已装且命中中文别名的排前面 */
+  var aliasSet = {};
+  var aliases = aliasMatch(kw);
+  for (var ai = 0; ai < aliases.length; ai++) aliasSet[aliases[ai]] = 1;
+
   var seen = {};
-  var merged = [];
-  /* 系统返回的结果（已带真实应用名），保持后端顺序 */
+  var front = [];
+  var rest = [];
   for (var j = 0; j < list.length; j++) {
     var it = list[j];
     var pk = (typeof it === "string") ? it : it.pkg;
     if (!pk || seen[pk]) continue;
     seen[pk] = 1;
-    merged.push({ pkg: pk, label: (typeof it === "string") ? "" : (it.label || ""), sys: (typeof it === "string") ? false : !!it.sys });
+    var rowItem = { pkg: pk, label: (typeof it === "string") ? "" : (it.label || ""), sys: (typeof it === "string") ? false : !!it.sys };
+    if (aliasSet[pk]) front.push(rowItem);
+    else rest.push(rowItem);
   }
-  /* 别名表命中但后端没返回的，补到前面（中文搜索兜底） */
-  var aliases = aliasMatch(kw);
-  var front = [];
-  for (var i = 0; i < aliases.length; i++) {
-    if (!seen[aliases[i]]) { seen[aliases[i]] = 1; front.push({ pkg: aliases[i], label: appLabel(aliases[i]), sys: false }); }
-  }
-  merged = front.concat(merged);
+  var merged = front.concat(rest);
 
   if (!merged.length) {
     var e = document.createElement("div");
@@ -365,34 +449,37 @@ function renderAppRows(list, keyword) {
   for (var k = 0; k < merged.length; k++) {
     var item = merged[k];
     var p = item.pkg;
-    var label = item.label || appLabel(p);
-    var row = document.createElement("div");
+    var labelText = item.label || appLabel(p);
+    var row = document.createElement("button");
+    row.type = "button";
     row.className = "app-picker-item";
     row.setAttribute("data-pkg", p);
+    if (labelText) row.setAttribute("aria-label", labelText + "（" + p + "）");
 
     var nm = document.createElement("span");
     nm.className = "app-picker-name";
-    nm.textContent = label || p.split(".").pop();
+    nm.textContent = labelText || p.split(".").pop();
 
     var pg = document.createElement("span");
     pg.className = "app-picker-pkg";
     pg.textContent = p;
 
-    attachAppIconSlot(row, p, label);
+    attachAppIconSlot(row, p, labelText);
     row.appendChild(nm);
     row.appendChild(pg);
-    row.addEventListener("click", function () {
-      var pkg = this.getAttribute("data-pkg");
-      var inp = $(APP_PICK_TARGET);
-      if (inp) inp.value = pkg;
-      var known = label || appLabel(pkg);
-      if (known) rememberAppName(pkg, known);
-      if (APP_PICK_TARGET === "inTouchRulePkg") {
-        updateTouchSelectedPreview(pkg, known);
-      }
-      closeAppPicker();
-      toast("已选择：" + (known ? (known + "（" + pkg + "）") : pkg));
-    });
+    (function (pkg, initialLabel) {
+      row.addEventListener("click", function () {
+        var inp = $(APP_PICK_TARGET);
+        if (inp) inp.value = pkg;
+        var known = initialLabel || appLabel(pkg);
+        if (known) rememberAppName(pkg, known);
+        if (APP_PICK_TARGET === "inTouchRulePkg") {
+          updateTouchSelectedPreview(pkg, known);
+        }
+        closeAppPicker();
+        toast("已选择：" + (known ? (known + "（" + pkg + "）") : pkg));
+      });
+    })(p, labelText);
     box.appendChild(row);
   }
 }
@@ -400,11 +487,19 @@ function renderAppRows(list, keyword) {
 
 export function doAppSearch(kw) {
   var box = $("appPickerList");
+  var mySeq = ++appSearchSeq;
   setEmptyTip(box, "搜索中…");
   fetchApps(kw).then(function (list) {
+    if (mySeq !== appSearchSeq) return;
     renderAppRows(list, kw);
-  }).catch(function () {
-    setEmptyTip(box, "搜索失败");
+  }).catch(function (e) {
+    if (mySeq !== appSearchSeq) return;
+    var msg = (e && e.message) ? e.message : "搜索应用失败";
+    var hasRows = !!(box && box.querySelector(".app-picker-item"));
+    if (!hasRows) setEmptyTip(box, msg);
+    insertLoadNotice(box, "appSearch", "danger", msg + (hasRows ? "（已保留上次结果）" : ""), function () {
+      doAppSearch($("appPickerSearch") ? $("appPickerSearch").value : "");
+    });
   });
 }
 

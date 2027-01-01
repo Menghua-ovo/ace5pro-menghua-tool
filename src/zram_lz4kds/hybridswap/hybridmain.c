@@ -1401,7 +1401,11 @@ void __exit hybridswap_exit(void)
 	unregister_all_hook();
 
 #ifdef CONFIG_HYBRIDSWAP_SWAPD
-	hybridswapd_ops->pre_deinit();
+	if (hybridswapd_ops) {
+		hybridswapd_ops->pre_deinit();
+		kfree(hybridswapd_ops);
+		hybridswapd_ops = NULL;
+	}
 #endif
 
 	if (hybridswap_cache) {

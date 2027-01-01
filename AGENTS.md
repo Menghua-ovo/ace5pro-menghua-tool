@@ -48,7 +48,7 @@ src/rust/                     Rust 主控源码（Cargo.toml 零依赖；含 dev
 src/cvchg.c                   KO 源码（GPL-2.0-only，CVCHG_KO_ABI=10，同步上游安全加固）
 src/cvchg.symvers             真机实证 CRC 覆盖表
 src/legacy-shell-v242/        旧 V2.4.2 Shell 归档（不进发布 ZIP）
-apk/                          「萤律」Android 原生桌面客户端（com.menghua.tempo，shell.prop 独立版本 V2.5.3 + build.py，无 Gradle）
+apk/                          「萤律」Android 原生桌面客户端（com.menghua.tempo，shell.prop 独立版本 V2.5.4 + build.py，无 Gradle）
 tools/                        构建/ELF 门禁脚本（gen_symvers / verify_ko_elf / verify_zram_ko 等，不进发布 ZIP）
 touch/                        PKR110（24811）专属触控防断触 XML（外机自动跳过挂载）
 docs/images/                  README 图标、萤翼双态 SVG 装饰与界面预览截图（不进发布 ZIP）
@@ -73,7 +73,7 @@ dtbo/                         早期 DTBO 说明文档，不含镜像（完整�
 python3 apk/build.py
 ```
 
-- APK 壳版本由 `apk/shell.prop` 独立维护（当前 `V2.5.3` / `20503`），仅在壳代码/资源变化时递增；签名密钥沿用 `apk/menghua.jks`。
+- APK 壳版本由 `apk/shell.prop` 独立维护（当前 `V2.5.4` / `20504`），仅在壳代码/资源变化时递增；签名密钥沿用 `apk/menghua.jks`。
 - 包含 6 项桌面级原生能力：`2×2` 零轮询状态小组件（`TempoWidgetProvider`，`updatePeriodMillis=0`）、长按桌面图标 `App Shortcuts`（`128-bit` `shortcut_token` 鉴权）、下拉「萤律充电」快捷磁贴（防连点锁）、插电双动态切档按钮 + 停充进度条 + 简洁/详细双态常驻通知、拔线一行静音快充小战报、纯原生 `TempoShareProvider` 诊断包系统分享与本机应用真实彩色图标，以及 Android 14+ `OnBackAnimationCallback` 预测性返回桥接。
 
 ### KO（5-KMI 内核钩子矩阵与 PKR110 双变体 ZRAM KO）

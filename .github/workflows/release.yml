@@ -83,12 +83,15 @@ jobs:
         run: |
           set -e
           python3 -m py_compile \
-            tools/gen_symvers.py tools/verify_ko_elf.py \
+            tools/gen_symvers.py tools/verify_ko_elf.py tools/test_cvchg_hook_g.py \
             tools/gen_zram_symvers.py tools/align_export_crc.py tools/verify_zram_ko.py
+          python3 tools/verify_ko_elf.py --self-check
+          python3 tools/test_cvchg_hook_g.py
           grep -q '^#define CVCHG_KO_ABI 10$' src/cvchg.c
           grep -q 'SPDX-License-Identifier: GPL-2.0' src/cvchg.c
           grep -q 'SPDX-License-Identifier: GPL-2.0-only' tools/gen_symvers.py
           grep -q 'SPDX-License-Identifier: GPL-2.0-only' tools/verify_ko_elf.py
+          grep -q 'SPDX-License-Identifier: GPL-2.0-only' tools/test_cvchg_hook_g.py
           grep -q 'SPDX-License-Identifier: GPL-2.0-only' tools/gen_zram_symvers.py
           grep -q 'SPDX-License-Identifier: GPL-2.0-only' tools/align_export_crc.py
           grep -q 'SPDX-License-Identifier: GPL-2.0-only' tools/verify_zram_ko.py
@@ -112,6 +115,9 @@ jobs:
           SYM_CNT=$(grep -vcE '^\s*(#|$)' src/zram_lz4kds/pkr110.symvers)
           echo "pkr110.symvers active entries: $SYM_CNT"
           [ "$SYM_CNT" -ge 299 ]
+          SYM_CNT_6689=$(grep -vcE '^\s*(#|$)' src/zram_lz4kds/pkr110_6689.symvers)
+          echo "pkr110_6689.symvers active entries: $SYM_CNT_6689"
+          [ "$SYM_CNT_6689" -ge 299 ]
           grep -q 'MODULE_LICENSE("GPL")' src/cvchg.c
           echo "阶段 A 源码与 LZ4KDS 符号基线检查通过"
 
@@ -641,7 +647,8 @@ jobs:
         include:
           - kmi: "6.6-android15-8-4k"
             repo: "https://github.com/OnePlusOSS/android_kernel_common_oneplus_sm8750.git"
-            branch: "oneplus/sm8750_b_16.0.0_oneplus_ace5_pro"
+            # pinned from oneplus/sm8750_b_16.0.0_oneplus_ace5_pro
+            branch: "78abcdde43de8f811cfe2cfa76d228302cb155bd"
             cfi_cfg: "CONFIG_CFI_CLANG"
             cfi_norm: "false"
             ext_modver: "false"
@@ -658,7 +665,8 @@ jobs:
             experimental: false
           - kmi: "6.12-android16-6-4k"
             repo: "https://github.com/OnePlusOSS/android_kernel_common_oneplus_sm8850.git"
-            branch: "oneplus/sm8850_b_16.0.0_oneplus_15"
+            # pinned from oneplus/sm8850_b_16.0.0_oneplus_15
+            branch: "4f5102fdbc811bcc0fd952daaa584db66d40c725"
             cfi_cfg: "CONFIG_CFI_CLANG"
             cfi_norm: "true"
             ext_modver: "true"
@@ -675,7 +683,8 @@ jobs:
             experimental: false
           - kmi: "6.12-android16-5-4k"
             repo: "https://github.com/OnePlusOSS/android_kernel_common_oneplus_sm8845.git"
-            branch: "oneplus/sm8845_b_16.0.0_ace_6t"
+            # pinned from oneplus/sm8845_b_16.0.0_ace_6t
+            branch: "c1102892bf2eb5806e135f5169b3dcfd72f96c47"
             cfi_cfg: "CONFIG_CFI_CLANG"
             cfi_norm: "true"
             ext_modver: "true"
@@ -692,7 +701,8 @@ jobs:
             experimental: false
           - kmi: "6.1-android14-11-4k"
             repo: "https://github.com/aosp-mirror/kernel_common.git"
-            branch: "android14-6.1-lts"
+            # pinned from android14-6.1-lts
+            branch: "0c5c6d4624c87190f33e691a3b52c05b611c0a54"
             cfi_cfg: "CONFIG_CFI_CLANG"
             cfi_norm: "false"
             ext_modver: "false"
@@ -840,11 +850,14 @@ jobs:
       - name: ELF / ABI / CRC gates + llvm-strip --strip-debug (${{ matrix.kmi }})
         run: |
           set -euo pipefail
+          KT="/tmp/kt_${{ matrix.kmi }}"
+          # $KT/Module.symvers 已在上一编译步经 gen_symvers.py 合入对应 override_symvers（如 src/cvchg.symvers）
           ARGS=(--tm-size "${{ matrix.tm_size }}"
                 --init-off "${{ matrix.init_off }}"
                 --exit-off "${{ matrix.exit_off }}"
                 --cfi-hash "${{ matrix.cfi_hash }}"
-                --stack-canary-off "${{ matrix.canary_off }}")
+                --stack-canary-off "${{ matrix.canary_off }}"
+                --symvers "$KT/Module.symvers")
           if [ "${{ matrix.skip_pac_note }}" = "true" ]; then
             ARGS+=(--skip-pac-note)
           fi
@@ -909,16 +922,21 @@ jobs:
           mkdir -p "$KT"
           git -C "$KT" init -q
           git -C "$KT" remote add origin https://github.com/OnePlusOSS/android_kernel_common_oneplus_sm8750.git
-          git -C "$KT" fetch --depth=1 origin oneplus/sm8750_b_16.0.0_oneplus_ace5_pro
+          # pinned from oneplus/sm8750_b_16.0.0_oneplus_ace5_pro
+          git -C "$KT" fetch --depth=1 origin 78abcdde43de8f811cfe2cfa76d228302cb155bd
           git -C "$KT" checkout -q FETCH_HEAD
 
-          # 仅拉取官方 thp_zsmalloc 头文件（ZRAM KO 依赖）
+          # 仅拉取官方 thp_zsmalloc 头文件（ZRAM KO 依赖，锁定不可变 SHA）
           MODS=/tmp/op_mods
           rm -rf "$MODS"
-          git clone --depth=1 --filter=blob:none --sparse \
-            --branch oneplus/sm8750_b_16.0.0_oneplus_ace5_pro \
-            https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8750.git "$MODS"
+          mkdir -p "$MODS"
+          git -C "$MODS" init -q
+          git -C "$MODS" remote add origin https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8750.git
+          git -C "$MODS" sparse-checkout init --cone
           git -C "$MODS" sparse-checkout set vendor/oplus/kernel/mm/thp_zsmalloc
+          # pinned from oneplus/sm8750_b_16.0.0_oneplus_ace5_pro
+          git -C "$MODS" fetch --depth=1 --filter=blob:none origin 48d6e0ff154ed2c63ec35d6b1d807df69e73c636
+          git -C "$MODS" checkout -q FETCH_HEAD
           test -f "$MODS/vendor/oplus/kernel/mm/thp_zsmalloc/zsmalloc.h"
 
           make -C "$KT" ARCH=arm64 LLVM=1 gki_defconfig

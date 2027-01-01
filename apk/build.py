@@ -26,6 +26,7 @@
       密钥缺失时显式新建签名密钥（默认缺失直接报错失败）
 """
 
+import atexit
 import glob
 import os
 import re
@@ -152,19 +153,50 @@ def find_jdk_tool(name):
     raise SystemExit('找不到 %s：请设置 JAVA_HOME 或确保在 PATH 中' % name)
 
 
-def pick_work_dir():
-    """aapt2 不支持中文路径，始终使用纯 ASCII 临时目录构建。"""
+def make_work_dir():
+    """aapt2 不支持中文路径：每次构建使用独立的纯 ASCII 临时目录（并发安全、构建完自动清理）。"""
     candidates = []
     if _is_windows() and os.path.isdir(r'D:\temp'):
-        candidates.append(r'D:\temp\agy-scratch\tempo_apk_build')
-    candidates.append(os.path.join(tempfile.gettempdir(), 'menghua_tempo_apk_build'))
+        candidates.append(r'D:\temp')
+    candidates.append(tempfile.gettempdir())
+    candidates.append(r'C:\temp' if _is_windows() else '/tmp')
+    root = None
     for c in candidates:
         try:
             c.encode('ascii')
-            return c
         except UnicodeEncodeError:
             continue
-    return r'C:\temp\menghua_tempo_apk_build' if _is_windows() else '/tmp/menghua_tempo_apk_build'
+        if os.path.isdir(c):
+            root = c
+            break
+    if root is None:
+        root = tempfile.gettempdir()
+    work = tempfile.mkdtemp(prefix='mht_apk_', dir=root)
+    work.encode('ascii')
+    return work
+
+
+FIXED_ZIP_TIME = (1980, 1, 1, 0, 0, 0)
+
+
+def write_deterministic_apk(base_apk, dex_file, out_apk):
+    """以固定 ZIP 条目时间戳重新打包 base.apk + classes.dex，保证同工具链重复构建产物确定。"""
+    import zipfile
+    with zipfile.ZipFile(base_apk, 'r') as zin, zipfile.ZipFile(out_apk, 'w') as zout:
+        for info in zin.infolist():
+            zi = zipfile.ZipInfo(info.filename, date_time=FIXED_ZIP_TIME)
+            zi.compress_type = info.compress_type
+            zi.external_attr = info.external_attr
+            zi.internal_attr = info.internal_attr
+            zi.create_system = 0
+            zout.writestr(zi, zin.read(info.filename))
+        with open(dex_file, 'rb') as df:
+            dex = df.read()
+        zi = zipfile.ZipInfo('classes.dex', date_time=FIXED_ZIP_TIME)
+        zi.compress_type = zipfile.ZIP_DEFLATED
+        zi.external_attr = 0o600 << 16
+        zi.create_system = 0
+        zout.writestr(zi, dex)
 
 
 # ==================== 主流程辅助 ====================
@@ -333,13 +365,11 @@ def main():
                  ('javac', javac), ('android.jar', android_jar)]:
         log('  %-12s %s' % (n, p))
 
-    # ---- 工作目录（纯 ASCII 临时目录，规避 aapt2 中文路径报错） ----
-    work = pick_work_dir()
+    # ---- 工作目录（独立纯 ASCII 临时目录，规避 aapt2 中文路径报错与并发互删） ----
+    work = make_work_dir()
+    atexit.register(shutil.rmtree, work, True)
     log('\n=== 使用临时工作目录 ===')
     log('  %s' % work)
-    if os.path.isdir(work):
-        shutil.rmtree(work, ignore_errors=True)
-    os.makedirs(work, exist_ok=True)
 
     src_dir = os.path.join(work, 'src')
     res_dir = os.path.join(work, 'res')
@@ -421,11 +451,8 @@ def main():
 
     # ---- 打包 ----
     log('\n=== 打包 APK ===')
-    import zipfile
     unsigned = os.path.join(build, 'unsigned.apk')
-    shutil.copyfile(base_apk, unsigned)
-    with zipfile.ZipFile(unsigned, 'a', zipfile.ZIP_DEFLATED) as zf:
-        zf.write(dex_file, 'classes.dex')
+    write_deterministic_apk(base_apk, dex_file, unsigned)
     log('  unsigned.apk  %d B' % os.path.getsize(unsigned))
 
     # ---- 签名（保持原有 apk/menghua.jks 不变） ----

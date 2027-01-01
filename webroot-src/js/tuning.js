@@ -1,12 +1,12 @@
 /* 梦华萤律（Menghua Tempo）WebUI —— tuning 模块（由 webroot-src 构建为 webroot/app.js） */
 import { DISPLAY_OC_SKIP_TEXT, FORM_FIELDS, SHELL_INJECT_STATE_TEXT, parseHzCsv, parsePpsUnlockStat } from "./constants.js";
-import { $, enqueueMutation, execAsync, formatCmdError, isCmdOk, num, parseKV, readShellClipboard, sh } from "./bridge.js";
+import { $, enqueueMutation, execAsync, formatCmdError, isCmdOk, num, parseKV, readShellClipboard, sh, shQuote } from "./bridge.js";
 import { hooks, runtime, setBusy, state } from "./state.js";
-import { layerBackPush, layerBackRequestClose, openModal, popModalFocus, pushModalFocus, setFieldDraftDiff, setFieldError, setSwitch, syncBottomSafePad, syncScrollLock, toast } from "./ui-core.js";
+import { createInlineNotice, layerBackPush, layerBackRequestClose, openModal, popModalFocus, pushModalFocus, setFieldDraftDiff, setFieldError, setSwitch, syncBottomSafePad, syncScrollLock, toast } from "./ui-core.js";
 import { buildPresetChanges, matchPreset, presetById, validatePreset } from "./presets.js";
 import { SHARE_FIELD_RULES, collectShareValues, encodeShareValues, formatShareValue, parseShareCode, summarizeShareValues } from "./sharecode.js";
 import { applyTimingLabel, getSettingMeta } from "./registry.js";
-import { appChargeProfileLabel, formatMiB, formatNightWindowSummary, formatZramRatio, isValidConfPair, lz4kdsBlockReasonText, pdWiredBoostViewState, pps55wViewState, protoPresetLabel, summarizeWriteOutcome, zramLz4kdsState, zramSelftestItemState, zramSelftestState } from "./strategy.js";
+import { appChargeProfileLabel, formatMiB, formatNightWindowSummary, formatZramRatio, isValidConfPair, lz4kdsBlockReasonText, pdWiredBoostViewState, pps55wViewState, protoPresetLabel, summarizeWriteOutcome, volumePendingState, zramLz4kdsState, zramSelftestItemState, zramSelftestState } from "./strategy.js";
 import { appLabel, attachAppIconSlot } from "./touch.js";
 
 /* V3.0 阶段 E2：关键封顶/壳温字段的 JS 越界边界（不依赖 HTML min/max 属性）。 */
@@ -89,20 +89,21 @@ export function renderVolumeControls(d) {
   var managed = d.MEDIA_VOLUME_PROP_MANAGED === "1";
   var presets = [0, 30, 50];
   var isPreset = presets.indexOf(cfg) >= 0;
+  var showCustom = state.volumeCustomOpen || (!isPreset && cfg !== 0);
+  if (showCustom) state.volumeCustomOpen = true;
+  var volPending = volumePendingState(cfg, active, managed);
   var volName = cfg === 0 ? "原厂" : cfg === 30 ? "适中" : cfg === 50 ? "均衡" : cfg + " 阶";
 
   var btns = $("volumeStepsGroup") ? $("volumeStepsGroup").querySelectorAll(".chip-btn") : [];
   for (var i = 0; i < btns.length; i++) {
     var v = btns[i].getAttribute("data-vol-steps");
-    var on = v === "custom" ? (!isPreset && cfg !== 0) : (String(cfg) === v);
+    var on = v === "custom" ? showCustom : (!showCustom && String(cfg) === v);
     btns[i].classList.toggle("active", on);
+    btns[i].setAttribute("aria-pressed", on ? "true" : "false");
   }
-  if (state.volumeCustomOpen || (!isPreset && cfg !== 0)) {
-    if (!state.volumeCustomOpen) state.volumeCustomOpen = true;
-  }
-  if ($("volumeCustomRow")) $("volumeCustomRow").hidden = !state.volumeCustomOpen;
+  if ($("volumeCustomRow")) $("volumeCustomRow").hidden = !showCustom;
   var inVol = $("inVolumeSteps");
-  if (inVol && document.activeElement !== inVol && state.volumeCustomOpen) {
+  if (inVol && document.activeElement !== inVol && showCustom && !(inVol.dataset && inVol.dataset.userEdited)) {
     inVol.value = cfg >= 5 ? String(cfg) : "";
   }
   if ($("volumeCurrent")) {
@@ -112,19 +113,28 @@ export function renderVolumeControls(d) {
     var pill = $("volumePill");
     pill.className = "badge";
     if (cfg === 0) {
-      pill.textContent = "原厂";
-    } else if (active === cfg && managed) {
+      if (volPending) {
+        pill.className = "badge warn";
+        pill.textContent = "待重启恢复原厂 · 当前 " + active + " 阶";
+      } else {
+        pill.textContent = "原厂";
+      }
+    } else if (!volPending && active === cfg && managed) {
       pill.textContent = volName + " · 已生效";
     } else if (active > 0) {
+      pill.className = "badge warn";
       pill.textContent = "待重启 · 当前 " + active + " 阶";
     } else {
+      pill.className = "badge warn";
       pill.textContent = volName + " · 待重启";
     }
   }
   if ($("volumeTip")) {
     if (cfg === 0) {
-      $("volumeTip").textContent = "当前为原厂：不做修改（不写 system.prop），沿用系统默认 15 阶；选择下方档位即由模块接管。";
-    } else if (active === cfg && managed) {
+      $("volumeTip").textContent = volPending
+        ? ("已保存恢复原厂（移除模块 system.prop），重启后生效；当前系统仍为 " + active + " 阶。")
+        : "当前为原厂：不做修改（不写 system.prop），沿用系统默认 15 阶；选择下方档位即由模块接管。";
+    } else if (!volPending && active === cfg && managed) {
       $("volumeTip").textContent = "已生效：" + (cfg === 30 || cfg === 50 ? volName + "（" + cfg + " 阶）" : "总档位 " + cfg) + "，系统属性 ro.config.media_vol_steps=" + (cfg - 1) + "。修改后需重启才会切换。";
     } else {
       $("volumeTip").textContent = "已保存为 " + (cfg === 30 || cfg === 50 ? volName + "（" + cfg + " 阶）" : cfg + " 阶") + "（写入属性值 " + (cfg - 1) + "），重启后生效；当前系统仍为 " + (active > 0 ? active + " 阶" : "未知") + "。";
@@ -407,10 +417,39 @@ export function renderAppChargeControls(d) {
 }
 
 export async function loadAppChargeRules() {
-  var res = await execAsync(sh("app_charge_rules list"));
-  var kv = parseKV(res.out);
-  renderAppChargeRules(kv);
-  return kv;
+  try {
+    var res = await execAsync(sh("app_charge_rules list"));
+    var kv = parseKV(res.out);
+    if (!isCmdOk(res, kv)) {
+      var host = $("appChargeRulesList");
+      if (host) {
+        var old = host.querySelector('[data-load-err-for="appChargeRules"]');
+        if (old && old.parentNode) old.parentNode.removeChild(old);
+        var notice = createInlineNotice("danger", "读取前台应用充电规则失败：" + formatCmdError(res, kv, "读取失败") + "（原列表已保留）", {
+          label: "重试",
+          onClick: function () { loadAppChargeRules(); }
+        });
+        notice.setAttribute("data-load-err-for", "appChargeRules");
+        host.insertBefore(notice, host.firstChild);
+      }
+      return null;
+    }
+    renderAppChargeRules(kv);
+    return kv;
+  } catch (e) {
+    var host2 = $("appChargeRulesList");
+    if (host2) {
+      var old2 = host2.querySelector('[data-load-err-for="appChargeRules"]');
+      if (old2 && old2.parentNode) old2.parentNode.removeChild(old2);
+      var notice2 = createInlineNotice("danger", "读取前台应用充电规则异常（原列表已保留）", {
+        label: "重试",
+        onClick: function () { loadAppChargeRules(); }
+      });
+      notice2.setAttribute("data-load-err-for", "appChargeRules");
+      host2.insertBefore(notice2, host2.firstChild);
+    }
+    return null;
+  }
 }
 
 export function renderAppChargeRules(kv) {
@@ -722,7 +761,7 @@ export async function applyConfPairs(pairs, opts) {
         if (opts.onRollback) opts.onRollback();
         return false;
       }
-      quotedPairs.push("'" + pairs[pi] + "'");
+      quotedPairs.push(shQuote(pairs[pi]));
     }
     var res = await execAsync(sh("set_conf " + quotedPairs.join(" ")));
     var kv = parseKV(res.out);
@@ -759,7 +798,8 @@ export async function applyConfPairs(pairs, opts) {
         });
       }
       if (!opts.keepDirty) setDirty(isFormDirty());
-      await hooks.loadStatus(true);
+      var statusOk = await hooks.loadStatus(true);
+      if (statusOk === false) toast("配置已提交，但最新状态读取失败，请手动刷新");
       return true;
     } else {
       var errTxt = formatCmdError(res, kv, "保存失败");

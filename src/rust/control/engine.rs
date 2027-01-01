@@ -804,6 +804,8 @@ pub struct ControlEngine {
     last_oem_gate_verified: bool,
     /// V3.3.0 4G（N13/N14）：最近一次 PdBoost 让渡原因（`""` 表示无），供限流归因透出。
     pub(crate) last_pd_yield_reason: &'static str,
+    /// V3.6.0 MHT-P1-09（BC07）：`wired_online=0` 期间 `usb/online` 连续不可读计数（区分 `None` 与 `Some(false)`）。
+    usb_online_none_hits: u8,
 }
 
 impl ControlEngine {
@@ -867,6 +869,7 @@ impl ControlEngine {
             tfg_derating: false,
             last_oem_gate_verified: false,
             last_pd_yield_reason: "",
+            usb_online_none_hits: 0,
         };
         (engine, logs)
     }
@@ -1433,9 +1436,9 @@ impl ControlEngine {
 
     pub fn mark_write_fail(&mut self) {
         self.write_fail = true;
-        // V3.3.0 4G（A02）：处于 PdBoost 时立即退相，保证下一拍 FETCH_FAIL 早退时
-        // `finish_tick` 仍按 Idle/Released 输出，绝不再次生成双节点强控意图。
-        if self.is_pd_boost() {
+        // V3.6.0 MHT-P1-05（BC03）：所有非 FailsafeLatch 相位遇到已确认写失败立即退相，
+        // 保证下一拍即使遭遇 FETCH_FAIL 缺样早退，也绝不再次生成 Active/Adsp/PdBoost 强控意图。
+        if !self.is_failsafe_latched() {
             self.enter_phase(ChargePhase::Idle, false);
             self.write_fail = true; // enter_phase 会清 write_fail，必须重设
         }
@@ -1674,9 +1677,36 @@ impl ControlEngine {
         cvchg_loaded: bool,
         force_write: bool,
     ) -> DesiredHw {
+        let fs = self.is_failsafe_latched();
+        if self.cfg.charge_enable != 1 {
+            return DesiredHw {
+                control: ControlOut::Released {
+                    clear_proto_disables: true,
+                },
+                chg_disable: fs,
+                apply_proto_switches: false,
+                ht_hold: false,
+                mmi_suspend: false,
+                fv_target: self.cfg.fv_target,
+                gauge_rate: self.cfg.gauge_rate,
+                hooks: DesiredHooks {
+                    full: false,
+                    ladder: false,
+                    ladder_mv: 0,
+                    warm: false,
+                    pdo: false,
+                    svooc_full: false,
+                    svooc_warm: false,
+                    svooc_init_cap_ma: 0,
+                    pps_unlock_55w: false,
+                    pps_unlock_canary: pps_unlock_stat.is_some_and(|st| st.canary),
+                    pps_ibat_target_ma: 0,
+                    shell_inject_val: None,
+                },
+            };
+        }
         let tb = self.temp_bounds(warm_stat, svooc_stat);
         let ht = self.is_high_temp_hold();
-        let fs = self.is_failsafe_latched();
         let eff_cap = self.effective_cap_ma();
 
         let (control, svooc_hard_stopped) = match &self.phase {
@@ -1933,6 +1963,7 @@ impl ControlEngine {
         self.phase = next;
         self.write_fail = false;
         self.last_chgtype = 0;
+        self.bright_fcc_active = false;
         self.session.svooc_tr_verify = None;
         self.session.thermal.hist.clear();
         self.session.thermal.hist_last_ms = 0;
@@ -2001,8 +2032,8 @@ impl ControlEngine {
             BusMa(floor_ma),
             obs.now_ms,
         );
-        // V3.3.0 4G（B12）：当前拍是否实际因 T_FG 触发温控降流。
-        self.tfg_derating = tfg_protect.is_some();
+        // V3.6.0 BC05：仅当 T_FG 软保护天花板实际低于当前协议上限（真实产生降额）时才置 TFG_DERATING=1。
+        self.tfg_derating = tfg_protect.is_some_and(|c| cap_ma > 0 && c.0 < cap_ma);
         if !was_tfg && self.session.tfg_guard.active {
             Self::log(
                 ev,
@@ -2312,10 +2343,22 @@ impl ControlEngine {
         } else {
             self.proto_safety_logged = false;
         }
-        // V3.3.0 4B：运行期关闭 PD 提速开关 / 关闭充电接管时立即退相（本拍即走 Released 清理）。
-        if self.is_pd_boost()
-            && (self.cfg.pd_wired_boost_enable != 1 || self.cfg.charge_enable != 1)
-        {
+        // V3.6.0 MHT-P1-04（BC02）：运行期关闭 CHARGE_ENABLE=0 时全相位（FailsafeLatch 在线过压锁存除外）立即退相；
+        // 仅关闭 PD 提速开关时退 PdBoost。
+        if self.cfg.charge_enable != 1 {
+            self.bright_fcc_active = false;
+            self.session.shell_gate_active = false;
+            if !matches!(self.phase, ChargePhase::Idle) && !self.is_failsafe_latched() {
+                Self::log(
+                    &mut ev,
+                    format!(
+                        "CHARGE_DISABLED_HOT_EXIT phase={} -> release all & exit",
+                        self.phase_name()
+                    ),
+                );
+                self.enter_phase(ChargePhase::Idle, false);
+            }
+        } else if self.is_pd_boost() && self.cfg.pd_wired_boost_enable != 1 {
             Self::log(&mut ev, "PD_BOOST_EXIT reason=cfg_disabled".to_string());
             self.enter_phase(ChargePhase::Idle, false);
         }
@@ -2548,12 +2591,53 @@ impl ControlEngine {
         }
         let tlog = self.tick <= 5 || self.tick % 10 == 0;
         let usb_str = match obs.usb_online {
-            Some(true) => "1",
-            Some(false) => "0",
+            Some(true) => {
+                self.usb_online_none_hits = 0;
+                "1"
+            }
+            Some(false) => {
+                self.usb_online_none_hits = 0;
+                "0"
+            }
             None => "NA",
         };
         if tlog {
             Self::log(&mut ev, format!("TICK {} phase=loop_enter online={}", self.tick, usb_str));
+        }
+
+        // V3.6.0 MHT-P1-04（BC02）：最高优总开关门控（先于 step_ingest 缺样早退，覆盖全部 5 相位热停退出）。
+        if self.cfg.charge_enable != 1 {
+            self.bright_fcc_active = false;
+            self.session.shell_gate_active = false;
+            if self.is_failsafe_latched() && obs.usb_online == Some(true) {
+                self.preserve_chg_disable = true;
+                Self::log(
+                    &mut ev,
+                    "CHARGE_ENABLE=0 (failsafe_latched=1 online=1) -> release all keep_chg_disable & exit"
+                        .to_string(),
+                );
+            } else {
+                if !matches!(self.phase, ChargePhase::Idle) {
+                    self.enter_phase(ChargePhase::Idle, false);
+                }
+                Self::log(
+                    &mut ev,
+                    "CHARGE_ENABLE=0 hot-stop -> release all & exit".to_string(),
+                );
+            }
+            let hw = self.desired_hw(
+                obs.warm_stat.as_ref(),
+                obs.svooc_stat.as_ref(),
+                obs.pps_unlock_stat.as_ref(),
+                obs.cvchg_loaded,
+                false,
+            );
+            return TickOutput {
+                hw,
+                events: ev,
+                sleep_ms: 0,
+                exit_code: Some(0),
+            };
         }
 
         if let Some(early) = self.step_ingest(obs, tlog, &mut ev) {
@@ -2576,6 +2660,10 @@ impl ControlEngine {
     }
 
     fn step_ingest(&mut self, obs: &TickObs, tlog: bool, ev: &mut Vec<TickEvent>) -> Option<TickOutput> {
+        // V3.6.0 MHT-P1-05（BC03）：已确认硬件写失败置于缺样早退之前，杜绝后续缺样拍重发旧相位强控。
+        if self.write_fail {
+            return Some(self.exit_fatal(obs, ev, "WRITE_FAIL"));
+        }
         let valid = obs.batt.as_ref().filter(|b| {
             is_valid_cell_vbat_mv(b.vbat_mv)
                 && (-200..=800).contains(&b.batt_temp)
@@ -2644,6 +2732,7 @@ impl ControlEngine {
             plc_on: obs.plc_on,
             ui_soc: self.batt.ui_soc,
             mmi_supported: obs.mmi_supported,
+            was_low_soc: prev_app_tag == "bypass_low_soc",
         });
         self.session.app_charge = app;
         self.session.app_charge_fg_pkg = obs.app_charge_fg_pkg.clone().unwrap_or_default();
@@ -2781,40 +2870,113 @@ impl ControlEngine {
     }
 
     fn step_offline(&mut self, obs: &TickObs, usb_str: &str, mut ev: Vec<TickEvent>) -> TickOutput {
-        if obs.usb_online != Some(true) {
-            self.clean_unplug_exit = true;
-            // V3.3.0 4G（N12）：物理拔线才解除本次插电会话的过压熔断锁存。
-            self.reset_session_on_unplug();
-            self.session.shell_gate_active = false;
-            if matches!(
-                self.phase,
-                ChargePhase::Hold(HoldState::AppChargeBypass)
-                    | ChargePhase::Hold(HoldState::ChargeLimit { .. })
-            ) {
-                self.enter_phase(ChargePhase::Idle, false);
+        match obs.usb_online {
+            Some(false) => {
+                self.clean_unplug_exit = true;
+                // V3.3.0 4G（N12）：仅确认物理拔线（Some(false)）才解除本次插电会话的过压熔断锁存。
+                self.reset_session_on_unplug();
+                self.session.shell_gate_active = false;
+                if matches!(
+                    self.phase,
+                    ChargePhase::Hold(HoldState::AppChargeBypass)
+                        | ChargePhase::Hold(HoldState::ChargeLimit { .. })
+                ) {
+                    self.enter_phase(ChargePhase::Idle, false);
+                }
+                self.session.app_charge = AppChargeDecision::default();
+                self.session.app_charge_fg_pkg.clear();
+                if self.is_engaged() || self.is_adsp_assist() || self.is_pd_boost() {
+                    self.enter_phase(ChargePhase::Idle, false);
+                }
+                Self::log(&mut ev, format!("unplugged (usb_online={}), exit", usb_str));
+                return TickOutput {
+                    hw: self.desired_hw(
+                        obs.warm_stat.as_ref(),
+                        obs.svooc_stat.as_ref(),
+                        obs.pps_unlock_stat.as_ref(),
+                        obs.cvchg_loaded,
+                        false,
+                    ),
+                    events: ev,
+                    sleep_ms: 0,
+                    exit_code: Some(0),
+                };
             }
-            self.session.app_charge = AppChargeDecision::default();
-            self.session.app_charge_fg_pkg.clear();
-            if self.is_engaged() || self.is_adsp_assist() || self.is_pd_boost() {
-                self.enter_phase(ChargePhase::Idle, false);
+            None => {
+                // V3.6.0 MHT-P1-09（BC07）：瞬时 usb_online=None 读错绝不当作物理拔线清空过压熔断记忆。
+                self.usb_online_none_hits = self.usb_online_none_hits.saturating_add(1);
+                self.session.shell_gate_active = false;
+                if self.is_engaged() || self.is_adsp_assist() || self.is_pd_boost() {
+                    self.enter_phase(ChargePhase::Idle, false);
+                }
+                if self.usb_online_none_hits >= 3 {
+                    if self.is_failsafe_latched() {
+                        self.preserve_chg_disable = true;
+                    } else if matches!(
+                        self.phase,
+                        ChargePhase::Hold(HoldState::AppChargeBypass)
+                            | ChargePhase::Hold(HoldState::ChargeLimit { .. })
+                    ) {
+                        self.enter_phase(ChargePhase::Idle, false);
+                    }
+                    Self::log(
+                        &mut ev,
+                        format!(
+                            "usb_online unreadable x{} while wired_online=0 -> safe exit preserving session latch",
+                            self.usb_online_none_hits
+                        ),
+                    );
+                    return TickOutput {
+                        hw: self.desired_hw(
+                            obs.warm_stat.as_ref(),
+                            obs.svooc_stat.as_ref(),
+                            obs.pps_unlock_stat.as_ref(),
+                            obs.cvchg_loaded,
+                            false,
+                        ),
+                        events: ev,
+                        sleep_ms: 0,
+                        exit_code: Some(1),
+                    };
+                }
+                Self::log(
+                    &mut ev,
+                    format!(
+                        "usb_online=NA while wired_online=0 (hit={}/3) -> hold & retry without clearing session latch",
+                        self.usb_online_none_hits
+                    ),
+                );
+                return self.finish_tick(obs, ev, 1000, false);
             }
-            Self::log(&mut ev, format!("unplugged (usb_online={}), exit", usb_str));
-            return TickOutput {
-                hw: self.desired_hw(
-                    obs.warm_stat.as_ref(),
-                    obs.svooc_stat.as_ref(),
-                    obs.pps_unlock_stat.as_ref(),
-                    obs.cvchg_loaded,
-                    false,
-                ),
-                events: ev,
-                sleep_ms: 0,
-                exit_code: Some(0),
-            };
+            Some(true) => {}
         }
         if self.is_failsafe_latched() {
             self.csv(&mut ev, "FAILSAFE_HOLD");
             return self.finish_tick(obs, ev, 1000, false);
+        }
+        // V3.6.0 MHT-P1-07：写 mmi_charging_enable=0 致 wired_online=0 && usb_online=1 时，
+        // 在确认本拍 obs.batt 读数有效的前提下先重评停充/应用旁路退出条件，消除离线死锁。
+        if matches!(
+            self.phase,
+            ChargePhase::Hold(HoldState::ChargeLimit { .. })
+                | ChargePhase::Hold(HoldState::AppChargeBypass)
+        ) {
+            if obs.batt.is_some() && self.fetch_fail == 0 {
+                if matches!(self.phase, ChargePhase::Hold(HoldState::ChargeLimit { .. })) {
+                    if let Some(early) = self.step_charge_limit(obs, &mut ev) {
+                        return early;
+                    }
+                    return self.finish_tick(obs, ev, 1000, false);
+                }
+                if matches!(self.phase, ChargePhase::Hold(HoldState::AppChargeBypass)) {
+                    if let Some(early) = self.step_app_charge(obs, &mut ev) {
+                        return early;
+                    }
+                    return self.finish_tick(obs, ev, 1000, false);
+                }
+            } else {
+                return self.finish_tick(obs, ev, 2000, false);
+            }
         }
         if obs.plc_on {
             if !matches!(self.phase, ChargePhase::Hold(HoldState::PlcBypass { .. })) {
@@ -3390,38 +3552,29 @@ impl ControlEngine {
             // 不提前返回：继续本拍后续流程，交由 PD(6) 分支同拍衔接 PdBoost 或 Released。
         }
 
-        // Direct protocol switch (drops old ActiveSession automatically)
+        // V3.6.0 MHT-P1-09：协议切换统一退回 Idle 走下方标准 ENGAGE 门禁（过 v_high_ok / update_cv_stage），
+        // 且绝不在协议跳变/掉 5V 时误清 ovp_cap_ma / ovp_backoff_mv / conservative_cell 电芯过压记忆。
         if self.last_chgtype == 0 {
             self.last_chgtype = self.batt.charge_type;
         } else if self.batt.charge_type != self.last_chgtype {
             let (prev, next) = (self.last_chgtype, self.batt.charge_type);
-            Self::log(ev, format!("PROTO_SWITCH {} -> {}; old CURR cleared & protocol state reset", prev, next));
-            self.last_chgtype = next;
-            self.session.ovp_cap_ma = None;
-            self.session.ovp_backoff_mv = 0;
-            self.session.conservative_cell = false;
             self.session.svooc_tr_verify = None;
-            if self.is_engaged() {
-                if let Some(np) = FastProto::from_chgtype(next).filter(|&p| {
-                    self.proto_eligible(p, obs.cvchg_loaded, obs.svooc_stat.as_ref())
-                        && self.cap_valid
-                        && self.batt.vbat_mv < self.cfg.failsafe
-                        && !self.is_failsafe_blocked()
-                }) {
-                    let ks_limit = Self::effective_kernel_safety(np, obs);
-                    let mut fresh = ActiveSession::new(np, now);
-                    fresh.gauge.resync_baseline_sample(
-                        CellMv(self.batt.vbat_mv), CellMa(self.batt.ibat_ma), self.policy.cell_series, self.v_high_ok(), now,
-                    );
-                    self.phase = ChargePhase::Active(Box::new(fresh));
-                    self.refresh_eff(obs.cvchg_loaded);
-                    let (tgt, ceil) = self.compute_initial_target(np, CvStage::Ramp, now, ks_limit);
-                    if let Some(a) = self.active_mut() {
-                        a.target = tgt;
-                        a.ceiling = ceil;
-                    }
-                }
+            if self.is_engaged() || self.is_adsp_assist() || self.is_pd_boost() {
+                Self::log(
+                    ev,
+                    format!(
+                        "PROTO_SWITCH {} -> {}; old CURR cleared & re-evaluating engage gates",
+                        prev, next
+                    ),
+                );
+                self.enter_phase(ChargePhase::Idle, false);
+            } else {
+                Self::log(
+                    ev,
+                    format!("PROTO_SWITCH {} -> {}; protocol state updated", prev, next),
+                );
             }
+            self.last_chgtype = next;
         }
 
         // drop_count recovery / 5-min decay
@@ -4399,7 +4552,12 @@ impl ControlEngine {
         });
         let tfg_protect = self.step_tfg_guard(obs, &mut ev, cap, floor);
         let eff_ceil = tfg_protect.map_or(thermal_ceil, |tc| BusMa(thermal_ceil.0.min(tc.0)));
+        let bright_cap = self.bright_cap_for_screen(obs.screen_on);
+        self.bright_fcc_active = bright_cap.is_some();
         let mut vooc_ma = eff_ceil.0.min(cap);
+        if let Some(bc) = bright_cap {
+            vooc_ma = vooc_ma.min(bc.0);
+        }
         if let Some(ks) = ks_limit {
             vooc_ma = vooc_ma.min(ks.0);
         }
@@ -4429,9 +4587,26 @@ impl ControlEngine {
 
     /// 固定档 PD 提速：仅在相位内退相时打日志（避免空闲拍刷屏）。
     fn pd_boost_exit(&mut self, ev: &mut Vec<TickEvent>, reason: &str) {
+        self.pd_boost_exit_opts(ev, reason, false);
+    }
+
+    fn pd_boost_exit_opts(
+        &mut self,
+        ev: &mut Vec<TickEvent>,
+        reason: &str,
+        preserve_thermal: bool,
+    ) {
         if self.is_pd_boost() {
             Self::log(ev, format!("PD_BOOST_EXIT reason={}", reason));
-            self.enter_phase(ChargePhase::Idle, false);
+            if preserve_thermal {
+                self.phase = ChargePhase::Idle;
+                self.write_fail = false;
+                self.last_chgtype = 0;
+                self.bright_fcc_active = false;
+                self.session.svooc_tr_verify = None;
+            } else {
+                self.enter_phase(ChargePhase::Idle, false);
+            }
         }
     }
 
@@ -4439,9 +4614,10 @@ impl ControlEngine {
     /// 在相内时立即退相；不在相内时仅当让渡原因变化才打一条 `PD_BOOST_YIELD`。
     fn pd_boost_yield(&mut self, ev: &mut Vec<TickEvent>, reason: &'static str, detail: &str) {
         let changed = self.last_pd_yield_reason != reason;
+        let preserve_thermal = reason == "user_target_below_pd_min";
         if self.is_pd_boost() {
             Self::log(ev, format!("PD_BOOST_YIELD reason={} {}", reason, detail));
-            self.pd_boost_exit(ev, reason);
+            self.pd_boost_exit_opts(ev, reason, preserve_thermal);
         } else if changed {
             Self::log(ev, format!("PD_BOOST_YIELD reason={} {}", reason, detail));
         }
@@ -4451,7 +4627,7 @@ impl ControlEngine {
     /// 用户策略目标（温控/亮屏/夜间/前台）+ 配置值，不含原厂 B 类安全票钳制。
     /// 返回 `(fcc, icl, thermal_ceil_cell)`，均为电池端 / 逻辑目标 mA。
     /// `fcc = min(cfg, 温控PI, 亮屏/息屏, 夜间, 前台)`；温控项已由 `ThermalState` 钳在
-    /// `[min(DERATE_FLOOR_MA, cfg), cfg]`，其余策略上限是硬上限（允许低于 floor）。
+    /// `[max(DERATE_FLOOR_MA, PD_BOOST_FCC_MIN_MA), cfg]` 对应总线域，其余策略上限是硬上限（允许低于 floor）。
     fn compute_pd_boost_user_targets(
         &mut self,
         screen_on: bool,
@@ -4469,8 +4645,17 @@ impl ControlEngine {
             .clamp(PD_BOOST_ICL_MIN_MA, PD_BOOST_ICL_MAX_MA);
 
         // 1) 速度型 PI 温控闭环（与 Active 共用 ThermalState / THERMAL_TARGET / ENGAGE_MAX_TEMP）
+        // V3.6.0 MHT-P1-06：统一按拓扑将 floor_bus 钳在 PD_BOOST_FCC_MIN_MA 对应总线值以上，
+        // 根治 2S 默认 floor=910<1000 退相清 PI 锯齿震荡与 1S 未折算 floor>=1100 锁死。
         let fcc_cap_bus = series.cell_to_bus(CellMa(cfg_fcc), v_high);
-        let floor_bus = BusMa(self.cfg.derate_floor_ma.min(fcc_cap_bus.0));
+        let cfg_floor_bus = series
+            .cell_to_bus(CellMa(self.cfg.derate_floor_ma), v_high)
+            .0;
+        let pd_min_bus = match (series, v_high) {
+            (CellSeries::S1, true) => (PD_BOOST_FCC_MIN_MA + 1) / 2,
+            _ => PD_BOOST_FCC_MIN_MA,
+        };
+        let floor_bus = BusMa(cfg_floor_bus.max(pd_min_bus).min(fcc_cap_bus.0));
         let ceil_bus = self.session.thermal.step(ThermalInput {
             temp: Temp01C(self.batt.batt_temp),
             cap: fcc_cap_bus,

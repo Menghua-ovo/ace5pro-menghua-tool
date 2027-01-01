@@ -13,7 +13,7 @@ use crate::control::{
 use crate::device::PlatformCaps;
 use crate::power::{cap_for_proto, ProtoCapReq};
 use crate::sys::{
-    cvchg_loaded, find_cmd, find_module_pids, find_module_pids_fast, format_compact_ts,
+    cvchg_loaded, find_cmd, find_module_pids_fast, format_compact_ts,
     parse_i64_strict, parse_kernel_bool, parse_u64_strict, plc_bypass_status,
     plc_force_buck_active, read_battery_log, read_full, read_num_val, read_real_fcc, read_trimmed,
     shell_temp_inject_active, SysEnv, VotableStatusLine, MODULE_VERSION, VOT_NODES,
@@ -776,17 +776,21 @@ pub fn cmd_status(env: &SysEnv) -> String {
     let mut x_limit_voter = String::new();
     let mut x_limit_val: i64 = 0;
     let mut x_pps_cap_eff: i64 = 0;
-    if let Some(st_text) = read_full(&env.state_file()) {
-        for line in st_text.lines() {
-            if let Some((k, v)) = line.split_once('=') {
-                match k.trim() {
-                    "LIMIT_CODE" => x_limit_code = v.trim().to_string(),
-                    "LIMIT_LEVEL" => x_limit_level = v.trim().to_string(),
-                    "LIMIT_TEXT" => x_limit_text = v.trim().to_string(),
-                    "LIMIT_VOTER" => x_limit_voter = v.trim().to_string(),
-                    "LIMIT_VAL_MA" => x_limit_val = v.trim().parse().unwrap_or(0),
-                    "PPS_CAP_EFF" => x_pps_cap_eff = v.trim().parse().unwrap_or(0),
-                    _ => {}
+    // V3.6.0 MHT-P1-04（BC02）：仅在控制器存活且充电接管启用时采信 `.state` 中的 LIMIT_*，
+    // 彻底杜绝控制器死后残留 `.state` 或 CHARGE_ENABLE=0 时把死会话限流/熔断归因长期泄漏给前端。
+    if pids.ctl_pid != 0 && cfg.charge_enable == 1 {
+        if let Some(st_text) = read_full(&env.state_file()) {
+            for line in st_text.lines() {
+                if let Some((k, v)) = line.split_once('=') {
+                    match k.trim() {
+                        "LIMIT_CODE" => x_limit_code = v.trim().to_string(),
+                        "LIMIT_LEVEL" => x_limit_level = v.trim().to_string(),
+                        "LIMIT_TEXT" => x_limit_text = v.trim().to_string(),
+                        "LIMIT_VOTER" => x_limit_voter = v.trim().to_string(),
+                        "LIMIT_VAL_MA" => x_limit_val = v.trim().parse().unwrap_or(0),
+                        "PPS_CAP_EFF" => x_pps_cap_eff = v.trim().parse().unwrap_or(0),
+                        _ => {}
+                    }
                 }
             }
         }
@@ -881,11 +885,25 @@ pub fn cmd_status(env: &SysEnv) -> String {
             }
         }
     }
-    // TOUCH_LOOP_PID 活性校验/兜底：`.touch_state` 的 pid 可能缺失或来自短命的 `touch --once` 进程，
-    // 以 `/proc` 扫描到的 `touch` 角色进程为准（V3 的 argv 为 `bin/menghua_core touch --loop <pid>`）。
-    let scanned = find_module_pids(env);
-    if scanned.touch_pid != 0 && (touch_pid <= 0 || touch_pid as u32 != scanned.touch_pid) {
-        touch_pid = scanned.touch_pid as i64;
+    // V3.6.0 第 6 板块减负：优先 O(1) 校验 `.touch_loop.pid`，未命中再单点校验 `.touch_state` 的 pid
+    // 是否仍存活且为本模块 `touch` 角色；死 PID 一律归 0，彻底消除 2.5s status 热轮询全盘扫 `/proc`。
+    let mod_dir_str = env.mod_dir.to_string_lossy();
+    let my_pid = std::process::id();
+    let fast_touch_pid =
+        crate::sys::check_pid_file_role(&env.touch_loop_pid_file(), &mod_dir_str, "touch", my_pid);
+    if fast_touch_pid != 0 {
+        touch_pid = fast_touch_pid as i64;
+    } else if touch_pid > 0 {
+        let cand = touch_pid as u32;
+        let still_touch = cand != my_pid
+            && crate::sys::pid_alive(cand)
+            && crate::sys::read_proc_argv(cand)
+                .is_some_and(|a| crate::sys::classify_module_argv(&mod_dir_str, &a) == Some("touch"));
+        if !still_touch {
+            touch_pid = 0;
+        }
+    } else {
+        touch_pid = 0;
     }
 
     let media_raw = Command::new(find_cmd("getprop"))
@@ -931,7 +949,17 @@ pub fn cmd_status(env: &SysEnv) -> String {
         env.log_dir.join("devicepolicy.orig.xml").is_file()
             || env.log_dir.join(".devicepolicy.orig").is_file(),
     );
-    let low_batt_pid = read_trimmed(&env.log_dir.join(".low_batt.pid")).unwrap_or_default();
+    let live_lb_pid = crate::sys::check_pid_file_role(
+        &env.log_dir.join(".low_batt.pid"),
+        &mod_dir_str,
+        "low-batt",
+        my_pid,
+    );
+    let low_batt_pid = if live_lb_pid != 0 {
+        live_lb_pid.to_string()
+    } else {
+        String::new()
+    };
     let all_csv = list_csv_files_sorted(&env.log_dir, false);
     let csv_sessions = all_csv.len();
 
@@ -1420,6 +1448,7 @@ pub fn cmd_status(env: &SysEnv) -> String {
         plc_on: plc_active,
         ui_soc,
         mmi_supported: env.mmi_file.exists(),
+        was_low_soc: st_app_charge_profile == "bypass_low_soc",
     });
     let app_active = st_app_charge_active.unwrap_or(app_live.active);
     let app_profile = if st_app_charge_profile.is_empty() {

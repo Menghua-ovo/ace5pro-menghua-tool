@@ -46,6 +46,8 @@ public final class KsuBridge {
 
     private static final long DEFAULT_TIMEOUT_MS = 25000L;
     private static final long MAX_TIMEOUT_MS = 150000L;
+    private static final long SHARE_CACHE_TTL_MS = 24L * 60L * 60L * 1000L;
+    private static final int SHARE_CACHE_KEEP = 8;
 
     private final MainActivity activity;
     private final ShellExecutor shell;
@@ -343,7 +345,7 @@ public final class KsuBridge {
                 return "ok";
             }
             if (Build.VERSION.SDK_INT >= 33 && !ShellState.hasNotifPermission(activity)) {
-                activity.requestNotificationPermission();
+                activity.requestNotificationPermission(MainActivity.PERM_TARGET_LIVE_NOTIFY);
                 return "need_permission";
             }
             ShellState.prefs(activity).edit()
@@ -382,7 +384,7 @@ public final class KsuBridge {
     public String setPlugSummaryEnabled(boolean enable) {
         try {
             if (enable && Build.VERSION.SDK_INT >= 33 && !ShellState.hasNotifPermission(activity)) {
-                activity.requestNotificationPermission();
+                activity.requestNotificationPermission(MainActivity.PERM_TARGET_PLUG_SUMMARY);
                 return "need_permission";
             }
             boolean ok = ShellState.prefs(activity).edit()
@@ -396,6 +398,9 @@ public final class KsuBridge {
     /**
      * 拉起 Android 原生系统分享面板直传本地导出文件（如脱敏诊断包 .tar.gz）。
      * 严格经过 TempoShareProvider 白名单校验，禁止分享非本模块导出文件。
+     * targetSdk=34 分区存储下普通 UID 直读 Root 写出的 /sdcard/Download 文件会被 FUSE 拦截，
+     * 因此先做纯词法白名单校验（不做普通 UID 的 isFile() 探测），再由 Root 拷贝到
+     * getCacheDir()/share/ 并把属主改回本应用 UID，最后经 provider 授权分享。
      */
     @JavascriptInterface
     public String shareLocalFile(final String absPath, final String mimeType, final String title) {
@@ -403,11 +408,20 @@ public final class KsuBridge {
             if (absPath == null || absPath.trim().length() == 0) {
                 return "error:empty_path";
             }
-            final File f = new File(absPath.trim());
-            if (!f.isFile()) {
-                return "error:file_not_found";
+            String raw = absPath.trim();
+            // 纯词法/白名单校验（不触碰文件系统元数据）：Android 14 targetSdk=34 分区存储下，
+            // 普通 UID 对 Root 写出的 /sdcard/Download 或模块 exports/logs 文件调 isFile() 可能误判 false。
+            if (!isShareableLexicalPath(raw)) {
+                return "error:not_allowed";
             }
-            final Uri uri = TempoShareProvider.buildUriForFile(activity, f);
+            final File src = new File(normalizeLexicalPath(raw));
+            ShareStageResult stage = stageShareCopy(src);
+            if (stage == null || stage.file == null) {
+                return "error:" + ((stage == null || stage.error == null)
+                        ? "copy_failed" : stage.error);
+            }
+            final File staged = stage.file;
+            final Uri uri = TempoShareProvider.buildUriForFile(activity, staged);
             if (uri == null) {
                 return "error:not_allowed";
             }
@@ -415,6 +429,7 @@ public final class KsuBridge {
                     ? mimeType.trim() : "application/gzip";
             final String chooserTitle = (title != null && title.trim().length() > 0)
                     ? title.trim() : "分享诊断文件";
+            final String clipLabel = staged.getName();
             main.post(new Runnable() {
                 @Override
                 public void run() {
@@ -422,8 +437,11 @@ public final class KsuBridge {
                         Intent send = new Intent(Intent.ACTION_SEND);
                         send.setType(mime);
                         send.putExtra(Intent.EXTRA_STREAM, uri);
+                        send.setClipData(ClipData.newUri(
+                                activity.getContentResolver(), clipLabel, uri));
                         send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                         Intent chooser = Intent.createChooser(send, chooserTitle);
+                        chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                         activity.startActivity(chooser);
                     } catch (Throwable ignored) {
                     }
@@ -433,6 +451,217 @@ public final class KsuBridge {
         } catch (Throwable t) {
             return "error:" + t.getClass().getSimpleName();
         }
+    }
+
+    /** 分享暂存结果：成功给出缓存文件，失败给出明确错误码（not_allowed / file_not_found / copy_failed）。 */
+    private static final class ShareStageResult {
+        final File file;
+        final String error;
+
+        ShareStageResult(File file, String error) {
+            this.file = file;
+            this.error = error;
+        }
+    }
+
+    /**
+     * 把白名单内的导出文件经 Root 复制进应用私有缓存 share/ 目录并转属主为当前 UID。
+     * Root 侧先做 [ ! -L ] 与 [ -f ] 校验：软链一律拒绝（杜绝越权读取），非普通文件给出明确状态。
+     */
+    private ShareStageResult stageShareCopy(File src) {
+        try {
+            File shareDir = new File(activity.getCacheDir(), "share");
+            if (!shareDir.isDirectory() && !shareDir.mkdirs()) {
+                return new ShareStageResult(null, "copy_failed");
+            }
+            File dst = new File(shareDir, sanitizeShareName(src.getName()));
+            int uid = android.os.Process.myUid();
+            String s = shQuote(src.getAbsolutePath());
+            String d = shQuote(dst.getAbsolutePath());
+            ShellExecutor.Result r = shell.exec(
+                    "if [ -L " + s + " ]; then echo __SHARE_SYMLINK__; "
+                            + "elif [ ! -f " + s + " ]; then echo __SHARE_NOFILE__; "
+                            + "else cp -f " + s + " " + d
+                            + " && chown " + uid + ":" + uid + " " + d
+                            + " && chmod 600 " + d
+                            + " && echo __SHARE_COPY_OK__; fi", 15000L);
+            String out = (r.out == null) ? "" : r.out;
+            if (r.code == 0 && out.contains("__SHARE_COPY_OK__")
+                    && dst.isFile() && dst.length() > 0) {
+                pruneShareCache(shareDir, dst);
+                return new ShareStageResult(dst, null);
+            }
+            if (out.contains("__SHARE_SYMLINK__")) {
+                return new ShareStageResult(null, "not_allowed");
+            }
+            if (out.contains("__SHARE_NOFILE__")) {
+                return new ShareStageResult(null, "file_not_found");
+            }
+            pruneShareCache(shareDir, null);
+            return new ShareStageResult(null, "copy_failed");
+        } catch (Throwable t) {
+            return new ShareStageResult(null, "copy_failed");
+        }
+    }
+
+    /**
+     * 纯词法路径白名单校验（不访问文件系统）：
+     * 拒绝 ".."、控制字符/NUL，要求导出文件名前缀合法且父目录属于
+     * Download 三入口 / 应用缓存 share/ / 新旧模块 exports 与 logs 目录。
+     */
+    private boolean isShareableLexicalPath(String rawPath) {
+        if (rawPath == null) {
+            return false;
+        }
+        String p = rawPath.trim();
+        if (p.length() == 0 || p.length() > 1024 || !p.startsWith("/")) {
+            return false;
+        }
+        for (int i = 0; i < p.length(); i++) {
+            char c = p.charAt(i);
+            if (c < 0x20 || c == 0x7f) {
+                return false;
+            }
+        }
+        String norm = normalizeLexicalPath(p);
+        if (norm == null) {
+            return false;
+        }
+        int slash = norm.lastIndexOf('/');
+        if (slash <= 0) {
+            return false;
+        }
+        String parent = norm.substring(0, slash);
+        String name = norm.substring(slash + 1);
+        boolean prefixOk = name.startsWith("menghua-tempo-")
+                || name.startsWith("menghua_tempo-")
+                || name.startsWith("menghua-ace5pro-");
+        if (!prefixOk) {
+            return false;
+        }
+        String[] parents = allowedShareParents();
+        for (int i = 0; i < parents.length; i++) {
+            if (parents[i] != null && parents[i].length() > 0 && parents[i].equals(parent)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 允许作为导出文件父目录的白名单（全部为词法路径，不含任何文件系统探测）。 */
+    private String[] allowedShareParents() {
+        String cacheShare = "";
+        try {
+            cacheShare = normalizeLexicalPath(
+                    new File(activity.getCacheDir(), "share").getAbsolutePath());
+        } catch (Throwable ignored) {
+            cacheShare = "";
+        }
+        return new String[] {
+                "/sdcard/Download",
+                "/storage/emulated/0/Download",
+                "/data/media/0/Download",
+                cacheShare,
+                ShellState.MODULE_DIR + "/exports",
+                ShellState.MODULE_DIR + "/logs",
+                ShellState.LEGACY_MODULE_DIR + "/exports",
+                ShellState.LEGACY_MODULE_DIR + "/logs"
+        };
+    }
+
+    /** 纯词法规范化：合并重复斜杠、消去 "."，遇 ".." 直接判非法返回 null（不做任何 I/O）。 */
+    private static String normalizeLexicalPath(String p) {
+        if (p == null) {
+            return null;
+        }
+        String[] parts = p.split("/");
+        StringBuilder sb = new StringBuilder(p.length());
+        for (int i = 0; i < parts.length; i++) {
+            String seg = parts[i];
+            if (seg == null || seg.length() == 0 || ".".equals(seg)) {
+                continue;
+            }
+            if ("..".equals(seg)) {
+                return null;
+            }
+            sb.append('/').append(seg);
+        }
+        return sb.length() == 0 ? "/" : sb.toString();
+    }
+
+    /** 清理过期与超额分享缓存（保留本次目标文件），避免应用缓存无限增长。 */
+    private static void pruneShareCache(File shareDir, File keep) {
+        try {
+            File[] list = shareDir.listFiles();
+            if (list == null || list.length == 0) {
+                return;
+            }
+            long now = System.currentTimeMillis();
+            java.util.ArrayList<File> alive = new java.util.ArrayList<File>();
+            for (int i = 0; i < list.length; i++) {
+                File f = list[i];
+                if (f == null || !f.isFile()) {
+                    continue;
+                }
+                boolean isKeep = keep != null
+                        && keep.getAbsolutePath().equals(f.getAbsolutePath());
+                if (!isKeep && (now - f.lastModified()) > SHARE_CACHE_TTL_MS) {
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                    continue;
+                }
+                alive.add(f);
+            }
+            if (alive.size() <= SHARE_CACHE_KEEP) {
+                return;
+            }
+            java.util.Collections.sort(alive, new java.util.Comparator<File>() {
+                @Override
+                public int compare(File a, File b) {
+                    long ta = a.lastModified();
+                    long tb = b.lastModified();
+                    if (ta == tb) {
+                        return 0;
+                    }
+                    return ta < tb ? 1 : -1;
+                }
+            });
+            for (int i = SHARE_CACHE_KEEP; i < alive.size(); i++) {
+                File f = alive.get(i);
+                if (keep != null && keep.getAbsolutePath().equals(f.getAbsolutePath())) {
+                    continue;
+                }
+                //noinspection ResultOfMethodCallIgnored
+                f.delete();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 分享缓存文件名白名单化：仅保留 [A-Za-z0-9._-]，去前导点并限制长度。 */
+    private static String sanitizeShareName(String raw) {
+        String s = (raw == null) ? "" : raw;
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length() && sb.length() < 96; i++) {
+            char c = s.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+            sb.append(ok ? c : '_');
+        }
+        int start = 0;
+        while (start < sb.length() && sb.charAt(start) == '.') {
+            start++;
+        }
+        String out = sb.substring(start);
+        return out.length() == 0 ? "export.bin" : out;
+    }
+
+    /** 单引号安全转义，避免路径中的空格/引号破坏 su -c 命令行。 */
+    private static String shQuote(String s) {
+        if (s == null) {
+            return "''";
+        }
+        return "'" + s.replace("'", "'\\''") + "'";
     }
 
     /**
@@ -457,7 +686,6 @@ public final class KsuBridge {
             ApplicationInfo ai = pm.getApplicationInfo(clean, 0);
             Drawable dr = pm.getApplicationIcon(ai);
             if (dr == null) {
-                iconCache.put(clean, "");
                 return "";
             }
             int size = 64;
@@ -473,7 +701,6 @@ public final class KsuBridge {
             iconCache.put(clean, dataUri);
             return dataUri;
         } catch (Throwable t) {
-            iconCache.put(clean, "");
             return "";
         }
     }

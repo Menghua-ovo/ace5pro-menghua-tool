@@ -1,18 +1,51 @@
 /* 梦华萤律（Menghua Tempo）WebUI —— overview 模块（由 webroot-src 构建为 webroot/app.js） */
 import { DTBO_REPO_URL, DTBO_TOOL_PKG, HOOK_FAIL_SHORT, HOOK_FAIL_TEXT, KMI_STATUS_TEXT, LIVE_MAX, PHASE_MAP, PROTO_MAP, SHELL_INJECT_STATE_TEXT } from "./constants.js";
-import { $, execAsync, hasKsu, isCmdOk, num, openExternal, parseKV, sh, shQuote } from "./bridge.js";
+import { $, execAsync, formatCmdError, hasKsu, isCmdOk, num, openExternal, parseKV, sh, shQuote } from "./bridge.js";
 import { isPkr110Device } from "./registry.js";
 import { hooks, runtime, setBusy, state } from "./state.js";
-import { layerBackPush, layerBackRequestClose, popModalFocus, pushModalFocus, setSwitch, syncScrollLock, toast } from "./ui-core.js";
+import { createInlineNotice, layerBackPush, layerBackRequestClose, popModalFocus, pushModalFocus, setSwitch, syncScrollLock, toast } from "./ui-core.js";
 import { fillTuningForm, fmtZramSize, jierongAdviceText, ppsUnlockStatText, renderAppChargeControls, renderBrightCap, renderBypassBuckControls, renderChargeLimitControls, renderDisplayOc, renderNightModeControls, renderPdWiredBoost, renderPresets, renderPps55w, renderProtoPreset, renderShellInjectControls, renderVolumeControls, renderZramControls } from "./tuning.js";
 import { appLabel, renderTouchAuto, renderTouchRate } from "./touch.js";
-import { appChargeProfileLabel, buildReasonItems, formatClockHm, formatMiB, formatTrueHealthSummary, formatZramRatio, pdWiredBoostViewState, pps55wViewState, protoPresetLabel, resolveHeroPrimaryReason, resolveOverviewScenario, zramLz4kdsState } from "./strategy.js";
+import { appChargeProfileLabel, buildReasonItems, chargeOffTileStates, formatClockHm, formatMiB, formatTrueHealthSummary, formatZramRatio, pdWiredBoostViewState, pps55wViewState, protoPresetLabel, resolveHeroPrimaryReason, resolveOverviewScenario, resolveShutdownView, volumePendingState, zramLz4kdsState } from "./strategy.js";
 import { openSubpage, renderSubpageSummaries } from "./subpages.js";
 
 var polling = false;
 var statusGen = 0;
 
 var lastNoticeKey = null;
+
+function touchXmlText(d) {
+  var modelKnown = !!(d && (d.DEVICE_MODEL || d.DEVICE_TIER));
+  var xmlCapable = modelKnown && isPkr110Device(d);
+  return xmlCapable
+    ? "触控 XML 在开机时按开关状态挂载。"
+    : "当前机型不挂载 24811 静态触控 XML（仅 PKR110 适配）。";
+}
+
+function syncStatusErrorNotice(msg) {
+  var host = $("notices");
+  if (!host) return;
+  var old = host.querySelector('[data-load-err-for="status"]');
+  if (old && old.parentNode) old.parentNode.removeChild(old);
+  if (!msg) return;
+  var n = createInlineNotice("danger", "状态读取失败：" + msg + "（旧数值已隐藏）", {
+    label: "重试",
+    onClick: function () { loadStatus(true); }
+  });
+  n.setAttribute("data-load-err-for", "status");
+  host.appendChild(n);
+}
+
+function markSubpageSummariesFailed() {
+  var els = document.querySelectorAll('[id^="dir"][id$="Val"]');
+  for (var i = 0; i < els.length; i++) {
+    els[i].textContent = "读取失败";
+    els[i].classList.remove("is-ok", "is-warn", "is-muted");
+    els[i].classList.add("is-warn");
+    var sub = $(els[i].id + "Sub");
+    if (sub) { sub.textContent = ""; sub.hidden = true; }
+  }
+}
 
 function updateProtoRowNodeState(pillId, enabled, disActive, disVal, isHt) {
   var el = $(pillId);
@@ -302,7 +335,8 @@ function renderFeatureOverview(d) {
     var svcUp = num(d.SVC_PID, 0) > 0;
     var zwUp = num(d.ZW_PID, 0) > 0;
     svcPill.className = "badge is-tappable " + (svcUp ? "ok" : "warn");
-    svcPill.textContent = svcUp ? (zwUp ? "守护活跃 · 控充中 ›" : "守护运行中 ›") : "服务未运行 ›";
+    var chargeOnNow = d.CFG_CHARGE_ENABLE !== "0";
+    svcPill.textContent = svcUp ? ((zwUp && chargeOnNow) ? "守护活跃 · 控充中 ›" : "守护运行中 ›") : "服务未运行 ›";
   }
 
   // 1. ZRAM / LZ4KDS 内存压缩（非 PKR110 外机自动切为通用标题「ZRAM 内存压缩」）
@@ -337,45 +371,53 @@ function renderFeatureOverview(d) {
     setOvTile("ovLz4kds", "offline", "未启用", universalSub);
   }
 
-  // 2. 55W PPS（合并展示，不区分底层 DTBO / 内核路径）
-  var p55 = pps55wViewState(d);
-  setOvTile("ovPps55w", p55.tone, p55.label, p55.sub);
-
-  // 3. 自定义停充 / 夜间慢充
-  var limOn = d.CFG_CHARGE_LIMIT_ENABLE === "1";
-  var nightOn = d.CFG_NIGHT_MODE_ENABLE === "1";
-  if (d.TEMP_FULL_ONCE_ACTIVE === "1") {
-    setOvTile("ovLimitNight", "ok", "临时充满 100%", "本次忽略停充 · 拔线还原");
-  } else if (limOn || nightOn) {
-    var parts = [];
-    if (limOn) parts.push("停充 " + Math.round(num(d.CFG_CHARGE_LIMIT_SOC, 85)) + "%");
-    if (nightOn) parts.push("夜间 " + String(d.CFG_NIGHT_START_HM || "23:00"));
-    var actSub = d.CHARGE_LIMIT_ACT_MODE === "suspend_mmi" ? "停充生效中"
-      : (d.CHARGE_LIMIT_ACT_MODE === "plc_passthrough" ? "PLC 旁路让渡中"
-        : (d.NIGHT_MODE_ACTIVE === "1" ? "夜间慢充生效中" : "已就绪 · 按条件触发"));
-    setOvTile("ovLimitNight", "ok", parts.join(" · "), actSub);
+  var offTiles = chargeOffTileStates(d);
+  if (offTiles) {
+    for (var oti = 0; oti < offTiles.length; oti++) {
+      var ot = offTiles[oti];
+      setOvTile(ot.id, ot.tone, ot.mainText, ot.subText);
+    }
   } else {
-    setOvTile("ovLimitNight", "offline", "未开启", "按需配置停充与夜间慢充");
-  }
+    // 2. 55W PPS（合并展示，不区分底层 DTBO / 内核路径）
+    var p55 = pps55wViewState(d);
+    setOvTile("ovPps55w", p55.tone, p55.label, p55.sub);
 
-  // 4. 前台联动 / 本次协议预设
-  var preset = String(d.PROTO_PRESET_ACTIVE || "auto");
-  var appOn = d.CFG_APP_CHARGE_ENABLE === "1";
-  var appCnt = Math.round(num(d.APP_CHARGE_RULE_COUNT, 0));
-  if (preset !== "auto") {
-    setOvTile("ovAppProto", "warn", "仅本次 · " + protoPresetLabel(preset), appOn ? ("前台联动 " + appCnt + " 条规则") : "拔线 4s 自动还原");
-  } else if (appOn) {
-    setOvTile("ovAppProto", "ok", d.APP_CHARGE_ACTIVE === "1" ? ("命中 · " + appChargeProfileLabel(d.APP_CHARGE_PROFILE)) : ("前台联动 · " + appCnt + " 条"), "协议协商：自动");
-  } else {
-    setOvTile("ovAppProto", "offline", "自动协商", "前台联动未开启");
-  }
+    // 3. 自定义停充 / 夜间慢充
+    var limOn = d.CFG_CHARGE_LIMIT_ENABLE === "1";
+    var nightOn = d.CFG_NIGHT_MODE_ENABLE === "1";
+    if (d.TEMP_FULL_ONCE_ACTIVE === "1") {
+      setOvTile("ovLimitNight", "ok", "临时充满 100%", "本次忽略停充 · 拔线还原");
+    } else if (limOn || nightOn) {
+      var parts = [];
+      if (limOn) parts.push("停充 " + Math.round(num(d.CFG_CHARGE_LIMIT_SOC, 85)) + "%");
+      if (nightOn) parts.push("夜间 " + String(d.CFG_NIGHT_START_HM || "23:00"));
+      var actSub = d.CHARGE_LIMIT_ACT_MODE === "suspend_mmi" ? "停充生效中"
+        : (d.CHARGE_LIMIT_ACT_MODE === "plc_passthrough" ? "PLC 旁路让渡中"
+          : (d.NIGHT_MODE_ACTIVE === "1" ? "夜间慢充生效中" : "已就绪 · 按条件触发"));
+      setOvTile("ovLimitNight", "ok", parts.join(" · "), actSub);
+    } else {
+      setOvTile("ovLimitNight", "offline", "未开启", "按需配置停充与夜间慢充");
+    }
 
-  // 5. 智能温控 / 亮屏快充
-  var thVal = (num(d.CFG_THERMAL_TARGET, 500) / 10).toFixed(1) + "°C";
-  var brOn = d.CFG_BRIGHT_SCREEN_CAP_ENABLE === "1";
-  var brMa = Math.round(num(d.CFG_BRIGHT_SCREEN_CAP_MAX, 8000));
-  var brLabel = brOn ? ("亮屏 " + (brMa % 1000 === 0 ? (brMa / 1000 + "A") : (brMa + "mA"))) : "亮屏原厂";
-  setOvTile("ovThermalBright", "ok", thVal + " · " + brLabel, "息屏上限 " + Math.round(num(d.CFG_SCREEN_OFF_CAP_MAX, 13700)) + " mA");
+    // 4. 前台联动 / 本次协议预设
+    var preset = String(d.PROTO_PRESET_ACTIVE || "auto");
+    var appOn = d.CFG_APP_CHARGE_ENABLE === "1";
+    var appCnt = Math.round(num(d.APP_CHARGE_RULE_COUNT, 0));
+    if (preset !== "auto") {
+      setOvTile("ovAppProto", "warn", "仅本次 · " + protoPresetLabel(preset), appOn ? ("前台联动 " + appCnt + " 条规则") : "拔线 4s 自动还原");
+    } else if (appOn) {
+      setOvTile("ovAppProto", "ok", d.APP_CHARGE_ACTIVE === "1" ? ("命中 · " + appChargeProfileLabel(d.APP_CHARGE_PROFILE)) : ("前台联动 · " + appCnt + " 条"), "协议协商：自动");
+    } else {
+      setOvTile("ovAppProto", "offline", "自动协商", "前台联动未开启");
+    }
+
+    // 5. 智能温控 / 亮屏快充
+    var thVal = (num(d.CFG_THERMAL_TARGET, 500) / 10).toFixed(1) + "°C";
+    var brOn = d.CFG_BRIGHT_SCREEN_CAP_ENABLE === "1";
+    var brMa = Math.round(num(d.CFG_BRIGHT_SCREEN_CAP_MAX, 8000));
+    var brLabel = brOn ? ("亮屏 " + (brMa % 1000 === 0 ? (brMa / 1000 + "A") : (brMa + "mA"))) : "亮屏原厂";
+    setOvTile("ovThermalBright", "ok", thVal + " · " + brLabel, "息屏上限 " + Math.round(num(d.CFG_SCREEN_OFF_CAP_MAX, 13700)) + " mA");
+  }
 
   // 6. 系统增强速览
   var tOn = d.CFG_TOUCH_ENABLE !== "0";
@@ -536,14 +578,16 @@ function renderNotices(d) {
     }
   }
   if (d.CFG_TOUCH_ENABLE === "1" && d.TOUCH_AVAILABLE !== "1") {
-    addNotice("warn", "未检测到 touchHidlTest，触控采样率写入不可用；触控 XML 仍会按开关状态在开机时尝试挂载。");
+    addNotice("warn", "未检测到 touchHidlTest，触控采样率写入不可用；" + touchXmlText(d));
   } else if (d.CFG_TOUCH_ENABLE === "1" && d.TOUCH_AVAILABLE === "1" && num(d.TOUCH_LOOP_PID, 0) === 0) {
     addNotice("warn", "触控采样服务未运行，请重启模块服务或设备后再试。");
   }
   var volCfgN = Math.round(num(d.CFG_MEDIA_VOLUME_STEPS, 30));
   var volActiveN = Math.round(num(d.MEDIA_VOLUME_ACTIVE, 0));
-  if (volCfgN > 0 && volActiveN > 0 && volCfgN !== volActiveN) {
-    addNotice("warn", "媒体音量已保存为 " + volCfgN + " 阶，当前系统仍为 " + volActiveN + " 阶；重启后生效。");
+  if (volumePendingState(volCfgN, volActiveN, d.MEDIA_VOLUME_PROP_MANAGED === "1")) {
+    addNotice("warn", volCfgN === 0
+      ? ("媒体音量已保存恢复原厂，当前系统仍为 " + volActiveN + " 阶；重启后生效。")
+      : ("媒体音量已保存为 " + volCfgN + " 阶，当前系统仍为 " + volActiveN + " 阶；重启后生效。"));
   }
   if (d.CFG_ZRAM_ENABLE === "1" && d.ZRAM_SUPPORTED !== "1") {
     addNotice("warn", "ZRAM 已启用但未检测到可用的 /sys/block/zram0，当前内核或设备不支持 ZRAM 接管。");
@@ -772,13 +816,14 @@ function renderHealth(d) {
   if ($("healthSoh")) $("healthSoh").textContent = soh && soh !== "0" ? soh : "—";
   var cycleVal = String(d.BATT_CYCLE || d.HEALTH_CYCLE || "").trim();
   if ($("healthCycle")) $("healthCycle").textContent = cycleVal || "—";
-  // 截止电压：取运行期实际生效值，未启用时显示原厂 3100
+  // 截止电压：实读优先，未强制时显示实读值或中性文案，不再硬编码原厂 3100
   if ($("healthCutoff")) {
-    var _cutEn = d.CFG_SHUTDOWN_ENABLE === "1";
-    var _cutS = num(d.CFG_GAUGE_SHUTDOWN_VOLTAGE, num(d.CFG_SHUTDOWN_VOLTAGE, 2800));
-    var _cutT = num(d.CFG_GAUGE_TERM_VOLTAGE, _cutS);
+    var _sd = resolveShutdownView(d);
+    var _cutT = num(d.CFG_GAUGE_TERM_VOLTAGE, _sd.mv);
     var _cutTermEn = d.CFG_SHUTDOWN_TERM_ENABLE === "1";
-    $("healthCutoff").textContent = _cutEn ? (_cutS + " / " + (_cutTermEn ? _cutT : "原厂")) : ("3100 / 3100");
+    $("healthCutoff").textContent = _sd.on
+      ? (_sd.mv + " / " + (_cutTermEn ? _cutT : "原厂"))
+      : (_sd.real ? ("未强制 / 实读 " + _sd.mv) : "未强制");
   }
 }
 
@@ -852,6 +897,10 @@ function renderStrategyReason(d) {
 }
 
 function renderJierongDiag(d) {
+  var sdView = resolveShutdownView(d);
+  if ($("jierongEff")) {
+    $("jierongEff").textContent = sdView.mv + " mV（" + (sdView.real ? "实读" : "配置回退") + (sdView.mismatch ? (" · 目标 " + sdView.cfgMv) : "") + "）";
+  }
   var v0 = num(d.UV_ORIG_VBAT0_MV, 0);
   var v1 = num(d.UV_ORIG_VBAT1_MV, 0);
   if ($("jierongOrig")) {
@@ -970,7 +1019,9 @@ export function ackOta() {
   });
 }
 
-export function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "0" ? "0" : "1";
+export function renderStatus(d, opts) {
+  opts = opts || {};
+  d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "0" ? "0" : "1";
   d.CFG_VOOC_ENABLE = d.CFG_VOOC_ENABLE === "0" ? "0" : "1";
   d.CFG_PPS_ENABLE  = d.CFG_PPS_ENABLE  === "0" ? "0" : "1";
   d.CFG_FULL_HOOK_ENABLE   = d.CFG_FULL_HOOK_ENABLE   === "1" ? "1" : "0";
@@ -987,13 +1038,16 @@ export function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "
   var tfgT = tfgInfo.sampled ? tfgInfo.temp : -1;
   var svs = parseSvoocStat(d);
 
-  state.status = d;
-  state.statusFailed = false;
-  state.lastStatusAt = Date.now();
-  if (!state.statusLoadedOnce) {
-    state.statusLoadedOnce = true;
-    if (document.documentElement && document.documentElement.classList) {
-      document.documentElement.classList.remove("is-initial-loading");
+  if (!opts.cached) {
+    state.status = d;
+    state.statusFailed = false;
+    state.statusErrorText = "";
+    state.lastStatusAt = Date.now();
+    if (!state.statusLoadedOnce) {
+      state.statusLoadedOnce = true;
+      if (document.documentElement && document.documentElement.classList) {
+        document.documentElement.classList.remove("is-initial-loading");
+      }
     }
   }
   if ($("aboutVersion")) $("aboutVersion").textContent = d.MOD_VERSION || "—";
@@ -1190,16 +1244,16 @@ export function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "
       ? "当前仅运行独立功能（ZRAM / 触控 / 高刷 / 解容），充电节点已释放"
       : "关闭后自动释放充电节点并停止 cvchg.ko，可随时重新开启";
   }
-  var _sdV = num(d.CFG_GAUGE_SHUTDOWN_VOLTAGE, 2800);
+  var _sdView = resolveShutdownView(d);
   if ($("shutdownPill")) {
     var sdEl = $("shutdownPill");
     sdEl.className = "node-pill";
-    if (d.CFG_SHUTDOWN_ENABLE === "1") {
-      sdEl.classList.add("ok");
-      sdEl.textContent = _sdV + " mV";
+    if (_sdView.on) {
+      sdEl.classList.add((_sdView.real && !_sdView.mismatch) ? "ok" : "warn");
+      sdEl.textContent = _sdView.mv + " mV" + (_sdView.real ? "" : " · 实读回退") + (_sdView.mismatch ? ("（目标 " + _sdView.cfgMv + "）") : "");
     } else {
       sdEl.classList.add("offline");
-      sdEl.textContent = "原厂 3100 mV";
+      sdEl.textContent = _sdView.real ? ("未强制 · 实读 " + _sdView.mv + " mV") : "未强制（原厂）";
     }
   }
   var _termEn = d.CFG_SHUTDOWN_TERM_ENABLE === "1";
@@ -1271,7 +1325,7 @@ export function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "
   renderShellInjectControls(d);
   renderBypassBuckControls(d);
   renderTouchAuto(d);
-  renderTouchRate(touchCfgRate, touchAvail, touchOn);
+  renderTouchRate(touchCfgRate, touchAvail, touchOn, touchEffRate);
   var touchRestoreFail = !touchOn && (d.TOUCH_RESTORE_FAILED === "1" || d.TOUCH_NOTE === "restore_failed");
   if ($("touchNodePill")) {
     var tpEl = $("touchNodePill");
@@ -1305,14 +1359,16 @@ export function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "
     else tpill.textContent = touchEffRate + " Hz";
   }
   if ($("touchTip")) {
+    var touchXml = touchXmlText(d);
+    var touchMismatch = touchEffRate !== touchCfgRate;
     if (!touchAvail) {
-      $("touchTip").textContent = "未检测到 touchHidlTest，采样率写入不可用；触控 XML 仍会按开关状态在开机时尝试挂载。";
+      $("touchTip").textContent = "未检测到 touchHidlTest，采样率写入不可用；" + touchXml;
     } else if (touchRestoreFail) {
       $("touchTip").textContent = "触控优化已关闭，但立即恢复原厂 120Hz 失败；请重新切换开关重试或重启手机恢复。";
     } else if (!touchOn) {
-      $("touchTip").textContent = "已关闭采样率写入，恢复原厂 120Hz 并关闭游戏增强位；XML 触控优化将在下次开机时跳过。";
+      $("touchTip").textContent = "已关闭采样率写入，恢复原厂 120Hz 并关闭游戏增强位；" + touchXml;
     } else {
-      $("touchTip").textContent = "当前写入 " + touchEffRate + "Hz；XML 触控参数在开机时挂载，切换开关后需重启生效。";
+      $("touchTip").textContent = "当前下发 " + touchEffRate + "Hz；" + touchXml + (touchMismatch ? " 当前下发与全局目标不一致（可能命中应用规则或等待写入）。" : "");
     }
   }
 
@@ -1477,6 +1533,35 @@ export function renderStatus(d) {    d.CFG_UFCS_ENABLE = d.CFG_UFCS_ENABLE === "
   }
 }
 
+function renderStatusFailure(msg) {
+  state.statusFailed = true;
+  state.statusErrorText = msg || "读取设备状态失败";
+  state.statusLoadedOnce = true;
+  if (document.documentElement && document.documentElement.classList) {
+    document.documentElement.classList.remove("is-initial-loading");
+  }
+  var failSc = resolveOverviewScenario(null, { readFailed: true, lastProtection: state.lastProtection });
+  var pill = $("phasePill");
+  if (pill) pill.className = "status-pill " + (hasKsu() ? failSc.pillCls : "offline");
+  var ptext = $("phaseText");
+  if (ptext) ptext.textContent = hasKsu() ? failSc.pillText : "预览模式";
+  if (hasKsu()) {
+    if ($("heroPower")) $("heroPower").textContent = "—";
+    if ($("heroKicker")) $("heroKicker").textContent = failSc.kicker;
+    var clearIds = ["ibatVal", "tempVal", "targetVal", "thermalCeil", "socRingVal", "socChip", "protoChip", "hookChip", "svoocChip", "healthSoh", "healthCycle", "healthCutoff", "battSoh"];
+    for (var ci = 0; ci < clearIds.length; ci++) {
+      if ($(clearIds[ci])) $(clearIds[ci]).textContent = "—";
+    }
+  }
+  var limitBar = $("chargeLimitBar");
+  if (limitBar) limitBar.hidden = true;
+  renderOtaAlert({});
+  renderNotices({});
+  markSubpageSummariesFailed();
+  syncStatusErrorNotice(state.statusErrorText);
+  return false;
+}
+
 export async function loadStatus(force) {
   if (runtime.csvScrubbing) return;
   if (polling && !force) return;
@@ -1489,21 +1574,12 @@ export async function loadStatus(force) {
     var kv = parseKV(res.out);
     if (isCmdOk(res, kv)) {
       renderStatus(kv);
+      return true;
     } else {
-      state.statusFailed = true;
-      var failSc = resolveOverviewScenario(null, { readFailed: true, lastProtection: state.lastProtection });
-      $("phasePill").className = "status-pill " + (hasKsu() ? failSc.pillCls : "offline");
-      $("phaseText").textContent = hasKsu() ? failSc.pillText : "预览模式";
-      if (hasKsu()) {
-        if ($("heroPower")) $("heroPower").textContent = "—";
-        if ($("heroKicker")) $("heroKicker").textContent = failSc.kicker;
-        if ($("ibatVal")) $("ibatVal").textContent = "—";
-        if ($("tempVal")) $("tempVal").textContent = "—";
-        if ($("targetVal")) $("targetVal").textContent = "—";
-        if ($("thermalCeil")) $("thermalCeil").textContent = "—";
-      }
-      renderNotices({});
+      return renderStatusFailure(formatCmdError(res, kv, "读取设备状态失败"));
     }
+  } catch (e) {
+    return renderStatusFailure("状态读取异常");
   } finally {
     if (myStatusGen === statusGen) polling = false;
   }
@@ -1520,6 +1596,7 @@ function fillHealthSheet(d) {
   setv("hsRawFcc", th.rawFccText);
   setv("hsQmax", th.qmaxText);
   setv("hsCellsMv", th.cellsText);
+  if ($("hsCellsLabel")) $("hsCellsLabel").textContent = Number(d.CELL_SERIES) === 1 ? "电芯独立电压" : "双电芯独立电压";
   setv("hsFvDec", th.fvDecText);
   setv("hsCsvTrend", th.csvTrendText);
   if ($("hsExplain")) $("hsExplain").textContent = th.explainText;
@@ -1528,20 +1605,19 @@ function fillHealthSheet(d) {
   setv("hsRm", d.HEALTH_RM ? d.HEALTH_RM + " mAh" : (d.BATT_RM ? d.BATT_RM + " mAh" : "—"));
   setv("hsFcc", d.HEALTH_FCC ? d.HEALTH_FCC + " mAh" : (d.BATT_FCC ? d.BATT_FCC + " mAh" : "—"));
 
-  var cut = Math.round(num(d.EFF_SHUTDOWN_VOLTAGE, 0));
+  var sdH = resolveShutdownView(d);
   var cutSrc = String(d.EFF_SHUTDOWN_VOLTAGE_SRC || "").trim();
   var effTerm = Math.round(num(d.EFF_GAUGE_TERM_VOLTAGE, 0));
   var effTermSrc = String(d.EFF_GAUGE_TERM_VOLTAGE_SRC || "").trim();
-  var cutEn = d.EFF_SHUTDOWN_ENABLE === "1" || d.CFG_SHUTDOWN_ENABLE === "1";
-  var cutS = num(d.CFG_GAUGE_SHUTDOWN_VOLTAGE, cut || 2800);
-  var cutT = num(d.CFG_GAUGE_TERM_VOLTAGE, cutS);
+  var cutEn = sdH.on || d.EFF_SHUTDOWN_ENABLE === "1";
+  var cutT = (effTermSrc === "votable" && effTerm > 0) ? effTerm : num(d.CFG_GAUGE_TERM_VOLTAGE, sdH.mv);
   var cutTermEn = d.CFG_SHUTDOWN_TERM_ENABLE === "1";
   setv("hsCutoff", cutEn
-    ? (cutS + " mV")
-    : ((cutSrc === "votable" && cut > 0) ? (cut + " mV（未强制 · 实读）") : "未强制（默认 3100 mV）"));
+    ? (sdH.mv + " mV" + (sdH.real ? "（实读）" : "") + (sdH.mismatch ? ("（目标 " + sdH.cfgMv + "）") : ""))
+    : (sdH.real ? (sdH.mv + " mV（未强制 · 实读）") : "未强制"));
   setv("hsTerm", (cutEn && cutTermEn)
     ? (cutT + " mV")
-    : ((effTermSrc === "votable" && effTerm > 0) ? (effTerm + " mV（未强制 · 实读）") : "未强制（默认 3100 mV）"));
+    : ((effTermSrc === "votable" && effTerm > 0) ? (effTerm + " mV（未强制 · 实读）") : "未强制"));
   setv("hsUvGuard", d.UV_LOW_VBAT_GUARD === "1" ? ("生效中" + (d.UV_GUARD_REASON ? "：" + d.UV_GUARD_REASON : "")) : "未触发");
   setv("hsManu", d.HEALTH_MANU || "—");
 }
@@ -1549,7 +1625,12 @@ function fillHealthSheet(d) {
 export function openHealthSheet() {
   var layer = $("healthSheet");
   if (!layer) return;
-  if (state.status) fillHealthSheet(state.status);
+  if (state.statusFailed) {
+    fillHealthSheet({});
+    toast("状态读取失败，暂不展示上次缓存");
+  } else if (state.status) {
+    fillHealthSheet(state.status);
+  }
   var sheet = layer.querySelector(".mx-sheet");
   if (!sheet) return;
   var wasHidden = layer.hidden;

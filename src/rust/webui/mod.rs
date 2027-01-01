@@ -51,6 +51,8 @@ pub(crate) use status::read_tail_text;
 #[cfg(test)]
 pub(crate) use conf::read_ht_active_fast;
 #[cfg(test)]
+pub(crate) use ops::pkg_matches_keyword;
+#[cfg(test)]
 pub(crate) use status::classify_idle_phase;
 
 // 原本 private、仅由 dispatch_webui 调用的 6 项：私有 use，不扩权。

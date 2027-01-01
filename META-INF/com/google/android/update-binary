@@ -102,7 +102,7 @@ fallback_install() {
 
   if [ -z "$MODPATH" ] || [ "$MODPATH" = "/" ]; then
     _modid=$(unzip -p "$ZIPFILE" module.prop 2>/dev/null | sed -n 's/^id=//p' | head -n 1 | tr -d '\r ')
-    [ -n "$_modid" ] || _modid=menghua_ace5pro
+    [ -n "$_modid" ] || _modid=menghua_tempo
     case "$_modid" in
       ''|*/*|*..*) fallback_ui_print "! 非法的模块 id: $_modid"; return 1 ;;
     esac
@@ -194,24 +194,47 @@ fallback_install() {
   if ! unzip -o "$ZIPFILE" -x 'META-INF/*' -d "$MODPATH" >/dev/null 2>&1; then
     if [ -n "$_inplace_bak" ] && [ -d "$_inplace_bak" ]; then
       fallback_ui_print "! 解压安装包失败，正在从备份恢复原目录用户数据"
+      _restore_ok=1
       for _uf in menghua_tempo.conf menghua_ace5pro.conf pkr110.conf touch_rules.conf touch_app_rules.conf app_charge_rules.conf app_names.conf conflict_decisions.conf; do
-        [ -f "$_inplace_bak/$_uf" ] && cp -af "$_inplace_bak/$_uf" "$MODPATH/$_uf" 2>/dev/null
+        if [ -f "$_inplace_bak/$_uf" ]; then
+          if ! cp -af "$_inplace_bak/$_uf" "$MODPATH/$_uf" 2>/dev/null || [ ! -f "$MODPATH/$_uf" ]; then
+            _restore_ok=0
+          fi
+        fi
       done
       for _uf in custom_wallpaper.jpg custom_hero_bg.jpg; do
         if [ -f "$_inplace_bak/webroot/$_uf" ]; then
-          mkdir -p "$MODPATH/webroot" 2>/dev/null
-          cp -af "$_inplace_bak/webroot/$_uf" "$MODPATH/webroot/$_uf" 2>/dev/null
+          if ! mkdir -p "$MODPATH/webroot" 2>/dev/null \
+             || ! cp -af "$_inplace_bak/webroot/$_uf" "$MODPATH/webroot/$_uf" 2>/dev/null \
+             || [ ! -f "$MODPATH/webroot/$_uf" ]; then
+            _restore_ok=0
+          fi
         fi
       done
+      if [ -f "$_inplace_bak/preinit/preinit.conf" ]; then
+        if ! mkdir -p "$MODPATH/preinit" 2>/dev/null \
+           || ! cp -af "$_inplace_bak/preinit/preinit.conf" "$MODPATH/preinit/preinit.conf" 2>/dev/null \
+           || [ ! -f "$MODPATH/preinit/preinit.conf" ]; then
+          _restore_ok=0
+        fi
+      fi
       if [ -d "$_inplace_bak/logs" ]; then
-        mkdir -p "$MODPATH/logs" 2>/dev/null
-        cp -af "$_inplace_bak/logs/." "$MODPATH/logs/" 2>/dev/null
+        if ! mkdir -p "$MODPATH/logs" 2>/dev/null \
+           || ! cp -af "$_inplace_bak/logs/." "$MODPATH/logs/" 2>/dev/null; then
+          _restore_ok=0
+        fi
       fi
       if [ -d "$_inplace_bak/wallpapers" ]; then
-        mkdir -p "$MODPATH/wallpapers" 2>/dev/null
-        cp -af "$_inplace_bak/wallpapers/." "$MODPATH/wallpapers/" 2>/dev/null
+        if ! mkdir -p "$MODPATH/wallpapers" 2>/dev/null \
+           || ! cp -af "$_inplace_bak/wallpapers/." "$MODPATH/wallpapers/" 2>/dev/null; then
+          _restore_ok=0
+        fi
       fi
-      rm -rf "$_inplace_bak" 2>/dev/null
+      if [ "$_restore_ok" = "1" ]; then
+        rm -rf "$_inplace_bak" 2>/dev/null
+      else
+        fallback_ui_print "! 警告: 部分用户数据回滚恢复失败，已保留备份目录供手工恢复: $_inplace_bak"
+      fi
     fi
     return 1
   fi

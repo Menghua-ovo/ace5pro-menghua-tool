@@ -145,7 +145,7 @@
 ## 我还需要其他项目吗？
 
 - **日常充电管理与系统调校**：**只装本模块 `梦华萤律` 即可**。只想免改分区体验 5A PPS 时，无需刷写任何 DTBO。
-- **只想单独用 Ace 5 Pro 的 LZ4KDS 内存压缩（不装整套工具箱）**：可单独选择 [Ace 5 Pro LZ4KDS ZRAM](https://github.com/Menghua-ovo/ace5pro-lz4kds-zram)（`v1.1.1`，仅限一加 Ace 5 Pro `PKR110` + 支持原生 `preinit` 的 KernelSU，**与本模块内置 `lz4kds` 单开关二选一**，同时存在时本模块自动让渡不双加载）。
+- **只想单独用 Ace 5 Pro 的 LZ4KDS 内存压缩（不装整套工具箱）**：可单独选择 [Ace 5 Pro LZ4KDS ZRAM](https://github.com/Menghua-ovo/ace5pro-lz4kds-zram)（`v1.1.2`，仅限一加 Ace 5 Pro `PKR110` + 支持原生 `preinit` 的 KernelSU，**与本模块内置 `lz4kds` 单开关二选一**，同时存在时本模块自动让渡不双加载）。
 - **需要解锁 Ace 5 Pro 额外硬件上限（公版 UFCS 7A / 标准 ≤144Hz 或超限 AD296 真物理 218Hz 刷新率超频）**：属进阶可选操作，日常使用非必装。仅一加 Ace 5 Pro（`PKR110`）用户可搭配离线分区工具 [**萤律 DTBO**（`ace5pro-dtbo-tweaker`）](https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker) 使用（操作前务必阅读其备份与严禁回锁 BL 红线）；本模块的「亮屏恢复超频刷新率」负责防息屏回落 120 Hz，不负责往分区写入新刷新率档位。
 
 ### 外部模块冲突自动避让与旧版迁移
@@ -172,7 +172,7 @@
 | 🔊 音频 | 媒体音量精细阶数 | 原厂 / 适中（30 阶）/ 均衡（50 阶）/ 自定义 5–100 阶（写 `system.prop`，重启生效） | 默认 `30 阶` · 全系通用 |
 | 🧠 内存 | 通用 ZRAM 与专属内置 `LZ4KDS` | 全系支持原厂内核 ZRAM 容量与算法切换；**一加 Ace 5 Pro（`PKR110`）专享单开关内置双变体 `LZ4KDS + SDDC` KSU `preinit` 驱动侧载**（C15 / C16 / `16.0.10.500` 混合 ABI / C17 按机内 CRC 自动选包 + **跨 ColorOS 大版本 OTA 陈旧变体开机自愈**，`sddc_stat` 去重省内存实时透视，外部独立模块活跃时 `rc=7` 自动让渡） | 默认关闭 · `LZ4KDS` 侧载锁死 `PKR110` |
 | 🎨 界面 | 五页 + 20 二级页 WebUI 与六宫格主题中心 | Schema 注册表驱动五页分级导航 + 20 个推入式二级页；默认启用 **「萤律青」**（亮色流萤晴空翡翠金 × 深色琉璃宝蓝蝶翼）全站渐变主题与四态动态流光电量环；「外观与主题」六宫格整合 **颜色**（含白底描边 / 沉浸融合小卡切换）、**背景**（全局/状态卡双壁纸裁剪与系统桌面壁纸一键导入）、**首页卡片**、**交互手势**（Android 14+ 预测性返回、边缘横移返回、跨轴翻页、`75%–125%` 全局界面缩放）、**界面细节**（简洁/专家双密度、系统大字自适应、无视主页警告）与 **主题方案**；配备全站秒搜、待处理中心与自定义首页 | 内置 |
-| 📱 桌面 | 「萤律」APK（`V2.5.3`）六大原生能力 | WebUI 设置页一键装卸桌面入口；桌面 `2×2` `updatePeriodMillis=0` 零耗电状态小组件；桌面长按图标 `App Shortcuts`；下拉「萤律充电」防连点快捷磁贴；插电双动态按钮 + 停充进度条 + 简洁/详细双态常驻通知；拔线一行静音快充小战报；纯原生 `TempoShareProvider` 诊断包系统分享与本机应用真实彩色图标 | 可选安装 · 模块包已内置 |
+| 📱 桌面 | 「萤律」APK（`V2.5.4`）六大原生能力 | WebUI 设置页一键装卸桌面入口；桌面 `2×2` `updatePeriodMillis=0` 零耗电状态小组件；桌面长按图标 `App Shortcuts`；下拉「萤律充电」防连点快捷磁贴；插电双动态按钮 + 停充进度条 + 简洁/详细双态常驻通知；拔线一行静音快充小战报；纯原生 `TempoShareProvider` 诊断包系统分享与本机应用真实彩色图标 | 可选安装 · 模块包已内置 |
 | 🩺 诊断 | 握手阻抗 / 冲突治理 / 多机型脱敏采证 | 多维交互充电会话曲线、`adv_info` 握手档案与链路阻抗、六大冲突域只读深扫与二选一裁决；一键脱敏 `.tar.gz` 诊断包升级单次 `dmesg` 早启头部 200 行保护（`dmesg_boot_compat.txt`）与四大子系统多机型兼容快照（`compat_probe.txt`） | 内置 |
 
 ## 5A PPS 路线对比（仅 Ace 5 Pro）
@@ -194,7 +194,7 @@
 flowchart LR
   L1["设备树与硬件层 (运行时 DT 自动标定 54+ 机型 · Ace 5 Pro 可选萤律 DTBO 协同)"] --> L2["内核层 (5-KMI cvchg.ko ko_abi=10 · 七钩子 + 双金丝雀 · 11 符号白名单)"]
   L2 --> L3["Rust 静态主控 (menghua_core · epoll 零唤醒 · 闭环恒压/温控/解容/高刷/触控/ZRAM)"]
-  L3 --> L4["交互层 (五页+20二级页 WebUI · 萤律青六宫格主题/全局秒搜 + 可选「萤律」APK V2.5.3)"]
+  L3 --> L4["交互层 (五页+20二级页 WebUI · 萤律青六宫格主题/全局秒搜 + 可选「萤律」APK V2.5.4)"]
 ```
 
 ## 卸载、更新与回滚
@@ -257,6 +257,7 @@ WebUI 修改后 1–2 秒内由 `inotify` 事件驱动即时热重载；协议�
 
 > 完整发行记录见 [CHANGELOG.md](CHANGELOG.md) 与 [Releases](https://github.com/Menghua-ovo/menghua-tempo/releases)。
 
+- **V3.5.2**（2027-01-01，伴侣「萤律」APK 同步升级 **`V2.5.4` / `20504`**，独立仓 `ace5pro-lz4kds-zram` 同步 **`v1.1.2`**）：全栈 BUG 清零与稳定性加固维护版——根治 ColorOS 内存拓展（`HybridSwap`）换出页读回 `-EIO`、`HybridSwap × crystal_sddc` 双向隔离、`disksize_store` 自检 UAF 与 `sddc_lifecycle_lock -> init_lock` AB-BA 死锁，以及 `cvchg.ko` Hook G 金丝雀立即还原与加载/卸载防 UAF；彻底闭合 `CHARGE_ENABLE=0` 四重旁路、`PdBoost` 温控锯齿震荡、`mmi=0` 离线死锁、原装 SuperVOOC 亮屏限流、免 DTBO 55W 重置自锁 33W 与非 `PKR110` 外机默认项；根治旧壳在线更新自杀截断 `customize.sh`（后置延迟 3 秒卸旧壳 + 启动脚本 `chmod` 自愈）、补齐跨 ID `low_batt` 搬家与 `bundle.rs` 隐私真脱敏；「萤律」APK 升至 `V2.5.4`（`WindowInsets.Type.ime()` 桥接、Android 14 FUSE 分享、`<queries>` 彩标、通知权限分流、`onDestroy` 拔线小结兜底、小组件 `goAsync` & `failsafe_latched`、`ShellExecutor` 加固与确定性复建）；修复 WebUI 应用选择器闭包串名（自动自愈旧版污染名称并改为仅展示本机已装应用）、电池详情 5 列历史趋势图、`OTA_ALERT`、自动深色 AMOLED 倒转白底、17 处未定义 CSS 变量与 M3 ZRAM 3×2 网格，消除 200ms `getprop` / 2.5s 全扫 `/proc` 与重复写触控，放行 Android 14（`androidMinApi: 34`），CI 锁定不可变内核 SHA 并扩容至 `1553` 项自动化门禁。
 - **V3.5.1**（2027-01-01，伴侣「萤律」APK 维持 `V2.5.3` / `20503`）：修复 ColorOS `16.0.10.500` 混合 ABI（`6.6.118` `zsmalloc` + C16 `mem_cgroup`）内置 `LZ4KDS` 重启回退问题（驱动解耦 `zs_lookup_class_index*` 外部导入并校验上游 4 个稳定核心 `_oplus` 导出 CRC）；根治 `100% / 125%` 全局缩放排版挤压与全站 12 处弹窗 `--vh-unit` 顶出屏幕问题，搜索/输入抽屉接入 `--eff-kb-inset` 与顶部停靠防软键盘遮挡，首页实时功率曲线升级为前台常驻采样（未插电绘制放电走势、退后台零唤醒），修复 AMOLED 深色主题分类卡左缘亮青细缝，并为 WebUI 包装脚本补充 `chmod 0755` 权限自愈与结构化错误码。
 - **V3.5.0**（2027-01-01，「萤律」APK 同步升级 `V2.5.3` / `20503`）：**「梦华萤律 · Menghua Tempo」全面品牌焕新、WebUI 全景重构、APK 六大桌面原生扩展与 5-KMI 欧加多机型通用适配里程碑**——模块与桌面应用全面升级为「梦华萤律」（`id=menghua_tempo` / `menghua-tempo-*.zip`）与「萤律」（`com.menghua.tempo` /「萤律充电」磁贴 /「萤翼」自适应分层图标），支持从旧版 `menghua_ace5pro` 一键刷入无损搬家并自动卸旧壳；同步上游 `op13-cvchg v2.6.0-beta.1` 内核加固并扩展 **5-KMI `cvchg.ko` 编译矩阵**（`6.6` / `6.12-kmi6` / `6.12-kmi5` + 实验 `6.1` / `6.18`）与 **54+ 欧加机型运行时 `sysfs + Device Tree` 自动标定**（一加 Ace 5 Pro `PKR110` 100% 保持旗舰深度定制，简单通用功能全系放开，内置 `LZ4KDS` 侧载与 `24811` TP XML 物理硬锁 `PKR110`，并新增跨 ColorOS 大版本 OTA `preinit` 陈旧变体开机自愈与多机型早启/兼容脱敏采证）；WebUI 建立 Schema 注册表底座与 `320px × 130%` 零破版门禁，默认开启「萤律青」双态渐变主题、四态动态流光电量环、白底描边/沉浸融合双小卡风格与 SukiSU 风格六宫格外观中心（含 Android 14+ 预测性返回、边缘横移返回、`75%–125%` 全局界面缩放与无视主页警告），新增简洁/专家双密度、全站秒搜、待处理中心、自定义首页、独立第 20「电池全部数据」二级页、5 步重制向导与关充控 100% 免打扰；「萤律」APK 新增设置页桌面入口一键装卸、`2×2` 零轮询桌面小组件、桌面长按快捷菜单、插电双动态切档按钮与停充进度条+双态通知、拔线一行静音快充小战报、纯原生 `TempoShareProvider` 诊断包系统分享与本机应用真实彩色图标。
 - **V3.3.0**（2026-12-30，APK `V2.5.2` / `20502`）：新增冰川硅碳电池「去虚标真健康度体检」（设备树 `deep_spec,term_coeff` 反推未补偿 SOH/FCC、双电芯压差、Qmax、`FV_DEC` 与 CSV 积分趋势）；新增固定档 `PD(6)` 9V 有线提速（三分类安全选票门控、零 `.ko` 钩子）；新增 20 节点实时 Votable 选票透视抽屉与 40+ 中文白话字典；Rust 主控拆分 `webui/` 五子模块并引入单 `epoll` 待机零周期唤醒；APK 开启 Edge-to-Edge 真沉浸透明状态栏。
@@ -290,7 +291,7 @@ WebUI 修改后 1–2 秒内由 `inotify` 事件驱动即时热重载；协议�
 | :--- | :--- | :--- |
 | [**`menghua-tempo`**](https://github.com/Menghua-ovo/menghua-tempo)（本仓） | **主力综合入口**<br />欧加系通用 · Ace 5 Pro 深度定制 | **梦华萤律**（原梦华 Ace 5 Pro 工具箱）：Rust 静态主控 + 5-KMI `cvchg.ko` + `5+20` 页 WebUI 与「萤律」APK；日常控充、真健康透视、高刷恢复、触控/音量/解容与 Ace 5 Pro 内置单开关 `LZ4KDS` 一站式入口 |
 | [**`ace5pro-dtbo-tweaker`**](https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker) | **进阶离线分区工具 · 萤律 DTBO**<br />仅一加 Ace 5 Pro（`PKR110`） | **萤律 DTBO**：硬件级修改 DTBO 解锁满血 5A PPS 阶梯、公版 UFCS 7A、SuperVOOC 阶梯与双模式刷新率超频（标准 ≤144Hz 免守护 / 超限 AD296 真物理 218Hz），免禁 AVB、支持 OTA 提取。**日常非必装**，与本仓双向协同；**刷后严禁回锁 BL** |
-| [**`ace5pro-lz4kds-zram`**](https://github.com/Menghua-ovo/ace5pro-lz4kds-zram) | **独立 ZRAM 侧载仓（`v1.1.1`）**<br />仅一加 Ace 5 Pro（`PKR110`） | 纯源码 CI 编译 GPL-2.0 `LZ4KDS + SDDC` KSU `preinit` 模块（通吃 ColorOS 15 / 16 / `16.0.10.500` 混合 ABI / 17 双变体 CRC 自动选包）；面向**不装整套工具箱、仅需独立 ZRAM 压缩**的 Ace 5 Pro 用户，**与本仓内置方案二选一（`rc=7` 自动让渡）** |
+| [**`ace5pro-lz4kds-zram`**](https://github.com/Menghua-ovo/ace5pro-lz4kds-zram) | **独立 ZRAM 侧载仓（`v1.1.2`）**<br />仅一加 Ace 5 Pro（`PKR110`） | 纯源码 CI 编译 GPL-2.0 `LZ4KDS + SDDC` KSU `preinit` 模块（通吃 ColorOS 15 / 16 / `16.0.10.500` 混合 ABI / 17 双变体 CRC 自动选包）；面向**不装整套工具箱、仅需独立 ZRAM 压缩**的 Ace 5 Pro 用户，**与本仓内置方案二选一（`rc=7` 自动让渡）** |
 | [**`ace5pro-pps5a-ko`**](https://github.com/Menghua-ovo/ace5pro-pps5a-ko) | **研究归档**（停更）<br />仅一加 Ace 5 Pro | 原厂 3A DTBO 免改分区 5A PPS 早期 25 项可逆写入 PoC 研究留档（日常请直接用本仓 Hook G）；**严禁与本仓同时加载** |
 | [`Ace5Pro-Touch-Module`](https://github.com/Menghua-ovo/Ace5Pro-Touch-Module) | **历史归档**（停更） | 早期独立触控采样率模块，功能已完整并入本仓 |
 | [`ace5pro-dtbo-charging-tweaker`](https://github.com/Menghua-ovo/ace5pro-dtbo-charging-tweaker) | **历史归档**（停更） | 早期仅充电 DTBO 工具，已由 **萤律 DTBO**（`ace5pro-dtbo-tweaker`）取代 |

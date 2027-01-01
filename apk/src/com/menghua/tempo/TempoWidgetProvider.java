@@ -3,13 +3,16 @@ package com.menghua.tempo;
 import android.app.PendingIntent;
 import android.appwidget.AppWidgetManager;
 import android.appwidget.AppWidgetProvider;
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.os.SystemClock;
 import android.widget.RemoteViews;
 
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 2x2「流萤青 / 琉璃宝蓝」桌面状态小组件（零后台轮询，updatePeriodMillis=0）。
@@ -22,16 +25,32 @@ import java.util.Map;
 public final class TempoWidgetProvider extends AppWidgetProvider {
 
     public static final String ACTION_WIDGET_REFRESH = "com.menghua.tempo.action.WIDGET_REFRESH";
+    /** 用户点按 ↻ 的最小冷却间隔，防本地连点 DoS。 */
+    private static final long REFRESH_COOLDOWN_MS = 1500L;
+    /** 状态读取超时收紧到 goAsync 广播预算（10s）以内。 */
+    private static final long WIDGET_STATUS_TIMEOUT_MS = 8000L;
+    private static final AtomicBoolean REFRESH_IN_FLIGHT = new AtomicBoolean(false);
+    private static volatile long lastRefreshAtMs = 0L;
 
     @Override
     public void onReceive(Context context, Intent intent) {
-        super.onReceive(context, intent);
         if (context == null || intent == null) {
+            super.onReceive(context, intent);
             return;
         }
-        if (ACTION_WIDGET_REFRESH.equals(intent.getAction())) {
-            requestAsyncUpdate(context, true);
+        String action = intent.getAction();
+        if (ACTION_WIDGET_REFRESH.equals(action)
+                || AppWidgetManager.ACTION_APPWIDGET_UPDATE.equals(action)) {
+            // 用 goAsync() 延长广播生命周期，避免后台点 ↻ 被系统/ColorOS 冻结卡在「刷新中…」
+            BroadcastReceiver.PendingResult pr = null;
+            try {
+                pr = goAsync();
+            } catch (Throwable ignored) {
+            }
+            requestAsyncUpdate(context, ACTION_WIDGET_REFRESH.equals(action), pr);
+            return;
         }
+        super.onReceive(context, intent);
     }
 
     @Override
@@ -79,10 +98,28 @@ public final class TempoWidgetProvider extends AppWidgetProvider {
     }
 
     public static void requestAsyncUpdate(final Context ctx, final boolean showLoadingHint) {
+        requestAsyncUpdate(ctx, showLoadingHint, null);
+    }
+
+    public static void requestAsyncUpdate(final Context ctx, final boolean showLoadingHint,
+                                          final BroadcastReceiver.PendingResult pr) {
         if (ctx == null || !hasAnyWidgets(ctx)) {
+            finishPending(pr);
             return;
         }
         final Context appCtx = ctx.getApplicationContext();
+        if (!REFRESH_IN_FLIGHT.compareAndSet(false, true)) {
+            finishPending(pr);
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        if (showLoadingHint && lastRefreshAtMs != 0L
+                && (now - lastRefreshAtMs) < REFRESH_COOLDOWN_MS) {
+            REFRESH_IN_FLIGHT.set(false);
+            finishPending(pr);
+            return;
+        }
+        lastRefreshAtMs = now;
         if (showLoadingHint) {
             try {
                 AppWidgetManager mgr = AppWidgetManager.getInstance(appCtx);
@@ -94,7 +131,6 @@ public final class TempoWidgetProvider extends AppWidgetProvider {
             } catch (Throwable ignored) {
             }
         }
-        final PendingResult pr = null;
         Thread worker = new Thread(new Runnable() {
             @Override
             public void run() {
@@ -104,7 +140,8 @@ public final class TempoWidgetProvider extends AppWidgetProvider {
                     Map<String, String> kv = null;
                     if (modDir != null) {
                         ShellExecutor.Result r = sh.exec(
-                                ShellState.buildWebuiCmd(modDir, "status") + " 2>&1", 12000L);
+                                ShellState.buildWebuiCmd(modDir, "status") + " 2>&1",
+                                WIDGET_STATUS_TIMEOUT_MS);
                         if (r.code == 0) {
                             kv = ShellState.parseKv(r.out);
                         }
@@ -116,17 +153,22 @@ public final class TempoWidgetProvider extends AppWidgetProvider {
                 } catch (Throwable ignored) {
                 } finally {
                     sh.destroy();
-                    if (pr != null) {
-                        try {
-                            pr.finish();
-                        } catch (Throwable ignored) {
-                        }
-                    }
+                    REFRESH_IN_FLIGHT.set(false);
+                    finishPending(pr);
                 }
             }
         }, "tempo-widget-once");
         worker.setDaemon(true);
         worker.start();
+    }
+
+    private static void finishPending(BroadcastReceiver.PendingResult pr) {
+        if (pr != null) {
+            try {
+                pr.finish();
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     private static void bindClicks(Context ctx, RemoteViews rv) {
@@ -161,7 +203,11 @@ public final class TempoWidgetProvider extends AppWidgetProvider {
 
         int soc = parseSoc(kv, fallbackSoc);
         String socPart = soc >= 0 ? (soc + "%") : "—%";
-        boolean wired = "1".equals(kv.get("WIRED_ONLINE")) || sysPlugged;
+        // 在线状态优先以模块实测 WIRED_ONLINE 为准，消除 || sysPlugged 的粘性滞后
+        String wiredRaw = kv.get("WIRED_ONLINE");
+        boolean wired = (wiredRaw != null && wiredRaw.trim().length() > 0)
+                ? "1".equals(wiredRaw.trim())
+                : sysPlugged;
         boolean chgEnabled = !"0".equals(kv.get("CFG_CHARGE_ENABLE"));
         double packMw = Math.abs(parseDouble(kv.get("PACK_MW")));
         double powerW = packMw / 1000.0;
@@ -174,14 +220,12 @@ public final class TempoWidgetProvider extends AppWidgetProvider {
             String badge;
             if (!chgEnabled) {
                 badge = "原厂接管";
+            } else if (ShellState.isProtectPhase(phase)) {
+                badge = ShellState.phaseBadge(phase);
             } else if (netDisch) {
                 badge = "净放电";
-            } else if ("charge_limit".equals(phase)) {
-                badge = "停充保持";
-            } else if ("high_temp".equals(phase) || "failsafe".equals(phase)) {
-                badge = "保护退回";
             } else {
-                badge = "控充中";
+                badge = ShellState.phaseBadge(phase);
             }
             rv.setTextViewText(R.id.widgetBadge, badge);
             rv.setTextViewText(R.id.widgetPrimary,

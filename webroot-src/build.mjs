@@ -10,6 +10,9 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const entry = resolve(root, "webroot-src/js/main.js");
 const outfile = resolve(root, "webroot/app.js");
 
+// Bun 非压缩模式按 process.cwd() 生成模块路径注释；切到仓库根保证任意 cwd 产物一致
+process.chdir(root);
+
 const result = await Bun.build({
   entrypoints: [entry],
   format: "iife",

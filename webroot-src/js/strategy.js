@@ -50,6 +50,75 @@ export function isValidConfPair(pair) {
   return /^[A-Z][A-Z0-9_]*=(?:[A-Za-z0-9_-]+|(?:[01]\d|2[0-3]):[0-5]\d)$/.test(String(pair == null ? "" : pair));
 }
 
+/* 电池串数口径：1 -> 1S，2 -> 2S，未知返回空串，绝不冒充 2S */
+export function cellSeriesLabel(d) {
+  var n = Number(d && d.CELL_SERIES);
+  return n === 1 ? "1S" : (n === 2 ? "2S" : "");
+}
+
+/* 解容生效值统一视图：实读优先（votable），缺失才回退配置，并标记目标/实读偏差 */
+export function resolveShutdownView(d) {
+  d = d || {};
+  var effNum = Number(d.EFF_SHUTDOWN_VOLTAGE);
+  var effMv = (d.EFF_SHUTDOWN_VOLTAGE !== undefined && d.EFF_SHUTDOWN_VOLTAGE !== "" && isFinite(effNum) && effNum > 0)
+    ? Math.round(effNum) : 0;
+  var real = d.EFF_SHUTDOWN_VOLTAGE_SRC === "votable" && effMv > 0;
+  var cfgNum = Number(d.CFG_GAUGE_SHUTDOWN_VOLTAGE);
+  var cfgMv = (d.CFG_GAUGE_SHUTDOWN_VOLTAGE !== undefined && d.CFG_GAUGE_SHUTDOWN_VOLTAGE !== "" && isFinite(cfgNum) && cfgNum > 0)
+    ? Math.round(cfgNum) : 2800;
+  var mv = real ? effMv : (effMv > 0 ? effMv : cfgMv);
+  var on = d.CFG_SHUTDOWN_ENABLE === "1";
+  return {
+    mv: mv,
+    real: real,
+    on: on,
+    cfgMv: cfgMv,
+    mismatch: on && real && Math.abs(effMv - cfgMv) > 1
+  };
+}
+
+/* 音量待重启判据：原厂 15 阶为系统默认值 */
+export function volumePendingState(cfg, active, managed) {
+  var c = Number(cfg);
+  var a = Number(active);
+  if (!isFinite(c) || c < 0 || !isFinite(a) || a <= 0) return false;
+  if (c === 0) return a !== 15;
+  return c > 0 && !(a === c && managed === true);
+}
+
+/* CSV 摘要列表纯解析：兼容 5 列新契约与 2 列旧输出（缺列落 0 不报错） */
+export function parseCsvSessionLines(lines) {
+  var arr = Array.isArray(lines) ? lines : String(lines == null ? "" : lines).split(/\r?\n/);
+  var list = [];
+  for (var i = 0; i < arr.length; i++) {
+    var line = String(arr[i] || "");
+    if (line.indexOf("CSV=") !== 0) continue;
+    var seg = line.slice(4).split("|");
+    var nm = String(seg[0] || "").trim();
+    if (!nm) continue;
+    list.push({
+      name: nm,
+      rows: Number(seg[1]) || 0,
+      tsMs: parseCsvTimestampMs(nm),
+      estCapMah: seg.length > 2 ? (Number(seg[2]) || 0) : 0,
+      peakTempC: seg.length > 3 ? (Number(seg[3]) || 0) : 0,
+      peakVbatV: seg.length > 4 ? (Number(seg[4]) || 0) : 0
+    });
+  }
+  return list;
+}
+
+/* 关闭充控时首页 4 张充电磁贴统一 offline 静默态（独立功能磁贴不在内） */
+export function chargeOffTileStates(d) {
+  if (!d || d.CFG_CHARGE_ENABLE !== "0") return null;
+  return [
+    { id: "ovPps55w", tone: "offline", mainText: "控充已停用", subText: "充电总开关已关闭 · 未接管" },
+    { id: "ovLimitNight", tone: "offline", mainText: "已停用", subText: "充电总开关已关闭 · 停充/夜间未接管" },
+    { id: "ovAppProto", tone: "offline", mainText: "已停用", subText: "充电总开关已关闭 · 联动未接管" },
+    { id: "ovThermalBright", tone: "offline", mainText: "已停用", subText: "充电总开关已关闭 · 温控/亮屏未接管" }
+  ];
+}
+
 /* HH:MM 严格校验：返回分钟数，非法返回 null */
 export function parseHmStrict(s) {
   var m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(s == null ? "" : s).trim());
@@ -297,12 +366,16 @@ export function summarizeWriteOutcome(kv, stateStatus, opts) {
     msg += "；请物理重新拔插充电线生效";
   }
 
+  var finalStage = (stage === "saved_and_applied" && needReboot) ? "saved_pending_reboot" : stage;
+  if (finalStage === "saved_pending_reboot" && msg.indexOf("重启") < 0) {
+    msg += "；部分变更需重启后生效";
+  }
   return {
-    stage: stage,
+    stage: finalStage,
     message: msg,
     hasPartialFail: base.hasPartialFail,
     partialFails: base.partialFails,
-    needReboot: needReboot || stage === "saved_pending_reboot",
+    needReboot: needReboot || finalStage === "saved_pending_reboot",
     needReplug: needReplug || stage === "saved_pending_replug",
     rolledBack: rolledBack || "0"
   };
@@ -849,7 +922,9 @@ export function formatTrueHealthSummary(d) {
   var c2 = Number(d.CELL2_MV);
   var cdiff = Number(d.CELL_DIFF_MV);
   var cellsText = "—";
-  if (d.CELL1_MV !== undefined && d.CELL1_MV !== "" && d.CELL2_MV !== undefined && d.CELL2_MV !== "" &&
+  if (Number(d.CELL_SERIES) === 1 && d.CELL1_MV !== undefined && d.CELL1_MV !== "" && isFinite(c1) && c1 > 0) {
+    cellsText = Math.round(c1) + " mV（单电芯）";
+  } else if (d.CELL1_MV !== undefined && d.CELL1_MV !== "" && d.CELL2_MV !== undefined && d.CELL2_MV !== "" &&
       isFinite(c1) && isFinite(c2) && c1 > 0 && c2 > 0) {
     var diffVal = (d.CELL_DIFF_MV !== undefined && d.CELL_DIFF_MV !== "" && isFinite(cdiff) && cdiff >= 0)
       ? Math.round(cdiff)
@@ -1398,7 +1473,7 @@ export function resolveOverviewScenario(d, ctx) {
     scenario: "daily_charging",
     pillText: "",
     pillCls: "",
-    kicker: "2S 实时包功率",
+    kicker: (cellSeriesLabel(d) ? (cellSeriesLabel(d) + " ") : "") + "实时包功率",
     powerText: absW,
     isProtection: false,
     blockBoostActions: false,
@@ -1485,8 +1560,12 @@ export function buildPendingItems(d, recentChanges, ctx) {
   var rebootFeatures = [];
   var volCfg = Math.round(Number(d.CFG_MEDIA_VOLUME_STEPS));
   var volAct = Math.round(Number(d.MEDIA_VOLUME_ACTIVE));
-  if (isFinite(volCfg) && volCfg > 0 && isFinite(volAct) && volAct > 0 && volCfg !== volAct) {
-    rebootFeatures.push({ label: "媒体音量阶数", pageId: "features:volume", detail: "已保存 " + volCfg + " 阶（当前 " + volAct + " 阶）" });
+  if (volumePendingState(volCfg, volAct, d.MEDIA_VOLUME_PROP_MANAGED === "1")) {
+    rebootFeatures.push({
+      label: "媒体音量阶数",
+      pageId: "features:volume",
+      detail: volCfg === 0 ? ("已保存恢复原厂（当前 " + volAct + " 阶）") : ("已保存 " + volCfg + " 阶（当前 " + volAct + " 阶）")
+    });
   }
   if (d.ZRAM_LZ4KDS_BUILTIN_ENABLED === "1" && d.ZRAM_LZ4KDS_BUILTIN_REBOOT_PENDING === "1") {
     rebootFeatures.push({ label: "内置 LZ4KDS 侧载", pageId: "features:zram", detail: "preinit 已写入，重启后加载" });
@@ -1601,7 +1680,7 @@ export function buildPendingItems(d, recentChanges, ctx) {
   }
 
   // 6) OTA 自检待确认（仅系统版本/内核确实变化时）
-  if (d.OTA_NEED_ACK === "1") {
+  if (d.OTA_ALERT === "1") {
     items.push({
       id: "pending_ota",
       kind: "ota",
@@ -1679,7 +1758,7 @@ export function buildBatteryHistorySeries(sessions, range, metric, nowMs) {
 }
 
 /* 5B.3：本地健康摘要纯文本生成（缺必要数据时绝不生成估算结论） */
-export function formatHealthTextReport(d, sessions) {
+export function formatHealthTextReport(d, sessions, sampleAtMs) {
   d = d || {};
   var th = formatTrueHealthSummary(d);
   var dispSoh = (d.HEALTH_SOH && d.HEALTH_SOH !== "0") ? d.HEALTH_SOH + "%" : ((d.BATT_SOH && d.BATT_SOH !== "0") ? d.BATT_SOH + "%" : "");
@@ -1695,14 +1774,14 @@ export function formatHealthTextReport(d, sessions) {
   }
   var lines = [
     "【梦华萤律 · 电池健康只读摘要】",
-    "采样时间：" + formatClockHm(Date.now()) + (d.DEVICE_MODEL ? (" · 机型：" + d.DEVICE_MODEL) : ""),
+    "采样时间：" + (sampleAtMs ? formatClockHm(sampleAtMs) : "—") + (d.DEVICE_MODEL ? (" · 机型：" + d.DEVICE_MODEL) : ""),
     "系统表显健康度：" + (dispSoh || "—") + (cycle ? (" · 循环 " + cycle + " 次") : ""),
     "模型反推健康度：" + (coeffOk && th.rawSohText !== "—" ? th.rawSohText : "暂不能估算（未匹配设备树补偿表）"),
     "容量对比：设计 " + th.designCapText + " / 表显满充 " + (fcc ? (fcc + " mAh") : "—") + " / 模型反推 " + (coeffOk ? th.rawFccText : "—")
   ];
   if (th.qmaxText !== "—") lines.push("化学容量 Qmax：" + th.qmaxText);
   if (th.csvTrendText !== "—") lines.push("CSV 会话库仑积分参考：" + th.csvTrendText);
-  if (th.cellsText !== "—") lines.push("双电芯电压：" + th.cellsText);
+  if (th.cellsText !== "—") lines.push((Number(d.CELL_SERIES) === 1 ? "电芯电压：" : "双电芯电压：") + th.cellsText);
   if (th.fvDecText !== "—") lines.push("浮充下调量 FV_DEC：" + th.fvDecText);
   var validSessions = Array.isArray(sessions) ? sessions.length : 0;
   if (validSessions > 0) lines.push("已统计本地会话数：" + validSessions + " 份（各口径独立展示，不强取均值）");

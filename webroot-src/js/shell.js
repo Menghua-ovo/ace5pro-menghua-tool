@@ -34,11 +34,17 @@ var TILE_BINDINGS = {
 var shellState = {
   features: null,
   probe: null,
+  probeFailed: false,
+  probeError: "",
+  probeSeq: 0,
   apkBusy: false,
   tileBusy: false,
   liveBusy: false,
   summaryBusy: false,
-  pendingPermTarget: ""
+  pendingPermTarget: "",
+  permPending: false,
+  pendingLiveIntent: false,
+  userLiveBeforePerm: false
 };
 
 function updateDirSummary(f, p) {
@@ -90,17 +96,19 @@ function renderShellDesktopEntry() {
 
   if (!p) {
     if (badge) {
-      badge.className = "badge" + (inApp ? " ok" : "");
-      badge.textContent = inApp ? "当前在 App 内运行" : (hasKsu() ? "检测中…" : "离线预览");
+      badge.className = "badge" + (shellState.probeFailed ? " warn" : (inApp ? " ok" : ""));
+      badge.textContent = shellState.probeFailed ? "检测失败" : (inApp ? "当前在 App 内运行" : (hasKsu() ? "检测中…" : "离线预览"));
     }
     if (desc) {
-      desc.textContent = inApp
-        ? "当前正在「萤律」独立桌面入口内运行；已启用桌面 2×2 零耗电小组件、长按图标快捷菜单、插电通知双按钮与原生分享。"
-        : "正在检测本机「萤律」桌面入口与模块内置安装包状态…";
+      desc.textContent = shellState.probeFailed
+        ? (shellState.probeError + "（可点击重试或稍后再试）")
+        : (inApp
+          ? "当前正在「萤律」独立桌面入口内运行；已启用桌面 2×2 零耗电小组件、长按图标快捷菜单、插电通知双按钮与原生分享。"
+          : "正在检测本机「萤律」桌面入口与模块内置安装包状态…");
     }
     if (installBtn) {
       installBtn.disabled = shellState.apkBusy || !hasKsu();
-      installBtn.textContent = inApp ? "重新安装内置版" : "一键安装桌面入口";
+      installBtn.textContent = shellState.probeFailed ? "重新检测" : (inApp ? "重新安装内置版" : "一键安装桌面入口");
     }
     if (uninstallBtn) {
       uninstallBtn.hidden = !inApp;
@@ -164,6 +172,10 @@ function renderShellDesktopEntry() {
     uninstallBtn.hidden = !installed;
     uninstallBtn.disabled = shellState.apkBusy || !hasKsu();
   }
+  if (shellState.probeFailed) {
+    if (badge) { badge.className = "badge warn"; badge.textContent = "刷新失败"; }
+    if (desc) desc.textContent = shellState.probeError + "（当前显示上次探测结果）";
+  }
 }
 
 export async function refreshShellApkProbe() {
@@ -171,17 +183,32 @@ export async function refreshShellApkProbe() {
     renderShellDesktopEntry();
     return null;
   }
+  var mySeq = ++shellState.probeSeq;
   try {
     var res = await execAsync(sh("probe"), 10000);
+    if (mySeq !== shellState.probeSeq) return null;
     var kv = parseKV(res.out);
     if (isCmdOk(res, kv)) {
+      shellState.probeFailed = false;
+      shellState.probeError = "";
       shellState.probe = kv;
       renderShellDesktopEntry();
       updateDirSummary(shellState.features || getShellFeatures(), kv);
       return kv;
     }
-  } catch (e) {}
+    shellState.probeFailed = true;
+    shellState.probeError = formatCmdError(res, kv, "检测桌面入口失败");
+  } catch (e) {
+    if (mySeq !== shellState.probeSeq) return null;
+    shellState.probeFailed = true;
+    shellState.probeError = "检测桌面入口异常";
+  }
   renderShellDesktopEntry();
+  var dir = $("dirSettingsShellVal");
+  if (dir) {
+    dir.className = "dir-val is-warn";
+    dir.textContent = "检测失败，点击重试";
+  }
   return null;
 }
 
@@ -224,7 +251,7 @@ export function renderShellIntegration(features) {
   }
   var unpluggedTip = $("liveNotifyUnpluggedTip");
   if (unpluggedTip) {
-    var plugged = !!(state.status && state.status.WIRED_ONLINE === "1");
+    var plugged = !state.statusFailed && !!(state.status && state.status.WIRED_ONLINE === "1");
     unpluggedTip.hidden = plugged || !f.liveNotifyEnabled;
   }
   return f;
@@ -235,6 +262,12 @@ function bindDesktopEntryActions() {
   if (installBtn) {
     installBtn.addEventListener("click", function () {
       if (shellState.apkBusy || !hasKsu()) return;
+      if (shellState.probeFailed && !shellState.probe) {
+        shellState.probeFailed = false;
+        renderShellDesktopEntry();
+        refreshShellApkProbe();
+        return;
+      }
       var inApp = !!(shellState.features && shellState.features.available);
       enqueueMutation(async function () {
         shellState.apkBusy = true;
@@ -341,7 +374,7 @@ function bindLiveNotifySwitch() {
   var sw = $("liveNotifySwitch");
   if (!sw) return;
   sw.addEventListener("click", function () {
-    if (shellState.liveBusy) return;
+    if (shellState.liveBusy || shellState.permPending) return;
     var f = shellState.features;
     if (!f || !f.liveNotify) {
       setSwitch("liveNotifySwitch", false);
@@ -366,12 +399,15 @@ function bindLiveNotifySwitch() {
     // 开启：need_permission 时保持关闭，等待系统权限回调
     shellState.liveBusy = true;
     shellState.pendingPermTarget = "live";
+    shellState.pendingLiveIntent = true;
+    shellState.permPending = true;
     setSwitch("liveNotifySwitch", false);
     var r = "";
     try { r = setShellLiveNotify(true); } catch (e) { r = "error:exception"; }
     shellState.liveBusy = false;
     if (r === "ok") {
       shellState.pendingPermTarget = "";
+      shellState.permPending = false;
       f.liveNotifyEnabled = true;
       setSwitch("liveNotifySwitch", true);
       renderShellIntegration(f);
@@ -380,8 +416,10 @@ function bindLiveNotifySwitch() {
       f.liveNotifyEnabled = false;
       setSwitch("liveNotifySwitch", false);
       toast("请在系统弹窗中授予通知权限");
+      setTimeout(function () { shellState.permPending = false; }, 30000);
     } else {
       shellState.pendingPermTarget = "";
+      shellState.permPending = false;
       f.liveNotifyEnabled = false;
       setSwitch("liveNotifySwitch", false);
       toast("开启失败：" + (r || "error:unknown"));
@@ -393,7 +431,7 @@ function bindPlugSummarySwitch() {
   var sw = $("plugSummarySwitch");
   if (!sw) return;
   sw.addEventListener("click", function () {
-    if (shellState.summaryBusy) return;
+    if (shellState.summaryBusy || shellState.permPending) return;
     var f = shellState.features || getShellFeatures();
     if (!f || !f.liveNotify) {
       setSwitch("plugSummarySwitch", false);
@@ -402,12 +440,16 @@ function bindPlugSummarySwitch() {
     var curOn = f.plugSummaryEnabled !== false;
     var nextOn = !curOn;
     shellState.summaryBusy = true;
-    if (nextOn) shellState.pendingPermTarget = "summary";
+    if (nextOn) {
+      shellState.pendingPermTarget = "summary";
+      shellState.userLiveBeforePerm = !!(f.liveNotifyEnabled);
+    }
     var r = "";
     try { r = setShellPlugSummary(nextOn); } catch (e) { r = "error:exception"; }
     shellState.summaryBusy = false;
     if (r === "ok") {
       shellState.pendingPermTarget = "";
+      shellState.permPending = false;
       f.plugSummaryEnabled = nextOn;
       setSwitch("plugSummarySwitch", nextOn);
       toast(nextOn ? "拔线充电小结通知已开启" : "拔线充电小结通知已关闭");
@@ -415,11 +457,15 @@ function bindPlugSummarySwitch() {
       f.plugSummaryEnabled = false;
       setSwitch("plugSummarySwitch", false);
       toast("请在系统弹窗中授予通知权限");
+      shellState.permPending = true;
+      setTimeout(function () { shellState.permPending = false; }, 30000);
     } else if (r === "error:unsupported") {
       shellState.pendingPermTarget = "";
+      shellState.permPending = false;
       toast("请更新至最新版「萤律」桌面入口以启用拔线充电小结");
     } else {
       shellState.pendingPermTarget = "";
+      shellState.permPending = false;
       setSwitch("plugSummarySwitch", curOn);
       toast("设置拔线小结失败：" + (r || "error:unknown"));
     }
@@ -432,32 +478,46 @@ function bindPermissionCallback() {
   window.__menghuaShellNotifyPerm = function (granted) {
     try {
       var target = shellState.pendingPermTarget;
+      var liveBefore = !!shellState.userLiveBeforePerm;
       shellState.pendingPermTarget = "";
-      if (!shellState.features) shellState.features = getShellFeatures();
+      shellState.permPending = false;
+      var f = getShellFeatures();
+      shellState.features = f;
       if (granted === true) {
-        shellState.features.notifPermGranted = true;
+        f.notifPermGranted = true;
         if (target === "summary") {
-          setShellPlugSummary(true);
-          shellState.features.plugSummaryEnabled = true;
-          setSwitch("plugSummarySwitch", true);
-          toast("通知权限已授予，拔线小结已开启");
-        } else {
-          shellState.features.liveNotifyEnabled = true;
-          setSwitch("liveNotifySwitch", true);
+          // 新版 APK 不再强写 liveNotify；仅旧壳意外打开且用户原本未开时静默纠偏
+          if (f.liveNotifyEnabled === true && !liveBefore) {
+            var rlOff = setShellLiveNotify(false);
+            if (rlOff === "ok") f.liveNotifyEnabled = false;
+          }
+          var rsOn = setShellPlugSummary(true);
+          f.plugSummaryEnabled = (rsOn === "ok");
+          toast(rsOn === "ok" ? "通知权限已授予，拔线小结已开启" : "拔线小结开启失败");
+        } else if (target === "live") {
+          var rlOn = setShellLiveNotify(shellState.pendingLiveIntent !== false);
+          f.liveNotifyEnabled = (rlOn === "ok" && shellState.pendingLiveIntent !== false);
           toast("通知权限已授予，插电时将自动显示实时通知");
+        } else {
+          // 迟到/重复回调：不改写任何原生偏好，仅按真实状态同步 UI
         }
+        shellState.features = getShellFeatures();
         renderShellIntegration(shellState.features);
       } else {
         if (target === "summary") {
-          shellState.features.plugSummaryEnabled = false;
-          setSwitch("plugSummarySwitch", false);
-        } else {
-          shellState.features.liveNotifyEnabled = false;
-          setSwitch("liveNotifySwitch", false);
+          setShellPlugSummary(false);
+          f.plugSummaryEnabled = false;
+        } else if (target === "live") {
+          setShellLiveNotify(false);
+          f.liveNotifyEnabled = false;
         }
-        shellState.features.notifPermGranted = false;
+        f.notifPermGranted = false;
+        shellState.features = getShellFeatures();
+        renderShellIntegration(shellState.features);
         toast("未授予通知权限，可在系统应用设置中开启");
       }
+      shellState.pendingLiveIntent = false;
+      shellState.userLiveBeforePerm = false;
     } catch (e) {}
   };
 }

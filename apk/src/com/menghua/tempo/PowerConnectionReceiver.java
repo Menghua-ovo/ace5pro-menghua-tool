@@ -14,6 +14,7 @@ public final class PowerConnectionReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
+        PendingResult pr = null;
         try {
             if (context == null || intent == null) {
                 return;
@@ -24,14 +25,25 @@ public final class PowerConnectionReceiver extends BroadcastReceiver {
                         && ShellState.hasNotifPermission(context)
                         && ShellState.isPlugged(context)) {
                     ShellState.startChargingService(context);
-                } else {
-                    TempoWidgetProvider.requestAsyncUpdate(context, false);
                 }
+                // goAsync() 延长广播生命周期，避免异步刷新小组件被系统提前回收
+                pr = goAsync();
+                TempoWidgetProvider.requestAsyncUpdate(context, false, pr);
+                pr = null;
             } else if (Intent.ACTION_POWER_DISCONNECTED.equals(action)) {
                 ShellState.stopChargingService(context);
-                TempoWidgetProvider.requestAsyncUpdate(context, false);
+                pr = goAsync();
+                TempoWidgetProvider.requestAsyncUpdate(context, false, pr);
+                pr = null;
             }
         } catch (Throwable ignored) {
+        } finally {
+            if (pr != null) {
+                try {
+                    pr.finish();
+                } catch (Throwable ignored) {
+                }
+            }
         }
     }
 }

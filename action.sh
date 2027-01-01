@@ -1,7 +1,14 @@
 #!/system/bin/sh
 # 梦华萤律 —— 管理器卡片「操作」按钮一键入口
 # 管理器执行 action.sh 时无内置输出函数，本脚本只用 echo/printf；不设 set -e，全程容错。
-MODDIR=${MODDIR:-${0%/*}}
+if [ -z "${MODDIR:-}" ]; then
+    case "$0" in
+        */*) _adir=${0%/*} ;;
+        *)   _adir=. ;;
+    esac
+    MODDIR=$(cd "$_adir" 2>/dev/null && pwd)
+    [ -n "$MODDIR" ] || MODDIR=/data/adb/modules/menghua_tempo
+fi
 CORE="$MODDIR/bin/menghua_core"
 PKG="com.menghua.tempo"
 OLD_PKG="com.menghua.ace5pro"

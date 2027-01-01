@@ -1,8 +1,8 @@
 /* 梦华萤律（Menghua Tempo）WebUI —— sessions 模块（由 webroot-src 构建为 webroot/app.js） */
 import { CSV_SERIES_META, NOTE_EVENT_MAP, PROTO_MAP } from "./constants.js";
-import { $, enqueueMutation, execAsync, formatCmdError, isCmdOk, isValidCsvName, num, parseKV, sh, valOr } from "./bridge.js";
+import { $, enqueueMutation, execAsync, formatCmdError, isCmdOk, isValidCsvName, num, parseKV, sh, shQuote, valOr } from "./bridge.js";
 import { hooks, runtime, setBusy, state } from "./state.js";
-import { groupCsvSessionsByDate, parseCsvTimestampMs } from "./strategy.js";
+import { groupCsvSessionsByDate, parseCsvSessionLines } from "./strategy.js";
 import { dSvgRect, layerBackPush, layerBackRequestClose, openModal, popModalFocus, pushModalFocus, syncScrollLock, toast } from "./ui-core.js";
 
 var csvScrubEls = null;
@@ -147,20 +147,8 @@ function renderCsvSelectFromLinesRaw(csvLines, key) {
 }
 
 function syncCsvSheet(csvLines, current) {
-  var list = [], i;
-  for (i = 0; i < csvLines.length; i++) {
-    var seg = csvLines[i].slice(4).split("|");
-    var nm0 = seg[0] || "";
-    var rows0 = Number(seg[1]) || 0;
-    list.push({
-      name: nm0,
-      rows: rows0,
-      tsMs: parseCsvTimestampMs(nm0),
-      estCapMah: Number(seg[2]) || 0,
-      peakTempC: Number(seg[3]) || 0,
-      peakVbatV: Number(seg[4]) || 0
-    });
-  }
+  var list = parseCsvSessionLines(csvLines);
+  var i;
   state.csvSessionsCache = list;
   var box = $("csvOptions");
   if (box) {
@@ -863,7 +851,7 @@ export async function loadCsvData(filename) {
     return false;
   }
   var myGen = ++csvLoadGen;
-  var res = await execAsync(sh("csv_read '" + filename + "'"));
+  var res = await execAsync(sh("csv_read " + shQuote(filename)));
   if (myGen !== csvLoadGen) return false;
   var kv = parseKV(res.out);
   if (!isCmdOk(res, kv)) {
@@ -902,7 +890,7 @@ export function requestDeleteCsv(filename) {
     enqueueMutation(async function () {
       setBusy(true);
       try {
-        var res = await execAsync(sh("csv_delete '" + filename + "'"));
+        var res = await execAsync(sh("csv_delete " + shQuote(filename)));
         var kv = parseKV(res.out);
         if (!isCmdOk(res, kv)) {
           toast(formatCmdError(res, kv, "删除记录失败"));

@@ -181,13 +181,14 @@ pub fn sync_shutdown_voltage(
     term_mv: i64,
     term_enable: u8,
 ) -> bool {
+    let (_, policy) = crate::config::load_config_and_policy(env);
     sync_shutdown_voltage_with_opts(
         env,
         enable,
         shutdown_mv,
         term_mv,
         term_enable,
-        CellSeries::S2,
+        policy.cell_series,
         false,
     )
 }
@@ -236,8 +237,9 @@ pub fn sync_shutdown_voltage_with_opts(
         } else {
             seen_shutdown += 1;
         }
-        if !is_term && conflict != "none" {
-            // 让渡给独立 uvctl/uv2800 模块：不覆写关机电压节点。
+        if conflict != "none" {
+            // V3.6.0 MHT-P1-15：检测到外部独立 uvctl/uv2800 解容模块时，整组让渡全部 4 个
+            // SHUTDOWN + TERM 电压节点，绝不单边清零对方的 TERM_VOLTAGE。
             continue;
         }
         let cur = read_trimmed(&fv)
@@ -269,11 +271,12 @@ pub fn sync_shutdown_voltage_with_opts(
             ok &= vset(env, &fv, "0");
         }
     }
-    // V3.3.0 4G（B01/纠偏 3）：按「关机电压组 / 截止电压组」分组判定缺节点，绝不因别名节点缺失误伤。
+    // V3.3.0 4G（B01/纠偏 3）：按「关机电压组 / 截止电压组」分组判定缺节点，绝不因别名节点缺失误伤；
+    // 外部独立模块让渡态（conflict != "none"）不作为缺节点失败。
     if enable == 1 && conflict == "none" && seen_shutdown == 0 {
         ok = false;
     }
-    if enable == 1 && term_enable == 1 && seen_term == 0 {
+    if enable == 1 && term_enable == 1 && conflict == "none" && seen_term == 0 {
         ok = false;
     }
     if !guard_blocked {

@@ -183,6 +183,8 @@ struct LinuxPlugWaiter {
     stop: Option<crate::event_wait::StopPipe>,
     /// `Some(watch_netlink)` = 当前等待器已注册的模式。
     mode: Option<bool>,
+    /// 当前等待器绑定的配置文件路径（旧名迁移到新名时自动重建 inotify）。
+    watched_conf: Option<PathBuf>,
     /// 失败码去重：同一种降级只记一次日志，避免 30s 刷屏。
     last_fail: Option<i32>,
 }
@@ -201,28 +203,35 @@ impl LinuxPlugWaiter {
             waiter: None,
             stop,
             mode: None,
+            watched_conf: None,
             last_fail: None,
         }
     }
 
-    /// 保证等待器与「是否监听 netlink」模式一致；模式变化时重建（旧 fd 随 Drop 关闭）。
+    /// 保证等待器与「是否监听 netlink」模式及当前配置读取路径一致；变化时重建（旧 fd 随 Drop 关闭）。
     fn ensure(&mut self, env: &SysEnv, watch_netlink: bool) -> Result<(), i32> {
         let Some(stop_rd) = self.stop.as_ref().map(|s| s.read_fd()) else {
             return Err(5);
         };
-        if self.waiter.is_some() && self.mode == Some(watch_netlink) {
+        let conf_path = env.conf_read_path();
+        if self.waiter.is_some()
+            && self.mode == Some(watch_netlink)
+            && self.watched_conf.as_deref() == Some(conf_path.as_path())
+        {
             return Ok(());
         }
         self.waiter = None;
         self.mode = None;
+        self.watched_conf = None;
         let w = crate::event_wait::EventWaiter::new(
             stop_rd,
-            &env.conf_path,
+            &conf_path,
             &env.usb_online_file,
             watch_netlink,
         )?;
         self.waiter = Some(w);
         self.mode = Some(watch_netlink);
+        self.watched_conf = Some(conf_path);
         Ok(())
     }
 
@@ -924,13 +933,11 @@ fn controller_running(env: &SysEnv) -> bool {
     if let Some(s) = read_trimmed(&pid_file) {
         if let Ok(p) = s.parse::<u32>() {
             if pid_alive(p) {
-                match read_proc_argv(p) {
-                    Some(argv) => {
-                        if classify_module_argv(&md, &argv) == Some("run") {
-                            return true;
-                        }
+                // 空 cmdline（如内核线程复用了旧 PID）绝非 menghua_core run。
+                if let Some(argv) = read_proc_argv(p) {
+                    if classify_module_argv(&md, &argv) == Some("run") {
+                        return true;
                     }
-                    None => return true,
                 }
             }
         }
@@ -1027,9 +1034,12 @@ impl ServiceLock {
             if let Ok(p) = opid.parse::<u32>() {
                 if pid_alive(p) {
                     let md = env.mod_dir.to_string_lossy();
-                    let argv = read_proc_argv(p)?;
-                    if classify_module_argv(&md, &argv) == Some("service") {
-                        return None;
+                    // V3.6.0 MHT-P1-13：严禁用 `?` 在空 cmdline（内核线程复用旧 PID）时提前退出守护；
+                    // 仅确认存活进程确为本模块 `service` 角色才视为锁被有效持有。
+                    if let Some(argv) = read_proc_argv(p) {
+                        if classify_module_argv(&md, &argv) == Some("service") {
+                            return None;
+                        }
                     }
                 }
             }
@@ -1557,19 +1567,42 @@ pub fn run_service(mut env: SysEnv) -> i32 {
         return 0;
     }
 
-    // Auto-generate device-calibrated cvchg.conf on first boot if missing.
+    // Auto-generate device-calibrated menghua_tempo.conf on first boot ONLY if neither new nor legacy conf exists;
+    // if legacy menghua_ace5pro.conf is present, migrate it atomically instead of overwriting user settings.
     if !env.conf_path.is_file() {
-        let ok = conf_write_default_for_policy(&env, &dev, false);
-        append_log(
-            &log_path,
-            &format!(
-                "generated initial cvchg.conf (model={} series={} fv={:?} ok={})",
-                dev.model,
-                dev.cell_series.as_str(),
-                dev.factory_fv.map(|v| v.0),
-                ok
-            ),
-        );
+        let legacy_conf = env
+            .conf_path
+            .parent()
+            .map(|d| d.join(crate::sys::LEGACY_CONF_FILE));
+        let migrated = legacy_conf
+            .as_ref()
+            .filter(|p| p.is_file())
+            .and_then(|p| fs::read_to_string(p).ok())
+            .filter(|s| !s.trim().is_empty())
+            .is_some_and(|raw| write_atomic(&env.conf_path, &raw, 0o644, true).is_ok());
+        if migrated {
+            append_log(
+                &log_path,
+                "migrated legacy menghua_ace5pro.conf -> menghua_tempo.conf on service startup",
+            );
+        } else if legacy_conf.as_ref().is_some_and(|p| p.is_file()) {
+            append_log(
+                &log_path,
+                "legacy menghua_ace5pro.conf present (read/copy deferred); preserving without default overwrite",
+            );
+        } else {
+            let ok = conf_write_default_for_policy(&env, &dev, false);
+            append_log(
+                &log_path,
+                &format!(
+                    "generated initial menghua_tempo.conf (model={} series={} fv={:?} ok={})",
+                    dev.model,
+                    dev.cell_series.as_str(),
+                    dev.factory_fv.map(|v| v.0),
+                    ok
+                ),
+            );
+        }
     }
 
     // 充电接管总开关：必须先于 insmod cvchg.ko 读取，关闭时零踩踏第三方充电模块。
@@ -1785,6 +1818,25 @@ pub fn run_service(mut env: SysEnv) -> i32 {
         // 每拍重读充电接管总开关：关闭时只维护独立子系统，不跑 wait/run 与任何充电节点写入。
         let (cfg_loop, _) = load_config_and_policy(&env);
         if cfg_loop.charge_enable == 0 {
+            // V3.6.0 MHT-P1-04（BC02）：拔线等待期 1->0 切换时必须先同步清理协议禁用节点、壳温、钩子与自有 KO。
+            if !charge_disabled || ko_was_active {
+                let _ = service_sync_lifecycle(&env, &log_path, true);
+                let _ = mmi_set_enable(&env, true);
+                ht_hold_clear(&env);
+                let _ = fs::remove_file(env.thermal_file());
+                let _ = fs::remove_file(env.state_file());
+                if !controller_running(&env)
+                    && cvchg_loaded(&env)
+                    && crate::sys::cvchg_module_owned(&env)
+                {
+                    let _ = try_rmmod_cvchg(&env, &log_path);
+                }
+                ko_was_active = cvchg_loaded(&env);
+                append_log(
+                    &log_path,
+                    "CHARGE_ENABLE 1->0 in service loop -> released charging nodes & unloaded owned ko",
+                );
+            }
             charge_disabled = true;
             // 功能关闭态：不注册 netlink fd，仅 inotify(conf) + stop_pipe，epoll_wait(-1) 零周期唤醒。
             match plug_waiter.wait(&env, &conf_fp, false, &log_path) {
@@ -1961,7 +2013,14 @@ pub fn run_service(mut env: SysEnv) -> i32 {
                 if let Some(ferr) = f2 {
                     cmd.stderr(Stdio::from(ferr));
                 }
-                cmd.status().map(|s| s.code().unwrap_or(1)).unwrap_or(1)
+                // V3.6.0 MHT-P1-13：可中断子进程等待，充电期间收到 SIGTERM 立即转发并有序回收子控制器。
+                match cmd.spawn() {
+                    Ok(mut child) => {
+                        let c = wait_child_interruptible(&mut child, &SVC_STOP);
+                        if c < 0 { 1 } else { c }
+                    }
+                    Err(_) => 1,
+                }
             }
             Err(_) => 1,
         };
@@ -2164,6 +2223,7 @@ pub(crate) fn cleanup_transient_files(env: &SysEnv, include_ko_guard: bool) {
     let _ = fs::remove_file(logs.join(".wait.pid"));
     let _ = fs::remove_file(logs.join(".shell_back_tz"));
     let _ = fs::remove_file(logs.join(".touch_state"));
+    let _ = fs::remove_file(logs.join(".touch_loop.pid"));
     let _ = fs::remove_file(logs.join(".touch_fg"));
     let _ = fs::remove_file(logs.join(".touch_fg.ts"));
     let _ = fs::remove_file(logs.join(".touch_fg.fail"));
@@ -2174,6 +2234,7 @@ pub(crate) fn cleanup_transient_files(env: &SysEnv, include_ko_guard: bool) {
     let _ = fs::remove_file(logs.join(".soc_vendor"));
     let _ = fs::remove_file(logs.join(".batt_num"));
     let _ = fs::remove_file(logs.join(".voocphy_support"));
+    let _ = fs::remove_file(logs.join(".dt_chg_fv"));
     let _ = fs::remove_file(logs.join(".uv_guard"));
     let _ = fs::remove_file(env.session_adv_file());
     let _ = fs::remove_file(env.temp_full_file());

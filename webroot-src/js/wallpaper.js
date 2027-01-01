@@ -5,9 +5,9 @@
  *   - 双图槽原子落盘：全局壁纸 webroot/custom_wallpaper.jpg 与首页状态卡背景 webroot/custom_hero_bg.jpg（绝不存图进持久化键值）；
  *   - 纯黑深色模式（AMOLED）、渐进式顶底栏模糊、卡片不透明度与毛玻璃开关、首页状态卡经典/沉浸模式与粗轨道胶囊滑条填充联动。
  */
-import { $, execAsync, formatCmdError, isCmdOk, onEl, parseKV, sh } from "./bridge.js";
-import { readUiPref, setBusy, writeUiPref } from "./state.js";
-import { layerBackPush, layerBackRequestClose, popModalFocus, pushModalFocus, scheduleUiPrefsSync, setSwitch, syncNativeSystemBars, syncScrollLock, toast } from "./ui-core.js";
+import { $, execAsync, formatCmdError, isCmdOk, onEl, parseKV, sh, shQuote } from "./bridge.js";
+import { hooks, readUiPref, setBusy, writeUiPref } from "./state.js";
+import { applyAmoledDark, layerBackPush, layerBackRequestClose, popModalFocus, pushModalFocus, scheduleUiPrefsSync, setSwitch, syncNativeSystemBars, syncScrollLock, toast } from "./ui-core.js";
 
 var WP_BLUR_KEY = "mht_wp_blur";
 var WP_SCRIM_KEY = "mht_wp_scrim";
@@ -41,6 +41,11 @@ var wpState = {
   section: "color",
   uploading: false
 };
+
+function cropUiZoom() {
+  var z = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ui-zoom"));
+  return (isFinite(z) && z > 0) ? z : 1;
+}
 
 var cropState = {
   open: false,
@@ -127,7 +132,6 @@ function applyVisualVars() {
 
   root.classList.toggle("has-wallpaper", !!wpState.exists);
   root.classList.toggle("wp-glass", !!wpState.exists && !!wpState.glass);
-  root.classList.toggle("amoled-dark", !!wpState.amoled);
   syncNativeSystemBars();
   root.classList.toggle("prog-blur", !!wpState.progBlur);
   root.classList.toggle("wp-high-contrast", !!wpState.exists && !!wpState.highContrast);
@@ -168,7 +172,6 @@ function applyVisualVars() {
   if ($("heroScrimVal")) $("heroScrimVal").textContent = wpState.heroScrim + "%";
 
   setSwitch("wpGlassSwitch", wpState.glass);
-  setSwitch("amoledDarkSwitch", wpState.amoled);
   setSwitch("progBlurSwitch", wpState.progBlur);
   setSwitch("wpHighContrastSwitch", wpState.highContrast);
 
@@ -400,7 +403,7 @@ async function readSystemStageViaChunks(fileName) {
   var offset = 0;
   var chunkSize = 192 * 1024; // 192 KiB（3 的倍数，base64 无中间 '=' 填充，可直接拼接）
   for (var guard = 0; guard < 160; guard++) {
-    var res = await execAsync(sh("wallpaper read_sys_chunk '" + fileName + "' " + offset + " " + chunkSize), 15000);
+    var res = await execAsync(sh("wallpaper read_sys_chunk " + shQuote(fileName) + " " + offset + " " + chunkSize), 15000);
     var kv = parseKV(res.out);
     if (!isCmdOk(res, kv)) {
       throw new Error(formatCmdError(res, kv, "读取系统壁纸数据失败"));
@@ -506,13 +509,13 @@ function exportCroppedJpegBase64() {
 async function uploadSlotBase64(b64, slot) {
   var prefix = slot === "hero" ? "hero_" : "";
   var first = b64.slice(0, CHUNK_LEN);
-  var res = await execAsync(sh("wallpaper " + prefix + "chunk_begin '" + first + "'"), 15000);
+  var res = await execAsync(sh("wallpaper " + prefix + "chunk_begin " + shQuote(first)), 15000);
   var kv = parseKV(res.out);
   if (!isCmdOk(res, kv)) throw new Error(formatCmdError(res, kv, "上传图片初始化失败"));
 
   for (var pos = CHUNK_LEN; pos < b64.length; pos += CHUNK_LEN) {
     var piece = b64.slice(pos, pos + CHUNK_LEN);
-    res = await execAsync(sh("wallpaper " + prefix + "chunk_append '" + piece + "'"), 15000);
+    res = await execAsync(sh("wallpaper " + prefix + "chunk_append " + shQuote(piece)), 15000);
     kv = parseKV(res.out);
     if (!isCmdOk(res, kv)) throw new Error(formatCmdError(res, kv, "上传图片分片失败"));
   }
@@ -593,8 +596,9 @@ function bindCropCanvasGestures() {
     if (cropState.dragging && e.touches.length === 1) {
       var nx = e.touches[0].clientX;
       var ny = e.touches[0].clientY;
-      cropState.offsetX += (nx - cropState.lastX);
-      cropState.offsetY += (ny - cropState.lastY);
+      var z = cropUiZoom();
+      cropState.offsetX += (nx - cropState.lastX) / z;
+      cropState.offsetY += (ny - cropState.lastY) / z;
       cropState.lastX = nx;
       cropState.lastY = ny;
       renderCropCanvas();
@@ -622,8 +626,9 @@ function bindCropCanvasGestures() {
   });
   window.addEventListener("mousemove", function (e) {
     if (!cropState.dragging || !cropState.open) return;
-    cropState.offsetX += (e.clientX - cropState.lastX);
-    cropState.offsetY += (e.clientY - cropState.lastY);
+    var z = cropUiZoom();
+    cropState.offsetX += (e.clientX - cropState.lastX) / z;
+    cropState.offsetY += (e.clientY - cropState.lastY) / z;
     cropState.lastX = e.clientX;
     cropState.lastY = e.clientY;
     renderCropCanvas();
@@ -700,6 +705,11 @@ export function initWallpaper() {
   wpState.cardAlpha = clampInt(readUiPref(WP_CARD_ALPHA_KEY, "62"), 25, 95, 62);
   wpState.glass = readUiPref(WP_GLASS_KEY, "1") !== "0";
   wpState.amoled = readUiPref(WP_AMOLED_KEY, "0") === "1";
+  hooks.onAmoledApplied = function (on) {
+    wpState.amoled = !!on;
+    syncAppearanceSummary();
+  };
+  applyAmoledDark(wpState.amoled, { skipSync: true });
   wpState.progBlur = readUiPref(WP_PROG_BLUR_KEY, "1") !== "0";
   wpState.highContrast = readUiPref(WP_HI_CONTRAST_KEY, "0") === "1";
   wpState.heroStyle = readUiPref(HERO_STYLE_KEY, "classic") === "immersive" ? "immersive" : "classic";
@@ -783,10 +793,7 @@ export function initWallpaper() {
     applyVisualVars();
   });
   onEl("amoledDarkSwitch", "click", function () {
-    wpState.amoled = !wpState.amoled;
-    writeUiPref(WP_AMOLED_KEY, wpState.amoled ? "1" : "0");
-    applyVisualVars();
-    scheduleUiPrefsSync();
+    applyAmoledDark(!wpState.amoled);
   });
   onEl("progBlurSwitch", "click", function () {
     wpState.progBlur = !wpState.progBlur;

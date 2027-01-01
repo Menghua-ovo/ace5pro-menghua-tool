@@ -105,7 +105,16 @@ export function execAsync(cmd, timeoutMs) {
 }
 
 export function sh(args) {
-  return "sh " + moduleDir + "/bin/menghua_tempo_webui.sh " + args;
+  var script = shQuote(moduleDir + "/bin/menghua_tempo_webui.sh");
+  return "sh " + script + (args ? (" " + args) : "");
+}
+
+/* 统一把参数数组转成单引号转义的 shell 命令，避免手拼引号或裸空格分参 */
+export function shArgs(argv) {
+  var parts = [];
+  var list = Array.isArray(argv) ? argv : [];
+  for (var i = 0; i < list.length; i++) parts.push(shQuote(list[i]));
+  return "sh " + shQuote(moduleDir + "/bin/menghua_tempo_webui.sh") + (parts.length ? (" " + parts.join(" ")) : "");
 }
 
 /* V3.4.0：跨 APK 包名 UI 偏好持久化（logs/.ui_prefs.json，上限 16KB，离线无 KSU 时静默跳过） */
@@ -180,7 +189,11 @@ export function valOr(v, fallback) {
 export function formatCmdError(res, kv, fallbackMsg) {
   var code = (kv && (kv.CODE || kv.ERR)) || (res && res.err) || "";
   var base = ERR_MAP[code] || (fallbackMsg + (code ? (": " + code) : (res && res.code !== 0 ? (" (exit=" + res.code + ")") : "")));
-  if (kv && kv.DETAIL) return base + " (" + kv.DETAIL + ")";
+  var detailMap = {
+    restore_first: "请先恢复原厂策略",
+    shutdown_voltage_rollback_unconfirmed: "回滚结果待确认，请重新读取状态"
+  };
+  if (kv && kv.DETAIL) return base + " (" + (detailMap[kv.DETAIL] || kv.DETAIL) + ")";
   return base;
 }
 
@@ -202,6 +215,7 @@ export function openExternal(scheme, fallback, label) {
   }
   var settled = false;
   var timers = [];
+  var amFailRe = /Error|Exception|does not exist|Unable to find|Activity class|not found/i;
 
   function done() {
     settled = true;
@@ -209,39 +223,67 @@ export function openExternal(scheme, fallback, label) {
     timers.length = 0;
   }
 
+  function navFallbackWindow() {
+    var w = null;
+    try {
+      w = window.open(fb, "_blank", "noopener");
+    } catch (e) {}
+    if (!w) {
+      try { location.href = fb; } catch (e2) {}
+    }
+  }
+
+  function openBrowserOnly() {
+    if (hasKsu()) {
+      execAsync("am start -a android.intent.action.VIEW -d " + shQuote(fb) + " 2>&1", 8000).then(function (r) {
+        var outErr = String((r && r.out) || "") + String((r && r.err) || "");
+        if (r && r.code === 0 && !amFailRe.test(outErr)) return;
+        navFallbackWindow();
+      }, navFallbackWindow);
+    } else {
+      navFallbackWindow();
+    }
+  }
+
   function toFallback() {
     if (settled) return;
     done();
+    openBrowserOnly();
+    notifyToast("未能唤起 App，已尝试改用浏览器打开" + (label ? "（" + label + "）" : ""));
+  }
+
+  function tryTopNavigation() {
     try {
-      window.open(fb, "_blank", "noopener");
+      location.href = s;
     } catch (e) {
-      try { location.href = fb; } catch (e2) {}
+      toFallback();
+      return;
     }
-    notifyToast("未能唤起 App，已改用浏览器打开" + (label ? "（" + label + "）" : ""));
+    // 若页面仍在前台（没被切走），1.5s 后回退浏览器
+    timers.push(setTimeout(function () {
+      if (document.hidden) { done(); return; }
+      toFallback();
+    }, 1500));
+  }
+
+  // scheme 本身就是 https 链接时只打开浏览器一次，不重复跳转也不误报
+  if (/^https:\/\//i.test(s)) {
+    openBrowserOnly();
+    return;
   }
 
   // ① 通过 root shell 调 am start（参数统一单引号转义）
   if (hasKsu()) {
     execAsync("am start -a android.intent.action.VIEW -d " + shQuote(s) + " 2>&1", 8000).then(function (r) {
       var outErr = String((r && r.out) || "") + String((r && r.err) || "");
-      if (r && r.code === 0 && !/Error:/i.test(outErr)) { done(); return; }
-      toFallback();
-    })["catch"](function () { toFallback(); });
+      if (r && r.code === 0 && !amFailRe.test(outErr)) { done(); return; }
+      tryTopNavigation();
+    })["catch"](tryTopNavigation);
     return;
   }
 
   // ② 顶层导航到 scheme
-  try {
-    location.href = s;
-  } catch (e) {
-    toFallback();
-    return;
-  }
-  // 若页面仍在前台（没被切走），1.5s 后回退浏览器
-  timers.push(setTimeout(function () {
-    if (document.hidden) { done(); return; }
-    toFallback();
-  }, 1500));
+  tryTopNavigation();
 }
 
 /* ================= V2.4.2 阶段 C / V3.4.0 扩展：APK 壳能力封装 ================= */
@@ -373,12 +415,14 @@ export function getShellAppIcon(pkg) {
     if (window.ksu && typeof window.ksu.getAppIconBase64 === "function") {
       var uri = String(window.ksu.getAppIconBase64(clean) || "");
       var valid = uri.indexOf("data:image/") === 0 ? uri : "";
-      if (appIconCacheCount >= 256) {
-        appIconCache = {};
-        appIconCacheCount = 0;
+      if (valid) {
+        if (appIconCacheCount >= 256) {
+          appIconCache = {};
+          appIconCacheCount = 0;
+        }
+        appIconCache[clean] = valid;
+        appIconCacheCount++;
       }
-      appIconCache[clean] = valid;
-      appIconCacheCount++;
       return valid;
     }
   } catch (e) {}

@@ -3,6 +3,7 @@
 // Packages redacted status/nodes/diag/snapshot, votable/config/state/logs, recent valid CSVs,
 // and whitelist-filtered charging kernel dmesg lines for issue reporting.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -191,28 +192,67 @@ pub struct BundleReport {
     pub dmesg_lines: usize,
 }
 
-fn diag_out_dir(env: &SysEnv) -> PathBuf {
+fn diag_out_candidates(env: &SysEnv) -> Vec<PathBuf> {
     if cfg!(test) {
-        return env.export_dir.clone();
+        if let Some(v) = std::env::var("MHT_DIAG_OUT_DIR")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+        {
+            let primary = PathBuf::from(v);
+            if primary != env.export_dir {
+                return vec![primary, env.export_dir.clone()];
+            }
+            return vec![primary];
+        }
+        return vec![env.export_dir.clone()];
     }
+    let mut dirs = Vec::new();
     if let Some(v) = std::env::var("MHT_DIAG_OUT_DIR")
         .ok()
         .filter(|v| !v.trim().is_empty())
     {
-        return PathBuf::from(v);
-    }
-    let d = PathBuf::from("/sdcard/Download");
-    if d.is_dir() {
-        d
+        dirs.push(PathBuf::from(v));
     } else {
-        env.export_dir.clone()
+        let d = PathBuf::from("/sdcard/Download");
+        if d.is_dir() {
+            dirs.push(d);
+        }
     }
+    if !dirs.contains(&env.export_dir) {
+        dirs.push(env.export_dir.clone());
+    }
+    dirs
 }
 
 fn is_secret_key(k: &str) -> bool {
-    let l = k.to_ascii_lowercase();
+    let trimmed = k
+        .trim()
+        .trim_matches(|c: char| matches!(c, '"' | '\'' | '[' | ']' | '{' | '}' | '(' | ')'));
+    if trimmed.is_empty() {
+        return false;
+    }
+    let l = trimmed.to_ascii_lowercase();
+    if l == "sn" || l.ends_with("_sn") || l.ends_with("-sn") || l.ends_with(".sn") {
+        return true;
+    }
     [
-        "serialno", "ssid", "psk", "password", "passwd", "token", "cookie", "secret", "auth",
+        "serialno",
+        "serial_no",
+        "battery_sn",
+        "imei",
+        "imsi",
+        "iccid",
+        "meid",
+        "android_id",
+        "bssid",
+        "ssid",
+        "psk",
+        "password",
+        "passwd",
+        "token",
+        "cookie",
+        "secret",
+        "auth",
     ]
     .iter()
     .any(|w| l.contains(w))
@@ -223,9 +263,13 @@ fn is_mac(s: &str) -> bool {
         return false;
     }
     let b = s.as_bytes();
+    let sep = b[2];
+    if sep != b':' && sep != b'-' {
+        return false;
+    }
     for (idx, &c) in b.iter().enumerate() {
         let ok = if idx % 3 == 2 {
-            c == b':'
+            c == sep
         } else {
             c.is_ascii_hexdigit()
         };
@@ -246,13 +290,16 @@ fn redact_digits(s: &str) -> String {
             while i < b.len() && b[i].is_ascii_digit() {
                 i += 1;
             }
-            if (15..=17).contains(&(i - start)) {
+            let len = i - start;
+            let seg = &s[start..i];
+            // 15–17 位（IMEI/IMSI）或 89 开头的 18–20 位（ICCID）统一脱敏。
+            let is_iccid = (18..=20).contains(&len) && seg.starts_with("89");
+            if (15..=17).contains(&len) || is_iccid {
                 out.push_str("[REDACTED]");
             } else {
-                out.push_str(&s[start..i]);
+                out.push_str(seg);
             }
         } else {
-            // 原样复制到下一个 ASCII 数字或字符串结尾；起点与终点都在 char 边界
             let start = i;
             while i < b.len() && !b[i].is_ascii_digit() {
                 i += 1;
@@ -263,28 +310,223 @@ fn redact_digits(s: &str) -> String {
     out
 }
 
+/// 版本号/ROM/内核属性行上下文识别（豁免类似 `16.0.3.200` / `6.6.118.1` 的四段版本号被误判为 IPv4）。
+fn is_version_context_line(line: &str) -> bool {
+    let low = line.to_ascii_lowercase();
+    [
+        "ro.build.",
+        "ro.vendor.oplus.rom",
+        "ro.oplus.version",
+        "ro.system.build",
+        "ro.product.build",
+        "coloros",
+        "realmeui",
+        "oxygenos",
+        "vermagic",
+        "ota_",
+        "ota ",
+        "ota:",
+        "_build=",
+        "_kernel=",
+        "linux version ",
+        "mod_version=",
+        "shell_version",
+        "display.id",
+        "incremental",
+    ]
+    .iter()
+    .any(|kw| low.contains(kw))
+}
+
+fn parse_ipv4_at(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut pos = start;
+    for oct in 0..4 {
+        let d_start = pos;
+        while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+            pos += 1;
+        }
+        let d_len = pos - d_start;
+        if d_len == 0 || d_len > 3 {
+            return None;
+        }
+        if d_len > 1 && bytes[d_start] == b'0' {
+            return None;
+        }
+        let mut val = 0u32;
+        for &b in &bytes[d_start..pos] {
+            val = val * 10 + u32::from(b - b'0');
+        }
+        if val > 255 {
+            return None;
+        }
+        if oct < 3 {
+            if pos >= bytes.len() || bytes[pos] != b'.' {
+                return None;
+            }
+            pos += 1;
+        }
+    }
+    Some(pos)
+}
+
+fn redact_ipv4_in_line(line: &str) -> String {
+    if is_version_context_line(line) {
+        return line.to_string();
+    }
+    let b = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0usize;
+    while i < b.len() {
+        if b[i].is_ascii_digit() {
+            let prev_blocks = i > 0
+                && (b[i - 1].is_ascii_alphanumeric()
+                    || matches!(b[i - 1], b'.' | b'_' | b'-'));
+            if !prev_blocks {
+                if let Some(end) = parse_ipv4_at(b, i) {
+                    let next_blocks = end < b.len()
+                        && (b[end].is_ascii_alphanumeric()
+                            || matches!(b[end], b'.' | b'_' | b'('));
+                    let prefix_low = line[..i].trim_end().to_ascii_lowercase();
+                    let word_ver = [
+                        "version", "ver", "build", "rom", "ota", "kernel", "release", "osrel",
+                    ]
+                    .iter()
+                    .any(|w| {
+                        prefix_low.ends_with(w)
+                            || prefix_low.ends_with(&format!("{}=", w))
+                            || prefix_low.ends_with(&format!("{}:", w))
+                    });
+                    if !next_blocks && !word_ver {
+                        out.push_str("[REDACTED]");
+                        i = end;
+                        continue;
+                    }
+                }
+            }
+        }
+        if let Some(ch) = line[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn is_key_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
+}
+
+/// 逐段扫描单行中所有 `key=val`、`key="val"`、`"key":"val"`、`key: val` 敏感键值并原地脱敏值段。
+fn redact_kv_segments(line: &str) -> String {
+    // 整行单键值快路径（左侧无空白且命中敏感键名）：整值脱敏。
+    if let Some(eq) = line.find('=') {
+        let left = line[..eq].trim();
+        if !left.is_empty()
+            && !left.chars().any(char::is_whitespace)
+            && is_secret_key(left)
+            && !line[eq + 1..].contains('=')
+        {
+            return format!("{}=[REDACTED]", &line[..eq]);
+        }
+    }
+
+    let b = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut copied_until = 0usize;
+    let mut i = 0usize;
+
+    while i < b.len() {
+        if b[i] == b'=' || b[i] == b':' {
+            let sep = b[i];
+            // 向左找键名（跳过可选引号与空白）
+            let mut k_end = i;
+            while k_end > copied_until && b[k_end - 1].is_ascii_whitespace() {
+                k_end -= 1;
+            }
+            let quoted_key = k_end > copied_until && matches!(b[k_end - 1], b'"' | b'\'');
+            if quoted_key {
+                k_end -= 1;
+            }
+            let mut k_start = k_end;
+            while k_start > copied_until && is_key_char(b[k_start - 1]) {
+                k_start -= 1;
+            }
+            // `:` 仅在 JSON 引号键或明确独立词边界且后接值时作为键值分隔（防时间戳 12:34:56 与 MAC）
+            let valid_colon = sep != b':'
+                || quoted_key
+                || (k_start < k_end
+                    && (k_start == 0 || b[k_start - 1].is_ascii_whitespace() || matches!(b[k_start - 1], b',' | b';' | b'{' | b'[')));
+            if valid_colon && k_start < k_end && is_secret_key(&line[k_start..k_end]) {
+                let mut v_start = i + 1;
+                while v_start < b.len() && (b[v_start] == b' ' || b[v_start] == b'\t') {
+                    // `=` 后若直接空格说明是空值加下一段，不跨越空格吞下一段
+                    if sep == b'=' {
+                        break;
+                    }
+                    v_start += 1;
+                }
+                let v_end = if v_start < b.len() && (b[v_start] == b'"' || b[v_start] == b'\'') {
+                    let q = b[v_start];
+                    let mut p = v_start + 1;
+                    while p < b.len() {
+                        if b[p] == b'\\' && p + 1 < b.len() {
+                            p += 2;
+                            continue;
+                        }
+                        if b[p] == q {
+                            p += 1;
+                            break;
+                        }
+                        p += 1;
+                    }
+                    p
+                } else {
+                    let mut p = v_start;
+                    while p < b.len()
+                        && !b[p].is_ascii_whitespace()
+                        && !matches!(b[p], b',' | b';' | b'&' | b'}' | b']' | b')')
+                    {
+                        p += 1;
+                    }
+                    p
+                };
+                out.push_str(&line[copied_until..v_start]);
+                out.push_str("[REDACTED]");
+                copied_until = v_end;
+                i = v_end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out.push_str(&line[copied_until..]);
+    out
+}
+
 fn redact_emails(s: &str) -> String {
     s.split_whitespace()
         .map(|w| {
-            if w.contains('@') && w.contains('.') {
-                "[REDACTED]"
-            } else {
-                w
+            let clean = w.trim_matches(|c: char| matches!(c, '<' | '>' | '"' | '\'' | ',' | ';' | '(' | ')'));
+            if let Some((user, dom)) = clean.split_once('@') {
+                if !user.is_empty() && dom.contains('.') && !dom.starts_with('.') && !dom.ends_with('.') {
+                    return "[REDACTED]";
+                }
             }
+            w
         })
         .collect::<Vec<_>>()
         .join(" ")
 }
 
-/// 统一脱敏单行：serialno/SSID/PSK/密码/token/cookie/secret/auth、15–17 位数字、MAC、邮箱。
+/// 统一脱敏单行：行首及行中段敏感键值、冒号/连字符 MAC、15–17 位 IMEI/IMSI 与 89 开头 ICCID、IPv4（豁免版本号）、邮箱。
 pub fn redact_line(line: &str) -> String {
-    if let Some(eq) = line.find('=').filter(|&eq| is_secret_key(&line[..eq])) {
-        return format!("{}=[REDACTED]", &line[..eq]);
-    }
-    let mut s = String::with_capacity(line.len());
+    let kv_redacted = redact_kv_segments(line);
+    let mut s = String::with_capacity(kv_redacted.len());
     let mut i = 0;
-    while i < line.len() {
-        if line
+    while i < kv_redacted.len() {
+        if kv_redacted
             .get(i..i.saturating_add(17))
             .is_some_and(is_mac)
         {
@@ -292,8 +534,7 @@ pub fn redact_line(line: &str) -> String {
             i += 17;
             continue;
         }
-        // 按 UTF-8 字符边界前进，原样复制
-        if let Some(ch) = line[i..].chars().next() {
+        if let Some(ch) = kv_redacted[i..].chars().next() {
             s.push(ch);
             i += ch.len_utf8();
         } else {
@@ -301,7 +542,142 @@ pub fn redact_line(line: &str) -> String {
         }
     }
     let s = redact_digits(&s);
+    let s = redact_ipv4_in_line(&s);
     redact_emails(&s)
+}
+
+/// 单次诊断包导出会话内的第三方应用包名与中文名稳定代号匿名器（`app_001` / `[APP_NAME_001]`）。
+#[derive(Default)]
+pub(crate) struct PkgAnonymizer {
+    map: HashMap<String, usize>,
+}
+
+impl PkgAnonymizer {
+    pub(crate) fn is_exempt_system_pkg(pkg: &str) -> bool {
+        let p = pkg.trim();
+        if p.is_empty() || p == "-" || p == "none" || p == "unknown" || !p.contains('.') {
+            return true;
+        }
+        p == "android"
+            || [
+                "com.android.",
+                "com.oplus.",
+                "com.coloros.",
+                "com.oneplus.",
+                "com.heytap.",
+                "com.nearme.",
+                "com.realme.",
+                "com.qualcomm.",
+                "com.qti.",
+                "com.mediatek.",
+                "com.google.android.",
+                "com.menghua.",
+            ]
+            .iter()
+            .any(|pfx| p.starts_with(pfx))
+    }
+
+    pub(crate) fn alias_pkg(&mut self, pkg: &str) -> String {
+        let p = pkg.strip_suffix(".apk").unwrap_or(pkg).trim();
+        if Self::is_exempt_system_pkg(p) {
+            return pkg.trim().to_string();
+        }
+        let next = self.map.len() + 1;
+        let id = *self.map.entry(p.to_string()).or_insert(next);
+        format!("app_{:03}", id)
+    }
+
+    pub(crate) fn alias_pkg_and_name(&mut self, pkg: &str) -> (String, String) {
+        let p = pkg.strip_suffix(".apk").unwrap_or(pkg).trim();
+        if Self::is_exempt_system_pkg(p) {
+            return (pkg.trim().to_string(), "[SYSTEM_APP]".to_string());
+        }
+        let next = self.map.len() + 1;
+        let id = *self.map.entry(p.to_string()).or_insert(next);
+        (format!("app_{:03}", id), format!("[APP_NAME_{:03}]", id))
+    }
+
+    /// 脱敏状态与日志文本中的 `APP_CHARGE_FG_PKG=`、`FG_PKG=`、`fg=` 包名字段。
+    pub(crate) fn anonymize_status_or_log(&mut self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        for raw_line in text.lines() {
+            if let Some(rest) = raw_line.strip_prefix("APP_CHARGE_FG_PKG=") {
+                out.push_str("APP_CHARGE_FG_PKG=");
+                out.push_str(&self.alias_pkg(rest.trim()));
+                out.push('\n');
+                continue;
+            }
+            if let Some(rest) = raw_line.strip_prefix("FG_PKG=") {
+                out.push_str("FG_PKG=");
+                out.push_str(&self.alias_pkg(rest.trim()));
+                out.push('\n');
+                continue;
+            }
+            if raw_line.contains("fg=") {
+                let replaced: Vec<String> = raw_line
+                    .split_whitespace()
+                    .map(|tok| {
+                        if let Some(pkg) = tok.strip_prefix("fg=") {
+                            format!("fg={}", self.alias_pkg(pkg))
+                        } else {
+                            tok.to_string()
+                        }
+                    })
+                    .collect();
+                out.push_str(&replaced.join(" "));
+                out.push('\n');
+                continue;
+            }
+            out.push_str(raw_line);
+            out.push('\n');
+        }
+        out
+    }
+
+    /// 脱敏 `touch_rules.conf` / `app_charge_rules.conf`（保留右侧档位，左侧第三方包名映射为稳定 `app_NNN`）。
+    pub(crate) fn anonymize_rule_conf(&mut self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        for raw_line in text.lines() {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                out.push_str(raw_line);
+                out.push('\n');
+                continue;
+            }
+            let val_part = trimmed.split('#').next().unwrap_or(trimmed).trim();
+            if let Some((k, v)) = val_part.split_once('=') {
+                out.push_str(&self.alias_pkg(k.trim()));
+                out.push('=');
+                out.push_str(v.trim());
+                out.push('\n');
+            } else {
+                out.push_str(raw_line);
+                out.push('\n');
+            }
+        }
+        out
+    }
+
+    /// 脱敏 `app_names.conf`（包名与用户自定义/抓取的中文应用名双匿名化）。
+    pub(crate) fn anonymize_app_names_conf(&mut self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        for raw_line in text.lines() {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                out.push_str(raw_line);
+                out.push('\n');
+                continue;
+            }
+            if let Some((k, _)) = trimmed.split_once('=') {
+                let (alias_k, alias_v) = self.alias_pkg_and_name(k.trim());
+                out.push_str(&alias_k);
+                out.push('=');
+                out.push_str(&alias_v);
+                out.push('\n');
+            }
+        }
+        out
+    }
 }
 
 /// 统一脱敏（逐行）。
@@ -881,15 +1257,30 @@ pub fn export_diag_bundle(
     selected_csv: Option<&str>,
     include_dmesg: bool,
 ) -> Result<BundleReport, &'static str> {
-    let out_dir = diag_out_dir(env);
-    fs::create_dir_all(&out_dir).map_err(|_| "mkdir_failed")?;
+    let out_candidates = diag_out_candidates(env);
     let tmp = env.log_dir.join(format!(".diag_tmp_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     for sub in ["02_state", "04_config", "05_logs", "06_csv"] {
         fs::create_dir_all(tmp.join(sub)).map_err(|_| "tmp_dir_unavailable")?;
     }
 
-    let status_txt = cmd_status(env);
+    // V3.6.0 MHT-P2-PRIV（D04）：先预注册用户规则中的第三方包名建立包内稳定代号 app_001..，
+    // 确保 02_state/status.txt、.state、日志与 04_config/*_rules.conf 保持关联且不泄露真实包名/中文名。
+    let mut pkg_anon = PkgAnonymizer::default();
+    let raw_touch_rules = read_full(&env.mod_dir.join("touch_rules.conf"));
+    let raw_app_charge_rules = read_full(&env.mod_dir.join("app_charge_rules.conf"));
+    let raw_app_names = read_full(&env.mod_dir.join("app_names.conf"));
+    let anon_touch_rules = raw_touch_rules
+        .as_deref()
+        .map(|t| pkg_anon.anonymize_rule_conf(t));
+    let anon_app_charge_rules = raw_app_charge_rules
+        .as_deref()
+        .map(|t| pkg_anon.anonymize_rule_conf(t));
+    let anon_app_names = raw_app_names
+        .as_deref()
+        .map(|t| pkg_anon.anonymize_app_names_conf(t));
+
+    let status_txt = pkg_anon.anonymize_status_or_log(&cmd_status(env));
     let recon_txt = run_recon(env);
     let nodes_txt = cmd_nodes(env);
     let diag_txt = cmd_diag(env);
@@ -1011,8 +1402,13 @@ pub fn export_diag_bundle(
         let content = read_full(&env.log_dir.join(name))
             .or_else(|| read_full(&env.mod_dir.join(name)));
         if let Some(txt) = content {
+            let body = if name == ".state" {
+                pkg_anon.anonymize_status_or_log(&txt)
+            } else {
+                txt
+            };
             let dst = format!("02_state/{}", name.trim_start_matches('.'));
-            if write_redacted(&tmp, &dst, &txt) {
+            if write_redacted(&tmp, &dst, &body) {
                 files += 1;
             }
         }
@@ -1063,33 +1459,28 @@ pub fn export_diag_bundle(
             files += 1;
         }
     }
-    for (src, name) in [
+    for (anon_txt, name) in [
+        (anon_touch_rules.as_deref(), "04_config/touch_rules.conf"),
         (
-            env.mod_dir.join("touch_rules.conf"),
-            "04_config/touch_rules.conf",
-        ),
-        (
-            env.mod_dir.join("app_charge_rules.conf"),
+            anon_app_charge_rules.as_deref(),
             "04_config/app_charge_rules.conf",
         ),
-        (
-            env.mod_dir.join("app_names.conf"),
-            "04_config/app_names.conf",
-        ),
+        (anon_app_names.as_deref(), "04_config/app_names.conf"),
     ] {
-        if read_full(&src).is_some_and(|txt| write_redacted(&tmp, name, &txt)) {
+        if anon_txt.is_some_and(|txt| write_redacted(&tmp, name, txt)) {
             files += 1;
         }
     }
 
     if let Some(log) = read_tail_text(&env.log_file(), 400) {
+        let log_anon = pkg_anon.anonymize_status_or_log(&log);
         let name = env
             .log_file()
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or(crate::sys::LOG_FILE)
             .to_string();
-        if write_redacted(&tmp, &format!("05_logs/{}", name), &log) {
+        if write_redacted(&tmp, &format!("05_logs/{}", name), &log_anon) {
             files += 1;
         }
     }
@@ -1104,7 +1495,7 @@ pub fn export_diag_bundle(
     let mut csv_count = 0usize;
     for (bn, path) in pick_non_empty_csvs(env, selected_csv)
         .into_iter()
-        .take(2)
+        .take(MAX_RECENT_CSVS + usize::from(selected_csv.is_some()))
     {
         if read_csv_text(&path)
             .is_some_and(|txt| write_redacted(&tmp, &format!("06_csv/{}", bn), &txt))
@@ -1141,25 +1532,47 @@ pub fn export_diag_bundle(
 
     let ts = format_compact_ts();
     let out_name = format!("menghua-tempo-diag-{}.tar.gz", ts);
-    let out_path = out_dir.join(&out_name);
-    let tmp_out = out_dir.join(format!(".{}.tmp.{}", out_name, std::process::id()));
-    let status = Command::new(find_cmd("tar"))
-        .arg("-czf")
-        .arg(&tmp_out)
-        .arg("-C")
-        .arg(&tmp)
-        .arg(".")
-        .status();
-    let ok = matches!(status, Ok(s) if s.success());
+    let mut last_err: &'static str = "mkdir_failed";
+    let mut final_out_path: Option<PathBuf> = None;
+
+    for out_dir in &out_candidates {
+        if fs::create_dir_all(out_dir).is_err() {
+            last_err = "mkdir_failed";
+            continue;
+        }
+        let out_path = out_dir.join(&out_name);
+        let tmp_out = out_dir.join(format!(".{}.tmp.{}", out_name, std::process::id()));
+        // 先行写探测确保目标目录在当前挂载命名空间/FUSE 下真实可写；不可写立即回退 env.export_dir。
+        if fs::write(&tmp_out, b"").is_err() {
+            last_err = "archive_failed";
+            continue;
+        }
+        let _ = fs::remove_file(&tmp_out);
+        let status = Command::new(find_cmd("tar"))
+            .arg("-czf")
+            .arg(&tmp_out)
+            .arg("-C")
+            .arg(&tmp)
+            .arg(".")
+            .status();
+        if !matches!(status, Ok(s) if s.success()) {
+            let _ = fs::remove_file(&tmp_out);
+            last_err = "archive_failed";
+            continue;
+        }
+        if fs::rename(&tmp_out, &out_path).is_err() {
+            let _ = fs::remove_file(&tmp_out);
+            last_err = "rename_failed";
+            continue;
+        }
+        final_out_path = Some(out_path);
+        break;
+    }
+
     let _ = fs::remove_dir_all(&tmp);
-    if !ok {
-        let _ = fs::remove_file(&tmp_out);
-        return Err("archive_failed");
-    }
-    if fs::rename(&tmp_out, &out_path).is_err() {
-        let _ = fs::remove_file(&tmp_out);
-        return Err("rename_failed");
-    }
+    let Some(out_path) = final_out_path else {
+        return Err(last_err);
+    };
     let bytes = fs::metadata(&out_path)
         .map(|m| m.len() as usize)
         .unwrap_or(0);

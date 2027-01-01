@@ -2,7 +2,10 @@ package com.menghua.tempo;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.net.Uri;
@@ -56,6 +59,20 @@ public final class MainActivity extends Activity {
     private static final String TAG_WEBVIEW = "TempoWebView";
     private static final int REQ_POST_NOTIFICATIONS = 20402;
     private static final int REQ_FILE_CHOOSER = 20500;
+    static final int PERM_TARGET_NONE = 0;
+    static final int PERM_TARGET_LIVE_NOTIFY = 1;
+    static final int PERM_TARGET_PLUG_SUMMARY = 2;
+    /** WebView 本地资源安全响应头：内联脚本/样式与 data/blob 图标放行，框架与对象一律隔离。 */
+    private static final String CSP_HEADER =
+            "default-src 'self'; "
+                    + "script-src 'self' 'unsafe-inline'; "
+                    + "style-src 'self' 'unsafe-inline'; "
+                    + "img-src 'self' data: blob:; "
+                    + "font-src 'self' data:; "
+                    + "connect-src 'self' https://github.com https://raw.githubusercontent.com "
+                    + "https://objects.githubusercontent.com https://cdn.jsdelivr.net; "
+                    + "frame-src 'none'; child-src 'none'; object-src 'none'; "
+                    + "base-uri 'self'; form-action 'none';";
 
     private FrameLayout root;
     private WebView webView;
@@ -70,7 +87,12 @@ public final class MainActivity extends Activity {
 
     private int lastTop = -1;
     private int lastBottom = -1;
+    private int lastIme = -1;
     private volatile String pendingNavTarget = null;
+    private volatile boolean pageLoaded = false;
+    private volatile int hostBackdropColor = 0;
+    private volatile int pendingNotifPermTarget = PERM_TARGET_NONE;
+    private BroadcastReceiver hostPowerReceiver;
     private boolean backInterceptActive = false;
     private boolean predictiveBackEnabled = true;
     private Object registeredBackCallback = null;
@@ -113,7 +135,7 @@ public final class MainActivity extends Activity {
 
     private void dispatchPendingNavTargetJs() {
         final String t = pendingNavTarget;
-        if (t == null || webView == null) {
+        if (!pageLoaded || t == null || webView == null) {
             return;
         }
         pendingNavTarget = null;
@@ -172,12 +194,19 @@ public final class MainActivity extends Activity {
     void applyHostBackdrop(boolean isDark, boolean isAmoled) {
         int c = isDark ? (isAmoled ? Color.BLACK : Color.parseColor("#0E152B"))
                 : Color.parseColor("#EBF4FA");
+        hostBackdropColor = c;
         if (root != null) {
             root.setBackgroundColor(c);
         }
         if (webView != null) {
             webView.setBackgroundColor(c);
         }
+    }
+
+    /** 当前宿主容器底色：优先沿用前端同步过的亮/暗/AMOLED 状态，避免系统配置变化覆写纯黑。 */
+    private int currentBackdropColor() {
+        int c = hostBackdropColor;
+        return c != 0 ? c : bgColor();
     }
 
     /**
@@ -203,11 +232,12 @@ public final class MainActivity extends Activity {
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         try {
+            int c = currentBackdropColor();
             if (root != null) {
-                root.setBackgroundColor(bgColor());
+                root.setBackgroundColor(c);
             }
             if (webView != null) {
-                webView.setBackgroundColor(bgColor());
+                webView.setBackgroundColor(c);
             }
             injectHostFontScaleJs();
         } catch (Throwable ignored) {
@@ -337,7 +367,7 @@ public final class MainActivity extends Activity {
         webView = new WebView(this);
         webView.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        webView.setBackgroundColor(bgColor());
+        webView.setBackgroundColor(currentBackdropColor());
 
         WebSettings s = webView.getSettings();
         s.setJavaScriptEnabled(true);
@@ -382,9 +412,10 @@ public final class MainActivity extends Activity {
 
             @Override
             public void onPageFinished(WebView view, String url) {
+                pageLoaded = true;
                 injectHostFontScaleJs();
                 if (lastTop >= 0 && lastBottom >= 0) {
-                    injectInsetsJs(lastTop, lastBottom);
+                    injectInsetsJs(lastTop, lastBottom, lastIme < 0 ? 0 : lastIme);
                 }
                 applyInsets();
                 dispatchPendingNavTargetJs();
@@ -472,6 +503,7 @@ public final class MainActivity extends Activity {
 
         root.removeAllViews();
         root.addView(webView);
+        pageLoaded = false;
         webView.loadUrl(START_URL);
         applyInsets();
     }
@@ -519,6 +551,7 @@ public final class MainActivity extends Activity {
             }
             Map<String, String> headers = new HashMap<String, String>();
             headers.put("Cache-Control", "no-store");
+            headers.put("Content-Security-Policy", CSP_HEADER);
             String mime = mimeOf(path);
             return new WebResourceResponse(
                     mime, isTextMime(mime) ? "UTF-8" : null, 200, "OK", headers, new FileInputStream(f));
@@ -560,6 +593,7 @@ public final class MainActivity extends Activity {
     private static WebResourceResponse notFound() {
         Map<String, String> headers = new HashMap<String, String>();
         headers.put("Cache-Control", "no-store");
+        headers.put("Content-Security-Policy", CSP_HEADER);
         byte[] body = "<meta charset='utf-8'><body style='font:14px sans-serif;color:#6B6B70;padding:24px'>"
                 .concat("<b>资源缺失</b><br><br>未找到请求的 WebUI 文件。<br>")
                 .concat("请确认「梦华萤律」主模块已正确安装，然后重启本应用。")
@@ -584,6 +618,7 @@ public final class MainActivity extends Activity {
             "/debug_ramdisk/su",
             "/sbin/su",
             "/data/adb/ksu/bin/su",
+            "/data/adb/ap/bin/su",
             "/system/xbin/su",
             "su"
     };
@@ -695,13 +730,19 @@ public final class MainActivity extends Activity {
     }
 
     private void updateInsets(WindowInsets insets) {
+        if (insets == null) {
+            return;
+        }
         int topPx;
         int bottomPx;
+        int imePx = 0;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             android.graphics.Insets sb = insets.getInsets(
                     WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
             topPx = sb.top;
             bottomPx = sb.bottom;
+            android.graphics.Insets ime = insets.getInsets(WindowInsets.Type.ime());
+            imePx = ime.bottom;
         } else {
             topPx = insets.getSystemWindowInsetTop();
             bottomPx = insets.getSystemWindowInsetBottom();
@@ -712,18 +753,25 @@ public final class MainActivity extends Activity {
         }
         int top = (int) Math.ceil(topPx / density);
         int bottom = (int) Math.ceil(bottomPx / density);
-        if (top == lastTop && bottom == lastBottom) {
+        int ime = (int) Math.ceil(imePx / density);
+        if (top == lastTop && bottom == lastBottom && ime == lastIme) {
             return;
         }
         lastTop = top;
         lastBottom = bottom;
-        injectInsetsJs(top, bottom);
+        lastIme = ime;
+        injectInsetsJs(top, bottom, ime);
     }
 
-    private void injectInsetsJs(int topCssPx, int bottomCssPx) {
+    /**
+     * 注入系统栏与软键盘 insets（CSS px）。
+     * --window-inset-ime 由前端 style.css 自行按 --ui-zoom 换算，Java 侧不重复除缩放比。
+     */
+    private void injectInsetsJs(int topCssPx, int bottomCssPx, int imeCssPx) {
         evalJs("(function(){var r=document.documentElement.style;"
                 + "r.setProperty('--window-inset-top','" + topCssPx + "px');"
                 + "r.setProperty('--window-inset-bottom','" + bottomCssPx + "px');"
+                + "r.setProperty('--window-inset-ime','" + imeCssPx + "px');"
                 + "})();");
     }
 
@@ -815,6 +863,16 @@ public final class MainActivity extends Activity {
     // ==================== 生命周期与通知权限 ====================
 
     void requestNotificationPermission() {
+        requestNotificationPermission(PERM_TARGET_LIVE_NOTIFY);
+    }
+
+    /**
+     * 按请求来源申请通知权限：仅「实时通知」或「拔线小结」其中之一被用户显式开启时才会触发，
+     * 授权结果只回写对应的偏好，避免仅开启拔线小结时无条件强开 KEY_LIVE_NOTIFY。
+     */
+    void requestNotificationPermission(final int target) {
+        final int t = (target == PERM_TARGET_PLUG_SUMMARY)
+                ? PERM_TARGET_PLUG_SUMMARY : PERM_TARGET_LIVE_NOTIFY;
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
@@ -822,10 +880,12 @@ public final class MainActivity extends Activity {
                     return;
                 }
                 try {
+                    pendingNotifPermTarget = t;
                     requestPermissions(
                             new String[] { "android.permission.POST_NOTIFICATIONS" },
                             REQ_POST_NOTIFICATIONS);
                 } catch (Throwable ignored) {
+                    pendingNotifPermTarget = PERM_TARGET_NONE;
                 }
             }
         });
@@ -838,14 +898,21 @@ public final class MainActivity extends Activity {
         if (requestCode != REQ_POST_NOTIFICATIONS) {
             return;
         }
+        int target = pendingNotifPermTarget;
+        pendingNotifPermTarget = PERM_TARGET_NONE;
         boolean granted = ShellState.hasNotifPermission(this);
         if (granted) {
             try {
-                ShellState.prefs(this).edit()
-                        .putBoolean(ShellState.KEY_LIVE_NOTIFY, true).commit();
+                if (target == PERM_TARGET_PLUG_SUMMARY) {
+                    ShellState.prefs(this).edit()
+                            .putBoolean(ShellState.KEY_PLUG_SUMMARY, true).commit();
+                } else if (target == PERM_TARGET_LIVE_NOTIFY) {
+                    ShellState.prefs(this).edit()
+                            .putBoolean(ShellState.KEY_LIVE_NOTIFY, true).commit();
+                }
             } catch (Throwable ignored) {
             }
-            if (ShellState.isPlugged(this)) {
+            if (target == PERM_TARGET_LIVE_NOTIFY && ShellState.isPlugged(this)) {
                 ShellState.startChargingService(this);
             }
         }
@@ -856,6 +923,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        registerHostPowerReceiver();
         try {
             if (ShellState.isLiveNotifyEnabled(this)
                     && ShellState.isPlugged(this)
@@ -868,6 +936,67 @@ public final class MainActivity extends Activity {
         evalJs("window.__menghuaShellSync && window.__menghuaShellSync();");
         dispatchPendingNavTargetJs();
         TempoWidgetProvider.requestAsyncUpdate(this, false);
+    }
+
+    @Override
+    protected void onPause() {
+        unregisterHostPowerReceiver();
+        super.onPause();
+    }
+
+    /**
+     * 前台动态接收插拔电广播：Android 8+ 起 ACTION_POWER_CONNECTED/DISCONNECTED 属被拦截的
+     * 静态隐式广播，这里由活跃 Activity 注册的合法动态接收器兜底刷新通知服务与桌面小组件。
+     */
+    private void registerHostPowerReceiver() {
+        try {
+            if (hostPowerReceiver != null) {
+                return;
+            }
+            hostPowerReceiver = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    if (intent == null || intent.getAction() == null) {
+                        return;
+                    }
+                    String a = intent.getAction();
+                    if (Intent.ACTION_POWER_CONNECTED.equals(a)) {
+                        try {
+                            if (ShellState.isLiveNotifyEnabled(MainActivity.this)
+                                    && ShellState.hasNotifPermission(MainActivity.this)
+                                    && ShellState.isPlugged(MainActivity.this)) {
+                                ShellState.startChargingService(MainActivity.this);
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                        TempoWidgetProvider.requestAsyncUpdate(getApplicationContext(), false);
+                    } else if (Intent.ACTION_POWER_DISCONNECTED.equals(a)) {
+                        ShellState.stopChargingService(MainActivity.this);
+                        TempoWidgetProvider.requestAsyncUpdate(getApplicationContext(), false);
+                    }
+                }
+            };
+            IntentFilter f = new IntentFilter();
+            f.addAction(Intent.ACTION_POWER_CONNECTED);
+            f.addAction(Intent.ACTION_POWER_DISCONNECTED);
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(hostPowerReceiver, f, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(hostPowerReceiver, f);
+            }
+        } catch (Throwable ignored) {
+            hostPowerReceiver = null;
+        }
+    }
+
+    private void unregisterHostPowerReceiver() {
+        try {
+            if (hostPowerReceiver != null) {
+                unregisterReceiver(hostPowerReceiver);
+            }
+        } catch (Throwable ignored) {
+        }
+        hostPowerReceiver = null;
     }
 
     void evalJs(String js) {
@@ -1046,6 +1175,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        unregisterHostPowerReceiver();
         unregisterNativeBackCallback();
         if (filePathCallback != null) {
             try {

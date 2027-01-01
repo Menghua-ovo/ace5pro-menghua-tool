@@ -47,6 +47,8 @@ import {
   appChargeProfileLabel,
   buildBatteryHistorySeries,
   buildPendingItems,
+  cellSeriesLabel,
+  chargeOffTileStates,
   buildReasonItems,
   computeEffectiveFontScale,
   formatHealthTextReport,
@@ -71,12 +73,15 @@ import {
   voteTypeLabel,
   voterClientLabel,
   parseHmStrict,
+  parseCsvSessionLines,
   pps55wViewState,
   protoPresetLabel,
   rectsIntersect,
+  resolveShutdownView,
   summarizeSetConfOutcome,
   summarizeWriteOutcome,
   validateNightWindow,
+  volumePendingState,
   zramLz4kdsState,
   zramSelftestItemState,
   zramSelftestOk,
@@ -672,9 +677,8 @@ var mainJava = readFileSync(join(apkJavaDir, "MainActivity.java"), "utf8");
 check("MainActivity implements onShowFileChooser", mainJava.indexOf("onShowFileChooser") >= 0 && mainJava.indexOf("onActivityResult") >= 0);
 check("MainActivity Java 8 zero lambda", mainJava.indexOf("->") < 0);
 var shellProp = readFileSync(join(rootDir, "apk", "shell.prop"), "utf8");
-check("shell.prop bumped to V2.5.2 / V2.5.3",
-  (shellProp.indexOf("versionName=V2.5.3") >= 0 && shellProp.indexOf("versionCode=20503") >= 0) ||
-  (shellProp.indexOf("versionName=V2.5.2") >= 0 && shellProp.indexOf("versionCode=20502") >= 0));
+check("shell.prop bumped to V2.5.4 (20504)",
+  shellProp.indexOf("versionName=V2.5.4") >= 0 && shellProp.indexOf("versionCode=20504") >= 0);
 
 check("ui-core exports layerBackDropQuiet", uiCoreText.indexOf("export function layerBackDropQuiet") >= 0);
 check("ui-core exposes __menghuaHandleBack", uiCoreText.indexOf("__menghuaHandleBack") >= 0);
@@ -767,15 +771,14 @@ check("all apk java zero method reference", javaMethodRef.length === 0, javaMeth
 var ksuJava = readFileSync(join(apkJavaDir, "KsuBridge.java"), "utf8");
 check("KsuBridge exposes syncSystemBars", ksuJava.indexOf("syncSystemBars") >= 0);
 var notifyJava = readFileSync(join(apkJavaDir, "ChargingNotifyService.java"), "utf8");
-["charge_limit", "app_bypass", "failsafe_latched", "low_temp", "adsp_assist", "waiting_hv"].forEach(function (ph) {
-  check("ChargingNotifyService phase " + ph, notifyJava.indexOf('"' + ph + '"') >= 0);
-});
 var shellStateJava = readFileSync(join(apkJavaDir, "ShellState.java"), "utf8");
+["charge_limit", "app_bypass", "failsafe_latched", "low_temp", "adsp_assist", "waiting_hv"].forEach(function (ph) {
+  check("ChargingNotifyService phase " + ph, shellStateJava.indexOf('"' + ph + '"') >= 0);
+});
 check("ShellState presets use UFCS_CAP_MAX and SVOOC_CAP_MAX", shellStateJava.indexOf('"UFCS_CAP_MAX"') >= 0 && shellStateJava.indexOf('"SVOOC_CAP_MAX"') >= 0);
 var manifestXml = readFileSync(join(rootDir, "apk", "AndroidManifest.xml"), "utf8");
-check("AndroidManifest version 20502 / 20503",
-  (manifestXml.indexOf('android:versionCode="20503"') >= 0 && manifestXml.indexOf('android:versionName="V2.5.3"') >= 0) ||
-  (manifestXml.indexOf('android:versionCode="20502"') >= 0 && manifestXml.indexOf('android:versionName="V2.5.2"') >= 0));
+check("AndroidManifest version 20504 (V2.5.4)",
+  manifestXml.indexOf('android:versionCode="20504"') >= 0 && manifestXml.indexOf('android:versionName="V2.5.4"') >= 0);
 var nightTheme = readFileSync(join(rootDir, "apk", "res", "values-night", "themes.xml"), "utf8");
 check("values-night theme disables light status bar", nightTheme.indexOf("windowLightStatusBar") >= 0 && nightTheme.indexOf("false") >= 0);
 check("values-night theme uses transparent system bars", nightTheme.indexOf('name="android:statusBarColor">@android:color/transparent') >= 0 && nightTheme.indexOf('name="android:navigationBarColor">@android:color/transparent') >= 0);
@@ -902,25 +905,30 @@ var thZeroOff = formatTrueHealthSummary({
 });
 check("4E zero-offset marks no offset and explains 2800 mV", thZeroOff.rawSohText.indexOf("当前无补偿偏移") >= 0 && thZeroOff.explainText.indexOf("2800 mV") >= 0 && thZeroOff.explainText.indexOf("低于设备树补偿起算档") >= 0);
 
-// V3.3.0 / V3.5.0 / V3.5.1 元数据与更新日志对齐门禁
+// V3.3.0 / V3.5.0 / V3.5.1 / V3.5.2 元数据与更新日志对齐门禁
 var modProp330 = readFileSync(join(rootDir, "module.prop"), "utf8");
 var cargoToml330 = readFileSync(join(rootDir, "Cargo.toml"), "utf8");
 var sysRs330 = readFileSync(join(rootDir, "src", "rust", "sys.rs"), "utf8");
 var cl330 = readFileSync(join(rootDir, "changelog", "V3.3.0.md"), "utf8");
 var cl350 = readFileSync(join(rootDir, "changelog", "V3.5.0.md"), "utf8");
 var cl351 = readFileSync(join(rootDir, "changelog", "V3.5.1.md"), "utf8");
+var cl352 = readFileSync(join(rootDir, "changelog", "V3.5.2.md"), "utf8");
 var fullCl330 = readFileSync(join(rootDir, "CHANGELOG.md"), "utf8");
-check("module.prop version aligned (V3.5.1 / 30501)",
-  modProp330.indexOf("version=V3.5.1") >= 0 && modProp330.indexOf("versionCode=30501") >= 0);
-check("Cargo.toml version aligned (3.5.1)",
-  cargoToml330.indexOf('version = "3.5.1"') >= 0);
-check("sys.rs MODULE_VERSION aligned (v3.5.1)",
-  sysRs330.indexOf('pub const MODULE_VERSION: &str = "v3.5.1";') >= 0);
+check("module.prop version aligned (V3.5.2 / 30502)",
+  modProp330.indexOf("version=V3.5.2") >= 0 && modProp330.indexOf("versionCode=30502") >= 0);
+check("Cargo.toml version aligned (3.5.2)",
+  cargoToml330.indexOf('version = "3.5.2"') >= 0);
+check("sys.rs MODULE_VERSION aligned (v3.5.2)",
+  sysRs330.indexOf('pub const MODULE_VERSION: &str = "v3.5.2";') >= 0);
 check("V3.3.0 changelog exists and covers highlights", cl330.indexOf("V3.3.0（30300）") >= 0 && cl330.indexOf("V2.5.2（20502）") >= 0 && fullCl330.indexOf("## V3.3.0") >= 0);
 check("V3.5.0 changelog exists and covers highlights", cl350.indexOf("V3.5.0（30500）") >= 0 && cl350.indexOf("V2.5.3（20503）") >= 0 && fullCl330.indexOf("## V3.5.0") >= 0);
 check("V3.5.1 changelog exists (CN manager + EN/CN CHANGELOG)",
   cl351.indexOf("V3.5.1（30501）") >= 0 &&
-  fullCl330.indexOf("## V3.5.1") >= 0 &&
+  fullCl330.indexOf("## V3.5.1") >= 0);
+check("V3.5.2 changelog exists (CN manager + EN/CN CHANGELOG)",
+  cl352.indexOf("V3.5.2（30502）") >= 0 &&
+  cl352.indexOf("V2.5.4（20504）") >= 0 &&
+  fullCl330.indexOf("## V3.5.2") >= 0 &&
   fullCl330.indexOf("### English") >= 0 &&
   fullCl330.indexOf("### 简体中文") >= 0);
 
@@ -1027,7 +1035,7 @@ check("4B FORM_FIELDS PD_WIRED_ICL_MA default 2200", !!formMap.PD_WIRED_ICL_MA &
 check("4B FORM_FIELDS PD_WIRED_FCC_MA default 2200", !!formMap.PD_WIRED_FCC_MA && formMap.PD_WIRED_FCC_MA[4] === 2200);
 check("4B tuning FORM_LIMITS PD_WIRED", tuningText.indexOf("PD_WIRED_ICL_MA: { min: 1000, max: 3000 }") >= 0 && tuningText.indexOf("PD_WIRED_FCC_MA: { min: 1000, max: 4500 }") >= 0);
 check("4B PHASE_MAP has pd_boost", !!PHASE_MAP.pd_boost && PHASE_MAP.pd_boost.cls === "ok");
-check("4B ChargingNotifyService has pd_boost", notifyJava.indexOf('"pd_boost"') >= 0);
+check("4B ChargingNotifyService has pd_boost", shellStateJava.indexOf('"pd_boost"') >= 0);
 ["pdBoostCard", "pdBoostPill", "pdBoostSwitch", "pdBoostHint", "pdBoostFold", "pdBoostFields", "inPdWiredIcl", "inPdWiredFcc"].forEach(function (id) {
   check("4B HTML id=" + id, htmlText.indexOf('id="' + id + '"') >= 0);
 });
@@ -1171,7 +1179,7 @@ check("4F B06 sharecode rejects 256 and accepts 512", !validateShareValue("ZRAM_
 check("4F B06 HTML and main.js enforce 512 min", htmlText.indexOf('min="512" max="32768"') >= 0 && mainJsText.indexOf("mb < 512 || mb > 32768") >= 0);
 
 // B11 / B12 / ERR_MAP
-check("4F B11 distinguishes failsafe latch vs breaker in PHASE_MAP, overview and APK", PHASE_MAP.failsafe.text === "过压锁存停充" && PHASE_MAP.failsafe_latched.text === "过压熔断退回" && ovText.indexOf('fsMode === "breaker"') >= 0 && notifyJavaText.indexOf('"过压熔断退回"') >= 0);
+check("4F B11 distinguishes failsafe latch vs breaker in PHASE_MAP, overview and APK", PHASE_MAP.failsafe.text === "过压锁存停充" && PHASE_MAP.failsafe_latched.text === "过压熔断退回" && ovText.indexOf('fsMode === "breaker"') >= 0 && shellStateJava.indexOf('"过压熔断退回"') >= 0);
 check("4F B12 TFG unsampled and KO_ABI readback", ovText.indexOf("parseTfgState") >= 0 && ovText.indexOf("未采样") >= 0 && ovText.indexOf("d.KO_ABI") >= 0);
 check("4F ERR_MAP covers sync_failed/restore_failed/apply_failed", constText.indexOf("sync_failed:") >= 0 && constText.indexOf("restore_failed:") >= 0 && constText.indexOf("apply_failed:") >= 0);
 
@@ -1783,6 +1791,191 @@ check("V3.5.0 webui wrapper scripts self-heal chmod 0755 & emit structured core_
   }) &&
   constText.indexOf("core_missing:") >= 0 &&
   constText.indexOf("core_not_executable:") >= 0);
+
+/* ---- N04：V3.6.0 五组自动化防回退门禁 ---- */
+var n04DomIds = {};
+var n04IdRe = /\bid="([^"]+)"/g;
+var n04Im;
+while ((n04Im = n04IdRe.exec(htmlText)) !== null) n04DomIds[n04Im[1]] = true;
+var n04MissTargets = SETTING_REGISTRY.filter(function (s) {
+  return !s.targetElId || !n04DomIds[s.targetElId];
+}).map(function (s) { return s.id + "->" + (s.targetElId || "(empty)"); });
+check("N04 G1 SETTING_REGISTRY targetElId all exist in index.html",
+  n04MissTargets.length === 0, n04MissTargets.join(","));
+
+function n04StripCssComments(css) {
+  return css.replace(/\/\*[\s\S]*?\*\//g, function (m) { return m.replace(/[^\n]/g, " "); });
+}
+function n04CssBalanced(css) {
+  var s = n04StripCssComments(css);
+  var depth = 0;
+  for (var i = 0; i < s.length; i++) {
+    if (s[i] === "{") depth++;
+    else if (s[i] === "}") {
+      depth--;
+      if (depth < 0) return false;
+    }
+  }
+  return depth === 0;
+}
+function n04CssRules(css) {
+  var s = n04StripCssComments(css);
+  var stack = [];
+  var rules = [];
+  var start = 0;
+  for (var i = 0; i < s.length; i++) {
+    var c = s[i];
+    if (c === "{") {
+      stack.push({ header: s.slice(start, i).trim(), bodyStart: i + 1 });
+      start = i + 1;
+    } else if (c === "}") {
+      if (stack.length) {
+        var f = stack.pop();
+        var body = s.slice(f.bodyStart, i);
+        if (f.header && f.header.charAt(0) !== "@" && body.indexOf("{") < 0) {
+          rules.push({ selector: f.header.replace(/\s+/g, " "), body: body });
+        }
+      }
+      start = i + 1;
+    }
+  }
+  return rules;
+}
+var n04StyleRules = n04CssRules(styleCss);
+var n04MatRules = n04CssRules(materialCss);
+check("N04 G2a style.css & material.css braces balanced",
+  n04CssBalanced(styleCss) && n04CssBalanced(materialCss));
+
+var n04Defs = {};
+var n04AllCss = styleCss + "\n" + materialCss;
+var n04DefRe = /(--[A-Za-z0-9_-]+)\s*:/g;
+var n04Dm;
+while ((n04Dm = n04DefRe.exec(n04AllCss)) !== null) n04Defs[n04Dm[1]] = true;
+while ((n04Dm = n04DefRe.exec(htmlText)) !== null) n04Defs[n04Dm[1]] = true;
+for (var n04Fi = 0; n04Fi < files.length; n04Fi++) {
+  var n04Js = readFileSync(join(jsDir, files[n04Fi]), "utf8");
+  var n04SetRe = /setProperty\(\s*["'](--[A-Za-z0-9_-]+)["']/g;
+  while ((n04Dm = n04SetRe.exec(n04Js)) !== null) n04Defs[n04Dm[1]] = true;
+}
+var n04JavaSetRe = /setProperty\(\s*'(--[A-Za-z0-9_-]+)'/g;
+while ((n04Dm = n04JavaSetRe.exec(mainJava)) !== null) n04Defs[n04Dm[1]] = true;
+var n04UndefVars = [];
+var n04VarRe = /var\(\s*(--[A-Za-z0-9_-]+)\s*\)/g;
+[["style.css", styleCss], ["material.css", materialCss]].forEach(function (pair) {
+  var re = new RegExp(n04VarRe.source, "g");
+  var m;
+  while ((m = re.exec(pair[1])) !== null) {
+    if (!n04Defs[m[1]]) n04UndefVars.push(m[1] + "@" + pair[0]);
+  }
+});
+check("N04 G2b zero undefined CSS variables without fallback",
+  n04UndefVars.length === 0, n04UndefVars.slice(0, 20).join(",") + " total=" + n04UndefVars.length);
+
+var n04StatusRs = readFileSync(join(rootDir, "src", "rust", "webui", "status.rs"), "utf8");
+var n04OtaBackend = n04StatusRs.indexOf("OTA_ALERT=") >= 0;
+var n04PendingOtaOn = buildPendingItems({ CFG_CHARGE_ENABLE: "1", OTA_ALERT: "1" }, []);
+var n04PendingOtaOff = buildPendingItems({ CFG_CHARGE_ENABLE: "1", OTA_NEED_ACK: "1" }, []);
+check("N04 G3a OTA_ALERT wired and OTA_NEED_ACK removed",
+  n04OtaBackend &&
+  strategyText.indexOf("d.OTA_ALERT") >= 0 &&
+  strategyText.indexOf("OTA_NEED_ACK") < 0 &&
+  n04PendingOtaOn.some(function (x) { return x.id === "pending_ota"; }) &&
+  !n04PendingOtaOff.some(function (x) { return x.id === "pending_ota"; }));
+var n04CsvRs = readFileSync(join(rootDir, "src", "rust", "webui", "csv.rs"), "utf8");
+var n04Csv5 = parseCsvSessionLines(["CSV=a.csv|10|4500|41.5|4.32", "CSV=b.csv|5"]);
+var n04CsvSeries = buildBatteryHistorySeries(n04Csv5, "all", "cap", 1700000000000);
+check("N04 G3b CSV parser & csv.rs backend 5-column contract",
+  n04CsvRs.indexOf("CSV={}|{}|{}|{}|{}") >= 0 &&
+  n04CsvRs.indexOf('const CSV_CACHE_HEADER: &str = "#v3"') >= 0 &&
+  n04Csv5.length === 2 &&
+  n04Csv5[0].rows === 10 && n04Csv5[0].estCapMah === 4500 &&
+  n04Csv5[0].peakTempC === 41.5 && n04Csv5[0].peakVbatV === 4.32 &&
+  n04Csv5[1].rows === 5 && n04Csv5[1].estCapMah === 0 &&
+  n04CsvSeries.length === 1);
+check("N04 G3c cell series / shutdown / volume / charge-off pure helpers",
+  cellSeriesLabel({ CELL_SERIES: "1" }) === "1S" &&
+  cellSeriesLabel({ CELL_SERIES: "2" }) === "2S" &&
+  cellSeriesLabel({}) === "" &&
+  resolveShutdownView({ EFF_SHUTDOWN_VOLTAGE: "2750", EFF_SHUTDOWN_VOLTAGE_SRC: "votable", CFG_GAUGE_SHUTDOWN_VOLTAGE: "2800", CFG_SHUTDOWN_ENABLE: "1" }).mv === 2750 &&
+  resolveShutdownView({ EFF_SHUTDOWN_VOLTAGE: "2800", EFF_SHUTDOWN_VOLTAGE_SRC: "config_fallback", CFG_GAUGE_SHUTDOWN_VOLTAGE: "2800", CFG_SHUTDOWN_ENABLE: "1" }).real === false &&
+  volumePendingState(0, 50, false) === true &&
+  volumePendingState(30, 30, true) === false &&
+  chargeOffTileStates({ CFG_CHARGE_ENABLE: "0" }).length === 4 &&
+  chargeOffTileStates({ CFG_CHARGE_ENABLE: "0" }).every(function (t) { return t.tone === "offline"; }));
+
+var n04NoUnitStyle = styleCss.replace("--vh-unit: calc(1dvh / var(--ui-zoom, 1));", "");
+var n04VhRe = /(?:^|[^\w.-])\d*\.?\d+(?:d|s|l)?vh\b/i;
+check("N04 G4 zero bare vh/dvh outside --vh-unit definition",
+  styleCss.indexOf("--vh-unit: calc(1dvh / var(--ui-zoom, 1));") >= 0 &&
+  !n04VhRe.test(n04NoUnitStyle) && !n04VhRe.test(materialCss) && !n04VhRe.test(htmlText));
+
+var n04LabelRanges = [];
+var n04LblRe = /<label\b[^>]*>[\s\S]*?<\/label>/gi;
+var n04Lm;
+while ((n04Lm = n04LblRe.exec(htmlText)) !== null) {
+  n04LabelRanges.push([n04Lm.index, n04Lm.index + n04Lm[0].length]);
+}
+var n04ForIds = {};
+var n04ForRe = /<label\b[^>]*\bfor\s*=\s*["']([^"']+)["']/gi;
+while ((n04Lm = n04ForRe.exec(htmlText)) !== null) n04ForIds[n04Lm[1]] = true;
+var n04Unnamed = [];
+var n04InputRe = /<input\b[^>]*>/gi;
+while ((n04Lm = n04InputRe.exec(htmlText)) !== null) {
+  var n04Tag = n04Lm[0];
+  if (/\bhidden\b/i.test(n04Tag) || /\btype\s*=\s*["']hidden["']/i.test(n04Tag)) continue;
+  var n04IdM = /\bid\s*=\s*["']([^"']+)["']/i.exec(n04Tag);
+  var n04Id = n04IdM ? n04IdM[1] : "";
+  var n04Pos = n04Lm.index;
+  var n04Named = /\baria-label\s*=\s*["'][^"']+["']/i.test(n04Tag) ||
+    /\baria-labelledby\s*=\s*["'][^"']+["']/i.test(n04Tag) ||
+    (n04Id && n04ForIds[n04Id]) ||
+    n04LabelRanges.some(function (p) { return p[0] < n04Pos && p[1] > n04Pos; });
+  if (!n04Named) n04Unnamed.push(n04Id || ("line " + n04Pos));
+}
+check("N04 G5a visible inputs have accessible labels",
+  n04Unnamed.length === 0, n04Unnamed.join(","));
+
+var n04BtnRe = /<button\b[^>]*>[\s\S]*?<\/button>/gi;
+var n04BtnCount = 0;
+var n04BadBtn = [];
+while ((n04Lm = n04BtnRe.exec(htmlText)) !== null) {
+  n04BtnCount++;
+  var n04Open = /<button\b[^>]*>/i.exec(n04Lm[0])[0];
+  if (!/\btype\s*=/.test(n04Open)) { n04BadBtn.push("type"); continue; }
+  if (/\baria-label\s*=|\baria-labelledby\s*=/.test(n04Open)) continue;
+  var n04Body = n04Lm[0].slice(n04Open.length, n04Lm[0].length - 9).replace(/<[^>]+>/g, "").replace(/&[^;]+;/g, " ").trim();
+  if (!n04Body) n04BadBtn.push("name");
+}
+check("N04 G5b all buttons have type and accessible name",
+  n04BtnCount >= 250 && n04BadBtn.length === 0, n04BadBtn.slice(0, 5).join(","));
+
+var n04TouchJs = readFileSync(join(jsDir, "touch.js"), "utf8");
+var n04PickIdx = n04TouchJs.indexOf('className = "app-picker-item"');
+var n04PickSlice = n04TouchJs.slice(Math.max(0, n04PickIdx - 220), n04PickIdx + 500);
+check("N04 G5c app picker selector rows are buttons",
+  n04PickIdx >= 0 &&
+  /createElement\(\s*["']button["']\s*\)/.test(n04PickSlice) &&
+  /\.type\s*=\s*["']button["']/.test(n04PickSlice));
+
+var n04AmoledBad = n04StyleRules.filter(function (r) {
+  return r.selector.indexOf("tempo_mint") >= 0 && /--mx-bg\s*:/.test(r.body) &&
+    r.selector.indexOf(':not([data-theme="dark"])') >= 0 && r.selector.indexOf(".amoled-dark") < 0;
+}).length;
+var n04BadgeOverrideBad = n04StyleRules.filter(function (r) {
+  return r.selector.indexOf("tempo_mint") >= 0 && r.selector.indexOf(".card-head .badge") >= 0 &&
+    /var\(--tempo-grad\)/.test(r.body) && !/:not\(\.ok\)/.test(r.selector);
+}).length;
+check("N04 G5d tempo_mint AMOLED exclusion & semantic badge overrides",
+  n04AmoledBad === 0 && n04BadgeOverrideBad === 0,
+  "amoledBad=" + n04AmoledBad + " badgeBad=" + n04BadgeOverrideBad);
+
+var n04UiCore = readFileSync(join(jsDir, "ui-core.js"), "utf8");
+var n04Wp = readFileSync(join(jsDir, "wallpaper.js"), "utf8");
+var n04Bridge = readFileSync(join(jsDir, "bridge.js"), "utf8");
+check("N04 G5e unified AMOLED entry and shell quoting helpers",
+  n04UiCore.indexOf("export function applyAmoledDark") >= 0 &&
+  n04Wp.indexOf('classList.toggle("amoled-dark"') < 0 &&
+  n04Bridge.indexOf("export function shArgs") >= 0);
 
 if (failed > 0) {
   console.error("selftest: " + passed + " passed, " + failed + " failed");

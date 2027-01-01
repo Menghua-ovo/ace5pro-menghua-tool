@@ -180,6 +180,9 @@ public final class QuickTileService extends TileService {
             return;
         }
         renderFromStatus(after);
+        // 切档成功：联动热刷实时通知与桌面小组件，避免磁贴与通知/小组件状态不一致
+        ShellState.refreshChargingServiceIfRunning(this);
+        TempoWidgetProvider.requestAsyncUpdate(this, false);
     }
 
     private void refreshOnWorker() {
@@ -194,6 +197,8 @@ public final class QuickTileService extends TileService {
             return;
         }
         renderFromStatus(kv);
+        // 用户下拉通知栏展开磁贴时顺带同步桌面小组件（Android 8+ 静态插拔广播被拦截的兜底）
+        TempoWidgetProvider.pushLiveSnapshot(this, kv);
     }
 
     private Map<String, String> readStatus(String modDir) {

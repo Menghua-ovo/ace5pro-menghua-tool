@@ -6,6 +6,7 @@
 #define pr_fmt(fmt) "[HYB_ZRAM]" fmt
 
 #include <linux/kernel.h>
+#include <linux/err.h>
 #include <linux/device.h>
 #include <linux/sched/task.h>
 #include <linux/sched/debug.h>
@@ -17,8 +18,10 @@
 
 #include "../zram_drv.h"
 #include "../zram_drv_internal.h"
+#include "../sddc/crystal_sddc.h"
 
 #include "internal.h"
+#include "hybridswap.h"
 
 #ifdef CONFIG_FG_TASK_UID
 #include <linux/healthinfo/fg.h>
@@ -1897,6 +1900,10 @@ struct mem_cgroup *zram_get_memcg(struct zram *zram, u32 index)
 {
 	unsigned short mcg_id;
 
+	if (!zram || !zram->hs_swap || !zram->hs_swap->obj_table ||
+	    index >= (u32)zram->hs_swap->nr_objs)
+		return NULL;
+
 	mcg_id = hs_list_get_mcgid(obj_idx(zram->hs_swap, index),
 				   zram->hs_swap->obj_table);
 
@@ -3009,6 +3016,8 @@ static bool zram_test_skip(struct zram *zram, u32 index, struct mem_cgroup *mcg)
 		return true;
 	if (zram_test_flag(zram, index, ZRAM_SAME))
 		return true;
+	if (crystal_sddc_slot_allocated_locked(zram, index))
+		return true;
 	if (mcg != zram_get_memcg(zram, index))
 		return true;
 	if (!zram_get_obj_size(zram, index))
@@ -3095,6 +3104,7 @@ static void move_to_hybridswap(struct zram *zram, u32 index,
 
 	size = zram_get_obj_size(zram, index);
 
+	WARN_ON_ONCE(crystal_sddc_slot_allocated_locked(zram, index));
 	zram_clear_flag(zram, index, ZRAM_UNDER_WB);
 
 	zs_free_oplus(zram->mem_pool, zram_get_handle(zram, index));
@@ -3192,8 +3202,9 @@ static int move_to_zram(struct zram *zram, u32 index, struct io_extent *io_ext)
 		io_ext->pages[i] = NULL;
 	}
 	handle = hybridswap_zsmalloc(zram->mem_pool, size, io_ext->pool);
-	if (!handle) {
-		log_err("alloc handle failed, size = %d\n", size);
+	if (!handle || IS_ERR_VALUE(handle)) {
+		log_err("alloc handle failed, size = %d, err = %ld\n",
+			size, IS_ERR_VALUE(handle) ? PTR_ERR((void *)handle) : -ENOMEM);
 		return -ENOMEM;
 	}
 	dst = zs_map_object_oplus(zram->mem_pool, handle, ZS_MM_WO);
@@ -3633,6 +3644,7 @@ void hybridswap_zram_lru_del(struct zram *zram, u32 index)
 		zram_clear_flag(zram, index, ZRAM_WB);
 		zram_set_memcg(zram, index, 0);
 		zram_set_handle(zram, index, 0);
+		zram_set_obj_size(zram, index, 0);
 	} else {
 		zram_lru_del(zram, index);
 	}
@@ -4629,7 +4641,7 @@ void hybridswap_track(struct zram *zram, u32 index,
 
 	hybs = MEMCGRP_ITEM_DATA(memcg);
 	if (!hybs) {
-		hybs = hybridswap_cache_alloc(memcg, false, false);
+		hybs = hybridswap_cache_alloc(memcg, true, false);
 		if (!hybs) {
 			stat = hybridswap_get_stat_obj();
 			if (stat)
@@ -4646,13 +4658,30 @@ void hybridswap_track(struct zram *zram, u32 index,
 	}
 
 	hybridswap_zram_lru_add(zram, index, memcg);
+}
 
+void hybridswap_wakeup_swapd(void)
+{
 #ifdef CONFIG_HYBRIDSWAP_SWAPD
-	zram_slot_unlock(zram, index);
-	if (!hybridswapd_ops->zram_watermark_ok())
+	if (!hybridswap_core_enabled())
+		return;
+	if (hybridswapd_ops && !hybridswapd_ops->zram_watermark_ok())
 		hybridswapd_ops->wakeup_kthreads();
-	zram_slot_lock(zram, index);
 #endif
+}
+
+/*
+ * Detach a slot from hybridswap LRU under an already-held zram_slot_lock when
+ * SDDC takes ownership (REF/ALIAS/DELTA), before SDDC mutates handle/obj_size.
+ * Never drops zram_slot_lock and preserves exact memcg zram_stored_size.
+ */
+void hybridswap_sddc_untrack_locked(struct zram *zram, u32 index)
+{
+	if (!zram || !zram->hs_swap || !hybridswap_core_enabled())
+		return;
+	if (zram_test_flag(zram, index, ZRAM_WB))
+		return;
+	zram_lru_del(zram, index);
 }
 
 void hybridswap_untrack(struct zram *zram, u32 index)
@@ -5270,7 +5299,7 @@ static void hybridswap_fault2_stat(struct zram *zram, u32 index)
 static bool hybridswap_fault_out_check(struct zram *zram,
 				       u32 index, unsigned long *zentry)
 {
-	if (!hybridswap_core_enabled())
+	if (!zram || !zram->hs_swap || !hybridswap_core_enabled())
 		return false;
 
 	hybridswap_fault_stat(zram, index);

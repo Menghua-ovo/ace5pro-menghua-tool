@@ -160,19 +160,112 @@ pub(crate) fn merge_policy_key(current: &str, orig: Option<&str>) -> Option<Stri
     }
 }
 
-/// 去掉所有标签与空白后是否无任何实质内容（用于 `absent` 场景决定是否可删除文件）。
-fn is_xml_effectively_empty(xml: &str) -> bool {
-    let mut out = String::new();
-    let mut in_tag = false;
-    for c in xml.chars() {
-        match c {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => out.push(c),
-            _ => {}
+/// V3.6.0 MHT-P1-11（D02）：结构化 XML 实质为空判定（专用于 `absent` 场景决定是否可安全删除文件）。
+/// 仅当剥离空白、XML 声明 `<?...?>` 与注释 `<!--...-->` 后满足下列之一时返回 `true`：
+/// - 无任何元素标签且无文本；
+/// - 仅剩单个无子元素、无文本且不携带任何业务属性（如 `name=`/`value=`/`package=`）的空根容器标签（如 `<map/>`、`<map></map>`）。
+///
+/// 凡包含任何子元素（如 `<list><item name="foo" value="1"/></list>`）或属性节点一律返回 `false` 保留文件。
+pub(crate) fn is_xml_effectively_empty(xml: &str) -> bool {
+    let mut rest = xml.trim();
+    let mut root_name: Option<&str> = None;
+    let mut root_closed = false;
+
+    while !rest.is_empty() {
+        let trimmed = rest.trim_start();
+        if trimmed.is_empty() {
+            break;
         }
+        if !trimmed.starts_with('<') {
+            // 标签外出现任何非空白文本 → 非空
+            return false;
+        }
+        if trimmed.starts_with("<!--") {
+            let Some(end) = trimmed.find("-->") else {
+                return false;
+            };
+            rest = &trimmed[end + 3..];
+            continue;
+        }
+        if trimmed.starts_with("<?") {
+            let Some(end) = trimmed.find("?>") else {
+                return false;
+            };
+            rest = &trimmed[end + 2..];
+            continue;
+        }
+        if trimmed.starts_with("<![") {
+            return false;
+        }
+        let Some(gt) = trimmed.find('>') else {
+            return false;
+        };
+        let inside = trimmed[1..gt].trim();
+        if inside.is_empty() {
+            return false;
+        }
+        if let Some(close_name) = inside.strip_prefix('/') {
+            let cname = close_name.trim();
+            if root_closed || root_name != Some(cname) {
+                return false;
+            }
+            root_closed = true;
+            rest = &trimmed[gt + 1..];
+            continue;
+        }
+        // 出现第二个元素起始/自闭合标签（即存在子元素，含纯属性 `<item .../>`）→ 绝非空！
+        if root_name.is_some() {
+            return false;
+        }
+        let self_closing = inside.ends_with('/');
+        let body = inside.strip_suffix('/').unwrap_or(inside).trim();
+        let mut parts = body.split_whitespace();
+        let Some(tag_name) = parts.next().filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        // 检查根标签自身是否带有非命名空间/非版本号的业务属性（如单行 `<item name="x" value="1"/>`）
+        for attr in parts {
+            let key = attr.split('=').next().unwrap_or("").trim();
+            if !key.is_empty()
+                && key != "version"
+                && key != "encoding"
+                && key != "standalone"
+                && key != "xmlns"
+                && !key.starts_with("xmlns:")
+            {
+                return false;
+            }
+        }
+        // 单行根标签如 `<item .../>` 名字本身是数据项标签也保守保留
+        if matches!(
+            tag_name.to_ascii_lowercase().as_str(),
+            "item" | "string" | "boolean" | "int" | "long" | "float" | "set" | "entry"
+        ) {
+            return false;
+        }
+        root_name = Some(tag_name);
+        if self_closing {
+            root_closed = true;
+        }
+        rest = &trimmed[gt + 1..];
     }
-    out.trim().is_empty()
+
+    match root_name {
+        None => true,
+        Some(_) => root_closed,
+    }
+}
+
+fn restore_xml_owner_and_selinux(xml: &Path) {
+    let _ = Command::new(find_cmd("chown"))
+        .arg("system:system")
+        .arg(xml)
+        .output();
+    let _ = Command::new(find_cmd("chmod"))
+        .arg("0600")
+        .arg(xml)
+        .output();
+    let _ = Command::new(find_cmd("restorecon")).arg(xml).output();
 }
 
 // ───────────────────────── 薄 I/O ─────────────────────────
@@ -288,15 +381,7 @@ pub fn native_restore(env: &SysEnv, xml: &Path) -> bool {
                 if !written {
                     return false;
                 }
-                let _ = Command::new(find_cmd("chown"))
-                    .arg("system:system")
-                    .arg(xml)
-                    .output();
-                let _ = Command::new(find_cmd("chmod"))
-                    .arg("0600")
-                    .arg(xml)
-                    .output();
-                let _ = Command::new(find_cmd("restorecon")).arg(xml).output();
+                restore_xml_owner_and_selinux(xml);
             }
             "absent" => {
                 if xml.exists() && !xml.is_file() {
@@ -316,8 +401,11 @@ pub fn native_restore(env: &SysEnv, xml: &Path) -> bool {
                                     if fs::remove_file(xml).is_err() {
                                         return false;
                                     }
-                                } else if write_atomic(xml, &merged, 0o600, false).is_err() {
-                                    return false;
+                                } else {
+                                    if write_atomic(xml, &merged, 0o600, false).is_err() {
+                                        return false;
+                                    }
+                                    restore_xml_owner_and_selinux(xml);
                                 }
                             }
                             // 目标键不存在：保留系统新增的文件内容
@@ -560,6 +648,23 @@ pub(crate) fn step_hold_once(
     HoldStep::Continue(d.sleep_secs)
 }
 
+/// V3.6.0 MHT-P1-11（D02）：父守护已退出时，若曾注入 `dumpsys` 假 2% 电量，必须先复位并清标记。
+/// 返回 `true` 表示父守护已消亡、当前子循环应立即退出。
+pub(crate) fn handle_parent_gone(
+    env: &SysEnv,
+    parent_alive: bool,
+    dumpsys: &Path,
+    rt: &mut HoldRuntime,
+) -> bool {
+    if parent_alive {
+        return false;
+    }
+    if (rt.faked || faked_marker(env).is_file()) && reset_fake(env, dumpsys, rt) {
+        log_lb(env, "low_batt_hold reset dumpsys fake on parent exit");
+    }
+    true
+}
+
 /// 常驻低电驻留循环（由 `low-batt --parent <pid>` 拉起）。
 pub fn hold_loop(env: &SysEnv, parent_pid: u32, xml: &Path) -> i32 {
     let mut rt = HoldRuntime::default();
@@ -569,7 +674,7 @@ pub fn hold_loop(env: &SysEnv, parent_pid: u32, xml: &Path) -> i32 {
         &format!("low_batt_hold loop start (parent={})", parent_pid),
     );
     loop {
-        if parent_pid > 1 && !pid_alive(parent_pid) {
+        if parent_pid > 1 && handle_parent_gone(env, pid_alive(parent_pid), &dumpsys, &mut rt) {
             log_lb(
                 env,
                 &format!("low_batt_hold loop exit (parent {} gone)", parent_pid),
@@ -598,21 +703,37 @@ fn read_pid_file(env: &SysEnv) -> Option<u32> {
     read_trimmed(&pid_file(env)).and_then(|s| s.parse::<u32>().ok())
 }
 
+/// 纯函数：校验 `/proc/<pid>/cmdline` 是否确属本模块 `low-batt` 子守护（Fail-Closed：`None` 恒返 `false`）。
+pub(crate) fn low_batt_argv_is_ours(mod_dir: &str, argv: Option<&[String]>) -> bool {
+    let Some(args) = argv else {
+        return false;
+    };
+    crate::sys::classify_module_argv(mod_dir, args) == Some("low-batt")
+        && args.iter().any(|a| a.contains(mod_dir) || a == "low-batt")
+}
+
 fn pid_is_ours(pid: u32, env: &SysEnv) -> bool {
     if !pid_alive(pid) {
         return false;
     }
-    let md = env.mod_dir.to_string_lossy().to_string();
-    match read_proc_argv(pid) {
-        Some(argv) => argv.iter().any(|a| a.contains(&md)),
-        None => true,
-    }
+    let md = env.mod_dir.to_string_lossy();
+    let argv = read_proc_argv(pid);
+    low_batt_argv_is_ours(&md, argv.as_deref())
 }
 
 fn kill_stale(env: &SysEnv, pid: u32) {
+    if !pid_is_ours(pid, env) {
+        return;
+    }
+    send_signal(pid, 15);
+    for _ in 0..10 {
+        thread::sleep(Duration::from_millis(100));
+        if !pid_alive(pid) {
+            return;
+        }
+    }
+    // 1s 后二次校验确仍为我方 low-batt 进程才升级 SIGKILL，严防 PID 瞬间复用误杀其他进程。
     if pid_is_ours(pid, env) {
-        send_signal(pid, 15);
-        thread::sleep(Duration::from_secs(1));
         send_signal(pid, 9);
     }
 }

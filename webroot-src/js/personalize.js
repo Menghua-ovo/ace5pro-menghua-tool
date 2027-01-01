@@ -13,6 +13,7 @@ import { buildPendingItems, formatClockHm } from "./strategy.js";
 import { openSubpage } from "./subpages.js";
 import {
   applyAccent,
+  applyAmoledDark,
   applyFontScaleMode,
   applySubcardStyle,
   applyThemeMode,
@@ -556,15 +557,7 @@ function applyThemeCombo(combo) {
   if (!combo) return;
   applyUiStyle(combo.uiStyle || "miuix", false, true);
   applyThemeMode(combo.themeMode || "auto", false, true);
-  writeUiPref("mht_amoled_dark", combo.amoledDark === "1" ? "1" : "0");
-  if (document.documentElement) {
-    document.documentElement.classList.toggle("amoled-dark", combo.amoledDark === "1");
-  }
-  var amSw = $("amoledDarkSwitch");
-  if (amSw) {
-    amSw.classList.toggle("on", combo.amoledDark === "1");
-    amSw.setAttribute("aria-checked", combo.amoledDark === "1" ? "true" : "false");
-  }
+  applyAmoledDark(combo.amoledDark === "1");
   if (combo.themePreset === "tempo_mint") {
     applyThemePreset("tempo_mint", false, true);
   } else {

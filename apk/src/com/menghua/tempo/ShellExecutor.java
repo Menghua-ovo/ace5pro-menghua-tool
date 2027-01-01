@@ -31,6 +31,7 @@ public final class ShellExecutor {
             "/debug_ramdisk/su",        // Magisk
             "/sbin/su",                 // 老版本 Magisk
             "/data/adb/ksu/bin/su",     // KernelSU 自带
+            "/data/adb/ap/bin/su",      // APatch
             "/system/xbin/su",          // 传统位置
             "su",                       // 最后才依赖 PATH
     };
@@ -38,10 +39,12 @@ public final class ShellExecutor {
     /** 最近一次启动失败的详细信息，供 UI 展示。 */
     public static volatile String lastError = "";
 
-    private Process process;
-    private BufferedWriter stdin;
-    private BufferedReader stdout;
-    private String suPath;
+    private volatile Process process;
+    private volatile BufferedWriter stdin;
+    private volatile BufferedReader stdout;
+    private volatile String suPath;
+    /** 外部销毁标记：置位后 exec()/spawn() 一律不再拉起新的 su 进程。 */
+    private volatile boolean closed = false;
     private volatile int shellGen = 0;
     private final Object lock = new Object();
 
@@ -51,13 +54,22 @@ public final class ShellExecutor {
 
     public Result exec(String command, long timeoutMs) {
         synchronized (lock) {
+            if (closed) {
+                return new Result(-1, "", "shell_closed");
+            }
             if (!ensureShell()) {
                 return new Result(-1, "", "root_unavailable");
             }
 
             final Process p = process;
+            final BufferedWriter out = stdin;
+            final BufferedReader in = stdout;
+            if (p == null || out == null || in == null) {
+                return new Result(-1, "", "root_unavailable");
+            }
             final int gen = shellGen;
             final AtomicBoolean finished = new AtomicBoolean(false);
+            final AtomicBoolean timedOut = new AtomicBoolean(false);
             final String marker = MARKER_PREFIX + UUID.randomUUID().toString().replace("-", "") + "__";
 
             Thread watchdog = new Thread(new Runnable() {
@@ -69,11 +81,13 @@ public final class ShellExecutor {
                         return;
                     }
                     if (!finished.get()) {
+                        timedOut.set(true);
                         Log.w(TAG, "命令超时，强杀 shell");
                         try {
                             // 仅当仍是同一个 shell 实例时才杀，避免旧超时线程误杀新 shell
                             if (shellGen == gen) {
-                                p.destroyForcibly();
+                                // 关闭三条管道打破子孙进程继承 FD 造成的 readLine 永久阻塞
+                                resetShell();
                             }
                         } catch (Exception ignored) {
                         }
@@ -86,13 +100,13 @@ public final class ShellExecutor {
             try {
                 // 命令整体包在子 shell 中，哨兵另起一行输出（前置 \n），
                 // 避免命令末尾无换行或带 # 注释时哨兵拼在行尾导致匹配失败/假死。
-                stdin.write("(\n" + command + "\n)\n");
-                stdin.write("__mh_rc=$?; printf '\\n%s%s\\n' '" + marker + "' \"$__mh_rc\"\n");
-                stdin.flush();
+                out.write("(\n" + command + "\n)\n");
+                out.write("__mh_rc=$?; printf '\\n%s%s\\n' '" + marker + "' \"$__mh_rc\"\n");
+                out.flush();
 
                 StringBuilder sb = new StringBuilder();
                 String line;
-                while ((line = stdout.readLine()) != null) {
+                while ((line = in.readLine()) != null) {
                     if (line.startsWith(marker)) {
                         finished.set(true);
                         watchdog.interrupt();
@@ -109,15 +123,18 @@ public final class ShellExecutor {
                 finished.set(true);
                 watchdog.interrupt();
                 Log.w(TAG, "shell 意外关闭，输出长度=" + sb.length());
-                destroy();
+                resetShell();
                 return new Result(-1, sb.toString(), "shell_closed");
 
             } catch (Exception e) {
                 finished.set(true);
                 watchdog.interrupt();
                 Log.e(TAG, "读写 shell 失败: " + e, e);
-                destroy();
+                resetShell();
                 String msg = e.getMessage();
+                if (timedOut.get()) {
+                    return new Result(-1, "", "timeout");
+                }
                 return new Result(-1, "", msg == null ? e.getClass().getSimpleName() : msg);
             }
         }
@@ -131,6 +148,9 @@ public final class ShellExecutor {
     }
 
     private boolean ensureShell() {
+        if (closed) {
+            return false;
+        }
         if (process != null && process.isAlive()) {
             return true;
         }
@@ -158,11 +178,26 @@ public final class ShellExecutor {
     }
 
     private boolean spawn(String path) {
+        if (closed) {
+            return false;
+        }
         Process p = null;
         BufferedWriter w = null;
         BufferedReader r = null;
         try {
             p = new ProcessBuilder(path).redirectErrorStream(false).start();
+            if (closed) {
+                // 与 destroy() 竞态：启动后二次检查，命中立刻关流并强杀，杜绝孤儿 su
+                try { p.getOutputStream().close(); } catch (Exception ignored) {
+                }
+                try { p.getInputStream().close(); } catch (Exception ignored) {
+                }
+                try { p.getErrorStream().close(); } catch (Exception ignored) {
+                }
+                try { p.destroyForcibly(); } catch (Exception ignored) {
+                }
+                return false;
+            }
 
             w = new BufferedWriter(new OutputStreamWriter(p.getOutputStream(), "UTF-8"));
             r = new BufferedReader(new InputStreamReader(p.getInputStream(), "UTF-8"));
@@ -190,6 +225,17 @@ public final class ShellExecutor {
                 String em = path + " → probe_failed";
                 lastError = lastError.isEmpty() ? em : (lastError + "\n" + em);
                 Log.w(TAG, "su 探针失败: " + path);
+                try { w.close(); } catch (Exception ignored) {
+                }
+                try { r.close(); } catch (Exception ignored) {
+                }
+                try { p.destroyForcibly(); } catch (Exception ignored) {
+                }
+                return false;
+            }
+
+            if (closed) {
+                // 探针期间执行器已被销毁：不落盘新 shell，直接清理
                 try { w.close(); } catch (Exception ignored) {
                 }
                 try { r.close(); } catch (Exception ignored) {
@@ -263,13 +309,18 @@ public final class ShellExecutor {
         return ok.get();
     }
 
-    public void destroy() {
+    /**
+     * 重置当前 shell 实例（不置 closed）：自增代数、关闭三条管道并强杀进程。
+     * 供 exec() 内超时/异常分支调用，保证单次超时后下一次 exec 仍能重新拉起 su。
+     */
+    private void resetShell() {
         BufferedWriter w = stdin;
         BufferedReader r = stdout;
         Process p = process;
         stdin = null;
         stdout = null;
         process = null;
+        shellGen++;
         if (w != null) {
             try { w.close(); } catch (Exception ignored) {
             }
@@ -279,17 +330,23 @@ public final class ShellExecutor {
             }
         }
         if (p != null) {
-            try {
-                p.destroyForcibly();
-            } catch (Exception ignored) {
-            }
             try { p.getOutputStream().close(); } catch (Exception ignored) {
             }
             try { p.getInputStream().close(); } catch (Exception ignored) {
             }
             try { p.getErrorStream().close(); } catch (Exception ignored) {
             }
+            try {
+                p.destroyForcibly();
+            } catch (Exception ignored) {
+            }
         }
+    }
+
+    /** 外部销毁执行器：先置 closed 再重置 shell，不抢 lock（避免主线程等待在跑命令）。 */
+    public void destroy() {
+        closed = true;
+        resetShell();
     }
 
     /** 命令执行结果。 */

@@ -12,7 +12,8 @@ if [ -z "$MODDIR" ]; then
 fi
 CORE="$MODDIR/bin/menghua_core"
 if [ ! -x "$CORE" ]; then
-    # 兜底：核心缺失时也要清理内置 LZ4KDS 的 preinit 副本（含旧名遗留），重启 100% 还原原厂
+    # 兜底：核心缺失时先删 $MODDIR/preinit 再清理 metadata 副本并刷新 ksud，防止 ksud 把模块残余 preinit 重新刷回
+    rm -rf "$MODDIR/preinit" 2>/dev/null
     for _base in /metadata/vold/ksu/preinit /metadata/watchdog/ksu/preinit /metadata/ksu/preinit; do
         rm -rf "$_base/menghua_tempo" "$_base/menghua_ace5pro" 2>/dev/null
     done

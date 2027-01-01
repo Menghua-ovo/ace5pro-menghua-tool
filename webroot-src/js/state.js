@@ -32,6 +32,7 @@ export var state = {
   busy: false,
   statusLoadedOnce: false,
   statusFailed: false,
+  statusErrorText: "",
   lastStatusAt: 0,
   lastProtection: null,
   fontScaleMode: "system",
@@ -72,7 +73,8 @@ export var runtime = {
 export var hooks = {
   loadStatus: null,
   loadDiag: null,
-  onSubpageOpen: null
+  onSubpageOpen: null,
+  onAmoledApplied: null
 };
 
 /* UI 偏好读写（localStorage 不可用时静默回退） */

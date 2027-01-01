@@ -706,7 +706,7 @@ pub fn sync_algo_driven_preinit_paths(
                 },
             };
         }
-        match enable_builtin_preinit_with(env, gate, size, zram_algo) {
+        match enable_builtin_preinit_paths(env, gate, size, zram_algo, ksud, run_external) {
             Ok(()) => PreinitSyncOutcome {
                 synced: true,
                 action: "enabled",
@@ -867,6 +867,7 @@ fn chown_root(path: &Path) {
     }
 }
 
+#[allow(dead_code)]
 fn run_ksud_refresh(ksud: &Path) -> bool {
     if cfg!(test) {
         return true;
@@ -943,9 +944,29 @@ pub fn enable_builtin_preinit_with(
     size_mb: i64,
     algo: &str,
 ) -> Result<(), String> {
+    enable_builtin_preinit_paths(
+        env,
+        gate,
+        size_mb,
+        algo,
+        Path::new(KSUD_PATH),
+        !cfg!(test) && !env.dry_run,
+    )
+}
+
+/// 启用内置 preinit（`ksud` 路径可注入，失败时自动回滚新建的孤儿 `preinit/`）。
+pub fn enable_builtin_preinit_paths(
+    env: &SysEnv,
+    gate: &PreinitGateContext,
+    size_mb: i64,
+    algo: &str,
+    ksud: &Path,
+    run_external: bool,
+) -> Result<(), String> {
     let conf = render_preinit_conf(size_mb, algo).ok_or_else(|| "invalid_arg".to_string())?;
     check_preinit_gate(gate)?;
     let preinit_dir = env.mod_dir.join(PREINIT_DIR);
+    let had_conf_before = preinit_dir.join(PREINIT_CONF).is_file();
     let ko_src = install_ko_source(env, gate)?;
     fs::create_dir_all(&preinit_dir).map_err(|_| "preinit_dir_failed".to_string())?;
     set_mode(&preinit_dir, 0o755)?;
@@ -956,7 +977,7 @@ pub fn enable_builtin_preinit_with(
     chown_root(&preinit_dir);
     chown_root(&ko_dst);
     chown_root(&preinit_dir.join(PREINIT_CONF));
-    if !cfg!(test) && !env.dry_run {
+    if run_external {
         // V3.3.0 4G（B07）：刷新前写 pending 标记，ksud 成功核验后才删除。
         let _ = crate::sys::write_atomic(
             &refresh_pending_path(env),
@@ -964,12 +985,29 @@ pub fn enable_builtin_preinit_with(
             0o644,
             false,
         );
-        if !run_ksud_refresh(Path::new(KSUD_PATH)) {
+        if !run_ksud_refresh_at(ksud) {
+            if !had_conf_before {
+                // V3.6.0 MHT-P1-15：首次新建 preinit 遭遇 ksud 刷新失败时立即清理孤儿目录，
+                // 防止上层把 conf 回退为 zstd 后残留未生效的 preinit/ 造成永久脑裂。
+                let _ = fs::remove_dir_all(&preinit_dir);
+                let _ = fs::remove_file(refresh_pending_path(env));
+            }
             return Err("ksud_refresh_failed".to_string());
         }
         let _ = fs::remove_file(refresh_pending_path(env));
     }
     Ok(())
+}
+
+/// V3.6.0 MHT-P1-15：当 `preinit` 联动被门禁拒绝且 `ZRAM_ALGO` 已回退为非 `lz4kds` 算法时，
+/// 清理模块目录下残留的孤儿 `preinit/` 与待刷新标记，消除 `conf != preinit` 脑裂。
+pub fn cleanup_orphan_preinit_on_revert(env: &SysEnv) {
+    let preinit_dir = env.mod_dir.join(PREINIT_DIR);
+    if preinit_dir.exists() {
+        let _ = disable_builtin_preinit(env);
+        let _ = fs::remove_dir_all(&preinit_dir);
+    }
+    let _ = fs::remove_file(refresh_pending_path(env));
 }
 
 /// 热同步 preinit.conf（Fail-Closed：先校验白名单，非法则拒绝覆写）。

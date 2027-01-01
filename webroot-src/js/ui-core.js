@@ -11,6 +11,35 @@ var layerBackPending = null;
 var layerBackPendingTimer = 0;
 var layerBackQuietSkip = 0;
 var layerBackClosers = null;
+var layerBackGuards = {};
+var layerBackQuietCbs = [];
+
+export function registerLayerBackGuard(id, fn) {
+  layerBackGuards[id] = (typeof fn === "function") ? fn : null;
+}
+
+export function peekLayerBackId() {
+  return layerBackStack.length ? layerBackStack[layerBackStack.length - 1].id : null;
+}
+
+function runLayerBackGuard(id) {
+  var g = layerBackGuards[id];
+  if (typeof g !== "function") return false;
+  try { return g() === true; } catch (e) { return false; }
+}
+
+export function afterLayerBackQuiet(fn) {
+  if (typeof fn !== "function") return;
+  if (layerBackQuietSkip <= 0) { fn(); return; }
+  layerBackQuietCbs.push(fn);
+}
+
+function flushLayerBackQuietCbs() {
+  while (layerBackQuietSkip <= 0 && layerBackQuietCbs.length) {
+    var cb = layerBackQuietCbs.shift();
+    try { cb(); } catch (e) {}
+  }
+}
 
 function clearLayerBackPending() {
   layerBackPending = null;
@@ -96,18 +125,25 @@ export function bindLayerBack(closers) {
     clearLayerBackPending();
     if (layerBackQuietSkip > 0) {
       layerBackQuietSkip--;
+      if (layerBackQuietSkip <= 0) flushLayerBackQuietCbs();
       syncNativeBackIntercept();
       return;
     }
     var item = layerBackStack.pop();
     syncNativeBackIntercept();
     if (!item || !item.id) return;
+    if (runLayerBackGuard(item.id)) {
+      setTimeout(syncNativeBackIntercept, 40);
+      return;
+    }
     var fn = layerBackClosers && layerBackClosers[item.id];
     if (typeof fn === "function") fn();
     setTimeout(syncNativeBackIntercept, 40);
   });
   /* V3.2.0 / V3.3.0 4G：供 APK 壳返回手势同步查询并消费当前弹层/二级页/非首页 Tab；按顶层优先顺序兜底可见弹层 */
   window.__menghuaHandleBack = function () {
+    if (layerBackStack.length && runLayerBackGuard(layerBackStack[layerBackStack.length - 1].id)) return true;
+    if (!layerBackStack.length && state.subpage && runLayerBackGuard("subpage")) return true;
     if (layerBackStack.length) {
       var top = layerBackStack[layerBackStack.length - 1];
       if (top && layerBackRequestClose(top.id)) return true;
@@ -1037,6 +1073,21 @@ export function applyThemeMode(mode, notify, skipSync) {
   try { window.dispatchEvent(new CustomEvent("mht:appearance-change")); } catch (e) {}
 }
 
+/* AMOLED 状态唯一入口：键、DOM 类、开关、壁纸缓存与系统栏同步一次完成 */
+export function applyAmoledDark(on, opts) {
+  opts = opts || {};
+  var isOn = !!on;
+  writeUiPref("mht_amoled_dark", isOn ? "1" : "0");
+  var root = document.documentElement;
+  if (root) root.classList.toggle("amoled-dark", isOn);
+  setSwitch("amoledDarkSwitch", isOn);
+  if (typeof hooks.onAmoledApplied === "function") {
+    try { hooks.onAmoledApplied(isOn); } catch (e) {}
+  }
+  syncNativeSystemBars();
+  if (!opts.skipSync) scheduleUiPrefsSync();
+}
+
 /* APK 壳系统状态栏/导航栏底色与亮暗图标实时同步（特性探测；KSU 原生 WebUI 无此接口时静默跳过） */
 export function syncNativeSystemBars() {
   try {
@@ -1656,10 +1707,7 @@ export async function syncUiPrefsFromModule() {
   var p = res.prefs;
   if (p.uiStyle === "miuix" || p.uiStyle === "material") applyUiStyle(p.uiStyle, false, true);
   if (p.themeMode === "auto" || p.themeMode === "light" || p.themeMode === "dark") applyThemeMode(p.themeMode, false, true);
-  if (p.amoledDark === "1" || p.amoledDark === "0") {
-    writeUiPref("mht_amoled_dark", p.amoledDark);
-    if (document.documentElement) document.documentElement.classList.toggle("amoled-dark", p.amoledDark === "1");
-  }
+  if (p.amoledDark === "1" || p.amoledDark === "0") applyAmoledDark(p.amoledDark === "1", { skipSync: true });
   var isLegacyDefaultOnly = (!p.v || Number(p.v) < 3) && p.themePreset === "default" && String(p.accent || "").toLowerCase() === ACCENT_DEFAULT;
   if (p.themePreset === "tempo_mint" || isLegacyDefaultOnly || isTempoMintHex(p.accent)) {
     applyThemePreset("tempo_mint", false, true);
@@ -1711,10 +1759,11 @@ export function syncBottomSafePad() {
   if (!root || !root.style || typeof root.style.setProperty !== "function") return;
   var sb = $("saveBar");
   var sbH = 0;
+  var z = (state.uiZoom && isFinite(state.uiZoom) && state.uiZoom > 0) ? state.uiZoom : 1;
   if (sb && root.classList && root.classList.contains("has-save-bar")) {
     var rect = typeof sb.getBoundingClientRect === "function" ? sb.getBoundingClientRect() : null;
     var measured = (rect && rect.height) ? Math.ceil(rect.height) : (sb.offsetHeight || 68);
-    sbH = Math.max(60, measured);
+    sbH = Math.max(60, Math.ceil(measured / z));
   }
   root.style.setProperty("--save-bar-h", sbH + "px");
 
@@ -1723,7 +1772,6 @@ export function syncBottomSafePad() {
     if (typeof window !== "undefined" && window.visualViewport) {
       var vv = window.visualViewport;
       var diff = Math.round((window.innerHeight || 0) - (vv.height || 0) - (vv.offsetTop || 0));
-      var z = (state.uiZoom && isFinite(state.uiZoom) && state.uiZoom > 0) ? state.uiZoom : 1;
       if (diff > 60) kbInset = Math.round(diff / z);
     }
   } catch (e) {}

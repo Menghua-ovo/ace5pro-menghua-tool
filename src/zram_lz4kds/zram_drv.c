@@ -1390,6 +1390,16 @@ static void zram_free_page(struct zram *zram, size_t index)
 	unsigned long handle;
 	enum crystal_sddc_kind sddc_kind;
 
+#ifdef CONFIG_HYBRIDSWAP_CORE
+	/*
+	 * Must run first: hybridswap_untrack() may drop and re-acquire
+	 * zram_slot_lock while waiting for ZRAM_UNDER_WB/ZRAM_BATCHING_OUT.
+	 * Keep SDDC teardown and flag cleanup inside the unbroken lock
+	 * section that follows.
+	 */
+	hybridswap_untrack(zram, index);
+#endif
+
 	sddc_kind = crystal_sddc_slot_free_locked(zram, index,
 						  CRYSTAL_SDDC_RELEASE_OTHER);
 
@@ -1408,9 +1418,6 @@ static void zram_free_page(struct zram *zram, size_t index)
 		zram_clear_flag(zram, index, ZRAM_INCOMPRESSIBLE);
 
 	zram_set_priority(zram, index, 0);
-#ifdef CONFIG_HYBRIDSWAP_CORE
-	hybridswap_untrack(zram, index);
-#endif
 
 	if (zram_test_flag(zram, index, ZRAM_WB)) {
 		zram_clear_flag(zram, index, ZRAM_WB);
@@ -1509,6 +1516,13 @@ static int zram_read_page(struct zram *zram, struct page *page, u32 index,
 
 retry:
 	zram_slot_lock(zram, index);
+#ifdef CONFIG_HYBRIDSWAP_CORE
+	ret = hybridswap_fault_out(zram, index);
+	if (unlikely(ret)) {
+		zram_slot_unlock(zram, index);
+		goto err_out;
+	}
+#endif
 	if (!zram_test_flag(zram, index, ZRAM_WB)) {
 		if (crystal_sddc_slot_allocated_locked(zram, index)) {
 			/* read_page_locked() always drops the slot lock */
@@ -1531,6 +1545,7 @@ retry:
 				     parent);
 	}
 
+err_out:
 	/* Should NEVER happen. Return bio error if it does. */
 	if (WARN_ON(ret < 0))
 		pr_err("Decompression failed! err=%d, page=%u\n", ret, index);
@@ -1684,16 +1699,19 @@ out:
 		zram_set_handle(zram, index, handle);
 		zram_set_obj_size(zram, index, comp_len);
 	}
+	crystal_sddc_slot_stored_locked(zram, index);
+	crystal_sddc_job_key_locked(zram, index, &sddc_key);
 #ifdef CONFIG_HYBRIDSWAP_CORE
 	hybridswap_track(zram, index, page_memcg(page));
 #endif
-	crystal_sddc_slot_stored_locked(zram, index);
-	crystal_sddc_job_key_locked(zram, index, &sddc_key);
 	zram_slot_unlock(zram, index);
-	crystal_sddc_queue_observation(zram, &sddc_key);
 
 	/* Update stats */
 	atomic64_inc(&zram->stats.pages_stored);
+#ifdef CONFIG_HYBRIDSWAP_CORE
+	hybridswap_wakeup_swapd();
+#endif
+	crystal_sddc_queue_observation(zram, &sddc_key);
 	return ret;
 }
 
@@ -2178,12 +2196,21 @@ static void zram_destroy_comps(struct zram *zram)
 
 static void zram_reset_device(struct zram *zram)
 {
+	/*
+	 * Single lock hierarchy: sddc_lifecycle_lock -> init_lock.
+	 * Stop SDDC (flush_workqueue) before taking init_lock for write so an
+	 * in-flight SDDC observation worker calling down_read(&init_lock) can
+	 * never AB-BA deadlock with reset.
+	 */
+	mutex_lock(&zram->sddc_lifecycle_lock);
+	crystal_sddc_stop(zram);
 	down_write(&zram->init_lock);
 
 	zram->limit_pages = 0;
 
 	if (!init_done(zram)) {
 		up_write(&zram->init_lock);
+		mutex_unlock(&zram->sddc_lifecycle_lock);
 		return;
 	}
 
@@ -2191,10 +2218,7 @@ static void zram_reset_device(struct zram *zram)
 	part_stat_set_all(zram->disk->part0, 0);
 
 	/* I/O operation under all of CPU are done so let's free */
-	mutex_lock(&zram->sddc_lifecycle_lock);
-	crystal_sddc_stop(zram);
 	crystal_sddc_destroy(zram);
-	mutex_unlock(&zram->sddc_lifecycle_lock);
 
 	zram_meta_free(zram, zram->disksize);
 	zram->disksize = 0;
@@ -2206,6 +2230,7 @@ static void zram_reset_device(struct zram *zram)
 #endif
 	comp_algorithm_set(zram, ZRAM_PRIMARY_COMP, default_compressor);
 	up_write(&zram->init_lock);
+	mutex_unlock(&zram->sddc_lifecycle_lock);
 }
 
 /*
@@ -2320,6 +2345,9 @@ static ssize_t disksize_store(struct device *dev,
 	struct zcomp *comp;
 	struct zram *zram = dev_to_zram(dev);
 	bool sddc_enabled = false;
+	bool need_codec_test = false;
+	bool need_io_test = false;
+	bool disable_sddc = false;
 	int err;
 	u32 prio;
 
@@ -2338,6 +2366,7 @@ static ssize_t disksize_store(struct device *dev,
 		}
 	}
 
+	mutex_lock(&zram->sddc_lifecycle_lock);
 	down_write(&zram->init_lock);
 	if (init_done(zram)) {
 		pr_info("Cannot change disksize for initialized device\n");
@@ -2388,18 +2417,36 @@ static ssize_t disksize_store(struct device *dev,
 	 * Publish the resident SDDC manager last: it requires the primary
 	 * compressor to support delta operations and a non-zero size.  A
 	 * failure here must never abort device setup, zram just keeps ordinary
-	 * compression.
+	 * compression.  sddc_lifecycle_lock -> init_lock (write) are both held.
 	 */
-	mutex_lock(&zram->sddc_lifecycle_lock);
 	err = crystal_sddc_create(zram, zram->disksize >> PAGE_SHIFT);
-	mutex_unlock(&zram->sddc_lifecycle_lock);
 	if (err)
 		pr_warn("SDDC manager disabled for %s (%d)\n",
 			zram->disk->disk_name, err);
 	else
 		sddc_enabled = (zram->sddc != NULL);
 
-	up_write(&zram->init_lock);
+	if (zram->comp_algs[ZRAM_PRIMARY_COMP] &&
+	    !strcmp(zram->comp_algs[ZRAM_PRIMARY_COMP], "lz4kds")) {
+		need_codec_test = (READ_ONCE(selftest_codec) != 0);
+		need_io_test = sddc_enabled && !lz4kds_io_checked;
+		if (need_io_test)
+			lz4kds_io_checked = true;
+	}
+
+	if (!need_codec_test && !need_io_test) {
+		up_write(&zram->init_lock);
+		mutex_unlock(&zram->sddc_lifecycle_lock);
+		return len;
+	}
+
+	/*
+	 * Downgrade init_lock to read mode and drop sddc_lifecycle_lock so the
+	 * SDDC observation worker (down_read) can run during lz4kds_io_selftest
+	 * while concurrent reset_store() (down_write) is blocked against UAF.
+	 */
+	downgrade_write(&zram->init_lock);
+	mutex_unlock(&zram->sddc_lifecycle_lock);
 
 	/*
 	 * A runtime switch to lz4kds never went through the boot-time codec test,
@@ -2407,24 +2454,15 @@ static ssize_t disksize_store(struct device *dev,
 	 * algorithm in use was ever verified.  Re-run it here whenever lz4kds is
 	 * the active algorithm and the result is not a pass yet.
 	 */
-	if (zram->comp_algs[ZRAM_PRIMARY_COMP] &&
-	    !strcmp(zram->comp_algs[ZRAM_PRIMARY_COMP], "lz4kds") &&
-	    READ_ONCE(selftest_codec) != 0) {
+	if (need_codec_test) {
 		int codec_ret = lz4kds_codec_selftest();
 
 		WRITE_ONCE(selftest_codec, codec_ret);
 		if (codec_ret) {
 			pr_err("%s: lz4kds codec self test failed (%d), disabling SDDC\n",
 			       zram->disk->disk_name, codec_ret);
-			if (sddc_enabled) {
-				down_write(&zram->init_lock);
-				mutex_lock(&zram->sddc_lifecycle_lock);
-				crystal_sddc_stop(zram);
-				crystal_sddc_destroy(zram);
-				mutex_unlock(&zram->sddc_lifecycle_lock);
-				up_write(&zram->init_lock);
-				sddc_enabled = false;
-			}
+			disable_sddc = sddc_enabled;
+			need_io_test = false;
 		} else {
 			pr_info("%s: lz4kds codec self test passed\n",
 				zram->disk->disk_name);
@@ -2437,27 +2475,31 @@ static ssize_t disksize_store(struct device *dev,
 	 * Only the first device of the boot is checked, and a failure merely
 	 * drops SDDC - plain lz4kds keeps working.
 	 */
-	if (sddc_enabled && !lz4kds_io_checked &&
-	    zram->comp_algs[ZRAM_PRIMARY_COMP] &&
-	    !strcmp(zram->comp_algs[ZRAM_PRIMARY_COMP], "lz4kds")) {
-		int io_ret;
+	if (need_io_test) {
+		int io_ret = lz4kds_io_selftest(zram);
 
-		lz4kds_io_checked = true;
-		io_ret = lz4kds_io_selftest(zram);
 		WRITE_ONCE(selftest_io, io_ret);
 		if (io_ret) {
 			pr_err("%s: lz4kds IO self test failed (%d), disabling SDDC\n",
 			       zram->disk->disk_name, io_ret);
-			down_write(&zram->init_lock);
-			mutex_lock(&zram->sddc_lifecycle_lock);
-			crystal_sddc_stop(zram);
-			crystal_sddc_destroy(zram);
-			mutex_unlock(&zram->sddc_lifecycle_lock);
-			up_write(&zram->init_lock);
+			disable_sddc = true;
 		} else {
 			pr_info("%s: lz4kds IO self test passed\n",
 				zram->disk->disk_name);
 		}
+	}
+
+	up_read(&zram->init_lock);
+
+	if (disable_sddc) {
+		/* Stop SDDC without init_lock, then destroy under write lock. */
+		mutex_lock(&zram->sddc_lifecycle_lock);
+		crystal_sddc_stop(zram);
+		down_write(&zram->init_lock);
+		if (init_done(zram))
+			crystal_sddc_destroy(zram);
+		up_write(&zram->init_lock);
+		mutex_unlock(&zram->sddc_lifecycle_lock);
 	}
 
 	return len;
@@ -2467,6 +2509,7 @@ out_free_comps:
 	zram_meta_free(zram, disksize);
 out_unlock:
 	up_write(&zram->init_lock);
+	mutex_unlock(&zram->sddc_lifecycle_lock);
 	return err;
 }
 
@@ -3062,6 +3105,9 @@ static int __init zram_init(void)
 	return 0;
 
 out_error:
+#if IS_ENABLED(CONFIG_KCOMPRESSD)
+	kcompressd_exit();
+#endif
 	destroy_devices();
 	return ret;
 }
@@ -3072,6 +3118,9 @@ static void __exit zram_exit(void)
 	kcompressd_exit();
 #endif
 	destroy_devices();
+#ifdef CONFIG_HYBRIDSWAP
+	hybridswap_exit();
+#endif
 }
 
 module_init(zram_init);
