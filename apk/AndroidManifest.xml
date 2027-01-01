@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.menghua.tempo"
-    android:versionCode="20504"
-    android:versionName="V2.5.4">
+    android:versionCode="20505"
+    android:versionName="V2.5.5">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />

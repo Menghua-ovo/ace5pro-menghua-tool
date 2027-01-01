@@ -5,7 +5,7 @@
 ## 项目一句话
 
 **梦华萤律 · Menghua Tempo**（模块 `id=menghua_tempo`，原「梦华 Ace 5 Pro 工具箱」`menghua_ace5pro`；正式仓库 `Menghua-ovo/menghua-tempo`）：欧加系（一加 / OPPO / 真我）充电管理与系统调校 KernelSU / APatch / Magisk 模块，**一加 Ace 5 Pro（`PKR110`）旗舰深度定制**。
-采用「`PKR110` 深度定制 + 欧加 `oplus_chg` 54+ 机型运行时 `sysfs + Device Tree` 自动标定」双层架构：提供 5-KMI `cvchg.ko`（`ko_abi=10`）闭环恒压与温控（UFCS / PPS / SuperVOOC）、免改 DTBO 5A PPS（Hook G，或搭配离线硬件破限工具 **萤律 DTBO** 修改版 DTBO 解锁 5A PPS / 公版 UFCS 7A / 双模高刷）、固定档 9V PD 有线提速、自定义停充与夜间慢充、前台应用联动、本次协议互斥预设、亮屏 8A 快充、硅碳电池去虚标真健康反推、20 节点实时 Votable 选票透视、解容、亮屏/解锁自动恢复超频刷新率、触控采样率、媒体音量、通用 ZRAM（及 `PKR110` 物理硬锁专属内置双变体 `lz4kds` 单开关侧载与跨大版本 OTA 自愈）、防超级省电，附带 `5+20` 页 Schema 驱动分级 WebUI（默认「萤律青」主题与自定义双壁纸）及可选桌面客户端 **「萤律」**（`com.menghua.tempo`）。
+采用「`PKR110` 深度定制 + 欧加 `oplus_chg` 54+ 机型运行时 `sysfs + Device Tree` 自动标定」双层架构：提供 5-KMI `cvchg.ko`（`ko_abi=10`）闭环恒压与温控（UFCS / PPS / SuperVOOC）、免改 DTBO 5A PPS（Hook G，或搭配离线硬件破限工具 **萤律 DTBO** 修改版 DTBO 解锁 5A PPS / 公版 UFCS 7A / 双模高刷）、固定档 9V PD 有线提速、自定义停充与夜间慢充、前台应用联动、本次协议互斥预设、亮屏 8A 快充、硅碳电池去虚标真健康反推、20 节点实时 Votable 选票透视、解容、亮屏/解锁自动恢复超频刷新率、触控采样率、媒体音量、通用 ZRAM（及 `PKR110` 物理硬锁专属内置双变体 `lz4kds` 单开关侧载与跨大版本 OTA 自愈）、防超级省电，附带 `5+21` 页 Schema 驱动分级 WebUI（默认「萤律青」主题与自定义双壁纸）及可选桌面客户端 **「萤律」**（`com.menghua.tempo`）。
 
 ## 硬约束（红线，不要破）
 
@@ -48,7 +48,7 @@ src/rust/                     Rust 主控源码（Cargo.toml 零依赖；含 dev
 src/cvchg.c                   KO 源码（GPL-2.0-only，CVCHG_KO_ABI=10，同步上游安全加固）
 src/cvchg.symvers             真机实证 CRC 覆盖表
 src/legacy-shell-v242/        旧 V2.4.2 Shell 归档（不进发布 ZIP）
-apk/                          「萤律」Android 原生桌面客户端（com.menghua.tempo，shell.prop 独立版本 V2.5.4 + build.py，无 Gradle）
+apk/                          「萤律」Android 原生桌面客户端（com.menghua.tempo，shell.prop 独立版本 V2.5.5 + build.py，无 Gradle）
 tools/                        构建/ELF 门禁脚本（gen_symvers / verify_ko_elf / verify_zram_ko 等，不进发布 ZIP）
 touch/                        PKR110（24811）专属触控防断触 XML（外机自动跳过挂载）
 docs/images/                  README 图标、萤翼双态 SVG 装饰与界面预览截图（不进发布 ZIP）
@@ -73,8 +73,8 @@ dtbo/                         早期 DTBO 说明文档，不含镜像（完整�
 python3 apk/build.py
 ```
 
-- APK 壳版本由 `apk/shell.prop` 独立维护（当前 `V2.5.4` / `20504`），仅在壳代码/资源变化时递增；签名密钥沿用 `apk/menghua.jks`。
-- 包含 6 项桌面级原生能力：`2×2` 零轮询状态小组件（`TempoWidgetProvider`，`updatePeriodMillis=0`）、长按桌面图标 `App Shortcuts`（`128-bit` `shortcut_token` 鉴权）、下拉「萤律充电」快捷磁贴（防连点锁）、插电双动态切档按钮 + 停充进度条 + 简洁/详细双态常驻通知、拔线一行静音快充小战报、纯原生 `TempoShareProvider` 诊断包系统分享与本机应用真实彩色图标，以及 Android 14+ `OnBackAnimationCallback` 预测性返回桥接。
+- APK 壳版本由 `apk/shell.prop` 独立维护（当前 `V2.5.5` / `20505`），仅在壳代码/资源变化时递增；签名密钥沿用 `apk/menghua.jks`。
+- 包含 6 项桌面级原生能力：`2×2` 零轮询状态小组件（`TempoWidgetProvider`，`updatePeriodMillis=0`）、长按桌面图标 `App Shortcuts`（`128-bit` `shortcut_token` 鉴权）、下拉「萤律充电」快捷磁贴（防连点锁）、插电双动态切档按钮 + 停充进度条 + 简洁/详细双态常驻通知、拔线一行静音快充小战报、纯原生 `TempoShareProvider` 诊断包与 Canvas 电池体检长图系统分享（`shareImageBase64`）及本机应用真实彩色图标，以及 Android 14+ `OnBackAnimationCallback` 预测性返回桥接。
 
 ### KO（5-KMI 内核钩子矩阵与 PKR110 双变体 ZRAM KO）
 

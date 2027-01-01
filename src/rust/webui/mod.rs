@@ -7,7 +7,11 @@
 mod conf;
 mod csv;
 mod ops;
+pub(crate) mod ownership;
+pub(crate) mod preflight;
 mod status;
+pub(crate) mod storage;
+pub(crate) mod timeline;
 
 use std::path::Path;
 use std::process::Command;
@@ -19,13 +23,14 @@ use crate::sys::{find_cmd, ht_hold_is_active, read_battery_log, read_full, SysEn
 
 pub use conf::{cmd_reset_conf, cmd_set_conf, cmd_set_hook};
 pub use csv::{
-    cmd_csv_delete, cmd_csv_prune_empty, cmd_csv_read, cmd_csv_sessions, validate_csv_name,
+    cmd_csv_delete, cmd_csv_note_set, cmd_csv_prune_empty, cmd_csv_read, cmd_csv_sessions,
+    validate_csv_name,
 };
 pub use ops::{
-    cmd_clear_forces, cmd_diag_bundle, cmd_display_oc_kick, cmd_export, cmd_first_run_done,
-    cmd_install_apk, cmd_logs, cmd_ota_ack, cmd_restart_service, cmd_stop_and_clear,
-    cmd_super_ps_backup, cmd_super_ps_restore, cmd_touch_apps, cmd_touch_names, cmd_touch_rules,
-    cmd_ui_prefs, cmd_uninstall_apk,
+    cmd_clear_forces, cmd_diag_bundle, cmd_diag_bundle_preview, cmd_display_oc_kick, cmd_export,
+    cmd_first_run_done, cmd_install_apk, cmd_logs, cmd_ota_ack, cmd_restart_service,
+    cmd_stop_and_clear, cmd_super_ps_backup, cmd_super_ps_restore, cmd_touch_apps,
+    cmd_touch_names, cmd_touch_rules, cmd_ui_prefs, cmd_uninstall_apk,
 };
 pub use status::{
     cmd_diag, cmd_display_oc_probe, cmd_node_voters, cmd_nodes, cmd_probe, cmd_snapshot, cmd_status,
@@ -57,8 +62,8 @@ pub(crate) use status::classify_idle_phase;
 
 // 原本 private、仅由 dispatch_webui 调用的 6 项：私有 use，不扩权。
 use conf::{
-    cmd_charge_limit_temp_full, cmd_conflict_resolve, cmd_proto_preset, cmd_zram_lz4kds_disable,
-    cmd_zram_lz4kds_enable,
+    cmd_charge_limit_temp_full, cmd_conf_txn_info, cmd_conf_undo, cmd_conflict_resolve,
+    cmd_proto_preset, cmd_temp_session_clear, cmd_zram_lz4kds_disable, cmd_zram_lz4kds_enable,
 };
 use ops::cmd_app_charge_rules;
 
@@ -239,6 +244,16 @@ pub fn dispatch_webui(env: &SysEnv, args: &[String]) -> (i32, String) {
         "display_oc_kick" => cmd_display_oc_kick(env),
         "display_oc_probe" => cmd_display_oc_probe(env),
         "ui_prefs" => cmd_ui_prefs(env, rest),
+        "reason_timeline" => timeline::cmd_reason_timeline(env, rest),
+        "temp_session_clear" => cmd_temp_session_clear(env),
+        "csv_note_set" => cmd_csv_note_set(env, rest),
+        "storage_stats" => storage::cmd_storage_stats(env),
+        "storage_prune" => storage::cmd_storage_prune(env),
+        "conf_txn_info" => cmd_conf_txn_info(env),
+        "conf_undo" => cmd_conf_undo(env),
+        "ownership" => ownership::cmd_ownership(env),
+        "preflight_audit" => preflight::cmd_preflight_audit(env),
+        "diag_bundle_preview" => cmd_diag_bundle_preview(env, rest),
         _ => (1, err_out("unknown_cmd", Some(sub))),
     }
 }

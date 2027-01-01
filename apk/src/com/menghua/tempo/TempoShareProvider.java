@@ -161,6 +161,10 @@ public final class TempoShareProvider extends ContentProvider {
             if (name.endsWith(".tar.gz") || name.endsWith(".tgz")) {
                 return "application/gzip";
             }
+            // 显式声明 PNG，避免部分精简 ROM 缺失 MimeTypeMap 扩展名映射导致分享面板不识别图片
+            if (name.endsWith(".png")) {
+                return "image/png";
+            }
             int dot = name.lastIndexOf('.');
             if (dot >= 0) {
                 String ext = name.substring(dot + 1);

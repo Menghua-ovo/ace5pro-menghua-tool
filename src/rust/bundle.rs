@@ -24,6 +24,56 @@ const MAX_DMESG_BOOT_LINES: usize = 200;
 const MAX_TOUCH_DIR_ENTRIES: usize = 64;
 const MAX_SERVICE_LIST_LINES: usize = 30;
 const MAX_DISPLAY_SUMMARY_LINES: usize = 40;
+pub const MAX_REPRO_NOTE_BYTES: usize = 2048;
+pub const PREVIEW_REDACT_RULES: &str = "serialno,battery_sn,imei,mac,ipv4,third_party_pkgs";
+
+/// 纯 std 严格 Base64 解码器（供 F12 `--repro-b64` 复现说明使用；限 2048 B 且必须合法 UTF-8）。
+pub fn decode_repro_note_b64(input: &str) -> Result<String, &'static str> {
+    let cleaned: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if cleaned.is_empty() || cleaned.len() % 4 != 0 {
+        return Err("invalid_repro_note");
+    }
+    let val_of = |b: u8| -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity((cleaned.len() / 4) * 3);
+    let total_chunks = cleaned.len() / 4;
+    for (ci, chunk) in cleaned.chunks_exact(4).enumerate() {
+        let is_last = ci + 1 == total_chunks;
+        let pad = chunk.iter().filter(|&&b| b == b'=').count();
+        if pad > 0 && !is_last {
+            return Err("invalid_repro_note");
+        }
+        if pad > 2 || (pad == 1 && chunk[3] != b'=') || (pad == 2 && (chunk[2] != b'=' || chunk[3] != b'=')) {
+            return Err("invalid_repro_note");
+        }
+        let a = val_of(chunk[0]).ok_or("invalid_repro_note")?;
+        let b = val_of(chunk[1]).ok_or("invalid_repro_note")?;
+        out.push((a << 2) | (b >> 4));
+        if pad < 2 {
+            let c = val_of(chunk[2]).ok_or("invalid_repro_note")?;
+            out.push((b << 4) | (c >> 2));
+            if pad == 0 {
+                let d = val_of(chunk[3]).ok_or("invalid_repro_note")?;
+                out.push((c << 6) | d);
+            }
+        }
+        if out.len() > MAX_REPRO_NOTE_BYTES {
+            return Err("invalid_repro_note");
+        }
+    }
+    String::from_utf8(out).map_err(|_| "invalid_repro_note")
+}
 
 /// Standard IEEE 802.3 CRC-32 (`0xEDB88320` reflected polynomial).
 #[cfg(test)]
@@ -190,6 +240,156 @@ pub struct BundleReport {
     pub files: usize,
     pub csv_count: usize,
     pub dmesg_lines: usize,
+    pub has_repro_note: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct BundleExportOpts<'a> {
+    pub selected_csv: Option<&'a str>,
+    pub include_dmesg: bool,
+    pub include_csv: bool,
+    pub repro_note: Option<&'a str>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BundlePreviewItem {
+    pub rel_path: String,
+    pub est_bytes: u64,
+    pub category: &'static str, // config | state | logs | csv | probe
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BundlePreview {
+    pub total_files: usize,
+    pub est_bytes: u64,
+    pub csv_count: usize,
+    pub items: Vec<BundlePreviewItem>,
+}
+
+/// 纯只读估算即将打包的文件清单与字节数（绝不建临时目录或运行 tar / dmesg）。
+pub fn preview_diag_bundle(env: &SysEnv, include_csv: bool) -> BundlePreview {
+    let mut items: Vec<BundlePreviewItem> = Vec::with_capacity(32);
+    let mut push_item = |rel: String, est: u64, cat: &'static str| {
+        items.push(BundlePreviewItem {
+            rel_path: rel,
+            est_bytes: est,
+            category: cat,
+        });
+    };
+
+    // 固定虚拟摘要 / 状态 / 探针快照（轻量静态估算）
+    for (rel, est, cat) in [
+        ("01_summary.txt", 1024u64, "probe"),
+        ("02_state/status.txt", 6144, "state"),
+        ("02_state/nodes.txt", 2048, "state"),
+        ("02_state/diag.txt", 8192, "state"),
+        ("02_state/recon.txt", 2048, "probe"),
+        ("02_state/snapshot.txt", 8192, "state"),
+        ("02_state/probe.txt", 1536, "probe"),
+        ("02_state/zram_lz4kds.txt", 2048, "probe"),
+        ("02_state/adv_info.txt", 1536, "probe"),
+        ("02_state/conflicts.txt", 1536, "probe"),
+        ("02_state/compat_probe.txt", 2048, "probe"),
+        ("03_votable.txt", 4096, "state"),
+    ] {
+        push_item(rel.to_string(), est, cat);
+    }
+
+    // 磁盘实际存在的状态与标记文件
+    for name in [
+        ".state",
+        ".thermal",
+        ".dtbo_caps",
+        ".ota_baseline",
+        ".ota_alert",
+        ".kmi_gate",
+        ".watchdog",
+        ".touch_state",
+        ".first_run_done",
+        ".session_adv",
+        ".ui_prefs.json",
+        ".touch_overlay",
+        ".zram_managed",
+        ".lz4kds_refresh_pending",
+        ".ko_last_err",
+        "install_yields.conf",
+        "conflict_decisions.conf",
+    ] {
+        let meta = fs::metadata(env.log_dir.join(name))
+            .ok()
+            .filter(|m| m.is_file())
+            .or_else(|| fs::metadata(env.mod_dir.join(name)).ok().filter(|m| m.is_file()));
+        if let Some(m) = meta {
+            push_item(
+                format!("02_state/{}", name.trim_start_matches('.')),
+                m.len(),
+                "state",
+            );
+        }
+    }
+
+    // 配置文件与规则表
+    let conf_read = env.conf_read_path();
+    if let Ok(m) = fs::metadata(&conf_read) {
+        if m.is_file() {
+            let actual = conf_read
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(crate::sys::CONF_FILE);
+            push_item(format!("04_config/{}", actual), m.len(), "config");
+        }
+    }
+    for name in ["touch_rules.conf", "app_charge_rules.conf", "app_names.conf"] {
+        if let Ok(m) = fs::metadata(env.mod_dir.join(name)) {
+            if m.is_file() {
+                push_item(format!("04_config/{}", name), m.len(), "config");
+            }
+        }
+    }
+
+    // 日志文件（主日志仅截取尾 400 行，按 64 KiB 封顶估算）
+    let main_log = env.log_file();
+    if let Ok(m) = fs::metadata(&main_log) {
+        if m.is_file() {
+            let name = main_log
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(crate::sys::LOG_FILE);
+            push_item(format!("05_logs/{}", name), m.len().min(65536), "logs");
+        }
+    }
+    for name in ["touch.log", "touch-mount.log"] {
+        if let Ok(m) = fs::metadata(env.log_dir.join(name)) {
+            if m.is_file() {
+                push_item(format!("05_logs/{}", name), m.len().min(32768), "logs");
+            }
+        }
+    }
+
+    // 最近有效 CSV（受 --no-csv 控制）
+    let mut csv_count = 0usize;
+    if include_csv {
+        for (bn, path) in pick_non_empty_csvs(env, None).into_iter().take(MAX_RECENT_CSVS) {
+            let raw_sz = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            let est = if bn.ends_with(".gz") {
+                raw_sz.saturating_mul(4).max(raw_sz)
+            } else {
+                raw_sz
+            };
+            push_item(format!("06_csv/{}", bn), est, "csv");
+            csv_count += 1;
+        }
+    }
+
+    push_item("manifest.txt".to_string(), 256, "state");
+
+    let est_bytes = items.iter().fold(0u64, |acc, it| acc.saturating_add(it.est_bytes));
+    BundlePreview {
+        total_files: items.len(),
+        est_bytes,
+        csv_count,
+        items,
+    }
 }
 
 fn diag_out_candidates(env: &SysEnv) -> Vec<PathBuf> {
@@ -630,6 +830,62 @@ impl PkgAnonymizer {
             }
             out.push_str(raw_line);
             out.push('\n');
+        }
+        out
+    }
+
+    /// 脱敏自由文本（如 `00_repro_note.txt`）：先处理 KV 形式，再将已注册包名与任意非系统
+    /// 三段式反向域名包名（如 `com.xxx.yyy`）替换为统一 `app_NNN`，不误伤版本号与系统包名。
+    pub(crate) fn anonymize_free_text(&mut self, text: &str) -> String {
+        let mut s = self.anonymize_status_or_log(text);
+        // 1) 优先按长度降序替换本会话已登记的全部第三方包名（覆盖二段式自定义规则）
+        let mut known: Vec<(String, usize)> =
+            self.map.iter().map(|(k, &v)| (k.clone(), v)).collect();
+        known.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+        for (pkg, idx) in known {
+            if s.contains(&pkg) {
+                s = s.replace(&pkg, &format!("app_{:03}", idx));
+            }
+        }
+        // 2) 扫描自由文本中的非系统三段式 Android 包名（字母开头，段间以 '.' 连接）
+        let mut out = String::with_capacity(s.len());
+        let bytes = s.as_bytes();
+        let is_pkg_char = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'.';
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if bytes[i].is_ascii_alphabetic() {
+                let start = i;
+                while i < bytes.len() && is_pkg_char(bytes[i]) {
+                    i += 1;
+                }
+                let raw_tok = &s[start..i];
+                let trimmed_tok = raw_tok.trim_end_matches('.');
+                let trailing_dots = &raw_tok[trimmed_tok.len()..];
+                let segs: Vec<&str> = trimmed_tok.split('.').collect();
+                let looks_like_pkg = segs.len() >= 3
+                    && matches!(
+                        segs[0],
+                        "com" | "org" | "net" | "cn" | "io" | "tv" | "app" | "me" | "top" | "xyz"
+                    )
+                    && segs.iter().all(|seg| {
+                        !seg.is_empty()
+                            && seg.as_bytes()[0].is_ascii_alphabetic()
+                            && seg
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    })
+                    && !Self::is_exempt_system_pkg(trimmed_tok);
+                if looks_like_pkg {
+                    out.push_str(&self.alias_pkg(trimmed_tok));
+                    out.push_str(trailing_dots);
+                } else {
+                    out.push_str(raw_tok);
+                }
+            } else {
+                let ch = s[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+            }
         }
         out
     }
@@ -1257,6 +1513,25 @@ pub fn export_diag_bundle(
     selected_csv: Option<&str>,
     include_dmesg: bool,
 ) -> Result<BundleReport, &'static str> {
+    export_diag_bundle_with_opts(
+        env,
+        &BundleExportOpts {
+            selected_csv,
+            include_dmesg,
+            include_csv: true,
+            repro_note: None,
+        },
+    )
+}
+
+/// V3.6.0 F12 扩展版诊断包导出：支持 `--no-csv` 跳过充电曲线与 `--repro-b64` 脱敏复现说明。
+pub fn export_diag_bundle_with_opts(
+    env: &SysEnv,
+    opts: &BundleExportOpts<'_>,
+) -> Result<BundleReport, &'static str> {
+    let selected_csv = opts.selected_csv;
+    let include_dmesg = opts.include_dmesg;
+    let include_csv = opts.include_csv;
     let out_candidates = diag_out_candidates(env);
     let tmp = env.log_dir.join(format!(".diag_tmp_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
@@ -1309,6 +1584,15 @@ pub fn export_diag_bundle(
     };
 
     let mut files = 0usize;
+    let mut has_repro_note = false;
+    // V3.6.0 F12（补强 #2）：复现说明同步走 PkgAnonymizer 自由文本脱敏 + write_redacted 双重脱敏写入根目录。
+    if let Some(note) = opts.repro_note.filter(|s| !s.trim().is_empty()) {
+        let note_anon = pkg_anon.anonymize_free_text(note);
+        if write_redacted(&tmp, "00_repro_note.txt", &note_anon) {
+            files += 1;
+            has_repro_note = true;
+        }
+    }
     let proc_ver_line = read_trimmed(&env.proc_version_file)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "unknown".to_string());
@@ -1493,15 +1777,17 @@ pub fn export_diag_bundle(
     }
 
     let mut csv_count = 0usize;
-    for (bn, path) in pick_non_empty_csvs(env, selected_csv)
-        .into_iter()
-        .take(MAX_RECENT_CSVS + usize::from(selected_csv.is_some()))
-    {
-        if read_csv_text(&path)
-            .is_some_and(|txt| write_redacted(&tmp, &format!("06_csv/{}", bn), &txt))
+    if include_csv {
+        for (bn, path) in pick_non_empty_csvs(env, selected_csv)
+            .into_iter()
+            .take(MAX_RECENT_CSVS + usize::from(selected_csv.is_some()))
         {
-            files += 1;
-            csv_count += 1;
+            if read_csv_text(&path)
+                .is_some_and(|txt| write_redacted(&tmp, &format!("06_csv/{}", bn), &txt))
+            {
+                files += 1;
+                csv_count += 1;
+            }
         }
     }
 
@@ -1582,5 +1868,6 @@ pub fn export_diag_bundle(
         files,
         csv_count,
         dmesg_lines,
+        has_repro_note,
     })
 }

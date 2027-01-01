@@ -1,10 +1,12 @@
 /* 梦华萤律（Menghua Tempo）WebUI —— diag 模块（由 webroot-src 构建为 webroot/app.js） */
 import { UI_CONFLICT_LAST_SCAN_KEY, UPDATE_ERR, UPDATE_HOSTS, UPDATE_URLS } from "./constants.js";
-import { $, execAsync, formatCmdError, getShellFeatures, hasKsu, isCmdOk, moduleDir, onEl, openExternal, parseKV, sh, shQuote, shareShellLocalFile } from "./bridge.js";
+import { $, execAsync, formatCmdError, getShellFeatures, hasKsu, isCmdOk, moduleDir, onEl, openExternal, parseKV, sh, shArgs, shQuote, shareShellLocalFile } from "./bridge.js";
 import { detectDeviceTier } from "./registry.js";
 import { hooks, readUiPref, setBusy, state, writeUiPref } from "./state.js";
 import { applySubcardStyle, applyThemeMode, applyThemePreset, applyUiDensity, applyUiStyle, createInlineNotice, openModal, layerBackPush, layerBackRequestClose, popModalFocus, pushModalFocus, syncScrollLock, toast } from "./ui-core.js";
 import { loadCsvData, renderCsvSelectFromLines } from "./sessions.js";
+import { loadStorageStats } from "./storage.js";
+import { getBundleExportArgs, isBundleReproTruncated } from "./bundle-preview.js";
 import { PRESET_FIELDS, presetById } from "./presets.js";
 import { VOTABLE_QUICK_NODES, formatClockHm, formatVoterConclusion, formatVotersSnapshot, isVotableNodeName, isValidConfPair, parseNodeVotersKv, summarizeWriteOutcome } from "./strategy.js";
 
@@ -352,6 +354,7 @@ export async function loadDiag(includeCsvChart) {
   }
   loadAdvInfo(false).catch(function () {});
   runConflictScan(false).catch(function () {});
+  loadStorageStats().catch(function () {});
   return true;
 }
 
@@ -1187,7 +1190,8 @@ var DIAG_BUNDLE_ERR = {
   tmp_dir_unavailable: "临时目录创建失败",
   mkdir_failed: "创建 Download 导出目录失败",
   rename_failed: "诊断包生成后重命名失败，请检查存储空间或挂载状态",
-  redact_failed: "脱敏过滤失败，已中止导出"
+  redact_failed: "脱敏过滤失败，已中止导出",
+  invalid_repro_note: "问题复现说明超出长度上限或编码无效，请精简后重试"
 };
 
 var diagBundleBusy = false;
@@ -1255,7 +1259,9 @@ export async function exportDiagBundle() {
   setDiagBundleBusy(true);
   setDiagBundleResult("正在打包脱敏诊断包…", false);
   try {
-    var res = await execAsync(sh("diag_bundle"), 30000);
+    var exportArgs = getBundleExportArgs();
+    if (isBundleReproTruncated()) toast("复现说明超出长度上限，已自动截断后导出");
+    var res = await execAsync(shArgs(["diag_bundle"].concat(exportArgs)), 30000);
     var kv = parseKV(res.out);
     if (isCmdOk(res, kv)) {
       var p = kv.PATH || "";

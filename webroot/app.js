@@ -140,7 +140,12 @@
     rename_failed: "诊断包生成后重命名失败，请检查存储空间或挂载状态",
     empty_image: "图片内容为空，请重新选择图片",
     invalid_base64: "图片编码数据无效，请换一张图片重试",
-    invalid_path: "壁纸文件路径无效"
+    invalid_path: "壁纸文件路径无效",
+    note_too_long: "备注最多 80 个字符，请精简后再保存",
+    storage_busy: "存储清理正在执行，请稍候再试",
+    no_txn: "没有可撤销的保存事务",
+    undo_conflict: "磁盘配置已被外部修改，已中止撤销，未做任何改动",
+    invalid_repro_note: "问题复现说明超出长度上限或编码无效，请精简后重试"
   };
   var CSV_SERIES_META = [
     { key: "power", label: "功率", unit: "W", color: "var(--mx-primary)", dec: 1 },
@@ -193,12 +198,61 @@
     ["CHARGE_LIMIT_HYST", "inChargeLimitHyst", "停充回差", 1, 3, false],
     ["NIGHT_THERMAL_TARGET", "inNightThermal", "夜间温控目标", 10, 380, false],
     ["NIGHT_CAP_MAX", "inNightCap", "夜间电流封顶", 1, 0, false],
+    ["NIGHT_HOLD_SOC", "inNightHoldSoc", "夜间暂缓停充上限", 1, 0, false],
     ["APP_CHARGE_GENTLE_THERMAL", "inAppChargeThermal", "前台联动温和控温目标", 10, 390, false],
     ["APP_CHARGE_CAP_MA", "inAppChargeCap", "前台联动限流上限", 1, 3000, false],
     ["APP_CHARGE_BYPASS_MIN_SOC", "inAppChargeBypassSoc", "前台联动旁路最低电量", 1, 20, false],
     ["PD_WIRED_ICL_MA", "inPdWiredIcl", "固定档 PD 输入上限", 1, 2200, false],
-    ["PD_WIRED_FCC_MA", "inPdWiredFcc", "固定档 PD 电池端上限", 1, 2200, false]
+    ["PD_WIRED_FCC_MA", "inPdWiredFcc", "固定档 PD 电池端上限", 1, 2200, false],
+    ["CSV_MAX_FILES", "inCsvMaxFiles", "会话归档保留份数", 1, 60, false],
+    ["LOG_BUDGET_MB", "inLogBudgetMb", "日志空间预算", 1, 20, false]
   ];
+  var TIMELINE_EVENT_MAP = {
+    boot: { text: "重启", cls: "info" },
+    connect: { text: "接入", cls: "ok" },
+    change: { text: "策略变化", cls: "accent" },
+    disconnect: { text: "断线", cls: "danger" }
+  };
+  var TIMELINE_REASON_MAP = {
+    none: "",
+    stock_auto: "原厂自动（未接管）",
+    stock_thermal: "原厂温控",
+    normal_fast: "正常快充",
+    adapter_cap: "适配器能力封顶",
+    dtbo_3a: "DTBO 3A 限制",
+    cfg_pps_3a: "PPS 配置 3A 封顶",
+    cv_stage: "恒压阶段",
+    mod_thermal: "温控目标限流",
+    ko_fallback: "内核钩子降级（用户态控流）",
+    app_charge: "前台应用联动限流",
+    adsp_assist: "SVOOC 辅助控温",
+    thermal_soft: "温控软降流",
+    thermal_derate: "温控降流",
+    high_temp: "高温退回原厂",
+    low_temp: "低温退回原厂",
+    cv_taper: "CV 恒压降流",
+    charge_limit: "已达停充阈值",
+    app_bypass: "应用旁路停充",
+    bright_cap: "亮屏电流上限",
+    bright_fcc: "亮屏电流上限",
+    night_slow: "夜间慢充",
+    night_mode: "夜间慢充",
+    tfg_protect: "保护板温降流",
+    ovp: "过压保护",
+    failsafe: "过压锁存停充",
+    failsafe_breaker: "过压保护熔断（已交还原厂）",
+    plc_bypass: "系统旁路供电（PLC）",
+    drop_latched: "掉 5V 重接管保护",
+    done_full: "已充满",
+    pd_boost_active: "固定档 PD 9V 提速生效",
+    pd_boost_cap: "固定档 PD 提速被封顶",
+    pd_boost_low_vbus: "固定档 PD 停在 5V",
+    pd_boost_user_target_low: "PD 提速目标低于下限",
+    pd_boost_oem_cap_low: "原厂上限过低，PD 提速让渡",
+    pd_boost_oem_unverified: "原厂上限不可核实，PD 提速让渡",
+    unplugged: "未插电",
+    reboot: "重启后待接管"
+  };
   var NOTE_EVENT_MAP = {
     BUS_DROP: "掉 5V 释放",
     HARD_RED: "硬红线降流",
@@ -278,7 +332,8 @@
     bypass_restored: "旁路恢复原厂",
     unplugged: "未插电",
     standby: "待接管",
-    idle_proto: "协议未接管"
+    idle_proto: "协议未接管",
+    ext_low_yield: "外部低温生效 · 自动让渡待命"
   };
   var LIVE_MAX = 240;
   var UPDATE_URLS = [
@@ -515,6 +570,7 @@
     "features:zram",
     "features:display_oc",
     "features:touch",
+    "features:app_workbench",
     "features:volume",
     "features:jierong",
     "features:super_ps",
@@ -625,6 +681,16 @@
         what: "通过 touchHidlTest 写入目标触控采样率；24811 静态触控 XML 仅 PKR110 机型开机挂载，外机自动跳过，支持按前台应用自动切换省电档与游戏高刷档。",
         recommend: "日常推荐全局 240Hz 或 360Hz；若在意续航，展开「按应用切换采样率」设全局 120Hz、仅给竞技游戏单独添加 360Hz 规则。",
         effect: "采样率与按应用规则即时生效（轮询约 2 秒切换）；PKR110 的 24811 静态触控 XML 随总开关在下次重启后生效。"
+      }
+    },
+    "features:app_workbench": {
+      tab: "features",
+      title: "统一应用规则工作台",
+      badge: "按应用聚合",
+      guide: {
+        what: "按包名把「触控采样率规则（touch_rules）」与「前台应用联动充电规则（app_charge_rules）」聚合到同一张应用卡片，一次编辑两侧策略。",
+        recommend: "竞技游戏可同时设 360Hz 采样率与「温和控温」或「优先旁路」；普通应用保持不设即可，回落到全局采样率与默认充电策略。",
+        effect: "保存时仅对实际改动的一侧调用既有写入命令；触控规则即时生效（约 2 秒轮询），前台充电规则在应用处于前台且亮屏时生效，切出自动还原。"
       }
     },
     "features:volume": {
@@ -1019,6 +1085,7 @@
       clipboardRead: false,
       consoleLogcat: false,
       shareFile: false,
+      shareImage: false,
       appIcons: false,
       shortcuts: false,
       widget: false,
@@ -1044,6 +1111,7 @@
           f.clipboardRead = !!obj.clipboardRead;
           f.consoleLogcat = !!obj.consoleLogcat;
           f.shareFile = !!obj.shareFile;
+          f.shareImage = !!obj.shareImage;
           f.appIcons = !!obj.appIcons;
           f.shortcuts = !!obj.shortcuts;
           f.widget = !!obj.widget;
@@ -1102,6 +1170,25 @@
     try {
       if (window.ksu && typeof window.ksu.shareLocalFile === "function") {
         var r = window.ksu.shareLocalFile(String(absPath == null ? "" : absPath), String(mimeType == null ? "application/gzip" : mimeType), String(title == null ? "分享诊断文件" : title));
+        return String(r == null ? "" : r);
+      }
+    } catch (e) {}
+    return "error:unsupported";
+  }
+  function shareShellImageBase64(b64, filename, title) {
+    var name = String(filename == null ? "" : filename);
+    var data = String(b64 == null ? "" : b64);
+    if (!/^menghua-tempo-[A-Za-z0-9._-]+\.png$/.test(name))
+      return "error:bad_name";
+    if (data.indexOf("data:image/png;base64,") === 0)
+      data = data.slice("data:image/png;base64,".length);
+    if (!data)
+      return "error:bad_data";
+    if (data.length > 5600000)
+      return "error:too_large";
+    try {
+      if (window.ksu && typeof window.ksu.shareImageBase64 === "function") {
+        var r = window.ksu.shareImageBase64(data, name, String(title == null ? "梦华萤律 · 电池体检" : title));
         return String(r == null ? "" : r);
       }
     } catch (e) {}
@@ -1202,7 +1289,7 @@
       title: "分时段 / 夜间慢充",
       techName: "NIGHT_MODE / NIGHT_THERMAL_TARGET",
       shortHint: "在设定时段内自动收紧温控与电流，支持跨午夜，时段外自动恢复。",
-      keywords: ["夜间", "慢充", "分时段", "定时", "跨午夜", "night", "sleep"],
+      keywords: ["夜间", "慢充", "分时段", "定时", "跨午夜", "夜间停充", "夜间暂缓停充", "定时充满", "起床充满", "night", "sleep"],
       applyTiming: "instant",
       density: "both",
       deviceScope: "universal",
@@ -1271,6 +1358,19 @@
       applyTiming: "instant",
       density: "both",
       deviceScope: "probe_gated",
+      ready: true
+    },
+    {
+      id: "features:app_workbench",
+      tab: "features",
+      groupSlot: "features_perf",
+      title: "统一应用规则工作台",
+      techName: "touch_rules + app_charge_rules",
+      shortHint: "按应用一卡聚合触控采样率与前台联动充电策略，一次编辑两侧规则。",
+      keywords: ["应用", "工作台", "触控", "采样率", "前台", "充电", "聚合", "app", "workbench"],
+      applyTiming: "instant",
+      density: "both",
+      deviceScope: "universal",
       ready: true
     },
     {
@@ -1420,6 +1520,7 @@
     { id: "night_end_hm", confKey: "NIGHT_END_HM", pageId: "charging:night", targetElId: "inNightEnd", groupSlot: "charging_sched", title: "夜间结束时间", techName: "NIGHT_END_HM", unit: "", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["结束时间", "夜间", "07:00"] },
     { id: "night_thermal_target", confKey: "NIGHT_THERMAL_TARGET", pageId: "charging:night", targetElId: "inNightThermal", groupSlot: "charging_sched", title: "夜间温控目标", techName: "NIGHT_THERMAL_TARGET", unit: "°C", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["夜间", "温控", "38"] },
     { id: "night_cap_max", confKey: "NIGHT_CAP_MAX", pageId: "charging:night", targetElId: "inNightCap", groupSlot: "charging_sched", title: "夜间电流封顶", techName: "NIGHT_CAP_MAX", unit: "mA", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["夜间", "电流", "限流"] },
+    { id: "night_hold_soc", confKey: "NIGHT_HOLD_SOC", pageId: "charging:night", targetElId: "inNightHoldSoc", groupSlot: "charging_sched", title: "夜间暂缓停充阈值", techName: "NIGHT_HOLD_SOC", unit: "%", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["夜间停充", "夜间暂缓停充", "定时充满", "起床充满", "night", "hold"] },
     { id: "app_charge_thermal", confKey: "APP_CHARGE_GENTLE_THERMAL", pageId: "charging:app", targetElId: "inAppChargeThermal", groupSlot: "charging_sched", title: "前台温和控温目标", techName: "APP_CHARGE_GENTLE_THERMAL", unit: "°C", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["前台", "游戏", "温控"] },
     { id: "app_charge_cap", confKey: "APP_CHARGE_CAP_MA", pageId: "charging:app", targetElId: "inAppChargeCap", groupSlot: "charging_sched", title: "前台限流上限", techName: "APP_CHARGE_CAP_MA", unit: "mA", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["前台", "限流", "游戏"] },
     { id: "app_charge_bypass", confKey: "APP_CHARGE_BYPASS_MIN_SOC", pageId: "charging:app", targetElId: "inAppChargeBypassSoc", groupSlot: "charging_sched", title: "旁路最低电量", techName: "APP_CHARGE_BYPASS_MIN_SOC", unit: "%", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["旁路", "最低电量", "游戏"] },
@@ -1438,7 +1539,9 @@
     { id: "ui_edge_back", confKey: "UI_EDGE_BACK", pageId: "settings:appearance", targetElId: "edgeBackRow", groupSlot: "settings_core", title: "横移返回手势", techName: "Edge Back Swipe", unit: "", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["横移返回", "边缘", "滑动关闭", "手势", "上一页"] },
     { id: "ui_page_swipe", confKey: "UI_PAGE_SWIPE", pageId: "settings:appearance", targetElId: "pageSwipeModeBtn", groupSlot: "settings_core", title: "页面切换手势", techName: "Cross-Axis Swipe", unit: "", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["页面切换", "翻页手势", "跨轴拦截", "横滑"] },
     { id: "ui_global_zoom", confKey: "UI_ZOOM", pageId: "settings:appearance", targetElId: "uiZoomBlock", groupSlot: "settings_core", title: "界面缩放", techName: "Global UI Zoom (75%-125%)", unit: "%", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["界面缩放", "显示比例", "80%", "全局缩放", "DPI"] },
-    { id: "ui_ignore_home_warn", confKey: "UI_IGNORE_HOME_WARN", pageId: "settings:appearance", targetElId: "ignoreHomeWarnRow", groupSlot: "settings_core", title: "无视主页警告", techName: "Suppress Home Warnings", unit: "", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["无视警告", "隐藏警告", "主页警告", "横幅", "免打扰"] }
+    { id: "ui_ignore_home_warn", confKey: "UI_IGNORE_HOME_WARN", pageId: "settings:appearance", targetElId: "ignoreHomeWarnRow", groupSlot: "settings_core", title: "无视主页警告", techName: "Suppress Home Warnings", unit: "", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["无视警告", "隐藏警告", "主页警告", "横幅", "免打扰"] },
+    { id: "csv_max_files", confKey: "CSV_MAX_FILES", pageId: "diag:logs", targetElId: "inCsvMaxFiles", groupSlot: "diag_tools", title: "会话归档保留份数", techName: "CSV_MAX_FILES", unit: "份", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["存储", "清理", "CSV", "保留", "预算"] },
+    { id: "log_budget_mb", confKey: "LOG_BUDGET_MB", pageId: "diag:logs", targetElId: "inLogBudgetMb", groupSlot: "diag_tools", title: "日志空间预算", techName: "LOG_BUDGET_MB", unit: "MB", applyTiming: "instant", density: "both", deviceScope: "universal", keywords: ["存储", "日志", "预算", "清理"] }
   ];
   var APPLY_TIMING_LABELS = {
     instant: "应用后热生效",
@@ -1626,7 +1729,8 @@
     loadStatus: null,
     loadDiag: null,
     onSubpageOpen: null,
-    onAmoledApplied: null
+    onAmoledApplied: null,
+    refreshConfTxn: null
   };
   function readUiPref(key, fallback) {
     try {
@@ -1857,19 +1961,19 @@
         return "内置 lz4kds 已由 preinit 托管，重启后按新参数生效";
       }
       if (deferSrc === "sddc") {
-        return "检测到当前 ZRAM 已激活 SDDC 压缩，已安全跳过工具箱重建";
+        return "检测到当前 ZRAM 已激活 SDDC 压缩，已安全跳过本模块重建";
       }
       if (deferSrc === "external" || deferSrc === "both") {
-        return "检测到独立 lz4kds 模块活跃，已安全跳过工具箱重建";
+        return "检测到独立 lz4kds 模块活跃，已安全跳过本模块重建";
       }
       if (kv.ZRAM_LZ4KDS_CONFLICT_KIND === "sddc" || st.ZRAM_LZ4KDS_CONFLICT_KIND === "sddc") {
-        return "检测到当前 ZRAM 已激活 SDDC 压缩，已安全跳过工具箱重建";
+        return "检测到当前 ZRAM 已激活 SDDC 压缩，已安全跳过本模块重建";
       }
       var builtinOwned = kv.ZRAM_LZ4KDS_BUILTIN_OWNED === "1" || st.ZRAM_LZ4KDS_BUILTIN_OWNED === "1" || st.ZRAM_LZ4KDS_BUILTIN_ENABLED === "1" && !String(st.ZRAM_LZ4KDS_EXT_ID || "").trim() && st.ZRAM_LZ4KDS_CONFLICT !== "1";
       if (builtinOwned) {
         return "内置 lz4kds 已由 preinit 托管，重启后按新参数生效";
       }
-      return "检测到独立 lz4kds 模块活跃，已安全跳过工具箱重建";
+      return "检测到独立 lz4kds 模块活跃，已安全跳过本模块重建";
     };
     var zramMsg = "";
     var zramRc = String(kv.ZRAM_APPLY_RC == null ? "" : kv.ZRAM_APPLY_RC).trim();
@@ -2025,25 +2129,111 @@
     var clamped = Math.min(1.35, Math.max(0.85, hs));
     return Math.round(clamped * 100) / 100;
   }
+  function nightHoldSocError(value, hyst) {
+    var v = Number(value);
+    if (!isFinite(v) || Math.floor(v) !== v) {
+      return "夜间暂缓停充上限 NIGHT_HOLD_SOC 仅允许 0（关闭）或 70–95 的整数";
+    }
+    if (v === 0)
+      return "";
+    if (v < 70 || v > 95) {
+      return "夜间暂缓停充上限 NIGHT_HOLD_SOC 仅允许 0（关闭）或 70–95%";
+    }
+    var h = Number(hyst);
+    if (!isFinite(h) || h < 0)
+      h = 3;
+    if (v - h < 60) {
+      return "夜间暂缓停充上限需满足 NIGHT_HOLD_SOC - CHARGE_LIMIT_HYST ≥ 60（当前回差 " + Math.round(h) + "%，上限至少 " + Math.ceil(h + 60) + "%）";
+    }
+    return "";
+  }
+  function effectiveChargeLimitInfo(d) {
+    d = d || {};
+    var src = String(d.EFF_CHARGE_LIMIT_SOURCE || "").trim();
+    var nightHold = d.NIGHT_HOLD_ACTIVE === "1" || src === "night_hold";
+    var effRaw = Number(d.EFF_CHARGE_LIMIT_SOC);
+    var soc = 0;
+    if (isFinite(effRaw) && effRaw > 0)
+      soc = Math.round(effRaw);
+    if (soc <= 0 && nightHold) {
+      var nh = Number(d.CFG_NIGHT_HOLD_SOC);
+      if (isFinite(nh) && nh >= 70 && nh <= 95)
+        soc = Math.round(nh);
+    }
+    if (soc <= 0) {
+      var cfgLim = Number(d.CFG_CHARGE_LIMIT_SOC);
+      if (isFinite(cfgLim) && cfgLim > 0)
+        soc = Math.round(cfgLim);
+    }
+    return {
+      nightHold,
+      soc,
+      source: src || (nightHold ? "night_hold" : soc > 0 ? "charge_limit" : "none")
+    };
+  }
+  function nightHoldEndHm(d) {
+    d = d || {};
+    var end = String(d.CFG_NIGHT_END_HM || "07:00").trim();
+    return end || "07:00";
+  }
+  function nightHoldLimitText(d) {
+    d = d || {};
+    var info = effectiveChargeLimitInfo(d);
+    var soc = info.soc > 0 ? info.soc : Number(d.CFG_NIGHT_HOLD_SOC) >= 70 ? Math.round(Number(d.CFG_NIGHT_HOLD_SOC)) : 80;
+    return "夜间暂缓停充：已达 " + soc + "% 保护线（至 " + nightHoldEndHm(d) + " 自动放开充满 · 非故障）";
+  }
+  function chargeLimitGuardText(d) {
+    d = d || {};
+    var info = effectiveChargeLimitInfo(d);
+    var soc = info.soc > 0 ? info.soc : 85;
+    return "已达您设定的 " + soc + "% 停充保护线（非故障）";
+  }
+  function shellInjectNodeText(d) {
+    d = d || {};
+    if (d.SHELL_INJECT_NODE_OK !== "1")
+      return "节点不可用";
+    var tz = Math.round(Number(d.SHELL_INJECT_TZ_COUNT));
+    if (isFinite(tz) && tz > 0)
+      return "可用（" + tz + " 路温区）";
+    return "节点可用";
+  }
   function resolveHeroPrimaryReason(d) {
     d = d || {};
-    var online = d.WIRED_ONLINE === "1";
+    var phaseCheck = String(d.CTL_PHASE || "").trim();
+    var mmiHeldOnline = (phaseCheck === "charge_limit" || phaseCheck === "app_bypass" || d.CHARGE_LIMIT_ACTIVE === "1" || d.NIGHT_HOLD_ACTIVE === "1") && phaseCheck !== "stopped" && phaseCheck !== "waiting_plug";
+    var online = d.WIRED_ONLINE === "1" || mmiHeldOnline;
     var code = String(d.LIMIT_CODE || "").trim();
     var text = String(d.LIMIT_TEXT || "").trim();
     var lvl = d.LIMIT_LEVEL === "danger" ? "danger" : d.LIMIT_LEVEL === "warn" ? "warn" : d.LIMIT_LEVEL === "ok" ? "ok" : "info";
     var voter = String(d.LIMIT_VOTER || "").trim();
     var valMa = Number(d.LIMIT_VAL_MA) || 0;
     var voterText = voter ? voter + (valMa > 0 ? " · " + Math.round(valMa) + "mA" : "") : "";
+    var effLim = effectiveChargeLimitInfo(d);
+    var modeRaw = String(d.CHARGE_LIMIT_ACT_MODE || "off");
+    var phaseRaw = String(d.CTL_PHASE || "").trim();
+    var nightHoldHit = effLim.nightHold || d.NIGHT_HOLD_ACTIVE === "1";
+    var nightHoldContext = nightHoldHit && (code === "night_hold" || code === "charge_limit" || phaseRaw === "charge_limit" || modeRaw === "plc_passthrough" || modeRaw === "suspend_mmi" || !code);
     var reasons = buildReasonItems(d);
-    var isProtCode = code === "failsafe" || code === "failsafe_breaker" || code === "high_temp" || code === "low_temp" || code === "plc_bypass" || code === "charge_limit" || code === "app_bypass" || lvl === "danger";
+    var isProtCode = code === "failsafe" || code === "failsafe_breaker" || code === "high_temp" || code === "low_temp" || code === "plc_bypass" || code === "charge_limit" || code === "night_hold" || code === "app_bypass" || lvl === "danger";
     if (online && code && code !== "unplugged" && isProtCode) {
+      var protText = text || "当前处于安全保护或停充状态";
+      var protTarget = code;
+      if (nightHoldContext) {
+        protText = nightHoldLimitText(d);
+        protTarget = "night_hold";
+        if (code === "charge_limit" && modeRaw === "plc_passthrough")
+          protText += " · PLC 旁路供电";
+      } else if (code === "charge_limit") {
+        protText = chargeLimitGuardText(d) + " · 跌至恢复阈值自动续充，或可在充电页点「本次临时充满 100%」";
+        protTarget = "charge_limit";
+      }
       return {
         visible: true,
         level: lvl,
         tag: lvl === "danger" ? "保护" : "策略",
-        text: text || "当前处于安全保护或停充状态",
+        text: protText,
         voterText,
-        targetKey: code,
+        targetKey: protTarget,
         extraCount: Math.max(0, reasons.length - 1),
         showVotersBtn: true
       };
@@ -2051,26 +2241,37 @@
     if (reasons.length > 0) {
       var top = reasons[0];
       var topLvl = top.tone === "warn" ? "warn" : top.tone === "ok" ? "ok" : "info";
+      var topTarget = top.key;
       var mergedText = top.key === "pd_boost" && online && text && (code === "pd_boost" || code === "pd_boost_active" || code === "pd_boost_cap") ? text : top.label + (top.detail ? " · " + top.detail : "");
+      if (top.key === "night_hold") {
+        mergedText = nightHoldLimitText(d) + (modeRaw === "plc_passthrough" ? " · PLC 旁路供电" : "");
+        topTarget = "night_hold";
+      }
       return {
         visible: true,
         level: topLvl,
         tag: top.key === "pd_boost" ? "提速" : "策略",
         text: mergedText,
         voterText: online ? voterText : "",
-        targetKey: top.key,
+        targetKey: topTarget,
         extraCount: Math.max(0, reasons.length - 1),
         showVotersBtn: online
       };
     }
     if (online && code && code !== "unplugged") {
+      var regText = text || "—";
+      var regTarget = code;
+      if (code === "charge_limit") {
+        regText = nightHoldContext ? nightHoldLimitText(d) : chargeLimitGuardText(d) + " · 跌至恢复阈值自动续充，或可在充电页点「本次临时充满 100%」";
+        regTarget = nightHoldContext ? "night_hold" : "charge_limit";
+      }
       return {
         visible: true,
         level: lvl,
         tag: "限流",
-        text: text || "—",
+        text: regText,
         voterText,
-        targetKey: code,
+        targetKey: regTarget,
         extraCount: 0,
         showVotersBtn: true
       };
@@ -2106,6 +2307,9 @@
         hint: "已关闭 · 开启后仅在 " + windowText + " 期间收紧温控与电流，时段外自动恢复常规策略；时间支持直接输 4 位数字（如 0300）自动补冒号。"
       };
     }
+    var holdRaw = Number(d.CFG_NIGHT_HOLD_SOC);
+    var holdSoc = isFinite(holdRaw) && holdRaw >= 70 && holdRaw <= 95 ? Math.round(holdRaw) : 0;
+    var holdTail = holdSoc > 0 ? "夜间停充 " + holdSoc + "%（" + end + " 放开充满）。" : "";
     if (active) {
       var th = (Number(d.NIGHT_EFF_THERMAL_TARGET) || Number(d.CFG_NIGHT_THERMAL_TARGET) || 380) / 10;
       var cap = Number(d.NIGHT_EFF_CAP_MAX);
@@ -2117,7 +2321,7 @@
         tone: "ok",
         pillText: "执行中",
         windowText,
-        hint: "执行中（至 " + endLabel + " 结束）：温控目标 " + th.toFixed(1) + "°C，" + capTxt + "。"
+        hint: "执行中（至 " + endLabel + " 结束）：温控目标 " + th.toFixed(1) + "°C，" + capTxt + "。" + holdTail
       };
     }
     return {
@@ -2125,7 +2329,7 @@
       tone: "info",
       pillText: "已启用 · 未到时",
       windowText,
-      hint: "已启用，尚未到时 · 下次 " + start + " 开始（" + windowText + "），时段外保持常规策略。"
+      hint: "已启用，尚未到时 · 下次 " + start + " 开始（" + windowText + "），时段外保持常规策略。" + holdTail
     };
   }
   function lz4kdsBlockReasonText(code) {
@@ -2358,6 +2562,7 @@
   function buildReasonItems(d) {
     d = d || {};
     var out = [];
+    var effLim = effectiveChargeLimitInfo(d);
     if (d.PD_WIRED_BOOST_ACTIVE === "1" && d.CFG_CHARGE_ENABLE !== "0") {
       var pdIcl = Math.round(Number(d.PD_WIRED_EFF_ICL_MA) || Number(d.CFG_PD_WIRED_ICL_MA) || 2200);
       var pdFcc = Math.round(Number(d.PD_WIRED_EFF_FCC_MA) || Number(d.CFG_PD_WIRED_FCC_MA) || 2200);
@@ -2372,13 +2577,22 @@
       out.push({ key: "temp_full", tone: "ok", label: "本次临时充满 100%", detail: "拔线还原" });
     }
     var mode = String(d.CHARGE_LIMIT_ACT_MODE || "off");
-    var limitSoc = Math.round(Number(d.CFG_CHARGE_LIMIT_SOC));
+    var limitSoc = effLim.soc > 0 ? effLim.soc : Math.round(Number(d.CFG_CHARGE_LIMIT_SOC));
     if (!isFinite(limitSoc) || limitSoc <= 0)
       limitSoc = 85;
-    if (mode === "suspend_mmi") {
-      out.push({ key: "charge_limit", tone: "warn", label: "停充中", detail: "阈值 " + limitSoc + "%" });
+    var phaseNow = String(d.CTL_PHASE || "").trim();
+    var nightHoldShow = d.NIGHT_HOLD_ACTIVE === "1" || String(d.EFF_CHARGE_LIMIT_SOURCE || "").trim() === "night_hold" && (phaseNow === "charge_limit" || mode === "plc_passthrough" || mode === "suspend_mmi");
+    if (nightHoldShow) {
+      out.push({
+        key: "night_hold",
+        tone: "warn",
+        label: "夜间暂缓停充",
+        detail: "已达 " + limitSoc + "% 保护线（至 " + nightHoldEndHm(d) + " 自动放开充满 · 非故障）"
+      });
+    } else if (mode === "suspend_mmi") {
+      out.push({ key: "charge_limit", tone: "warn", label: "停充中", detail: "已达您设定的 " + limitSoc + "% 停充保护线（非故障）" });
     } else if (mode === "plc_passthrough") {
-      out.push({ key: "charge_limit", tone: "info", label: "PLC 旁路让渡", detail: "阈值 " + limitSoc + "%" });
+      out.push({ key: "charge_limit", tone: "info", label: "PLC 旁路让渡", detail: "已达您设定的 " + limitSoc + "% 停充保护线（非故障）" });
     }
     if (d.NIGHT_MODE_ACTIVE === "1") {
       var th = Number(d.NIGHT_EFF_THERMAL_TARGET);
@@ -2387,11 +2601,13 @@
       var cap = Number(d.NIGHT_EFF_CAP_MAX);
       if (!isFinite(cap) || cap < 0)
         cap = 0;
+      var nhCfg = Number(d.CFG_NIGHT_HOLD_SOC);
+      var nhTxt = isFinite(nhCfg) && nhCfg >= 70 && nhCfg <= 95 ? " · 夜间停充 " + Math.round(nhCfg) + "%（" + nightHoldEndHm(d) + " 放开充满）" : "";
       out.push({
         key: "night",
         tone: "info",
         label: "夜间慢充",
-        detail: "温控目标 " + (th / 10).toFixed(1) + "°C · " + (cap > 0 ? "限流 " + Math.round(cap) + " mA" : "不限流")
+        detail: "温控目标 " + (th / 10).toFixed(1) + "°C · " + (cap > 0 ? "限流 " + Math.round(cap) + " mA" : "不限流") + nhTxt
       });
     }
     if (d.APP_CHARGE_ACTIVE === "1") {
@@ -2604,7 +2820,7 @@
     "CHG_DISABLE"
   ];
   var OPLUS_VOTER_DICT = {
-    DEBUG_FORCE_CLIENT: "强制覆盖（工具箱/调试强控）",
+    DEBUG_FORCE_CLIENT: "强制覆盖（梦华萤律/调试强控）",
     BATT_TEMP_VOTER: "电池温控保护",
     SHELL_TEMP_VOTER: "机身壳温温控",
     THERMAL_VOTER: "系统温控策略",
@@ -2896,7 +3112,9 @@
         detail: "未能获取最新充电遥测，请点击「重新读取」或进入诊断排查。"
       };
     }
-    var online = d.WIRED_ONLINE === "1";
+    var phase = String(d.CTL_PHASE || "").trim();
+    var mmiHeldOnline = (phase === "charge_limit" || phase === "app_bypass" || d.CHARGE_LIMIT_ACTIVE === "1" || d.NIGHT_HOLD_ACTIVE === "1") && phase !== "stopped" && phase !== "waiting_plug";
+    var online = d.WIRED_ONLINE === "1" || mmiHeldOnline;
     var chargeOn = d.CFG_CHARGE_ENABLE !== "0";
     var rawIbat = Number(d.IBAT_MA);
     var packMw = Number(d.PACK_MW);
@@ -2905,7 +3123,6 @@
     if (!isFinite(packMw) || packMw < 0)
       packMw = 0;
     var netDischarging = online && rawIbat > 0 && packMw >= 50;
-    var phase = String(d.CTL_PHASE || "").trim();
     var isFailsafe = phase === "failsafe" || phase === "failsafe_latched" || d.FAILSAFE_LATCHED === "1";
     var isHt = phase === "high_temp" || d.HT_HOLD === "1";
     var isBypass = phase === "bypass" || d.PLC_BYPASS === "1";
@@ -2968,17 +3185,35 @@
         detail: "充电接管总开关已关闭，仅运行独立功能。"
       };
     }
-    if (limAct === "suspend_mmi" || limAct === "plc_passthrough" || phase === "charge_limit") {
+    if (limAct === "suspend_mmi" || limAct === "plc_passthrough" || phase === "charge_limit" || d.NIGHT_HOLD_ACTIVE === "1") {
       var isPlc = limAct === "plc_passthrough";
+      var effInfo = effectiveChargeLimitInfo(d);
+      var effLimSoc = effInfo.soc > 0 ? effInfo.soc : limSoc;
+      var effResume = Math.max(1, effLimSoc - limHyst);
+      var nightHoldHit = effInfo.nightHold || d.NIGHT_HOLD_ACTIVE === "1" || phase === "charge_limit" && String(d.EFF_CHARGE_LIMIT_SOURCE || "").trim() === "night_hold" || limAct === "plc_passthrough" && String(d.EFF_CHARGE_LIMIT_SOURCE || "").trim() === "night_hold";
+      if (nightHoldHit) {
+        var nhBase = "夜间暂缓停充：已达 " + effLimSoc + "% 保护线（至 " + nightHoldEndHm(d) + " 自动放开充满 · 非故障）";
+        return {
+          scenario: "charge_limit",
+          pillText: "夜间暂缓停充",
+          pillCls: "warn",
+          kicker: isPlc ? nhBase + " · PLC 旁路供电" : nhBase,
+          powerText: packMw < 50 ? "0.0" : absW,
+          isProtection: false,
+          blockBoostActions: false,
+          detail: isPlc ? nhBase + "；旁路让渡态下由系统 PLC 直接供电。" : nhBase
+        };
+      }
+      var guardBase = "已达您设定的 " + effLimSoc + "% 停充保护线（非故障）";
       return {
         scenario: "charge_limit",
         pillText: isPlc ? "旁路供电中" : "到量暂停充电",
         pillCls: "warn",
-        kicker: isPlc ? "已达 " + limSoc + "% · PLC 旁路供电（降至 " + resumeSoc + "% 后恢复）" : "已达 " + limSoc + "% 暂停 · 降至 " + resumeSoc + "% 后恢复",
+        kicker: isPlc ? guardBase + " · PLC 旁路供电（降至 " + effResume + "% 后恢复）" : guardBase + " · 降至 " + effResume + "% 后恢复",
         powerText: packMw < 50 ? "0.0" : absW,
         isProtection: false,
         blockBoostActions: false,
-        detail: isPlc ? "系统 PLC 旁路直接供电给主板，减少电芯循环。" : "已按阈值 " + limSoc + "% 暂停，降至 " + resumeSoc + "% 后自动恢复。"
+        detail: isPlc ? "系统 PLC 旁路直接供电给主板，减少电芯循环；" + guardBase + "。" : guardBase + "，降至 " + effResume + "% 后自动续充，或可在充电页点「本次临时充满 100%」。"
       };
     }
     if (isBypass) {
@@ -6591,6 +6826,7 @@
     return out;
   }
   var APP_PICK_TARGET = "inTouchRulePkg";
+  var APP_PICK_CB = null;
   function renderAppRows(list, keyword) {
     var box = $("appPickerList");
     if (!box)
@@ -6654,7 +6890,16 @@
           if (APP_PICK_TARGET === "inTouchRulePkg") {
             updateTouchSelectedPreview(pkg, known);
           }
-          closeAppPicker();
+          var cb = APP_PICK_CB;
+          APP_PICK_CB = null;
+          if (cb) {
+            closeAppPickerQuiet();
+            try {
+              cb(pkg, known);
+            } catch (e) {}
+          } else {
+            closeAppPicker();
+          }
           toast("已选择：" + (known ? known + "（" + pkg + "）" : pkg));
         });
       })(p, labelText);
@@ -6681,8 +6926,9 @@
       });
     });
   }
-  function openAppPicker(targetId) {
+  function openAppPicker(targetId, onPick) {
     APP_PICK_TARGET = typeof targetId === "string" && targetId ? targetId : "inTouchRulePkg";
+    APP_PICK_CB = typeof onPick === "function" ? onPick : null;
     var layer = $("appPickerSheet");
     if (!layer)
       return;
@@ -6723,6 +6969,7 @@
       return;
     if (layerBackRequestClose("appPicker"))
       return;
+    APP_PICK_CB = null;
     var sheet = layer.querySelector(".mx-sheet");
     if (sheet) {
       sheet.classList.remove("is-in");
@@ -6737,6 +6984,19 @@
       if (typeof syncScrollLock === "function")
         syncScrollLock();
     }, 240);
+  }
+  function closeAppPickerQuiet() {
+    var layer = $("appPickerSheet");
+    if (!layer || layer.hidden)
+      return;
+    layerBackDropQuiet("appPicker");
+    var sheet = layer.querySelector(".mx-sheet");
+    layer.hidden = true;
+    layer.classList.remove("is-open");
+    if (sheet)
+      sheet.classList.remove("is-in", "is-out");
+    popModalFocus(layer);
+    syncScrollLock();
   }
   var RULE_EDIT = { pkg: "", rate: 0 };
   function openRuleEdit(pkg, rate) {
@@ -6835,11 +7095,14 @@
     CHARGE_LIMIT_HYST: { min: 1, max: 10 },
     NIGHT_THERMAL_TARGET: { min: 300, max: 500 },
     NIGHT_CAP_MAX: { min: 0, max: 9100 },
+    NIGHT_HOLD_SOC: { min: 0, max: 95 },
     APP_CHARGE_GENTLE_THERMAL: { min: 300, max: 500 },
     APP_CHARGE_CAP_MA: { min: 1000, max: 9100 },
     APP_CHARGE_BYPASS_MIN_SOC: { min: 10, max: 90 },
     PD_WIRED_ICL_MA: { min: 1000, max: 3000 },
-    PD_WIRED_FCC_MA: { min: 1000, max: 4500 }
+    PD_WIRED_FCC_MA: { min: 1000, max: 4500 },
+    CSV_MAX_FILES: { min: 10, max: 500 },
+    LOG_BUDGET_MB: { min: 5, max: 200 }
   };
   function readNumInput(id, label, scale, confKey) {
     var el = $(id);
@@ -6865,6 +7128,18 @@
     var val = Math.round(n * (scale || 1));
     if (!isFinite(val) || val < 0 || val > 1e9)
       return failField("数值超出允许范围: " + label);
+    if (confKey === "NIGHT_HOLD_SOC") {
+      var hyEl = $("inChargeLimitHyst");
+      var hyRaw = hyEl ? String(hyEl.value || "").trim() : "";
+      var hyNum = hyRaw !== "" ? Number(hyRaw) : Number(state.status && state.status.CFG_CHARGE_LIMIT_HYST);
+      if (!isFinite(hyNum))
+        hyNum = 3;
+      var nhErr = nightHoldSocError(n, hyNum);
+      if (nhErr)
+        return failField(nhErr);
+      setFieldError(el, "");
+      return val;
+    }
     var lim = confKey && FORM_LIMITS[confKey];
     if (lim) {
       if (val < lim.min || val > lim.max) {
@@ -7173,7 +7448,67 @@
       $("tempFullState").className = "node-pill " + (tempOn ? "ok" : "offline");
     }
     if ($("chargeLimitHint")) {
-      $("chargeLimitHint").textContent = "停充阈值 " + Math.round(num(d.CFG_CHARGE_LIMIT_SOC, 85)) + "%，回差 " + Math.round(num(d.CFG_CHARGE_LIMIT_HYST, 3)) + "%；" + (d.CHARGE_LIMIT_ACT_MODE === "suspend_mmi" ? "当前停充中" : d.CHARGE_LIMIT_ACT_MODE === "plc_passthrough" ? "当前 PLC 旁路让渡" : "当前未触发停充") + "。临时充满不改配置，拔线自动还原。";
+      var limInfo = effectiveChargeLimitInfo(d);
+      var limSocShown = limInfo.soc > 0 ? limInfo.soc : Math.round(num(d.CFG_CHARGE_LIMIT_SOC, 85));
+      var isHoldingNight = d.NIGHT_HOLD_ACTIVE === "1" || (d.CTL_PHASE === "charge_limit" || d.CHARGE_LIMIT_ACT_MODE === "suspend_mmi" || d.CHARGE_LIMIT_ACT_MODE === "plc_passthrough") && limInfo.source === "night_hold";
+      $("chargeLimitHint").textContent = "停充阈值 " + limSocShown + "%，回差 " + Math.round(num(d.CFG_CHARGE_LIMIT_HYST, 3)) + "%；" + (isHoldingNight ? "当前夜间暂缓停充：已达 " + limSocShown + "% 保护线（至 " + String(d.CFG_NIGHT_END_HM || "07:00") + " 自动放开充满 · 非故障）" : d.CHARGE_LIMIT_ACT_MODE === "suspend_mmi" ? "当前停充中（已达您设定的 " + limSocShown + "% 停充保护线，非故障）" : d.CHARGE_LIMIT_ACT_MODE === "plc_passthrough" ? "当前 PLC 旁路让渡" : limInfo.source === "night_hold" ? "当前未触发停充（夜间充至 " + limSocShown + "% 时暂缓）" : "当前未触发停充") + "。临时充满不改配置，拔线自动还原。";
+    }
+  }
+  var nightHoldGroupBound = false;
+  var NIGHT_HOLD_PRESETS = [0, 75, 80, 85, 90];
+  function syncNightHoldChips() {
+    var group = $("nightHoldGroup");
+    var el = $("inNightHoldSoc");
+    if (!group || !el)
+      return;
+    var raw = String(el.value || "").trim();
+    var v = raw === "" ? NaN : Number(raw);
+    var btns = group.querySelectorAll("[data-night-hold]");
+    for (var i = 0;i < btns.length; i++) {
+      var key = btns[i].getAttribute("data-night-hold");
+      var on = key === "custom" ? !isFinite(v) || NIGHT_HOLD_PRESETS.indexOf(Math.round(v)) < 0 : isFinite(v) && Math.round(v) === Number(key);
+      btns[i].classList.toggle("active", on);
+      btns[i].setAttribute("aria-pressed", on ? "true" : "false");
+    }
+  }
+  function bindNightHoldGroupOnce() {
+    if (nightHoldGroupBound)
+      return;
+    var group = $("nightHoldGroup");
+    if (!group)
+      return;
+    nightHoldGroupBound = true;
+    group.addEventListener("click", function(e) {
+      var btn = e.target && e.target.closest ? e.target.closest("[data-night-hold]") : null;
+      if (!btn || !group.contains(btn))
+        return;
+      var key = btn.getAttribute("data-night-hold");
+      var inp = $("inNightHoldSoc");
+      if (!inp)
+        return;
+      if (key === "custom") {
+        try {
+          inp.focus();
+          inp.select();
+        } catch (e2) {}
+        return;
+      }
+      var vv = Number(key);
+      if (!isFinite(vv) || vv !== 0 && (vv < 70 || vv > 95))
+        return;
+      inp.value = String(vv);
+      setFieldError(inp, "");
+      syncNightHoldChips();
+      try {
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+      } catch (e3) {}
+    });
+    var inp2 = $("inNightHoldSoc");
+    if (inp2) {
+      inp2.addEventListener("input", function() {
+        setFieldError(this, "");
+        syncNightHoldChips();
+      });
     }
   }
   function renderNightModeControls(d) {
@@ -7185,6 +7520,14 @@
       sEl.value = String(d.CFG_NIGHT_START_HM || "23:00");
     if (eEl && document.activeElement !== eEl)
       eEl.value = String(d.CFG_NIGHT_END_HM || "07:00");
+    var holdEl = $("inNightHoldSoc");
+    if (holdEl && document.activeElement !== holdEl && !state.dirty) {
+      var holdRaw = d.CFG_NIGHT_HOLD_SOC;
+      var holdNum = Number(holdRaw);
+      holdEl.value = holdRaw !== undefined && holdRaw !== null && String(holdRaw).trim() !== "" && isFinite(holdNum) ? String(Math.round(holdNum)) : "0";
+    }
+    bindNightHoldGroupOnce();
+    syncNightHoldChips();
     var summary = formatNightWindowSummary(d);
     var pill = $("nightModePill");
     if (pill) {
@@ -7324,6 +7667,9 @@
       } else if (active) {
         pill.classList.add("ok");
         pill.textContent = "注入中";
+      } else if (stateKey === "ext_low_yield") {
+        pill.classList.add("warn");
+        pill.textContent = stateText;
       } else if (stateKey === "ht_restored" || stateKey === "bypass_restored") {
         pill.classList.add("warn");
         pill.textContent = stateText;
@@ -7339,7 +7685,7 @@
       $("shellInjectGate").textContent = gate > 0 ? (gate / 10).toFixed(1) + "°C" : "—";
     }
     if ($("shellInjectNode"))
-      $("shellInjectNode").textContent = nodeOk ? "节点可用" : "节点不可用";
+      $("shellInjectNode").textContent = shellInjectNodeText(d);
     if ($("shellInjectActive"))
       $("shellInjectActive").textContent = active ? "1 · 生效中" : "0 · 未生效";
   }
@@ -7622,6 +7968,11 @@
         var statusOk = await hooks.loadStatus(true);
         if (statusOk === false)
           toast("配置已提交，但最新状态读取失败，请手动刷新");
+        if (typeof hooks.refreshConfTxn === "function") {
+          try {
+            hooks.refreshConfTxn();
+          } catch (e) {}
+        }
         return true;
       } else {
         var errTxt = formatCmdError(res, kv, "保存失败");
@@ -8737,6 +9088,368 @@
       guideBtn.addEventListener("click", toggleSubpageGuide);
   }
 
+  // webroot-src/js/v360-pure.js
+  var TIMELINE_MAX_LINES = 64;
+  var TIMELINE_MAX_VISIBLE = 12;
+  function parseTimelineLine(line) {
+    var raw = String(line == null ? "" : line).trim();
+    if (!raw)
+      return null;
+    var seg = raw.split("|");
+    if (seg.length < 8)
+      return null;
+    var ts = Number(seg[0]);
+    var powerMw = Number(seg[5]);
+    var temp01 = Number(seg[6]);
+    var soc = Number(seg[7]);
+    var event = String(seg[1] || "").trim();
+    if (!isFinite(ts) || ts <= 0)
+      return null;
+    if (!TIMELINE_EVENT_MAP[event])
+      return null;
+    return {
+      ts,
+      event,
+      phase: String(seg[2] || "").trim(),
+      reason: String(seg[3] || "").trim(),
+      proto: String(seg[4] || "").trim(),
+      powerW: isFinite(powerMw) ? powerMw / 1000 : NaN,
+      tempC: isFinite(temp01) ? temp01 / 10 : NaN,
+      soc: isFinite(soc) ? soc : NaN
+    };
+  }
+  function parseReasonTimelineKv(kv) {
+    var out = [];
+    if (!kv)
+      return out;
+    var n = Math.round(Number(kv.TL_COUNT));
+    if (!isFinite(n) || n <= 0)
+      return out;
+    if (n > TIMELINE_MAX_LINES)
+      n = TIMELINE_MAX_LINES;
+    for (var i = 1;i <= n; i++) {
+      var item = parseTimelineLine(kv["TL_" + i]);
+      if (item)
+        out.push(item);
+    }
+    out.sort(function(a, b) {
+      return b.ts - a.ts;
+    });
+    return out;
+  }
+  function timelineSignature(d) {
+    d = d || {};
+    return [d.CTL_PHASE || "", d.LIMIT_CODE || "", d.PROTO || "", d.WIRED_ONLINE || ""].join("|");
+  }
+  function timelineReasonText(code) {
+    var k = String(code == null ? "" : code).trim();
+    if (!k)
+      return "";
+    if (Object.prototype.hasOwnProperty.call(TIMELINE_REASON_MAP, k))
+      return TIMELINE_REASON_MAP[k];
+    if (Object.prototype.hasOwnProperty.call(NOTE_EVENT_MAP, k))
+      return NOTE_EVENT_MAP[k];
+    if (PHASE_MAP[k])
+      return PHASE_MAP[k].text;
+    return k;
+  }
+  function timelinePhaseText(code) {
+    var k = String(code == null ? "" : code).trim();
+    if (!k)
+      return "";
+    return PHASE_MAP[k] ? PHASE_MAP[k].text : k;
+  }
+  function timelineProtoText(code) {
+    var k = String(code == null ? "" : code).trim();
+    if (!k)
+      return "";
+    return PROTO_MAP[k] || k;
+  }
+  function formatTimelinePower(w) {
+    if (!isFinite(w))
+      return "—";
+    return (w >= 0 ? "+" : "") + w.toFixed(1) + " W";
+  }
+  function formatTimelineMetrics(it) {
+    if (!it)
+      return "";
+    var bits = [];
+    bits.push(formatTimelinePower(it.powerW));
+    if (isFinite(it.tempC))
+      bits.push(it.tempC.toFixed(1) + "°C");
+    if (isFinite(it.soc))
+      bits.push(Math.round(it.soc) + "%");
+    return bits.join(" · ");
+  }
+  function computeHealthCredibility(d) {
+    d = d || {};
+    var coeffOk = d.BATT_TERM_COEFF_OK === "1";
+    var tableMatch = String(d.BATT_TERM_TABLE_MATCH || "").trim();
+    var vbatSrc = String(d.BATT_TERM_VBAT_SRC || "").trim();
+    var rawSoh = Number(d.BATT_RAW_SOH);
+    var capped = d.BATT_RAW_SOH_CAPPED === "1";
+    var qmax = Number(d.BATT_QMAX_MAH);
+    var csvSamples = Number(d.CSV_EST_SAMPLES);
+    var hasRaw = isFinite(rawSoh) && rawSoh > 0;
+    var estimatedSrc = vbatSrc === "config" || vbatSrc === "default_3100";
+    var basis = [];
+    var limits = [];
+    if (coeffOk) {
+      if (tableMatch === "exact_model")
+        basis.push({ tone: "ok", text: "设备树补偿表精确匹配" });
+      else if (tableMatch === "single_fallback")
+        basis.push({ tone: "warn", text: "单表回退匹配（未精确命中机型）" });
+      else if (tableMatch === "consensus_fallback")
+        basis.push({ tone: "warn", text: "多机型共识回退匹配" });
+      else if (tableMatch === "none")
+        limits.push({ tone: "danger", text: "未匹配设备树补偿表" });
+      else
+        limits.push({ tone: "warn", text: "补偿表匹配方式未知（旧后端）" });
+    } else {
+      limits.push({ tone: "danger", text: "未读取到设备树补偿表，无法反推原始值" });
+    }
+    if (capped)
+      limits.push({ tone: "warn", text: "表显封顶 100% 呈下界区间" });
+    if (estimatedSrc) {
+      limits.push({ tone: "warn", text: vbatSrc === "default_3100" ? "按默认 3100mV 估算档位" : "按配置截止电压估算档位" });
+    } else if (vbatSrc === "votable") {
+      basis.push({ tone: "ok", text: "截止电压取自实时选票" });
+    } else if (vbatSrc === "sysfs") {
+      basis.push({ tone: "ok", text: "截止电压取自 sysfs 实读" });
+    }
+    if (!(qmax > 0))
+      limits.push({ tone: "muted", text: "缺少 Qmax" });
+    else
+      basis.push({ tone: "ok", text: "Qmax 独立口径可用" });
+    if (!(csvSamples > 0))
+      limits.push({ tone: "muted", text: "缺少有效 CSV 样本" });
+    else
+      basis.push({ tone: "ok", text: "CSV 库仑积分样本 " + Math.round(csvSamples) + " 份" });
+    var grade = "C";
+    if (coeffOk && hasRaw && tableMatch !== "none") {
+      grade = tableMatch === "exact_model" && !capped && !estimatedSrc ? "A" : "B";
+    }
+    var gradeText = grade === "A" ? "A 级 · 高可信" : grade === "B" ? "B 级 · 参考级" : "C 级 · 受限";
+    var summary = grade === "A" ? "补偿表精确命中且读数完整，模型反推值可直接参考。" : grade === "B" ? "反推口径成立，但存在回退匹配 / 估算档位 / 表显封顶限制，仅作参考区间。" : "缺少补偿表或原始读数不足，仅展示系统表显值，不做反推。";
+    return {
+      grade,
+      gradeText,
+      gradeCls: grade.toLowerCase(),
+      summary,
+      basis,
+      limits,
+      capped,
+      coeffOk
+    };
+  }
+  function healthShareFilename(now) {
+    var d = now ? new Date(now) : new Date;
+    function p2(n) {
+      return n < 10 ? "0" + n : String(n);
+    }
+    return "menghua-tempo-health-" + d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + "-" + p2(d.getHours()) + p2(d.getMinutes()) + ".png";
+  }
+  var COMPARE_MIN_ROWS = 20;
+  var COMPARE_MAX_PICK = 3;
+  function isComparableSession(s) {
+    return !!s && Number(s.rows) >= COMPARE_MIN_ROWS;
+  }
+  function sessionSocRange(points) {
+    var lo = Infinity, hi = -Infinity;
+    var list = Array.isArray(points) ? points : [];
+    for (var i = 0;i < list.length; i++) {
+      var soc = Number(list[i].soc);
+      if (!isFinite(soc))
+        continue;
+      if (soc < lo)
+        lo = soc;
+      if (soc > hi)
+        hi = soc;
+    }
+    if (!isFinite(lo) || !isFinite(hi))
+      return { startSoc: NaN, endSoc: NaN };
+    return { startSoc: lo, endSoc: hi };
+  }
+  function computeOverlapRange(sessions) {
+    var list = Array.isArray(sessions) ? sessions : [];
+    var lo = -Infinity, hi = Infinity;
+    var count = 0;
+    for (var i = 0;i < list.length; i++) {
+      var s = list[i];
+      if (!s)
+        continue;
+      var a = Number(s.startSoc), b = Number(s.endSoc);
+      if (!isFinite(a) || !isFinite(b))
+        continue;
+      count++;
+      if (a > lo)
+        lo = a;
+      if (b < hi)
+        hi = b;
+    }
+    if (count < 2 || !isFinite(lo) || !isFinite(hi) || hi <= lo) {
+      return { ok: false, startSoc: NaN, endSoc: NaN };
+    }
+    return { ok: true, startSoc: lo, endSoc: hi };
+  }
+  function compareMetricValue(pt, metric) {
+    if (!pt)
+      return NaN;
+    if (metric === "temp")
+      return Number(pt.temp);
+    if (metric === "vbat")
+      return Number(pt.vbat) / 1000;
+    return Number(pt.power);
+  }
+  function clipPointsToSoc(points, lo, hi) {
+    var out = [];
+    var list = Array.isArray(points) ? points : [];
+    for (var i = 0;i < list.length; i++) {
+      var soc = Number(list[i].soc);
+      if (!isFinite(soc))
+        continue;
+      if (soc < lo || soc > hi)
+        continue;
+      out.push(list[i]);
+    }
+    return out;
+  }
+  var BOOKMARK_KIND_MAP = {
+    proto_switch: "协议切换",
+    thermal_derate: "温控降流",
+    cv_taper: "CV 拐点",
+    charge_limit: "停充"
+  };
+  function bookmarkKindLabel(kind) {
+    var k = String(kind == null ? "" : kind).trim();
+    return BOOKMARK_KIND_MAP[k] || k || "事件";
+  }
+  function parseBookmarks(kv) {
+    var out = [];
+    if (!kv)
+      return out;
+    var n = Math.round(Number(kv.BOOKMARK_COUNT));
+    if (!isFinite(n) || n <= 0)
+      return out;
+    if (n > 12)
+      n = 12;
+    for (var i = 1;i <= n; i++) {
+      var raw = String(kv["BOOKMARK_" + i] || "").trim();
+      if (!raw)
+        continue;
+      var seg = raw.split("|");
+      if (seg.length < 4)
+        continue;
+      var soc = Number(seg[1]);
+      out.push({
+        ts: Number(seg[0]) || 0,
+        soc: isFinite(soc) ? soc : NaN,
+        kind: String(seg[2] || "").trim(),
+        detail: seg.slice(3).join("|").trim()
+      });
+    }
+    return out;
+  }
+  function tempSessionItemLabel(key) {
+    var k = String(key == null ? "" : key).trim();
+    if (!k)
+      return "";
+    if (k === "temp_full")
+      return "临时充满";
+    if (k === "charge_limit_hold")
+      return "停充保持";
+    if (k === "night_hold")
+      return "夜间暂缓停充保持";
+    if (k === "app_charge_bypass")
+      return "应用旁路";
+    if (k.indexOf("proto_") === 0) {
+      var preset = k.slice(6);
+      var label = PROTO_PRESET_LABELS[preset] || preset;
+      return "临时协议 · " + label;
+    }
+    return k;
+  }
+  function parseTempSessionItems(raw) {
+    var arr = String(raw == null ? "" : raw).split(",");
+    var out = [];
+    for (var i = 0;i < arr.length; i++) {
+      var k = arr[i].trim();
+      if (k && out.indexOf(k) < 0)
+        out.push(k);
+    }
+    return out;
+  }
+  function formatStorageBytes(n) {
+    var v = Number(n);
+    if (!isFinite(v) || v < 0)
+      return "—";
+    if (v < 1024)
+      return Math.round(v) + " B";
+    if (v < 1024 * 1024)
+      return (v / 1024).toFixed(1) + " KB";
+    if (v < 1024 * 1024 * 1024)
+      return (v / (1024 * 1024)).toFixed(1) + " MB";
+    return (v / (1024 * 1024 * 1024)).toFixed(2) + " GB";
+  }
+  function storageBudgetPercent(totalBytes, budgetMb) {
+    var t = Number(totalBytes);
+    var mb = Number(budgetMb);
+    if (!isFinite(t) || t <= 0 || !isFinite(mb) || mb <= 0)
+      return 0;
+    var pct = t / (mb * 1024 * 1024) * 100;
+    if (!isFinite(pct) || pct < 0)
+      return 0;
+    return Math.min(100, Math.round(pct));
+  }
+  function numOr(v, fb) {
+    if (v === "" || v === null || v === undefined)
+      return fb;
+    var n = Number(v);
+    return isFinite(n) ? n : fb;
+  }
+  function parseSvoocStat(d) {
+    var raw = String(d && d.SVOOC_STAT || "").trim();
+    var parts = raw ? raw.split(/\s+/) : [];
+    if (parts.length < 3) {
+      return { valid: false, currOk: false, fullOk: false, warmOk: false, raw, txbuffKnown: false, txbuffOk: false, warmAct: false, currPatched: false };
+    }
+    var txIdx = parts.length >= 19 ? 16 : parts.length === 18 ? 15 : -1;
+    var txKnown = txIdx >= 0 && /^[01]$/.test(parts[txIdx] || "");
+    return {
+      valid: true,
+      currOk: parts[0] === "1",
+      fullOk: parts[1] === "1",
+      warmOk: parts[2] === "1",
+      raw,
+      txbuffKnown: txKnown,
+      txbuffOk: txKnown && parts[txIdx] === "1",
+      warmAct: parts.length > 9 && parts[9] === "1",
+      currPatched: parts.length > 6 && parts[6] === "1"
+    };
+  }
+  function parseTfgState(d) {
+    var raw = String(d && d.TFG_STAT || "").trim();
+    var tfgT = numOr(d && d.TFG_TEMP, -1);
+    var fresh = !(d && d.TFG_FRESH === "0");
+    var derating = !!(d && d.TFG_DERATING === "1");
+    var deratingKnown = !!(d && (d.TFG_DERATING === "0" || d.TFG_DERATING === "1"));
+    if (raw) {
+      var parts = raw.split(/\s+/);
+      if (parts.length >= 3) {
+        var ok = parts[0] === "1";
+        var temp01 = Number(parts[1]);
+        var seq = Number(parts[2]);
+        if (!ok || !isFinite(seq) || seq <= 0 || !isFinite(temp01) || temp01 < 0) {
+          return { sampled: false, fresh: false, derating: false, deratingKnown, temp: -1, seq: 0, raw };
+        }
+        return { sampled: true, fresh, derating, deratingKnown, temp: temp01, seq, raw };
+      }
+    }
+    if (tfgT > 0)
+      return { sampled: true, fresh, derating, deratingKnown, temp: tfgT, seq: 0, raw };
+    return { sampled: false, fresh: false, derating: false, deratingKnown, temp: -1, seq: 0, raw };
+  }
+
   // webroot-src/js/sessions.js
   var csvScrubEls = null;
   var csvReadoutEls = null;
@@ -9109,6 +9822,79 @@
       });
     }
     return out;
+  }
+  function renderCsvBookmarks() {
+    var box = $("csvBookmarks");
+    if (!box)
+      return;
+    var detail = state.csvDetail;
+    var list = detail && Array.isArray(detail.bookmarks) ? detail.bookmarks : [];
+    box.textContent = "";
+    if (!list.length) {
+      box.hidden = true;
+      return;
+    }
+    box.removeAttribute("hidden");
+    var head = document.createElement("span");
+    head.className = "csv-bm-head";
+    head.textContent = "自动事件书签";
+    box.appendChild(head);
+    for (var i = 0;i < list.length; i++) {
+      var bm = list[i];
+      var chip = document.createElement("span");
+      chip.className = "csv-bm-chip";
+      var bits = [bm.ts > 0 ? fmtClock(bm.ts, false).slice(0, 5) : "—"];
+      if (isFinite(bm.soc))
+        bits.push(Math.round(bm.soc) + "%");
+      bits.push(bookmarkKindLabel(bm.kind));
+      if (bm.detail)
+        bits.push(bm.detail);
+      chip.textContent = bits.join(" · ");
+      box.appendChild(chip);
+    }
+  }
+  function syncCsvNoteInput() {
+    var input = $("csvNoteInput");
+    if (!input)
+      return;
+    if (document.activeElement === input)
+      return;
+    var detail = state.csvDetail;
+    input.value = detail && detail.userNote ? detail.userNote : "";
+  }
+  function saveCsvNote() {
+    var detail = state.csvDetail;
+    var input = $("csvNoteInput");
+    if (!detail || !detail.file) {
+      toast("暂无可保存备注的会话");
+      return;
+    }
+    if (!isValidCsvName(detail.file)) {
+      toast("无效的记录文件名");
+      return;
+    }
+    var note = input ? String(input.value || "").replace(/[\r\n]+/g, " ").trim() : "";
+    if (note.length > 80) {
+      toast("备注最多 80 个字符，请精简后再保存");
+      return;
+    }
+    enqueueMutation(async function() {
+      setBusy(true);
+      try {
+        var res = await execAsync(shArgs(["csv_note_set", detail.file, note]), 12000);
+        var kv = parseKV(res.out);
+        if (!isCmdOk(res, kv)) {
+          toast(formatCmdError(res, kv, "保存备注失败"));
+          return;
+        }
+        detail.userNote = kv.NOTE !== undefined ? String(kv.NOTE || "") : note;
+        if (input)
+          input.value = detail.userNote;
+        toast(detail.userNote ? "备注已保存" : "备注已清空");
+      } finally {
+        setBusy(false);
+      }
+    });
   }
   function getSeriesVal(pt, key) {
     if (key === "power")
@@ -9612,6 +10398,8 @@
     state.csvScrubIdx = null;
     syncSeriesChipsUi();
     renderCsvDetailKpis(kv, detail.points);
+    renderCsvBookmarks();
+    syncCsvNoteInput();
     try {
       renderCsvDetailChart();
     } catch (e) {
@@ -9695,7 +10483,13 @@
     ]);
     var rows = String(kv._BODY || "").trim().split(/\r?\n/).filter(Boolean);
     var points = parseCsvPoints(rows, resolveCsvSeries(kv));
-    state.csvDetail = { file: filename, kv, points };
+    state.csvDetail = {
+      file: filename,
+      kv,
+      points,
+      bookmarks: parseBookmarks(kv),
+      userNote: String(kv.USER_NOTE || "").trim()
+    };
     state.csvPoints = points;
     renderCsvChart(points);
     var modal = $("csvModalBackdrop");
@@ -9804,6 +10598,2311 @@
     svg.appendChild(mkLine(vbats, minV, maxV, "var(--mx-green)"));
     svg.appendChild(mkLine(temps, minT, maxT, "var(--mx-amber)"));
     svg.appendChild(mkLine(pwrs, 0, maxP, "var(--mx-primary)"));
+  }
+
+  // webroot-src/js/csv-compare.js
+  var SVG_NS2 = "http://www.w3.org/2000/svg";
+  var COMPARE_COLORS = ["var(--mx-primary)", "var(--mx-amber)", "var(--mx-green)"];
+  var COMPARE_METRIC_META = {
+    power: { label: "功率", unit: "W", dec: 1 },
+    temp: { label: "温度", unit: "°C", dec: 1 },
+    vbat: { label: "电压", unit: "V", dec: 3 }
+  };
+  var COMPARE_MIN_ROWS2 = 20;
+  var cmpSelected = [];
+  var cmpMetric = "power";
+  var cmpSessions = [];
+  var cmpBusy = false;
+  function svgNode2(name, attrs, text) {
+    var el = document.createElementNS(SVG_NS2, name);
+    if (attrs) {
+      for (var k in attrs) {
+        if (Object.prototype.hasOwnProperty.call(attrs, k))
+          el.setAttribute(k, String(attrs[k]));
+      }
+    }
+    if (text !== undefined && text !== null)
+      el.textContent = String(text);
+    return el;
+  }
+  function svgClear2(el) {
+    while (el.firstChild)
+      el.removeChild(el.firstChild);
+  }
+  function svgCheckIcon2() {
+    var span = document.createElement("span");
+    span.className = "mx-opt__check";
+    var svg = svgNode2("svg", { viewBox: "0 0 26 26", "aria-hidden": "true" });
+    svg.appendChild(svgNode2("path", {
+      d: "M5.061 13.464 L10.725 18.943 L20.429 7.429",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": "3.25",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round"
+    }));
+    span.appendChild(svg);
+    return span;
+  }
+  function renderCompareOptions() {
+    var box = $("csvCompareOptions");
+    if (!box)
+      return;
+    box.textContent = "";
+    var all = Array.isArray(state.csvSessionsCache) ? state.csvSessionsCache : [];
+    var list = [];
+    for (var i = 0;i < all.length && list.length < 30; i++) {
+      if (isComparableSession(all[i]))
+        list.push(all[i]);
+    }
+    if (!list.length) {
+      var empty = document.createElement("div");
+      empty.className = "empty-tip";
+      empty.textContent = "暂无可对比的会话（需采样 ≥" + COMPARE_MIN_ROWS2 + " 条）";
+      box.appendChild(empty);
+      return;
+    }
+    for (var j = 0;j < list.length; j++) {
+      var it = list[j];
+      var picked = cmpSelected.indexOf(it.name) >= 0;
+      var row = document.createElement("div");
+      row.className = "mx-opt-row";
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "mx-opt";
+      btn.setAttribute("role", "checkbox");
+      btn.setAttribute("aria-checked", picked ? "true" : "false");
+      btn.setAttribute("data-cmp-file", it.name);
+      btn.appendChild(svgCheckIcon2());
+      var text = document.createElement("span");
+      text.className = "mx-opt__text";
+      var title = document.createElement("span");
+      title.className = "mx-opt__title";
+      title.textContent = it.name;
+      text.appendChild(title);
+      var summary = document.createElement("span");
+      summary.className = "mx-opt__summary";
+      var bits = [it.rows + " 条采样"];
+      if (Number(it.estCapMah) > 0)
+        bits.push("估算容量 " + Math.round(Number(it.estCapMah)) + " mAh");
+      summary.textContent = bits.join(" · ");
+      text.appendChild(summary);
+      btn.appendChild(text);
+      btn.addEventListener("click", function() {
+        var nm = this.getAttribute("data-cmp-file");
+        if (!nm)
+          return;
+        var idx = cmpSelected.indexOf(nm);
+        if (idx >= 0) {
+          cmpSelected.splice(idx, 1);
+        } else {
+          if (cmpSelected.length >= COMPARE_MAX_PICK) {
+            toast("最多同时对比 " + COMPARE_MAX_PICK + " 份会话");
+            return;
+          }
+          cmpSelected.push(nm);
+        }
+        this.setAttribute("aria-checked", cmpSelected.indexOf(nm) >= 0 ? "true" : "false");
+      });
+      row.appendChild(btn);
+      box.appendChild(row);
+    }
+  }
+  function openCompareSheet() {
+    var layer = $("csvCompareSheet");
+    if (!layer)
+      return;
+    var all = Array.isArray(state.csvSessionsCache) ? state.csvSessionsCache : [];
+    var valid = all.filter(isComparableSession);
+    if (valid.length < 2) {
+      toast("至少需要 2 份有效会话（采样 ≥" + COMPARE_MIN_ROWS2 + " 条）才能对比");
+      return;
+    }
+    cmpSelected = cmpSelected.filter(function(nm) {
+      for (var i = 0;i < valid.length; i++)
+        if (valid[i].name === nm)
+          return true;
+      return false;
+    });
+    renderCompareOptions();
+    var sheet = layer.querySelector(".mx-sheet");
+    layer.hidden = false;
+    layerBackPush("csvCompareSheet");
+    layer.classList.add("is-open");
+    if (sheet)
+      sheet.classList.add("is-in");
+    syncScrollLock();
+    pushModalFocus(layer);
+  }
+  function hideCompareSheetDom() {
+    var layer = $("csvCompareSheet");
+    if (!layer)
+      return;
+    var sheet = layer.querySelector(".mx-sheet");
+    layer.hidden = true;
+    layer.classList.remove("is-open");
+    if (sheet)
+      sheet.classList.remove("is-in");
+  }
+  function closeCompareSheet() {
+    var layer = $("csvCompareSheet");
+    if (!layer || layer.hidden)
+      return;
+    if (layerBackRequestClose("csvCompareSheet"))
+      return;
+    hideCompareSheetDom();
+    popModalFocus(layer);
+    syncScrollLock();
+  }
+  function hideCompareSheetQuiet() {
+    var layer = $("csvCompareSheet");
+    if (!layer || layer.hidden)
+      return;
+    layerBackDropQuiet("csvCompareSheet");
+    hideCompareSheetDom();
+    popModalFocus(layer);
+  }
+  function openCompareModal() {
+    var bd = $("csvCompareModal");
+    if (!bd)
+      return;
+    bd.hidden = false;
+    layerBackPush("csvCompareModal");
+    syncScrollLock();
+    pushModalFocus(bd);
+    renderCompareChart();
+  }
+  function closeCompareModal() {
+    var bd = $("csvCompareModal");
+    if (!bd || bd.hidden)
+      return;
+    if (layerBackRequestClose("csvCompareModal"))
+      return;
+    bd.hidden = true;
+    popModalFocus(bd);
+    syncScrollLock();
+  }
+  function renderCompareLegend(lo, hi) {
+    var box = $("csvCompareLegend");
+    if (!box)
+      return;
+    box.textContent = "";
+    for (var i = 0;i < cmpSessions.length; i++) {
+      var s = cmpSessions[i];
+      var item = document.createElement("span");
+      item.className = "cc-legend-item";
+      var dot = document.createElement("i");
+      dot.className = "cc-legend-dot";
+      dot.style.background = COMPARE_COLORS[i % COMPARE_COLORS.length];
+      item.appendChild(dot);
+      var txt = document.createElement("span");
+      txt.textContent = s.name + "（SOC " + Math.round(s.startSoc) + "–" + Math.round(s.endSoc) + "%）";
+      item.appendChild(txt);
+      box.appendChild(item);
+    }
+    if (isFinite(lo) && isFinite(hi)) {
+      var note = document.createElement("span");
+      note.className = "cc-legend-range";
+      note.textContent = "重叠区间 " + Math.round(lo) + "–" + Math.round(hi) + "%";
+      box.appendChild(note);
+    }
+  }
+  function renderCompareChart() {
+    var svg = $("csvCompareSvg");
+    var emptyEl = $("csvCompareEmpty");
+    var subEl = $("csvCompareSub");
+    if (!svg)
+      return;
+    svgClear2(svg);
+    if (!cmpSessions.length) {
+      svg.setAttribute("hidden", "");
+      if (emptyEl) {
+        emptyEl.hidden = false;
+        emptyEl.textContent = "请先勾选 2–3 份会话";
+      }
+      renderCompareLegend(NaN, NaN);
+      return;
+    }
+    var ov = computeOverlapRange(cmpSessions);
+    if (!ov.ok) {
+      svg.setAttribute("hidden", "");
+      if (emptyEl) {
+        emptyEl.hidden = false;
+        var parts = [];
+        for (var i = 0;i < cmpSessions.length; i++) {
+          parts.push(cmpSessions[i].name + "（" + Math.round(cmpSessions[i].startSoc) + "–" + Math.round(cmpSessions[i].endSoc) + "%）");
+        }
+        emptyEl.textContent = "所选会话 SOC 区间没有公共重叠，无法同轴对比：" + parts.join("；");
+      }
+      if (subEl)
+        subEl.textContent = "所选会话无公共重叠 SOC 区间";
+      renderCompareLegend(NaN, NaN);
+      return;
+    }
+    var metric = COMPARE_METRIC_META[cmpMetric] ? cmpMetric : "power";
+    var meta = COMPARE_METRIC_META[metric];
+    var W = 360, H = 198, padL = 34, padR = 10, padT = 16, padB = 24;
+    var plotW = W - padL - padR, plotH = H - padT - padB;
+    var series = [];
+    var lo = Infinity, hi = -Infinity;
+    for (var si = 0;si < cmpSessions.length; si++) {
+      var pts = clipPointsToSoc(cmpSessions[si].points, ov.startSoc, ov.endSoc);
+      if (pts.length < 2)
+        continue;
+      var vals = [];
+      for (var pi = 0;pi < pts.length; pi++) {
+        var v = compareMetricValue(pts[pi], metric);
+        if (!isFinite(v))
+          continue;
+        vals.push({ soc: Number(pts[pi].soc), value: v });
+        if (v < lo)
+          lo = v;
+        if (v > hi)
+          hi = v;
+      }
+      if (vals.length >= 2)
+        series.push({ name: cmpSessions[si].name, vals, color: COMPARE_COLORS[si % COMPARE_COLORS.length] });
+    }
+    if (!series.length) {
+      svg.setAttribute("hidden", "");
+      if (emptyEl) {
+        emptyEl.hidden = false;
+        emptyEl.textContent = "重叠区间内有效采样点不足，无法绘制曲线";
+      }
+      renderCompareLegend(ov.startSoc, ov.endSoc);
+      return;
+    }
+    svg.removeAttribute("hidden");
+    if (emptyEl)
+      emptyEl.hidden = true;
+    if (Math.abs(hi - lo) < 0.000001) {
+      hi = lo + (metric === "vbat" ? 0.1 : metric === "temp" ? 2 : 5);
+    }
+    var span = hi - lo;
+    var socSpan = ov.endSoc - ov.startSoc || 1;
+    for (var g = 0;g <= 4; g++) {
+      var gy = padT + g / 4 * plotH;
+      svg.appendChild(svgNode2("line", {
+        x1: padL,
+        y1: gy.toFixed(1),
+        x2: W - padR,
+        y2: gy.toFixed(1),
+        stroke: "var(--mx-border)",
+        "stroke-width": 1
+      }));
+      svg.appendChild(svgNode2("text", {
+        x: padL - 4,
+        y: (gy + 3).toFixed(1),
+        "text-anchor": "end",
+        fill: "var(--mx-text-muted)",
+        "font-size": 8
+      }, (lo + span * (4 - g) / 4).toFixed(meta.dec)));
+    }
+    for (var li = 0;li < series.length; li++) {
+      var s = series[li];
+      var dpath = "";
+      for (var k = 0;k < s.vals.length; k++) {
+        var x = padL + (s.vals[k].soc - ov.startSoc) / socSpan * plotW;
+        var y = padT + plotH * (1 - (s.vals[k].value - lo) / span);
+        dpath += (k === 0 ? "M" : " L") + x.toFixed(1) + "," + y.toFixed(1);
+      }
+      svg.appendChild(svgNode2("path", {
+        d: dpath,
+        fill: "none",
+        stroke: s.color,
+        "stroke-width": 1.9,
+        "stroke-linejoin": "round",
+        "stroke-linecap": "round"
+      }));
+    }
+    svg.appendChild(svgNode2("text", {
+      x: padL,
+      y: H - 6,
+      "text-anchor": "start",
+      fill: "var(--mx-text-muted)",
+      "font-size": 9
+    }, Math.round(ov.startSoc) + "%"));
+    svg.appendChild(svgNode2("text", {
+      x: padL + plotW / 2,
+      y: H - 6,
+      "text-anchor": "middle",
+      fill: "var(--mx-text-muted)",
+      "font-size": 9
+    }, Math.round((ov.startSoc + ov.endSoc) / 2) + "%"));
+    svg.appendChild(svgNode2("text", {
+      x: W - padR,
+      y: H - 6,
+      "text-anchor": "end",
+      fill: "var(--mx-text-muted)",
+      "font-size": 9
+    }, Math.round(ov.endSoc) + "%"));
+    if (subEl) {
+      subEl.textContent = "重叠 SOC 区间 " + Math.round(ov.startSoc) + "–" + Math.round(ov.endSoc) + "% · 指标 " + meta.label + "（" + meta.unit + "）· " + series.length + " 份会话";
+    }
+    renderCompareLegend(ov.startSoc, ov.endSoc);
+  }
+  async function runCompare() {
+    if (cmpBusy)
+      return;
+    if (cmpSelected.length < 2) {
+      toast("请至少勾选 2 份会话");
+      return;
+    }
+    if (cmpSelected.length > COMPARE_MAX_PICK) {
+      toast("最多同时对比 " + COMPARE_MAX_PICK + " 份会话");
+      return;
+    }
+    cmpBusy = true;
+    try {
+      var loaded = [];
+      for (var i = 0;i < cmpSelected.length; i++) {
+        var bn = cmpSelected[i];
+        var res = await execAsync(sh("csv_read " + shQuote(bn)), 15000);
+        var kv = parseKV(res.out);
+        if (!isCmdOk(res, kv)) {
+          toast(formatCmdError(res, kv, "读取会话失败"));
+          return;
+        }
+        var rows = String(kv._BODY || "").trim().split(/\r?\n/).filter(Boolean);
+        var pts = parseCsvPoints(rows, resolveCsvSeries(kv));
+        if (pts.length < 2) {
+          toast("会话 " + bn + " 有效采样不足，无法对比");
+          return;
+        }
+        var rg = sessionSocRange(pts);
+        loaded.push({
+          name: bn,
+          points: pts,
+          startSoc: rg.startSoc,
+          endSoc: rg.endSoc
+        });
+      }
+      cmpSessions = loaded;
+      hideCompareSheetQuiet();
+      openCompareModal();
+    } finally {
+      cmpBusy = false;
+    }
+  }
+  function bindCsvCompare() {
+    var openBtn = $("csvCompareOpenBtn");
+    if (openBtn)
+      openBtn.addEventListener("click", openCompareSheet);
+    var runBtn = $("csvCompareRunBtn");
+    if (runBtn)
+      runBtn.addEventListener("click", function() {
+        runCompare();
+      });
+    var sheet = $("csvCompareSheet");
+    if (sheet) {
+      sheet.addEventListener("click", function(e) {
+        var t = e.target;
+        if (t && t.hasAttribute && t.hasAttribute("data-close"))
+          closeCompareSheet();
+      });
+    }
+    var closeBtn = $("csvCompareClose");
+    if (closeBtn)
+      closeBtn.addEventListener("click", closeCompareModal);
+    var modal = $("csvCompareModal");
+    if (modal) {
+      modal.addEventListener("click", function(e) {
+        if (e.target === modal)
+          closeCompareModal();
+      });
+    }
+    var metricBtns = document.querySelectorAll("[data-cmp-metric]");
+    for (var i = 0;i < metricBtns.length; i++) {
+      metricBtns[i].addEventListener("click", function() {
+        var m = this.getAttribute("data-cmp-metric");
+        if (!COMPARE_METRIC_META[m])
+          return;
+        cmpMetric = m;
+        for (var k = 0;k < metricBtns.length; k++) {
+          var on = metricBtns[k].getAttribute("data-cmp-metric") === m;
+          metricBtns[k].classList.toggle("active", on);
+          metricBtns[k].setAttribute("aria-pressed", on ? "true" : "false");
+        }
+        renderCompareChart();
+      });
+    }
+  }
+
+  // webroot-src/js/storage.js
+  var storageBusy = false;
+  function setStat(id, text) {
+    var el = $(id);
+    if (el)
+      el.textContent = text;
+  }
+  function renderStorageStats(kv) {
+    kv = kv || {};
+    var over = kv.OVER_BUDGET === "1";
+    var budgetMb = num(kv.CFG_LOG_BUDGET_MB, 0);
+    var maxFiles = num(kv.CFG_CSV_MAX_FILES, 0);
+    setStat("storageCsvStat", num(kv.CSV_COUNT, 0) + " 份 · " + formatStorageBytes(num(kv.CSV_BYTES, 0)));
+    setStat("storageLogStat", formatStorageBytes(num(kv.LOG_BYTES, 0)));
+    setStat("storageExportStat", num(kv.EXPORT_COUNT, 0) + " 份 · " + formatStorageBytes(num(kv.EXPORT_BYTES, 0)));
+    setStat("storageTotalStat", formatStorageBytes(num(kv.TOTAL_BYTES, 0)));
+    var fill = $("storageBudgetFill");
+    var pct = storageBudgetPercent(num(kv.TOTAL_BYTES, 0), budgetMb);
+    if (fill)
+      fill.style.width = pct + "%";
+    var bar = $("storageBudgetBar");
+    if (bar)
+      bar.classList.toggle("is-over", over);
+    var tip = $("storageBudgetTip");
+    if (tip) {
+      var bits = [];
+      if (budgetMb > 0)
+        bits.push("日志预算 " + budgetMb + " MB");
+      if (maxFiles > 0)
+        bits.push("会话保留上限 " + maxFiles + " 份");
+      if (bits.length)
+        bits.push(over ? "已超出预算，可一键清理旧文件" : "当前在预算内");
+      tip.textContent = bits.length ? bits.join(" · ") : "预算未配置";
+    }
+    var pruneBtn = $("storagePruneBtn");
+    if (pruneBtn)
+      pruneBtn.disabled = false;
+  }
+  function renderStorageUnsupported() {
+    setStat("storageCsvStat", "—");
+    setStat("storageLogStat", "—");
+    setStat("storageExportStat", "—");
+    setStat("storageTotalStat", "—");
+    var fill = $("storageBudgetFill");
+    if (fill)
+      fill.style.width = "0%";
+    var tip = $("storageBudgetTip");
+    if (tip)
+      tip.textContent = "当前后端尚未提供存储统计（需升级到带 storage_stats 的主控）";
+    var pruneBtn = $("storagePruneBtn");
+    if (pruneBtn)
+      pruneBtn.disabled = true;
+  }
+  async function loadStorageStats() {
+    var res = await execAsync(sh("storage_stats"), 12000);
+    var kv = parseKV(res.out);
+    if (!isCmdOk(res, kv)) {
+      renderStorageUnsupported();
+      return false;
+    }
+    renderStorageStats(kv);
+    return true;
+  }
+  function doPrune() {
+    if (storageBusy) {
+      toast("存储清理正在执行，请稍候再试");
+      return;
+    }
+    openModal("按预算清理旧文件", "将按修改时间由旧到新清理超出预算的历史充电 CSV 与导出压缩包；当前会话、配置、备份与备注文件不会被触碰。是否继续？", function() {
+      if (storageBusy)
+        return;
+      storageBusy = true;
+      setBusy(true);
+      (async function() {
+        try {
+          var res = await execAsync(sh("storage_prune"), 25000);
+          var kv = parseKV(res.out);
+          if (!isCmdOk(res, kv)) {
+            toast(formatCmdError(res, kv, "清理旧文件失败"));
+            return;
+          }
+          var prunedCsv = num(kv.PRUNED_CSV, 0);
+          var prunedExp = num(kv.PRUNED_EXPORT, 0);
+          var freed = formatStorageBytes(num(kv.FREED_BYTES, 0));
+          toast("已清理 CSV " + prunedCsv + " 份、导出包 " + prunedExp + " 份，释放 " + freed);
+          await loadStorageStats();
+          if (typeof hooks.loadDiag === "function") {
+            try {
+              await hooks.loadDiag(false);
+            } catch (e) {}
+          }
+        } finally {
+          storageBusy = false;
+          setBusy(false);
+        }
+      })();
+    }, { confirmText: "开始清理", cancelText: "取消", confirmDanger: true });
+  }
+  function bindStorage() {
+    var refreshBtn = $("storageRefreshBtn");
+    if (refreshBtn)
+      refreshBtn.addEventListener("click", function() {
+        loadStorageStats();
+      });
+    var pruneBtn = $("storagePruneBtn");
+    if (pruneBtn)
+      pruneBtn.addEventListener("click", function() {
+        if (state.busy)
+          return;
+        doPrune();
+      });
+  }
+
+  // webroot-src/js/v360-w2-pure.js
+  var TXN_MAX_ITEMS = 64;
+  function parseConfPair(pair) {
+    var raw = String(pair == null ? "" : pair);
+    var eq = raw.indexOf("=");
+    if (eq <= 0)
+      return null;
+    return { key: raw.slice(0, eq).trim(), value: raw.slice(eq + 1).trim() };
+  }
+  function parseConfPairList(pairs) {
+    var out = [];
+    var list = Array.isArray(pairs) ? pairs : [];
+    for (var i = 0;i < list.length; i++) {
+      var p = parseConfPair(list[i]);
+      if (p)
+        out.push(p);
+    }
+    return out;
+  }
+  function confFieldMeta(key, formFields) {
+    var list = Array.isArray(formFields) ? formFields : [];
+    for (var i = 0;i < list.length; i++) {
+      if (list[i] && list[i][0] === key)
+        return list[i];
+    }
+    return null;
+  }
+  function formatConfValue(key, raw, formFields, metaResolver) {
+    if (raw === undefined || raw === null || raw === "")
+      return "—";
+    var n = Number(raw);
+    var field = confFieldMeta(key, formFields);
+    var scale = field ? Number(field[3]) : 1;
+    if (!isFinite(scale) || scale <= 0)
+      scale = 1;
+    var meta = typeof metaResolver === "function" ? metaResolver(key) : getSettingMeta(key);
+    var unit = meta && meta.unit ? String(meta.unit) : "";
+    if (!isFinite(n))
+      return String(raw) + unit;
+    var shown = scale === 1 ? n : Math.round(n / scale * 100) / 100;
+    return String(shown) + unit;
+  }
+  function buildConfDiffItems(pairs, baseline, formFields, metaResolver) {
+    var out = [];
+    var base = baseline || {};
+    var parsed = parseConfPairList(pairs);
+    for (var i = 0;i < parsed.length; i++) {
+      var key = parsed[i].key;
+      var meta = typeof metaResolver === "function" ? metaResolver(key) : getSettingMeta(key);
+      var label = meta && meta.title ? String(meta.title) : key;
+      out.push({
+        key,
+        label,
+        oldText: formatConfValue(key, base[key], formFields, metaResolver),
+        newText: formatConfValue(key, parsed[i].value, formFields, metaResolver)
+      });
+    }
+    return out;
+  }
+  function parseConfTxnInfo(kv) {
+    kv = kv || {};
+    var n = Math.round(Number(kv.TXN_COUNT));
+    if (!isFinite(n) || n < 0)
+      n = 0;
+    if (n > TXN_MAX_ITEMS)
+      n = TXN_MAX_ITEMS;
+    var conflictRaw = String(kv.CONFLICT_KEYS == null ? "" : kv.CONFLICT_KEYS);
+    var conflictKeys = [];
+    var cparts = conflictRaw.split(/[,\s]+/);
+    for (var c = 0;c < cparts.length; c++) {
+      var ck = cparts[c].trim();
+      if (ck && conflictKeys.indexOf(ck) < 0)
+        conflictKeys.push(ck);
+    }
+    var items = [];
+    for (var i = 1;i <= n; i++) {
+      var raw = String(kv["TXN_" + i] == null ? "" : kv["TXN_" + i]).trim();
+      if (!raw)
+        continue;
+      var seg = raw.split("|");
+      if (seg.length < 2)
+        continue;
+      var key = seg[0].trim();
+      if (!key)
+        continue;
+      items.push({
+        key,
+        old: seg.length > 1 ? String(seg[1]) : "",
+        new: seg.length > 2 ? seg.slice(2).join("|") : ""
+      });
+    }
+    return {
+      hasTxn: kv.HAS_TXN === "1" && n > 0,
+      epoch: Number(kv.TXN_EPOCH) || 0,
+      count: n,
+      conflict: kv.TXN_CONFLICT === "1",
+      conflictKeys,
+      items
+    };
+  }
+  var OWNERSHIP_IDS = ["charging", "pps55w", "zram", "touch", "jierong", "low_batt", "volume", "display_oc"];
+  var OWNERSHIP_NAMES = {
+    charging: "充电接管",
+    pps55w: "55W PPS",
+    zram: "ZRAM 内存压缩",
+    touch: "触控采样率",
+    jierong: "电池解容",
+    low_batt: "防超级省电",
+    volume: "媒体音量",
+    display_oc: "高刷恢复"
+  };
+  var OWNERSHIP_TARGETS = {
+    charging: { tab: "charging", subpage: "charging:thermal", card: "chargeEnableCard" },
+    pps55w: { tab: "charging", subpage: "charging:proto", card: "protoCard" },
+    zram: { tab: "features", subpage: "features:zram", card: "zramCard" },
+    touch: { tab: "features", subpage: "features:touch", card: "touchCard" },
+    jierong: { tab: "features", subpage: "features:jierong", card: "jierongCard" },
+    low_batt: { tab: "features", subpage: "features:super_ps", card: "superPsCard" },
+    volume: { tab: "features", subpage: "features:volume", card: "volumeCard" },
+    display_oc: { tab: "features", subpage: "features:display_oc", card: "displayOcCard" }
+  };
+  var OWNERSHIP_OBSERVED_LABELS = {
+    ok: "已接管",
+    idle: "空闲",
+    off: "未启用",
+    deferred: "延后生效",
+    degraded: "降级",
+    conflict: "冲突",
+    unknown: "未知"
+  };
+  function ownershipOwnerLabel(owner) {
+    var o = String(owner == null ? "" : owner).trim();
+    if (!o || o === "none")
+      return "未接管";
+    if (o === "tempo" || o === "module")
+      return "本模块";
+    if (o === "builtin")
+      return "内置";
+    if (o.indexOf("external:") === 0) {
+      var id = o.slice("external:".length).trim();
+      return id ? "外部 (" + id + ")" : "外部模块";
+    }
+    if (o === "stock" || o === "factory")
+      return "原厂";
+    return o;
+  }
+  function ownershipObservedLabel(observed) {
+    var o = String(observed == null ? "" : observed).trim();
+    if (!o)
+      return "未知";
+    return OWNERSHIP_OBSERVED_LABELS[o] || o;
+  }
+  function ownershipObservedTone(observed) {
+    var o = String(observed == null ? "" : observed).trim();
+    if (o === "ok")
+      return "ok";
+    if (o === "deferred")
+      return "info";
+    if (o === "degraded")
+      return "warn";
+    if (o === "conflict")
+      return "danger";
+    return "muted";
+  }
+  function ownershipWarnings(rec) {
+    var out = [];
+    if (!rec)
+      return out;
+    if (rec.cleanupPending)
+      out.push("待清理");
+    if (rec.restoreUnconfirmed)
+      out.push("还原未确认");
+    return out;
+  }
+  function ownershipState(rec) {
+    rec = rec || {};
+    var warnings = ownershipWarnings(rec);
+    var observed = String(rec.observed == null ? "" : rec.observed).trim();
+    if (observed === "ok")
+      return { tone: "ok", text: "已接管", warnings };
+    if (observed === "idle")
+      return { tone: "muted", text: "空闲", warnings };
+    if (observed === "off")
+      return { tone: "muted", text: "未启用", warnings };
+    if (observed === "deferred")
+      return { tone: "info", text: "延后生效", warnings };
+    if (observed === "degraded")
+      return { tone: "warn", text: "降级", warnings };
+    if (observed === "conflict")
+      return { tone: "danger", text: "冲突", warnings };
+    if (observed) {
+      return { tone: ownershipObservedTone(observed), text: ownershipObservedLabel(observed), warnings };
+    }
+    if (rec.requested === "1" && rec.applied === "1")
+      return { tone: "ok", text: "已接管", warnings };
+    if (rec.requested === "1")
+      return { tone: "info", text: "待应用", warnings };
+    return { tone: "muted", text: "未接管", warnings };
+  }
+  function parseOwnershipKv(kv) {
+    kv = kv || {};
+    var n = Math.round(Number(kv.OWN_COUNT));
+    if (!isFinite(n) || n <= 0)
+      n = 0;
+    if (n > OWNERSHIP_IDS.length)
+      n = OWNERSHIP_IDS.length;
+    var items = [];
+    var seen = {};
+    for (var i = 1;i <= n; i++) {
+      var raw = String(kv["OWN_" + i] == null ? "" : kv["OWN_" + i]).trim();
+      if (!raw)
+        continue;
+      var seg = raw.split("|");
+      if (seg.length < 8)
+        continue;
+      var id = String(seg[0] || "").trim();
+      if (!id || seen[id])
+        continue;
+      seen[id] = 1;
+      items.push({
+        id,
+        requested: String(seg[1] || "").trim(),
+        applied: String(seg[2] || "").trim(),
+        observed: String(seg[3] || "").trim(),
+        cleanupPending: String(seg[4] || "").trim() === "1",
+        restoreUnconfirmed: String(seg[5] || "").trim() === "1",
+        owner: String(seg[6] || "").trim(),
+        note: seg.slice(7).join("|").trim()
+      });
+    }
+    return { count: items.length, items };
+  }
+  function parsePreflightKv(kv) {
+    kv = kv || {};
+    var n = Math.round(Number(kv.PF_ITEM_COUNT));
+    if (!isFinite(n) || n < 0)
+      n = 0;
+    if (n > 32)
+      n = 32;
+    var items = [];
+    for (var i = 1;i <= n; i++) {
+      var raw = String(kv["PF_ITEM_" + i] == null ? "" : kv["PF_ITEM_" + i]).trim();
+      if (!raw)
+        continue;
+      var seg = raw.split("|");
+      if (seg.length < 3)
+        continue;
+      var id = String(seg[0] || "").trim();
+      if (!id)
+        continue;
+      items.push({
+        id,
+        status: String(seg[1] || "").trim() || "info",
+        label: String(seg[2] || "").trim() || id,
+        detail: seg.length > 3 ? seg.slice(3).join("|").trim() : ""
+      });
+    }
+    return {
+      ready: kv.PF_READY === "1",
+      warnCount: Math.max(0, Math.round(Number(kv.PF_WARN_COUNT)) || 0),
+      count: items.length,
+      items
+    };
+  }
+  function preflightSummary(kv) {
+    if (!kv || kv.PF_READY === undefined)
+      return { text: "未检测", tone: "", ready: false, warnCount: 0, count: 0 };
+    var data = parsePreflightKv(kv);
+    if (data.ready && data.warnCount === 0) {
+      return { text: data.count + " 项就绪", tone: "ok", ready: true, warnCount: 0, count: data.count };
+    }
+    return {
+      text: "存在 " + data.warnCount + " 项提醒",
+      tone: "warn",
+      ready: data.ready,
+      warnCount: data.warnCount,
+      count: data.count
+    };
+  }
+  function preflightStatusTone(status) {
+    var s = String(status == null ? "" : status).trim();
+    if (s === "ok")
+      return "ok";
+    if (s === "warn")
+      return "warn";
+    return "info";
+  }
+  var TOUCH_RATE_PRESETS = [120, 240, 360];
+  var AW_CHARGE_OPTIONS = ["gentle", "cap", "bypass"];
+  var AW_CHARGE_LABELS = {
+    gentle: "温和控温",
+    cap: "强力限流",
+    bypass: "优先旁路"
+  };
+  function awChargeLabel(profile) {
+    var k = String(profile == null ? "" : profile).trim();
+    if (!k)
+      return "不设";
+    if (Object.prototype.hasOwnProperty.call(AW_CHARGE_LABELS, k))
+      return AW_CHARGE_LABELS[k];
+    return k;
+  }
+  function parseTouchRulesKv(kv) {
+    kv = kv || {};
+    var n = Math.round(Number(kv.RULE_COUNT));
+    if (!isFinite(n) || n < 0)
+      n = 0;
+    if (n > 512)
+      n = 512;
+    var out = [];
+    for (var i = 1;i <= n; i++) {
+      var pkg = String(kv["RULE_" + i + "_PKG"] == null ? "" : kv["RULE_" + i + "_PKG"]).trim();
+      if (!pkg)
+        continue;
+      var rate = Number(kv["RULE_" + i + "_RATE"]);
+      out.push({ pkg, rate: isFinite(rate) && rate > 0 ? Math.round(rate) : null });
+    }
+    return out;
+  }
+  function parseAppChargeRulesKv(kv) {
+    kv = kv || {};
+    var n = Math.round(Number(kv.RULE_COUNT));
+    if (!isFinite(n) || n < 0)
+      n = 0;
+    if (n > 512)
+      n = 512;
+    var out = [];
+    for (var i = 1;i <= n; i++) {
+      var pkg = String(kv["RULE_" + i + "_PKG"] == null ? "" : kv["RULE_" + i + "_PKG"]).trim();
+      if (!pkg)
+        continue;
+      var prof = String(kv["RULE_" + i + "_PROFILE"] == null ? "" : kv["RULE_" + i + "_PROFILE"]).trim();
+      out.push({ pkg, profile: prof || null });
+    }
+    return out;
+  }
+  function mergeAppRules(touchRules, chargeRules, appNames) {
+    var names = appNames || {};
+    var order = [];
+    var map = {};
+    function slot(pkg) {
+      if (!pkg)
+        return null;
+      if (!map[pkg]) {
+        map[pkg] = { pkg, name: "", touchRate: null, chargeProfile: null };
+        order.push(pkg);
+      }
+      return map[pkg];
+    }
+    var tl = Array.isArray(touchRules) ? touchRules : [];
+    for (var i = 0;i < tl.length; i++) {
+      var t = tl[i];
+      if (!t || !t.pkg)
+        continue;
+      var ts = slot(String(t.pkg).trim());
+      if (ts && t.rate !== null && t.rate !== undefined && isFinite(Number(t.rate))) {
+        ts.touchRate = Math.round(Number(t.rate));
+      }
+    }
+    var cl = Array.isArray(chargeRules) ? chargeRules : [];
+    for (var j = 0;j < cl.length; j++) {
+      var c = cl[j];
+      if (!c || !c.pkg)
+        continue;
+      var cs = slot(String(c.pkg).trim());
+      if (cs && c.profile)
+        cs.chargeProfile = String(c.profile).trim();
+    }
+    var out = [];
+    for (var k = 0;k < order.length; k++) {
+      var item = map[order[k]];
+      item.name = Object.prototype.hasOwnProperty.call(names, item.pkg) && names[item.pkg] ? String(names[item.pkg]) : "";
+      out.push(item);
+    }
+    return out;
+  }
+  function validateTouchRate(raw) {
+    var s = String(raw == null ? "" : raw).trim();
+    if (!/^\d{1,4}$/.test(s))
+      return null;
+    var n = Number(s);
+    if (!isFinite(n) || n < 60 || n > 1000)
+      return null;
+    return n;
+  }
+  var BUNDLE_REPRO_MAX_CHARS = 1500;
+  var BUNDLE_REPRO_MAX_BYTES = 1800;
+  function codePointByteLength(cp) {
+    if (cp < 128)
+      return 1;
+    if (cp < 2048)
+      return 2;
+    if (cp < 65536)
+      return 3;
+    return 4;
+  }
+  function buildReproNote(parts) {
+    parts = parts || {};
+    var lines = [];
+    function add(label, value) {
+      var v = String(value == null ? "" : value).replace(/\r\n?/g, `
+`).trim();
+      if (!v)
+        return;
+      lines.push(label + "：" + v);
+    }
+    add("问题现象与复现步骤", parts.symptom);
+    add("充电器/线材型号", parts.charger);
+    add("是否修改 DTBO", parts.dtbo);
+    return lines.join(`
+`);
+  }
+  function truncateReproNote(text, maxChars, maxBytes) {
+    var s = String(text == null ? "" : text);
+    var charLimit = maxChars === undefined || maxChars === null ? BUNDLE_REPRO_MAX_CHARS : Number(maxChars);
+    var byteLimit = maxBytes === undefined || maxBytes === null ? BUNDLE_REPRO_MAX_BYTES : Number(maxBytes);
+    if (!isFinite(charLimit) || charLimit < 0)
+      charLimit = BUNDLE_REPRO_MAX_CHARS;
+    if (!isFinite(byteLimit) || byteLimit < 0)
+      byteLimit = BUNDLE_REPRO_MAX_BYTES;
+    var out = "";
+    var chars = 0;
+    var bytes = 0;
+    var truncated = false;
+    for (var i = 0;i < s.length; i++) {
+      var cp = s.codePointAt(i);
+      var step = cp > 65535 ? 2 : 1;
+      var cb = codePointByteLength(cp);
+      if (chars + 1 > charLimit || bytes + cb > byteLimit) {
+        truncated = true;
+        break;
+      }
+      out += String.fromCodePoint(cp);
+      chars++;
+      bytes += cb;
+      if (step === 2)
+        i++;
+    }
+    return { text: out, truncated, chars, bytes };
+  }
+  var B64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  function utf8Bytes(str) {
+    var s = String(str == null ? "" : str);
+    var out = [];
+    for (var i = 0;i < s.length; i++) {
+      var cp = s.codePointAt(i);
+      if (cp > 65535)
+        i++;
+      if (cp < 128) {
+        out.push(cp);
+      } else if (cp < 2048) {
+        out.push(192 | cp >> 6, 128 | cp & 63);
+      } else if (cp < 65536) {
+        out.push(224 | cp >> 12, 128 | cp >> 6 & 63, 128 | cp & 63);
+      } else {
+        out.push(240 | cp >> 18, 128 | cp >> 12 & 63, 128 | cp >> 6 & 63, 128 | cp & 63);
+      }
+    }
+    return out;
+  }
+  function encodeUtf8Base64(str) {
+    var bytes = utf8Bytes(str);
+    var out = "";
+    for (var i = 0;i < bytes.length; i += 3) {
+      var b0 = bytes[i];
+      var b1 = i + 1 < bytes.length ? bytes[i + 1] : -1;
+      var b2 = i + 2 < bytes.length ? bytes[i + 2] : -1;
+      out += B64_ALPHABET.charAt(b0 >> 2);
+      out += B64_ALPHABET.charAt((b0 & 3) << 4 | (b1 >= 0 ? b1 >> 4 : 0));
+      out += b1 >= 0 ? B64_ALPHABET.charAt((b1 & 15) << 2 | (b2 >= 0 ? b2 >> 6 : 0)) : "=";
+      out += b2 >= 0 ? B64_ALPHABET.charAt(b2 & 63) : "=";
+    }
+    return out;
+  }
+  var REDACT_RULE_LABELS = {
+    serial: "序列号",
+    serialno: "序列号",
+    sn: "序列号",
+    batt_sn: "电池 SN",
+    battery_sn: "电池 SN",
+    bsn: "电池 SN",
+    imei: "IMEI",
+    mac: "MAC",
+    mac_addr: "MAC",
+    ipv4: "IPv4",
+    ip: "IPv4",
+    pkg: "第三方包名",
+    package: "第三方包名",
+    third_party_pkg: "第三方包名",
+    third_party_pkgs: "第三方包名",
+    app_pkg: "第三方包名"
+  };
+  function parseRedactRules(raw) {
+    var s = String(raw == null ? "" : raw).trim();
+    if (!s)
+      return [];
+    if (/^\d+$/.test(s))
+      return [s + " 条脱敏规则"];
+    var parts = s.split(/[,;|、，]+/);
+    var out = [];
+    for (var i = 0;i < parts.length; i++) {
+      var token = parts[i].trim();
+      if (!token)
+        continue;
+      var lower = token.toLowerCase();
+      var label = Object.prototype.hasOwnProperty.call(REDACT_RULE_LABELS, lower) ? REDACT_RULE_LABELS[lower] : token;
+      if (out.indexOf(label) < 0)
+        out.push(label);
+    }
+    return out;
+  }
+  function parseBundlePreviewKv(kv) {
+    kv = kv || {};
+    var files = Math.max(0, Math.round(Number(kv.PREVIEW_FILES)) || 0);
+    var estBytes = Math.max(0, Math.round(Number(kv.PREVIEW_EST_BYTES)) || 0);
+    var csvCount = Math.max(0, Math.round(Number(kv.PREVIEW_CSV_COUNT)) || 0);
+    var redactRules = parseRedactRules(kv.PREVIEW_REDACT_RULES);
+    var items = [];
+    var re = /^PREVIEW_ITEM_(\d+)$/;
+    for (var key in kv) {
+      if (!Object.prototype.hasOwnProperty.call(kv, key))
+        continue;
+      if (!re.test(key))
+        continue;
+      var raw = String(kv[key] == null ? "" : kv[key]).trim();
+      if (!raw)
+        continue;
+      var seg = raw.split("|");
+      if (seg.length < 3)
+        continue;
+      var path = String(seg[0] || "").trim();
+      if (!path)
+        continue;
+      var bytes = Number(seg[1]);
+      items.push({
+        path,
+        bytes: isFinite(bytes) && bytes >= 0 ? Math.round(bytes) : 0,
+        category: seg.length > 3 ? seg.slice(2).join("|").trim() : String(seg[2] || "").trim()
+      });
+    }
+    return { files, estBytes, csvCount, redactRules, items };
+  }
+
+  // webroot-src/js/governance.js
+  var govNav = null;
+  var confDiffPending = null;
+  var confDiffSkipSession = false;
+  var txnBusy = false;
+  var txnInfo = null;
+  var txnSupported = null;
+  var ownershipBusy = false;
+  var preflightBusy = false;
+  var preflightLoaded = false;
+  function el(tag, cls, text) {
+    var node = document.createElement(tag);
+    if (cls)
+      node.className = cls;
+    if (text !== undefined && text !== null)
+      node.textContent = text;
+    return node;
+  }
+  function setSheetOpen(layer, id, open) {
+    if (!layer)
+      return;
+    var sheet = layer.querySelector(".mx-sheet");
+    if (open) {
+      var wasHidden = layer.hidden;
+      layer.hidden = false;
+      if (wasHidden)
+        layerBackPush(id);
+      layer.classList.add("is-open");
+      if (sheet)
+        sheet.classList.add("is-in");
+      syncScrollLock();
+      pushModalFocus(layer);
+    } else {
+      layer.hidden = true;
+      layer.classList.remove("is-open");
+      if (sheet)
+        sheet.classList.remove("is-in");
+      popModalFocus(layer);
+      syncScrollLock();
+    }
+  }
+  function renderConfDiffItems(items) {
+    var host = $("confDiffList");
+    if (!host)
+      return;
+    host.textContent = "";
+    for (var i = 0;i < items.length; i++) {
+      var it = items[i];
+      var row = el("div", "conf-diff-row");
+      row.appendChild(el("span", "conf-diff-key", it.label + "（" + it.key + "）"));
+      var val = el("span", "conf-diff-val");
+      val.appendChild(el("span", "conf-diff-old", it.oldText));
+      var arrow = el("span", "conf-diff-arrow", " → ");
+      arrow.setAttribute("aria-hidden", "true");
+      val.appendChild(arrow);
+      val.appendChild(el("span", "conf-diff-new", it.newText));
+      row.appendChild(val);
+      host.appendChild(row);
+    }
+  }
+  function requestConfSave(pairs, run) {
+    if (typeof run !== "function")
+      return;
+    if (confDiffSkipSession) {
+      run();
+      return;
+    }
+    var layer = $("confDiffSheet");
+    if (!layer) {
+      run();
+      return;
+    }
+    var items = buildConfDiffItems(pairs, state.formBaseline || {}, FORM_FIELDS, getSettingMeta);
+    if (!items.length) {
+      run();
+      return;
+    }
+    renderConfDiffItems(items);
+    var skip = $("confDiffSkip");
+    if (skip)
+      skip.checked = false;
+    confDiffPending = run;
+    setSheetOpen(layer, "confDiffSheet", true);
+  }
+  function hideConfDiffSheetQuiet() {
+    var layer = $("confDiffSheet");
+    if (!layer || layer.hidden)
+      return;
+    layerBackDropQuiet("confDiffSheet");
+    var sheet = layer.querySelector(".mx-sheet");
+    layer.hidden = true;
+    layer.classList.remove("is-open");
+    if (sheet)
+      sheet.classList.remove("is-in");
+    popModalFocus(layer);
+    syncScrollLock();
+  }
+  function closeConfDiffSheet() {
+    var layer = $("confDiffSheet");
+    if (!layer || layer.hidden)
+      return;
+    if (layerBackRequestClose("confDiffSheet"))
+      return;
+    confDiffPending = null;
+    setSheetOpen(layer, "confDiffSheet", false);
+  }
+  function confirmConfDiff() {
+    var run = confDiffPending;
+    var skip = $("confDiffSkip");
+    var skipNow = !!(skip && skip.checked);
+    confDiffPending = null;
+    hideConfDiffSheetQuiet();
+    if (skipNow)
+      confDiffSkipSession = true;
+    if (typeof run === "function")
+      run();
+  }
+  function renderConfTxn(info) {
+    var row = $("confUndoRow");
+    var infoEl = $("confUndoInfo");
+    var btn = $("confUndoBtn");
+    if (!row)
+      return;
+    if (!info || !info.hasTxn) {
+      row.hidden = true;
+      return;
+    }
+    row.hidden = false;
+    if (infoEl) {
+      infoEl.textContent = "最近一次保存事务：" + info.count + " 项" + (info.conflict ? "（磁盘值已被外部修改，撤销前会自动校验）" : "");
+    }
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "撤销上次保存（" + info.count + " 项）";
+    }
+  }
+  function renderConfTxnUnsupported() {
+    var row = $("confUndoRow");
+    var infoEl = $("confUndoInfo");
+    var btn = $("confUndoBtn");
+    if (!row)
+      return;
+    row.hidden = false;
+    if (infoEl)
+      infoEl.textContent = "当前后端尚未提供保存事务撤销（需升级带 conf_txn_info / conf_undo 的主控）";
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "撤销上次保存";
+    }
+  }
+  async function refreshConfTxn() {
+    if (txnBusy)
+      return false;
+    txnBusy = true;
+    try {
+      var res = await execAsync(sh("conf_txn_info"), 1e4);
+      var kv = parseKV(res.out);
+      if (!isCmdOk(res, kv)) {
+        txnSupported = false;
+        txnInfo = null;
+        renderConfTxnUnsupported();
+        return false;
+      }
+      txnSupported = true;
+      txnInfo = parseConfTxnInfo(kv);
+      renderConfTxn(txnInfo);
+      return true;
+    } catch (e) {
+      txnSupported = false;
+      txnInfo = null;
+      renderConfTxnUnsupported();
+      return false;
+    } finally {
+      txnBusy = false;
+    }
+  }
+  async function doConfUndo() {
+    if (txnBusy) {
+      toast("事务撤销正在执行，请稍候再试");
+      return;
+    }
+    txnBusy = true;
+    setBusy(true);
+    try {
+      var res = await execAsync(sh("conf_undo"), 15000);
+      var kv = parseKV(res.out);
+      if (isCmdOk(res, kv)) {
+        var undone = num(kv.UNDONE_COUNT, 0);
+        var msg = "已撤销上次保存（" + undone + " 项）";
+        if (kv.NEED_REBOOT === "1")
+          msg += "；部分项需重启后生效";
+        toast(msg);
+        if (typeof hooks.loadStatus === "function") {
+          try {
+            await hooks.loadStatus(true);
+          } catch (e2) {}
+        }
+        txnBusy = false;
+        await refreshConfTxn();
+        return;
+      }
+      var code = String(kv && (kv.CODE || kv.ERR) || "");
+      if (code === "undo_conflict") {
+        var keys = String(kv && kv.CONFLICT_KEYS || "").split(/[,\s]+/).filter(function(k) {
+          return !!k;
+        });
+        toast(keys.length ? "撤销已中止：以下键已被外部修改，未做任何改动：" + keys.join("、") : "撤销已中止：配置已被外部修改，未做任何改动");
+      } else if (code === "no_txn") {
+        toast("没有可撤销的保存事务");
+      } else {
+        toast(formatCmdError(res, kv, "撤销保存失败"));
+      }
+      txnBusy = false;
+      await refreshConfTxn();
+    } catch (e) {
+      txnBusy = false;
+      toast("撤销保存失败：" + (e && e.message || e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  function requestConfUndo() {
+    if (txnBusy) {
+      toast("事务撤销正在执行，请稍候再试");
+      return;
+    }
+    var count = txnInfo && txnInfo.count ? txnInfo.count : 0;
+    openModal("撤销上次保存", "将把最近一次配置保存涉及的 " + count + " 个键恢复为保存前的值；若磁盘值已被外部修改，本次撤销会自动中止，不会盲覆。是否继续？", function() {
+      doConfUndo();
+    }, { confirmText: "撤销保存", cancelText: "取消", confirmDanger: true });
+  }
+  function ownershipOrder(items) {
+    var out = [];
+    var used = {};
+    for (var i = 0;i < OWNERSHIP_IDS.length; i++) {
+      var id = OWNERSHIP_IDS[i];
+      for (var j = 0;j < items.length; j++) {
+        if (items[j].id === id) {
+          out.push(items[j]);
+          used[id] = 1;
+          break;
+        }
+      }
+    }
+    for (var k = 0;k < items.length; k++) {
+      if (!used[items[k].id])
+        out.push(items[k]);
+    }
+    return out;
+  }
+  function renderOwnership(data) {
+    var badge = $("ownershipBadge");
+    var host = $("ownershipList");
+    if (badge) {
+      badge.className = "badge";
+      badge.textContent = data.count + " 个子系统";
+    }
+    if (!host)
+      return;
+    host.textContent = "";
+    var rows = ownershipOrder(data.items || []);
+    if (!rows.length) {
+      host.appendChild(el("div", "empty-tip", "当前后端未返回接管归属数据"));
+      return;
+    }
+    for (var i = 0;i < rows.length; i++) {
+      var rec = rows[i];
+      var name = OWNERSHIP_NAMES[rec.id] || rec.id;
+      var ownerText = ownershipOwnerLabel(rec.owner);
+      var st = ownershipState(rec);
+      var warns = ownershipWarnings(rec);
+      var btn = el("button", "own-row");
+      btn.type = "button";
+      btn.setAttribute("data-own-id", rec.id);
+      var aria = name + "，归属 " + ownerText + "，状态 " + st.text + (warns.length ? "，" + warns.join("、") : "") + "，点击前往对应设置";
+      btn.setAttribute("aria-label", aria);
+      if (rec.note)
+        btn.setAttribute("title", rec.note);
+      var main = el("span", "own-main");
+      main.appendChild(el("span", "own-name", name));
+      main.appendChild(el("span", "own-owner", ownerText));
+      btn.appendChild(main);
+      var end = el("span", "own-end");
+      end.appendChild(el("span", "own-pill is-" + st.tone, st.text));
+      if (warns.length) {
+        var warnBox = el("span", "own-warns");
+        for (var w = 0;w < warns.length; w++)
+          warnBox.appendChild(el("span", "own-warn", warns[w]));
+        end.appendChild(warnBox);
+      }
+      btn.appendChild(end);
+      host.appendChild(btn);
+    }
+  }
+  function renderOwnershipUnsupported() {
+    var badge = $("ownershipBadge");
+    var host = $("ownershipList");
+    if (badge) {
+      badge.className = "badge";
+      badge.textContent = "当前后端不支持";
+    }
+    if (!host)
+      return;
+    host.textContent = "";
+    host.appendChild(el("div", "empty-tip", "当前后端尚未提供接管归属总表（需升级带 ownership 命令的主控）"));
+  }
+  async function refreshOwnership() {
+    if (ownershipBusy)
+      return false;
+    ownershipBusy = true;
+    var btn = $("ownershipRefreshBtn");
+    if (btn)
+      btn.disabled = true;
+    try {
+      var res = await execAsync(sh("ownership"), 12000);
+      var kv = parseKV(res.out);
+      if (!isCmdOk(res, kv)) {
+        renderOwnershipUnsupported();
+        return false;
+      }
+      var data = parseOwnershipKv(kv);
+      renderOwnership(data);
+      return true;
+    } catch (e) {
+      renderOwnershipUnsupported();
+      return false;
+    } finally {
+      ownershipBusy = false;
+      if (btn)
+        btn.disabled = false;
+    }
+  }
+  function renderPreflightBadge(sum) {
+    var badge = $("preflightBadge");
+    if (!badge)
+      return;
+    badge.className = "badge" + (sum && sum.tone ? " " + sum.tone : "");
+    badge.textContent = sum ? sum.text : "未检测";
+  }
+  function renderPreflight(data, sum) {
+    renderPreflightBadge(sum);
+    var host = $("preflightList");
+    if (!host)
+      return;
+    host.textContent = "";
+    var items = data.items || [];
+    if (!items.length) {
+      host.appendChild(el("div", "empty-tip", "当前后端未返回资产盘点明细"));
+      return;
+    }
+    for (var i = 0;i < items.length; i++) {
+      var it = items[i];
+      var tone = preflightStatusTone(it.status);
+      var row = el("div", "pf-row");
+      row.setAttribute("data-pf-id", it.id);
+      row.appendChild(el("span", "pf-dot is-" + tone));
+      var text = el("span", "pf-text");
+      text.appendChild(el("span", "pf-label", it.label));
+      if (it.detail)
+        text.appendChild(el("span", "pf-detail", it.detail));
+      row.appendChild(text);
+      host.appendChild(row);
+    }
+  }
+  function renderPreflightUnsupported() {
+    renderPreflightBadge({ text: "未检测", tone: "" });
+    var host = $("preflightList");
+    if (!host)
+      return;
+    host.textContent = "";
+    host.appendChild(el("div", "empty-tip", "当前后端尚未提供升级前资产自检（需升级带 preflight_audit 命令的主控）"));
+  }
+  async function runPreflightAudit() {
+    if (preflightBusy)
+      return false;
+    preflightBusy = true;
+    var btn = $("preflightRefreshBtn");
+    if (btn)
+      btn.disabled = true;
+    try {
+      var res = await execAsync(sh("preflight_audit"), 12000);
+      var kv = parseKV(res.out);
+      if (!isCmdOk(res, kv)) {
+        preflightLoaded = true;
+        renderPreflightUnsupported();
+        return false;
+      }
+      preflightLoaded = true;
+      var data = parsePreflightKv(kv);
+      renderPreflight(data, preflightSummary(kv));
+      return true;
+    } catch (e) {
+      preflightLoaded = true;
+      renderPreflightUnsupported();
+      return false;
+    } finally {
+      preflightBusy = false;
+      if (btn)
+        btn.disabled = false;
+    }
+  }
+  function bindGovernance(opts) {
+    opts = opts || {};
+    govNav = typeof opts.jumpToCard === "function" ? opts.jumpToCard : null;
+    var confirmBtn = $("confDiffConfirm");
+    if (confirmBtn)
+      confirmBtn.addEventListener("click", confirmConfDiff);
+    var diffLayer = $("confDiffSheet");
+    if (diffLayer) {
+      diffLayer.addEventListener("click", function(e) {
+        if (e.target && e.target.hasAttribute && e.target.hasAttribute("data-close"))
+          closeConfDiffSheet();
+      });
+    }
+    var undoBtn = $("confUndoBtn");
+    if (undoBtn)
+      undoBtn.addEventListener("click", requestConfUndo);
+    var ownRefresh = $("ownershipRefreshBtn");
+    if (ownRefresh)
+      ownRefresh.addEventListener("click", function() {
+        refreshOwnership();
+      });
+    var ownList = $("ownershipList");
+    if (ownList) {
+      ownList.addEventListener("click", function(e) {
+        var btn = e.target && e.target.closest ? e.target.closest("[data-own-id]") : null;
+        if (!btn || !ownList.contains(btn))
+          return;
+        var id = btn.getAttribute("data-own-id") || "";
+        var target = OWNERSHIP_TARGETS[id];
+        if (target && govNav) {
+          try {
+            govNav(target.tab, target.subpage, target.card);
+          } catch (err) {}
+        }
+      });
+    }
+    var pfRefresh = $("preflightRefreshBtn");
+    if (pfRefresh)
+      pfRefresh.addEventListener("click", function() {
+        runPreflightAudit();
+      });
+    var pfCard = $("preflightCard");
+    if (pfCard) {
+      pfCard.addEventListener("toggle", function() {
+        if (pfCard.open && !preflightLoaded)
+          runPreflightAudit();
+      });
+    }
+  }
+
+  // webroot-src/js/app-workbench.js
+  var aw = {
+    kvTouch: null,
+    kvCharge: null,
+    merged: [],
+    current: null,
+    busy: false,
+    lastFailed: false
+  };
+  function el2(tag, cls, text) {
+    var node = document.createElement(tag);
+    if (cls)
+      node.className = cls;
+    if (text !== undefined && text !== null)
+      node.textContent = text;
+    return node;
+  }
+  function renderAppWorkbench() {
+    var host = $("appWorkbenchList");
+    var countEl = $("appWorkbenchCount");
+    var dirVal = $("dirFeaturesAppWorkbenchVal");
+    var touchList = aw.kvTouch ? parseTouchRulesKv(aw.kvTouch) : [];
+    var chargeList = aw.kvCharge ? parseAppChargeRulesKv(aw.kvCharge) : [];
+    aw.merged = mergeAppRules(touchList, chargeList, state.appNames || {});
+    if (countEl)
+      countEl.textContent = aw.merged.length ? aw.merged.length + " 个应用" : "暂无规则";
+    if (dirVal)
+      dirVal.textContent = aw.merged.length ? aw.merged.length + " 个应用" : "—";
+    if (!host)
+      return;
+    host.textContent = "";
+    if (!aw.merged.length) {
+      var tip = el2("div", "empty-tip", aw.lastFailed ? "读取应用规则失败，请点「刷新列表」重试" : "暂无应用规则。点「新增应用规则」从本机应用中选择，一次设定触控采样率与前台充电策略。");
+      host.appendChild(tip);
+      return;
+    }
+    for (var i = 0;i < aw.merged.length; i++) {
+      var item = aw.merged[i];
+      var pkg = item.pkg;
+      var name = item.name || appLabel(pkg) || "";
+      var card = el2("button", "awb-card");
+      card.type = "button";
+      card.setAttribute("data-aw-pkg", pkg);
+      card.setAttribute("aria-label", "编辑 " + (name || pkg) + " 的统一应用规则");
+      attachAppIconSlot(card, pkg, name);
+      var main = el2("span", "awb-main");
+      main.appendChild(el2("span", "awb-name", name || pkg));
+      main.appendChild(el2("span", "awb-pkg", pkg));
+      card.appendChild(main);
+      var badges = el2("span", "awb-badges");
+      var tb = item.touchRate ? item.touchRate + "Hz" : "未设";
+      badges.appendChild(el2("span", "awb-badge " + (item.touchRate ? "is-set" : "is-unset"), "触控 " + tb));
+      var cb = item.chargeProfile ? awChargeLabel(item.chargeProfile) : "未设";
+      badges.appendChild(el2("span", "awb-badge " + (item.chargeProfile ? "is-set" : "is-unset"), "充电 " + cb));
+      card.appendChild(badges);
+      host.appendChild(card);
+    }
+  }
+  async function refreshAppWorkbench() {
+    var tr = await loadTouchRules();
+    var cr = await loadAppChargeRules();
+    if (tr)
+      aw.kvTouch = tr;
+    if (cr)
+      aw.kvCharge = cr;
+    aw.lastFailed = !tr && !cr;
+    renderAppWorkbench();
+    return aw.merged;
+  }
+  function findMerged(pkg) {
+    for (var i = 0;i < aw.merged.length; i++) {
+      if (aw.merged[i].pkg === pkg)
+        return aw.merged[i];
+    }
+    return null;
+  }
+  function syncWorkbenchChips() {
+    var cur = aw.current;
+    if (!cur)
+      return;
+    var tgroup = $("awTouchRates");
+    if (tgroup) {
+      var tbtns = tgroup.querySelectorAll("[data-aw-touch]");
+      for (var i = 0;i < tbtns.length; i++) {
+        tbtns[i].classList.toggle("active", tbtns[i].getAttribute("data-aw-touch") === cur.touchChoice);
+      }
+    }
+    var cgroup = $("awChargeProfiles");
+    if (cgroup) {
+      var cbtns = cgroup.querySelectorAll("[data-aw-charge]");
+      for (var j = 0;j < cbtns.length; j++) {
+        cbtns[j].classList.toggle("active", cbtns[j].getAttribute("data-aw-charge") === cur.chargeChoice);
+      }
+    }
+    var wrap = $("awTouchCustomWrap");
+    if (wrap) {
+      if (cur.touchChoice === "custom")
+        wrap.removeAttribute("hidden");
+      else
+        wrap.setAttribute("hidden", "");
+    }
+  }
+  function setSheetOpen2(layer, id, open) {
+    if (!layer)
+      return;
+    var sheet = layer.querySelector(".mx-sheet");
+    if (open) {
+      var wasHidden = layer.hidden;
+      layer.hidden = false;
+      if (wasHidden)
+        layerBackPush(id);
+      layer.classList.remove("is-open");
+      if (sheet)
+        sheet.classList.remove("is-in", "is-out");
+      layer.classList.add("is-open");
+      if (sheet)
+        sheet.classList.add("is-in");
+      syncScrollLock();
+      pushModalFocus(layer);
+    } else {
+      layer.hidden = true;
+      layer.classList.remove("is-open");
+      if (sheet)
+        sheet.classList.remove("is-in", "is-out");
+      popModalFocus(layer);
+      syncScrollLock();
+    }
+  }
+  function openWorkbenchSheet(pkg) {
+    pkg = String(pkg || "").trim();
+    if (!pkg)
+      return;
+    var layer = $("appWorkbenchSheet");
+    if (!layer)
+      return;
+    var existing = findMerged(pkg);
+    var touchRate = existing ? existing.touchRate : null;
+    var chargeProfile = existing ? existing.chargeProfile : null;
+    var touchChoice = "none";
+    if (touchRate !== null && touchRate !== undefined) {
+      touchChoice = TOUCH_RATE_PRESETS.indexOf(touchRate) >= 0 ? String(touchRate) : "custom";
+    }
+    var chargeChoice = chargeProfile && AW_CHARGE_OPTIONS.indexOf(chargeProfile) >= 0 ? chargeProfile : "none";
+    aw.current = {
+      pkg,
+      origTouchRate: touchRate,
+      origChargeProfile: chargeProfile,
+      touchChoice,
+      chargeChoice
+    };
+    var name = existing && existing.name ? existing.name : appLabel(pkg);
+    var title = $("awSheetTitle");
+    if (title)
+      title.textContent = existing ? "编辑应用规则" : "新增应用规则";
+    var pkgEl = $("awSheetPkg");
+    if (pkgEl)
+      pkgEl.textContent = (name ? name + " · " : "") + pkg;
+    var custom = $("awTouchCustom");
+    if (custom) {
+      custom.value = touchChoice === "custom" && touchRate ? String(touchRate) : "";
+      custom.disabled = touchChoice !== "custom";
+    }
+    syncWorkbenchChips();
+    setSheetOpen2(layer, "appWorkbenchSheet", true);
+  }
+  function hideWorkbenchSheetQuiet() {
+    var layer = $("appWorkbenchSheet");
+    if (!layer || layer.hidden)
+      return;
+    layerBackDropQuiet("appWorkbenchSheet");
+    var sheet = layer.querySelector(".mx-sheet");
+    layer.hidden = true;
+    layer.classList.remove("is-open");
+    if (sheet)
+      sheet.classList.remove("is-in", "is-out");
+    popModalFocus(layer);
+    syncScrollLock();
+  }
+  function closeWorkbenchSheet() {
+    var layer = $("appWorkbenchSheet");
+    if (!layer || layer.hidden)
+      return;
+    if (layerBackRequestClose("appWorkbenchSheet"))
+      return;
+    aw.current = null;
+    setSheetOpen2(layer, "appWorkbenchSheet", false);
+  }
+  function selectedTouchRate() {
+    var cur = aw.current;
+    if (!cur || cur.touchChoice === "none")
+      return { ok: true, value: null };
+    if (cur.touchChoice === "custom") {
+      var inp = $("awTouchCustom");
+      var v = validateTouchRate(inp ? inp.value : "");
+      if (v === null)
+        return { ok: false, value: null };
+      return { ok: true, value: v };
+    }
+    var preset = Number(cur.touchChoice);
+    if (!isFinite(preset) || preset < 60 || preset > 1000)
+      return { ok: false, value: null };
+    return { ok: true, value: Math.round(preset) };
+  }
+  function selectedChargeProfile() {
+    var cur = aw.current;
+    if (!cur || cur.chargeChoice === "none")
+      return null;
+    return cur.chargeChoice;
+  }
+  function saveWorkbench() {
+    var cur = aw.current;
+    if (!cur || aw.busy)
+      return;
+    var pkg = cur.pkg;
+    var t = selectedTouchRate();
+    if (!t.ok) {
+      toast("自定义采样率需为 60–1000 的整数");
+      return;
+    }
+    var newTouch = t.value;
+    var newCharge = selectedChargeProfile();
+    var cmds = [];
+    if (newTouch !== cur.origTouchRate) {
+      if (newTouch === null)
+        cmds.push({ argv: ["touch_rules", "del", pkg], label: "清除触控规则" });
+      else
+        cmds.push({ argv: ["touch_rules", "add", pkg, String(newTouch)], label: "触控 " + newTouch + "Hz" });
+    }
+    if (newCharge !== cur.origChargeProfile) {
+      if (newCharge === null)
+        cmds.push({ argv: ["app_charge_rules", "del", pkg], label: "清除充电规则" });
+      else
+        cmds.push({ argv: ["app_charge_rules", "add", pkg, newCharge], label: "充电 " + awChargeLabel(newCharge) });
+    }
+    if (!cmds.length) {
+      toast("没有需要保存的改动");
+      return;
+    }
+    aw.busy = true;
+    enqueueMutation(async function() {
+      try {
+        for (var i = 0;i < cmds.length; i++) {
+          var res = await execAsync(shArgs(cmds[i].argv), 12000);
+          var kv = parseKV(res.out);
+          if (!isCmdOk(res, kv)) {
+            toast(formatCmdError(res, kv, "保存失败"));
+            return;
+          }
+        }
+        var labels = [];
+        for (var j = 0;j < cmds.length; j++)
+          labels.push(cmds[j].label);
+        toast("已保存：" + labels.join("；"));
+        hideWorkbenchSheetQuiet();
+        aw.current = null;
+        await refreshAppWorkbench();
+        if (typeof hooks.loadStatus === "function") {
+          try {
+            await hooks.loadStatus(true);
+          } catch (e2) {}
+        }
+      } finally {
+        aw.busy = false;
+      }
+    });
+  }
+  function bindAppWorkbench() {
+    var refreshBtn = $("appWorkbenchRefreshBtn");
+    if (refreshBtn)
+      refreshBtn.addEventListener("click", function() {
+        refreshAppWorkbench();
+      });
+    var addBtn = $("appWorkbenchAddBtn");
+    if (addBtn) {
+      addBtn.addEventListener("click", function() {
+        if (aw.busy)
+          return;
+        openAppPicker("inAppWorkbenchPkg", function(pkg) {
+          openWorkbenchSheet(pkg);
+        });
+      });
+    }
+    var list = $("appWorkbenchList");
+    if (list) {
+      list.addEventListener("click", function(e) {
+        var card = e.target && e.target.closest ? e.target.closest("[data-aw-pkg]") : null;
+        if (!card || !list.contains(card))
+          return;
+        openWorkbenchSheet(card.getAttribute("data-aw-pkg"));
+      });
+    }
+    var tgroup = $("awTouchRates");
+    if (tgroup) {
+      tgroup.addEventListener("click", function(e) {
+        var btn = e.target && e.target.closest ? e.target.closest("[data-aw-touch]") : null;
+        if (!btn || !tgroup.contains(btn) || !aw.current)
+          return;
+        aw.current.touchChoice = btn.getAttribute("data-aw-touch") || "none";
+        var custom = $("awTouchCustom");
+        if (custom)
+          custom.disabled = aw.current.touchChoice !== "custom";
+        syncWorkbenchChips();
+        if (aw.current.touchChoice === "custom" && custom && custom.focus) {
+          try {
+            custom.focus();
+          } catch (err) {}
+        }
+      });
+    }
+    var cgroup = $("awChargeProfiles");
+    if (cgroup) {
+      cgroup.addEventListener("click", function(e) {
+        var btn = e.target && e.target.closest ? e.target.closest("[data-aw-charge]") : null;
+        if (!btn || !cgroup.contains(btn) || !aw.current)
+          return;
+        aw.current.chargeChoice = btn.getAttribute("data-aw-charge") || "none";
+        syncWorkbenchChips();
+      });
+    }
+    var saveBtn = $("awSaveBtn");
+    if (saveBtn)
+      saveBtn.addEventListener("click", saveWorkbench);
+    var sheet = $("appWorkbenchSheet");
+    if (sheet) {
+      sheet.addEventListener("click", function(e) {
+        if (e.target && e.target.hasAttribute && e.target.hasAttribute("data-close"))
+          closeWorkbenchSheet();
+      });
+    }
+  }
+
+  // webroot-src/js/bundle-preview.js
+  var previewLoaded = false;
+  var previewBusy = false;
+  function el3(tag, cls, text) {
+    var node = document.createElement(tag);
+    if (cls)
+      node.className = cls;
+    if (text !== undefined && text !== null)
+      node.textContent = text;
+    return node;
+  }
+  function fieldValue(id) {
+    var node = $(id);
+    return node ? String(node.value || "") : "";
+  }
+  function currentRepro() {
+    var note = buildReproNote({
+      symptom: fieldValue("bundleReproSymptom"),
+      charger: fieldValue("bundleReproCharger"),
+      dtbo: fieldValue("bundleReproDtbo")
+    });
+    var r = truncateReproNote(note, BUNDLE_REPRO_MAX_CHARS, BUNDLE_REPRO_MAX_BYTES);
+    return { text: r.text, truncated: r.truncated, chars: r.chars, bytes: r.bytes };
+  }
+  function getBundleExportArgs() {
+    var args = [];
+    var csv = $("bundleCsvToggle");
+    if (csv && !csv.checked)
+      args.push("--no-csv");
+    var repro = currentRepro();
+    if (repro.text)
+      args.push("--repro-b64", encodeUtf8Base64(repro.text));
+    return args;
+  }
+  function isBundleReproTruncated() {
+    return currentRepro().truncated;
+  }
+  function updateReproCounter() {
+    var counter = $("bundleReproCount");
+    if (!counter)
+      return;
+    var repro = currentRepro();
+    var text = "复现说明 " + repro.chars + " / " + BUNDLE_REPRO_MAX_CHARS + " 字符 · " + repro.bytes + " / " + BUNDLE_REPRO_MAX_BYTES + " 字节";
+    if (repro.truncated)
+      text += "（超出上限，导出时将自动截断）";
+    counter.textContent = text;
+    counter.classList.toggle("is-over", !!repro.truncated);
+  }
+  function renderPreview(data) {
+    var summary = $("bundlePreviewSummary");
+    if (summary) {
+      summary.textContent = "拟打包 " + data.files + " 个文件 · 预估 " + formatStorageBytes(data.estBytes) + " · 充电记录 CSV " + data.csvCount + " 份";
+    }
+    var redact = $("bundlePreviewRedact");
+    if (redact) {
+      redact.textContent = "";
+      for (var r = 0;r < data.redactRules.length; r++) {
+        redact.appendChild(el3("span", "chip bp-chip", "脱敏 · " + data.redactRules[r]));
+      }
+      if (!data.redactRules.length)
+        redact.appendChild(el3("span", "chip bp-chip", "脱敏规则未报告"));
+    }
+    var host = $("bundlePreviewList");
+    if (!host)
+      return;
+    host.textContent = "";
+    if (!data.items.length) {
+      host.appendChild(el3("div", "empty-tip", "清单为空：当前没有可打包的文件"));
+      return;
+    }
+    for (var i = 0;i < data.items.length; i++) {
+      var it = data.items[i];
+      var row = el3("div", "bp-row");
+      row.appendChild(el3("span", "bp-path", it.path));
+      row.appendChild(el3("span", "bp-cat", it.category || "—"));
+      row.appendChild(el3("span", "bp-size", formatStorageBytes(it.bytes)));
+      host.appendChild(row);
+    }
+  }
+  function renderPreviewUnsupported() {
+    var summary = $("bundlePreviewSummary");
+    if (summary)
+      summary.textContent = "当前后端尚未提供诊断包预览（需升级带 diag_bundle_preview 的主控）；导出按钮仍可使用。";
+    var redact = $("bundlePreviewRedact");
+    if (redact)
+      redact.textContent = "";
+    var host = $("bundlePreviewList");
+    if (host) {
+      host.textContent = "";
+      host.appendChild(el3("div", "empty-tip", "无法读取导出清单预览"));
+    }
+  }
+  async function refreshBundlePreview() {
+    if (previewBusy)
+      return false;
+    previewBusy = true;
+    var btn = $("bundlePreviewBtn");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "正在预览…";
+    }
+    try {
+      var csv = $("bundleCsvToggle");
+      var argv = ["diag_bundle_preview"];
+      if (csv && !csv.checked)
+        argv.push("--no-csv");
+      var res = await execAsync(shArgs(argv), 20000);
+      var kv = parseKV(res.out);
+      if (!isCmdOk(res, kv)) {
+        renderPreviewUnsupported();
+        return false;
+      }
+      previewLoaded = true;
+      renderPreview(parseBundlePreviewKv(kv));
+      return true;
+    } catch (e) {
+      renderPreviewUnsupported();
+      return false;
+    } finally {
+      previewBusy = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "预览导出清单";
+      }
+    }
+  }
+  function bindBundlePreview() {
+    var slot = document.querySelector('[data-slot="bundle-preview"]');
+    if (!slot)
+      return;
+    slot.removeAttribute("hidden");
+    var btn = $("bundlePreviewBtn");
+    if (btn)
+      btn.addEventListener("click", function() {
+        refreshBundlePreview();
+      });
+    var csv = $("bundleCsvToggle");
+    if (csv) {
+      csv.addEventListener("change", function() {
+        updateReproCounter();
+        if (previewLoaded)
+          refreshBundlePreview();
+      });
+    }
+    var ids = ["bundleReproSymptom", "bundleReproCharger", "bundleReproDtbo"];
+    for (var i = 0;i < ids.length; i++) {
+      var node = $(ids[i]);
+      if (node)
+        node.addEventListener("input", updateReproCounter);
+    }
+    updateReproCounter();
+  }
+
+  // webroot-src/js/timeline.js
+  var SVG_NS3 = "http://www.w3.org/2000/svg";
+  var timelineItems = [];
+  var timelineExpanded = false;
+  var lastTimelineSig = "";
+  var timelineAttempted = false;
+  var timelineInflight = false;
+  var timelineRenderedKey = "";
+  function svgChevron() {
+    var svg = document.createElementNS(SVG_NS3, "svg");
+    svg.setAttribute("class", "mx-chevron");
+    svg.setAttribute("width", "10");
+    svg.setAttribute("height", "16");
+    svg.setAttribute("viewBox", "0 0 10 16");
+    svg.setAttribute("fill", "currentColor");
+    svg.setAttribute("aria-hidden", "true");
+    var path = document.createElementNS(SVG_NS3, "path");
+    path.setAttribute("fill-rule", "evenodd");
+    path.setAttribute("clip-rule", "evenodd");
+    path.setAttribute("d", "M1.65 1.469C1.929 1.19 2.381 1.19 2.66 1.469L8.721 7.53C9 7.809 9 8.261 8.721 8.54L2.66 14.601C2.381 14.88 1.929 14.88 1.65 14.601C1.371 14.322 1.371 13.87 1.65 13.591L7.205 8.035L1.65 2.479C1.371 2.2 1.371 1.748 1.65 1.469Z");
+    svg.appendChild(path);
+    return svg;
+  }
+  function pad22(n) {
+    return n < 10 ? "0" + n : String(n);
+  }
+  function fmtHm(tsSec) {
+    var t = Number(tsSec);
+    if (!isFinite(t) || t <= 0)
+      return "—";
+    var d = new Date(t * 1000);
+    if (isNaN(d.getTime()))
+      return "—";
+    return pad22(d.getHours()) + ":" + pad22(d.getMinutes());
+  }
+  function timelineLatestSummary(it) {
+    if (!it)
+      return "";
+    var ev = TIMELINE_EVENT_MAP[it.event];
+    var bits = [fmtHm(it.ts), ev ? ev.text : it.event];
+    var reason = timelineReasonText(it.reason);
+    if (reason)
+      bits.push(reason);
+    bits.push(formatTimelineMetrics(it));
+    return bits.join(" · ");
+  }
+  function buildItemNode(it) {
+    var li = document.createElement("li");
+    li.className = "rt-item" + (it.event === "boot" || it.event === "disconnect" ? " rt-item--sep" : "");
+    var head = document.createElement("div");
+    head.className = "rt-item-head";
+    var timeEl = document.createElement("time");
+    timeEl.className = "rt-time";
+    timeEl.textContent = fmtHm(it.ts);
+    head.appendChild(timeEl);
+    var ev = TIMELINE_EVENT_MAP[it.event] || { text: it.event, cls: "info" };
+    var badge = document.createElement("span");
+    badge.className = "rt-badge rt-badge--" + ev.cls;
+    badge.textContent = ev.text;
+    head.appendChild(badge);
+    var phaseTxt = timelinePhaseText(it.phase);
+    if (phaseTxt) {
+      var ph = document.createElement("span");
+      ph.className = "rt-phase";
+      ph.textContent = phaseTxt;
+      head.appendChild(ph);
+    }
+    li.appendChild(head);
+    var detailBits = [];
+    var reasonTxt = timelineReasonText(it.reason);
+    if (reasonTxt)
+      detailBits.push("限流原因：" + reasonTxt);
+    var protoTxt = timelineProtoText(it.proto);
+    if (protoTxt)
+      detailBits.push("协议：" + protoTxt);
+    if (detailBits.length) {
+      var meta = document.createElement("span");
+      meta.className = "rt-meta";
+      meta.textContent = detailBits.join(" · ");
+      li.appendChild(meta);
+    }
+    var metrics = document.createElement("span");
+    metrics.className = "rt-metrics";
+    metrics.textContent = formatTimelineMetrics(it);
+    li.appendChild(metrics);
+    return li;
+  }
+  function buildTimelineCard(items) {
+    var card = document.createElement("section");
+    card.className = "rt-card";
+    card.setAttribute("aria-label", "功率变化轨迹");
+    var toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "rt-toggle";
+    toggle.setAttribute("aria-expanded", timelineExpanded ? "true" : "false");
+    toggle.setAttribute("aria-controls", "rtList");
+    var title = document.createElement("span");
+    title.className = "rt-toggle-title";
+    title.textContent = "查看功率变化轨迹 (" + items.length + ")";
+    toggle.appendChild(title);
+    var latest = document.createElement("span");
+    latest.className = "rt-toggle-latest";
+    latest.textContent = timelineLatestSummary(items[0]);
+    toggle.appendChild(latest);
+    toggle.appendChild(svgChevron());
+    toggle.addEventListener("click", function() {
+      timelineExpanded = !timelineExpanded;
+      renderReasonTimeline();
+      if (timelineExpanded)
+        refreshReasonTimeline(true);
+    });
+    card.appendChild(toggle);
+    var list = document.createElement("ol");
+    list.className = "rt-list";
+    list.setAttribute("id", "rtList");
+    if (!timelineExpanded)
+      list.setAttribute("hidden", "");
+    var limit = Math.min(items.length, TIMELINE_MAX_VISIBLE);
+    for (var i = 0;i < limit; i++)
+      list.appendChild(buildItemNode(items[i]));
+    if (items.length > TIMELINE_MAX_VISIBLE) {
+      var more = document.createElement("li");
+      more.className = "rt-more";
+      more.textContent = "仅展示最近 " + TIMELINE_MAX_VISIBLE + " 条（共 " + items.length + " 条）";
+      list.appendChild(more);
+    }
+    card.appendChild(list);
+    return card;
+  }
+  function renderReasonTimeline() {
+    var slot = document.querySelector('[data-slot="reason-timeline"]');
+    if (!slot)
+      return;
+    if (!timelineItems.length) {
+      timelineRenderedKey = "";
+      slot.textContent = "";
+      slot.hidden = true;
+      return;
+    }
+    slot.removeAttribute("hidden");
+    var key = timelineItems.map(function(it) {
+      return it.ts + ":" + it.event + ":" + it.reason;
+    }).join(",") + "|" + (timelineExpanded ? "1" : "0");
+    if (key === timelineRenderedKey && slot.firstChild)
+      return;
+    timelineRenderedKey = key;
+    slot.textContent = "";
+    slot.appendChild(buildTimelineCard(timelineItems));
+  }
+  async function refreshReasonTimeline(force) {
+    if (timelineInflight)
+      return false;
+    var slot = document.querySelector('[data-slot="reason-timeline"]');
+    if (!slot)
+      return false;
+    timelineInflight = true;
+    try {
+      var res = await execAsync(shArgs(["reason_timeline", "16"]), 12000);
+      var kv = parseKV(res.out);
+      if (!isCmdOk(res, kv)) {
+        timelineItems = [];
+        renderReasonTimeline();
+        return false;
+      }
+      timelineItems = parseReasonTimelineKv(kv);
+      renderReasonTimeline();
+      return true;
+    } catch (e) {
+      timelineItems = [];
+      renderReasonTimeline();
+      return false;
+    } finally {
+      timelineInflight = false;
+    }
+  }
+  function maybeRefreshReasonTimeline(d) {
+    if (!d || state.statusFailed)
+      return;
+    if (state.tab !== "overview")
+      return;
+    var sig = timelineSignature(d);
+    if (sig === lastTimelineSig && timelineAttempted)
+      return;
+    lastTimelineSig = sig;
+    timelineAttempted = true;
+    refreshReasonTimeline(false);
+  }
+
+  // webroot-src/js/temp-session.js
+  var lastCardKey = "";
+  async function clearTempSession() {
+    if (state.busy)
+      return;
+    setBusy(true);
+    try {
+      var res = await execAsync(sh("temp_session_clear"), 15000);
+      var kv = parseKV(res.out);
+      if (!isCmdOk(res, kv)) {
+        toast(formatCmdError(res, kv, "恢复默认策略失败"));
+        return;
+      }
+      var cleared = parseTempSessionItems(kv.CLEARED_ITEMS);
+      var remain = parseTempSessionItems(kv.REMAINING_ITEMS);
+      var msg = cleared.length ? "已清除临时项：" + cleared.map(tempSessionItemLabel).join("、") : "本次没有可清除的临时项";
+      if (remain.length)
+        msg += "；保留持久规则（不改动）：" + remain.map(tempSessionItemLabel).join("、");
+      toast(msg);
+      if (typeof hooks.loadStatus === "function") {
+        try {
+          await hooks.loadStatus(true);
+        } catch (e) {}
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+  function buildCard(d, items) {
+    var card = document.createElement("section");
+    card.className = "miuix-card ts-card";
+    var head = document.createElement("div");
+    head.className = "card-head";
+    var headText = document.createElement("div");
+    var h2 = document.createElement("h2");
+    h2.textContent = "本次充电临时策略";
+    headText.appendChild(h2);
+    var p = document.createElement("p");
+    p.textContent = "仅本次插电会话生效，拔线或手动恢复后自动回到默认策略";
+    headText.appendChild(p);
+    head.appendChild(headText);
+    var badge = document.createElement("span");
+    badge.className = "badge";
+    badge.textContent = "仅本次生效";
+    head.appendChild(badge);
+    card.appendChild(head);
+    var sid = String(d.CHARGE_SESSION_ID || "").trim();
+    var meta = document.createElement("p");
+    meta.className = "touch-tip ts-session-id";
+    meta.textContent = "会话 ID：" + (sid || "—");
+    card.appendChild(meta);
+    var pills = document.createElement("div");
+    pills.className = "ts-pills";
+    pills.setAttribute("role", "list");
+    for (var i = 0;i < items.length; i++) {
+      var pill = document.createElement("span");
+      pill.className = "ts-pill";
+      pill.setAttribute("role", "listitem");
+      pill.textContent = tempSessionItemLabel(items[i]);
+      pills.appendChild(pill);
+    }
+    card.appendChild(pills);
+    var actions = document.createElement("div");
+    actions.className = "card-actions";
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.id = "tempSessionClearBtn";
+    btn.className = "miuix-btn neutral small";
+    btn.textContent = "一键恢复默认策略";
+    btn.setAttribute("aria-label", "一键清除本次充电临时策略并恢复默认");
+    btn.addEventListener("click", function() {
+      clearTempSession();
+    });
+    actions.appendChild(btn);
+    card.appendChild(actions);
+    return card;
+  }
+  function renderTempSessionCard(d) {
+    var slot = document.querySelector('[data-slot="temp-session-card"]');
+    if (!slot)
+      return;
+    var active = !!(d && d.TEMP_SESSION_ACTIVE === "1");
+    if (!active) {
+      lastCardKey = "";
+      slot.textContent = "";
+      slot.hidden = true;
+      return;
+    }
+    var items = parseTempSessionItems(d.TEMP_SESSION_ITEMS);
+    var key = String(d.CHARGE_SESSION_ID || "") + "|" + items.join(",");
+    slot.removeAttribute("hidden");
+    if (key === lastCardKey && slot.firstChild)
+      return;
+    lastCardKey = key;
+    slot.textContent = "";
+    slot.appendChild(buildCard(d, items));
   }
 
   // webroot-src/js/overview.js
@@ -9998,20 +13097,6 @@
       el.appendChild(sub);
     }
   }
-  function parseSvoocStat(d) {
-    var raw = String(d && d.SVOOC_STAT || "").trim();
-    var parts = raw ? raw.split(/\s+/) : [];
-    if (parts.length < 3) {
-      return { valid: false, currOk: false, fullOk: false, warmOk: false, raw };
-    }
-    return {
-      valid: true,
-      currOk: parts[0] === "1",
-      fullOk: parts[1] === "1",
-      warmOk: parts[2] === "1",
-      raw
-    };
-  }
   function hookFailReasonText(reason) {
     var k = String(reason || "none");
     if (k === "none")
@@ -10027,28 +13112,6 @@
     if (k === "unknown")
       return "无法识别内核 KMI：uname -r 与 /proc/version 均无法解析出标准 GKI KMI。当前模块内置多 KMI 内核模块（GKI 6.6 / 6.12，实验性 6.1 / 6.18），请确认运行官方 GKI 内核；模块已 fail-closed 降级用户态控流，不会盲插 KO。";
     return "";
-  }
-  function parseTfgState(d) {
-    var raw = String(d && d.TFG_STAT || "").trim();
-    var tfgT = num(d && d.TFG_TEMP, -1);
-    var fresh = !(d && d.TFG_FRESH === "0");
-    var derating = !!(d && d.TFG_DERATING === "1");
-    var deratingKnown = !!(d && (d.TFG_DERATING === "0" || d.TFG_DERATING === "1"));
-    if (raw) {
-      var parts = raw.split(/\s+/);
-      if (parts.length >= 3) {
-        var ok = parts[0] === "1";
-        var temp01 = Number(parts[1]);
-        var seq = Number(parts[2]);
-        if (!ok || !isFinite(seq) || seq <= 0 || !isFinite(temp01) || temp01 < 0) {
-          return { sampled: false, fresh: false, derating: false, deratingKnown, temp: -1, raw };
-        }
-        return { sampled: true, fresh, derating, deratingKnown, temp: temp01, raw };
-      }
-    }
-    if (tfgT > 0)
-      return { sampled: true, fresh, derating, deratingKnown, temp: tfgT, raw };
-    return { sampled: false, fresh: false, derating: false, deratingKnown, temp: -1, raw };
   }
   function isTfgDeratingActive(tfgInfo) {
     if (!tfgInfo || !tfgInfo.sampled || !tfgInfo.fresh)
@@ -10071,11 +13134,16 @@
     renderKvTwoLine($("hookAbiState"), hookLoaded ? validAbi ? "ko_abi=" + rawAbi : "ko_abi=未知" : "未加载", hookLoaded ? validAbi ? "KMI " + (d.KMI_KEY || "—") : "实读无效 · 目标 ABI " + targetAbi + " · KMI " + (d.KMI_KEY || "—") : "目标 ABI " + targetAbi + " · 等待加载");
     var tfgInfo = parseTfgState(d);
     var tfgMain = !tfgInfo.sampled ? "未采样" : (tfgInfo.temp / 10).toFixed(1) + "°C" + (!tfgInfo.fresh ? "（样本陈旧 >15s）" : "");
-    renderKvTwoLine($("tfgState"), tfgMain, tfgInfo.raw || "TFG_STAT 为空");
+    var tfgSub = !tfgInfo.sampled ? tfgInfo.raw ? "探针未就绪 · 无有效采样" : "探针未就绪 · TFG_STAT 为空" : "探针就绪 · 采样 #" + (tfgInfo.seq > 0 ? tfgInfo.seq : "—");
+    renderKvTwoLine($("tfgState"), tfgMain, tfgSub);
+    if ($("tfgState"))
+      $("tfgState").title = tfgInfo.raw || "TFG_STAT 为空";
     var svs = parseSvoocStat(d);
     var svMain = svs.valid ? "SVOOC 加速 · curr " + (svs.currOk ? "✓" : "✗") + " / full " + (svs.fullOk ? "✓" : "✗") + " / warm " + (svs.warmOk ? "✓" : "✗") : "SVOOC 状态不可用";
-    var svSub = "IBUS " + num(d.SVOOC_IBUS_MA, 0) + "mA · INIT " + num(d.SVOOC_INIT_CAP_MA, 0) + "mA · " + (svs.raw || "svooc_stat 为空");
+    var svSub = "IBUS " + num(d.SVOOC_IBUS_MA, 0) + "mA · INIT " + num(d.SVOOC_INIT_CAP_MA, 0) + "mA · txbuff " + (svs.txbuffKnown ? svs.txbuffOk ? "✓" : "✗" : "—") + " · " + (svs.warmAct ? "活跃" : "待机") + (svs.currPatched ? " · 电流已改写" : "");
     renderKvTwoLine($("svoocState"), svMain, svSub);
+    if ($("svoocState"))
+      $("svoocState").title = svs.raw || "svooc_stat 为空";
     var siState = String(d.SHELL_INJECT_STATE || "");
     var siText = SHELL_INJECT_STATE_TEXT[siState] || (siState || "—");
     renderKvTwoLine($("diagShellInjectState"), siText, "ACTIVE " + (d.SHELL_INJECT_ACTIVE || "0") + " · NODE " + (d.SHELL_INJECT_NODE_OK || "0") + " · GATE " + (num(d.SHELL_INJECT_GATE_TEMP, 0) / 10).toFixed(1) + "°C");
@@ -10153,11 +13221,17 @@
         setOvTile("ovLimitNight", "ok", "临时充满 100%", "本次忽略停充 · 拔线还原");
       } else if (limOn || nightOn) {
         var parts = [];
+        var nightEndHm = String(d.CFG_NIGHT_END_HM || "07:00").trim() || "07:00";
+        var holdRaw = Number(d.CFG_NIGHT_HOLD_SOC);
+        var holdSoc = nightOn && isFinite(holdRaw) && holdRaw >= 70 && holdRaw <= 95 ? Math.round(holdRaw) : 0;
+        var holdActive = d.NIGHT_HOLD_ACTIVE === "1" || (d.CTL_PHASE === "charge_limit" || d.CHARGE_LIMIT_ACT_MODE === "suspend_mmi" || d.CHARGE_LIMIT_ACT_MODE === "plc_passthrough") && String(d.EFF_CHARGE_LIMIT_SOURCE || "") === "night_hold";
         if (limOn)
           parts.push("停充 " + Math.round(num(d.CFG_CHARGE_LIMIT_SOC, 85)) + "%");
         if (nightOn)
           parts.push("夜间 " + String(d.CFG_NIGHT_START_HM || "23:00"));
-        var actSub = d.CHARGE_LIMIT_ACT_MODE === "suspend_mmi" ? "停充生效中" : d.CHARGE_LIMIT_ACT_MODE === "plc_passthrough" ? "PLC 旁路让渡中" : d.NIGHT_MODE_ACTIVE === "1" ? "夜间慢充生效中" : "已就绪 · 按条件触发";
+        if (holdSoc > 0)
+          parts.push("夜间停充 " + holdSoc + "%（" + nightEndHm + " 放开）");
+        var actSub = holdActive && holdSoc > 0 ? "夜间暂缓停充生效中 · " + nightEndHm + " 放开充满" : d.CHARGE_LIMIT_ACT_MODE === "suspend_mmi" ? "停充生效中" : d.CHARGE_LIMIT_ACT_MODE === "plc_passthrough" ? "PLC 旁路让渡中" : d.NIGHT_MODE_ACTIVE === "1" ? "夜间慢充生效中" + (holdSoc > 0 ? " · " + nightEndHm + " 放开充满" : "") : "已就绪 · 按条件触发";
         setOvTile("ovLimitNight", "ok", parts.join(" · "), actSub);
       } else {
         setOvTile("ovLimitNight", "offline", "未开启", "按需配置停充与夜间慢充");
@@ -10281,6 +13355,10 @@
       d.CONFLICT_PENDING_COUNT || "",
       d.CFG_SHELL_TEMP_INJECT || "",
       d.CFG_BYPASS_FORCE_BUCK || "",
+      d.MMI_BIND_MOUNTED || "",
+      d.CFG_CHARGE_LIMIT_ENABLE || "",
+      d.CFG_NIGHT_MODE_ENABLE || "",
+      d.CFG_NIGHT_HOLD_SOC || "",
       state.ignoreHomeWarn ? "1" : "0"
     ].join("|");
     if (key === lastNoticeKey)
@@ -10324,6 +13402,9 @@
       }
       if (d.CFG_SHELL_TEMP_INJECT === "1" && d.SHELL_INJECT_NODE_OK !== "1") {
         addNotice("warn", "门控壳温注入已开启，但未检测到 shell_back 节点，当前不可用。");
+      }
+      if (d.MMI_BIND_MOUNTED === "1" && (d.CFG_CHARGE_LIMIT_ENABLE === "1" || d.CFG_NIGHT_MODE_ENABLE === "1" && Number(d.CFG_NIGHT_HOLD_SOC) >= 70)) {
+        addNotice("warn", "检测到 mmi_charging_enable 被外部模块（如 Extreme GT AB 锁频开关）只读挂载遮蔽：游戏 PLC 旁路下仍可正常让渡，日常非旁路待机将暂时无法暂停充电。");
       }
       if (d.CFG_BYPASS_FORCE_BUCK === "1" && d.PLC_FORCE_BUCK_NODE_OK !== "1") {
         addNotice("warn", "系统旁路供电增强已开启，但未检测到 PLC_FORCE_BUCK 节点，当前不可用。");
@@ -11231,6 +14312,7 @@
     renderModuleStatus(d);
     renderProtoPreset(d);
     renderChargeLimitControls(d);
+    renderTempSessionCard(d);
     renderNightModeControls(d);
     renderAppChargeControls(d);
     renderVolumeControls(d);
@@ -11241,6 +14323,7 @@
     livePush(d);
     liveRender();
     renderHealth(d);
+    maybeRefreshReasonTimeline(d);
     var activeEl = document.activeElement;
     var chgPanel = $("tab-charging");
     var featPanel = $("tab-features");
@@ -11352,12 +14435,493 @@
     }, 240);
   }
 
+  // webroot-src/js/health-card.js
+  var shareDataUrl = "";
+  var shareBase64 = "";
+  var shareBuilt = false;
+  var latestHealthData = {};
+  function pad23(n) {
+    return n < 10 ? "0" + n : String(n);
+  }
+  function fmtDateCn(d) {
+    d = d || new Date;
+    return d.getFullYear() + "-" + pad23(d.getMonth() + 1) + "-" + pad23(d.getDate()) + " " + pad23(d.getHours()) + ":" + pad23(d.getMinutes());
+  }
+  function renderHealthBasis(d, failed) {
+    var slot = document.querySelector('[data-slot="health-model-basis"]');
+    if (!slot)
+      return;
+    if (failed) {
+      slot.textContent = "";
+      slot.hidden = true;
+      return;
+    }
+    var c = computeHealthCredibility(d);
+    slot.removeAttribute("hidden");
+    slot.textContent = "";
+    var card = document.createElement("div");
+    card.className = "hb-card hb-card--" + c.gradeCls;
+    var head = document.createElement("div");
+    head.className = "hb-head";
+    var badge = document.createElement("span");
+    badge.className = "hb-grade hb-grade--" + c.gradeCls;
+    badge.textContent = c.gradeText;
+    head.appendChild(badge);
+    var sum = document.createElement("span");
+    sum.className = "hb-summary";
+    sum.textContent = c.summary;
+    head.appendChild(sum);
+    card.appendChild(head);
+    var chips = document.createElement("div");
+    chips.className = "hb-chips";
+    var all = c.basis.concat(c.limits);
+    for (var i = 0;i < all.length; i++) {
+      var chip = document.createElement("span");
+      chip.className = "hb-chip hb-chip--" + all[i].tone;
+      chip.textContent = all[i].text;
+      chips.appendChild(chip);
+    }
+    if (chips.firstChild)
+      card.appendChild(chips);
+    var note = document.createElement("p");
+    note.className = "hb-note";
+    note.textContent = "口径说明：只读展示，多来源单独列示、不强取均值，也不预测剩余寿命。";
+    card.appendChild(note);
+    slot.appendChild(card);
+  }
+  function cssVar(name, fallback) {
+    try {
+      var v = getComputedStyle(document.documentElement).getPropertyValue(name);
+      v = v ? String(v).trim() : "";
+      return v || fallback;
+    } catch (e) {
+      return fallback;
+    }
+  }
+  function isDarkTheme() {
+    var root = document.documentElement;
+    if (!root)
+      return false;
+    if (root.getAttribute("data-theme") === "dark")
+      return true;
+    if (root.classList && root.classList.contains("amoled-dark"))
+      return true;
+    return false;
+  }
+  function themePalette() {
+    var dark = isDarkTheme();
+    var preset = document.documentElement && document.documentElement.getAttribute("data-theme-preset") || "tempo_mint";
+    var mint = preset === "tempo_mint";
+    return {
+      dark,
+      bg: cssVar("--mx-bg", dark ? "#0d1117" : "#f5f7fa"),
+      surface: cssVar("--mx-surface", dark ? "#161b22" : "#ffffff"),
+      text: cssVar("--mx-text", dark ? "#f2f5f8" : "#12161c"),
+      textSec: cssVar("--mx-text-sec", dark ? "#a9b3bf" : "#5b6672"),
+      border: cssVar("--mx-border", dark ? "#2a323c" : "#e2e7ee"),
+      primary: cssVar("--mx-primary", mint ? "#0ea8a6" : "#3482ff"),
+      green: cssVar("--mx-green", "#12a150"),
+      amber: cssVar("--mx-amber", "#d98b00"),
+      danger: cssVar("--mx-red", "#d93a3a"),
+      gradFrom: mint ? dark ? "#0b6b78" : "#0ea8a6" : dark ? "#1b3f86" : "#2f6fd0",
+      gradTo: mint ? dark ? "#1d4f8a" : "#37d6c4" : dark ? "#2b5fae" : "#63a4ff"
+    };
+  }
+  function roundRect(ctx, x, y, w, h, r) {
+    var rr = Math.max(0, Math.min(r, w / 2, h / 2));
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.lineTo(x + w - rr, y);
+    ctx.arcTo(x + w, y, x + w, y + rr, rr);
+    ctx.lineTo(x + w, y + h - rr);
+    ctx.arcTo(x + w, y + h, x + w - rr, y + h, rr);
+    ctx.lineTo(x + rr, y + h);
+    ctx.arcTo(x, y + h, x, y + h - rr, rr);
+    ctx.lineTo(x, y + rr);
+    ctx.arcTo(x, y, x + rr, y, rr);
+    ctx.closePath();
+  }
+  function fontStr(size, weight) {
+    return (weight || 500) + " " + size + 'px "Noto Sans SC", "HarmonyOS Sans SC", "Microsoft YaHei", "PingFang SC", sans-serif';
+  }
+  function clipText(ctx, text, maxWidth) {
+    var s = String(text == null ? "" : text);
+    if (ctx.measureText(s).width <= maxWidth)
+      return s;
+    var ell = "…";
+    while (s.length > 1 && ctx.measureText(s + ell).width > maxWidth)
+      s = s.slice(0, -1);
+    return s + ell;
+  }
+  function buildHealthModel(d) {
+    var th = formatTrueHealthSummary(d);
+    var dispSohRaw = d.HEALTH_SOH && d.HEALTH_SOH !== "0" ? d.HEALTH_SOH : d.BATT_SOH && d.BATT_SOH !== "0" ? d.BATT_SOH : "";
+    var coeffOk = d.BATT_TERM_COEFF_OK === "1";
+    var rawSohNum = Number(d.BATT_RAW_SOH);
+    var capped = d.BATT_RAW_SOH_CAPPED === "1";
+    var dispSohNum = Number(dispSohRaw);
+    var modelSoh = "暂不能估算";
+    if (coeffOk && isFinite(rawSohNum) && rawSohNum > 0) {
+      modelSoh = capped && isFinite(dispSohNum) && dispSohNum >= 100 ? rawSohNum.toFixed(1) + "%–100%" : rawSohNum.toFixed(1) + "%";
+    }
+    var cred = computeHealthCredibility(d);
+    var dispFcc = d.HEALTH_FCC || d.BATT_FCC;
+    return {
+      th,
+      cred,
+      dispSoh: dispSohRaw ? dispSohRaw + "%" : "—",
+      modelSoh,
+      dispFcc: dispFcc ? dispFcc + " mAh" : "—",
+      rawFcc: coeffOk ? th.rawFccText : "暂不能估算",
+      designCap: th.designCapText,
+      cycle: String(d.BATT_CYCLE || d.HEALTH_CYCLE || "").trim(),
+      cells: th.cellsText,
+      fvDec: th.fvDecText,
+      qmax: th.qmaxText,
+      csvTrend: th.csvTrendText,
+      model: String(d.DEVICE_MODEL || "").trim()
+    };
+  }
+  function buildTrendPoints() {
+    var sessions = Array.isArray(state.csvSessionsCache) ? state.csvSessionsCache : [];
+    var pts = buildBatteryHistorySeries(sessions, "all", "cap");
+    if (!pts.length)
+      return [];
+    return pts.slice(Math.max(0, pts.length - 12));
+  }
+  function drawHealthShareCanvas(d, opts) {
+    opts = opts || {};
+    var model = buildHealthModel(d || {});
+    var trend = buildTrendPoints();
+    var pal = themePalette();
+    var W = 720;
+    var pad = 40;
+    var innerW = W - pad * 2;
+    var headerH = 132;
+    var metaH = 54;
+    var secA = 168;
+    var secB = 150;
+    var secC = 140;
+    var secD = 150;
+    var trendH = trend.length > 1 ? 176 : 96;
+    var footH = 72;
+    var gap = 16;
+    var H = headerH + metaH + secA + secB + secC + secD + trendH + footH + gap * 6 + 24;
+    var dpr = Math.min(2, Math.max(1, Number(window.devicePixelRatio) || 1));
+    var canvas = document.createElement("canvas");
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    canvas.style.width = W + "px";
+    canvas.style.height = H + "px";
+    var ctx = canvas.getContext("2d");
+    if (!ctx)
+      return canvas;
+    ctx.scale(dpr, dpr);
+    ctx.fillStyle = pal.bg;
+    ctx.fillRect(0, 0, W, H);
+    var grad = ctx.createLinearGradient(0, 0, W, headerH);
+    grad.addColorStop(0, pal.gradFrom);
+    grad.addColorStop(1, pal.gradTo);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, headerH);
+    ctx.fillStyle = "#ffffff";
+    ctx.font = fontStr(34, 700);
+    ctx.fillText("梦华萤律 · 电池体检", pad, 62);
+    ctx.font = fontStr(17, 400);
+    ctx.fillText("纯本机离线生成 · 只读数据", pad, 94);
+    ctx.textAlign = "right";
+    ctx.font = fontStr(15, 500);
+    ctx.fillText(fmtDateCn(new Date), W - pad, 62);
+    ctx.font = fontStr(15, 600);
+    ctx.fillText(model.cred.gradeText, W - pad, 94);
+    ctx.textAlign = "left";
+    var y = headerH + 14;
+    ctx.fillStyle = pal.textSec;
+    ctx.font = fontStr(15, 500);
+    var metaLine = (model.model ? "机型 " + model.model : "机型 —") + (model.cycle ? " · 循环 " + model.cycle + " 次" : "");
+    ctx.fillText(clipText(ctx, metaLine, innerW), pad, y + 22);
+    y += metaH + gap;
+    function sectionBox(h, title) {
+      roundRect(ctx, pad, y, innerW, h, 18);
+      ctx.fillStyle = pal.surface;
+      ctx.fill();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = pal.border;
+      ctx.stroke();
+      ctx.fillStyle = pal.text;
+      ctx.font = fontStr(18, 700);
+      ctx.fillText(title, pad + 20, y + 32);
+    }
+    function statPair(x, label, value, sub, accent) {
+      ctx.fillStyle = pal.textSec;
+      ctx.font = fontStr(14, 500);
+      ctx.fillText(label, x, y + 66);
+      ctx.fillStyle = accent || pal.text;
+      ctx.font = fontStr(28, 700);
+      ctx.fillText(clipText(ctx, value, innerW / 2 - 40), x, y + 104);
+      if (sub) {
+        ctx.fillStyle = pal.textSec;
+        ctx.font = fontStr(13, 400);
+        ctx.fillText(clipText(ctx, sub, innerW / 2 - 40), x, y + 128);
+      }
+    }
+    sectionBox(secA, "健康度对照（表显 vs 模型反推）");
+    statPair(pad + 20, "系统表显 SOH", model.dispSoh, model.cycle ? "已完成 " + model.cycle + " 次循环" : "系统电量计表显", pal.text);
+    statPair(pad + innerW / 2 + 8, "模型反推 SOH", model.modelSoh, model.cred.capped ? "表显封顶 100% 呈下界区间" : "扣除设备树正向补偿", pal.primary);
+    y += secA + gap;
+    sectionBox(secB, "容量对照（设计 / 表显 FCC / 模型反推）");
+    ctx.fillStyle = pal.textSec;
+    ctx.font = fontStr(14, 500);
+    ctx.fillText("设计容量", pad + 20, y + 66);
+    ctx.fillText("表显满充 FCC", pad + 20, y + 96);
+    ctx.fillText("模型反推 FCC", pad + 20, y + 126);
+    ctx.fillStyle = pal.text;
+    ctx.font = fontStr(15, 600);
+    ctx.fillText(clipText(ctx, model.designCap, innerW - 200), pad + 150, y + 66);
+    ctx.fillText(clipText(ctx, model.dispFcc, innerW - 200), pad + 150, y + 96);
+    ctx.fillStyle = pal.primary;
+    ctx.fillText(clipText(ctx, model.rawFcc, innerW - 200), pad + 150, y + 126);
+    y += secB + gap;
+    sectionBox(secC, "双电芯与浮充下调");
+    ctx.fillStyle = pal.textSec;
+    ctx.font = fontStr(14, 500);
+    ctx.fillText("电芯电压", pad + 20, y + 66);
+    ctx.fillText("浮充下调量 (FV_DEC)", pad + 20, y + 100);
+    ctx.fillStyle = pal.text;
+    ctx.font = fontStr(15, 600);
+    ctx.fillText(clipText(ctx, model.cells, innerW - 220), pad + 190, y + 66);
+    ctx.fillText(clipText(ctx, model.fvDec, innerW - 220), pad + 190, y + 100);
+    y += secC + gap;
+    sectionBox(secD, "交叉参考（独立口径，不取均值）");
+    ctx.fillStyle = pal.textSec;
+    ctx.font = fontStr(14, 500);
+    ctx.fillText("电池化学容量 Qmax", pad + 20, y + 66);
+    ctx.fillText("CSV 库仑积分", pad + 20, y + 102);
+    ctx.fillStyle = pal.text;
+    ctx.font = fontStr(15, 600);
+    ctx.fillText(clipText(ctx, model.qmax, innerW - 220), pad + 200, y + 66);
+    ctx.fillText(clipText(ctx, model.csvTrend, innerW - 220), pad + 200, y + 102);
+    y += secD + gap;
+    sectionBox(trendH, "历史趋势（有效会话估算容量）");
+    if (trend.length > 1) {
+      var chartX = pad + 24, chartY = y + 50, chartW = innerW - 48, chartH = trendH - 78;
+      var vals = trend.map(function(p) {
+        return p.value;
+      });
+      var mn = Math.min.apply(null, vals), mx = Math.max.apply(null, vals);
+      if (mx - mn < 1) {
+        mn -= 100;
+        mx += 100;
+      }
+      ctx.strokeStyle = pal.border;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(chartX, chartY + chartH);
+      ctx.lineTo(chartX + chartW, chartY + chartH);
+      ctx.stroke();
+      ctx.beginPath();
+      for (var i = 0;i < trend.length; i++) {
+        var px = chartX + chartW * i / (trend.length - 1);
+        var py = chartY + chartH * (1 - (vals[i] - mn) / (mx - mn));
+        if (i === 0)
+          ctx.moveTo(px, py);
+        else
+          ctx.lineTo(px, py);
+      }
+      ctx.strokeStyle = pal.primary;
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      ctx.fillStyle = pal.textSec;
+      ctx.font = fontStr(12, 500);
+      ctx.fillText(trend[0].label, chartX, y + trendH - 12);
+      ctx.textAlign = "right";
+      ctx.fillText(trend[trend.length - 1].label, chartX + chartW, y + trendH - 12);
+      ctx.textAlign = "left";
+      ctx.fillText(Math.round(mn) + "–" + Math.round(mx) + " mAh", chartX, chartY - 6);
+    } else {
+      ctx.fillStyle = pal.textSec;
+      ctx.font = fontStr(14, 500);
+      ctx.fillText("暂无满足条件的有效会话样本", pad + 20, y + 66);
+    }
+    y += trendH + gap;
+    ctx.fillStyle = pal.textSec;
+    ctx.font = fontStr(13, 400);
+    ctx.fillText("本图由梦华萤律在本机离线生成，仅作只读体检记录，不含序列号等隐私信息。", pad, y + 26);
+    ctx.fillText("模型反推与 Qmax / CSV 库仑积分分列展示，不代表剩余寿命预测。", pad, y + 48);
+    return canvas;
+  }
+  function downloadPng(dataUrl, filename) {
+    try {
+      var a = document.createElement("a");
+      a.href = dataUrl;
+      a.download = filename;
+      a.rel = "noopener";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+  function refreshShareButtons() {
+    var dl = document.getElementById("healthShareDownloadBtn");
+    if (dl)
+      dl.disabled = !shareDataUrl;
+    var nb = document.getElementById("healthShareNativeBtn");
+    if (nb)
+      nb.hidden = !getShellFeatures().shareImage;
+  }
+  function ensureShareBuilt() {
+    var slot = document.querySelector('[data-slot="health-share-image"]');
+    if (!slot)
+      return null;
+    slot.removeAttribute("hidden");
+    if (shareBuilt && slot.firstChild)
+      return slot;
+    shareBuilt = true;
+    slot.textContent = "";
+    var card = document.createElement("div");
+    card.className = "hs-card";
+    var head = document.createElement("div");
+    head.className = "hs-head";
+    var title = document.createElement("b");
+    title.textContent = "电池体检长图";
+    head.appendChild(title);
+    var sub = document.createElement("span");
+    sub.className = "hs-sub";
+    sub.textContent = "纯本机离屏绘制 720px 长图，可预览 / 下载 / 调起系统分享";
+    head.appendChild(sub);
+    card.appendChild(head);
+    var row = document.createElement("div");
+    row.className = "hs-actions";
+    function mkBtn(id, label, cls) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.id = id;
+      b.className = "miuix-btn " + cls;
+      b.textContent = label;
+      row.appendChild(b);
+      return b;
+    }
+    var genBtn = mkBtn("healthShareGenBtn", "生成并分享电池体检长图", "primary small");
+    mkBtn("healthSharePreviewBtn", "轻预览", "neutral small");
+    var dlBtn = mkBtn("healthShareDownloadBtn", "下载 PNG", "neutral small");
+    dlBtn.disabled = true;
+    var nativeBtn = mkBtn("healthShareNativeBtn", "系统分享", "tinted small");
+    nativeBtn.hidden = true;
+    card.appendChild(row);
+    var tip = document.createElement("p");
+    tip.className = "touch-tip";
+    tip.id = "healthShareTip";
+    tip.textContent = "尚未生成长图；生成后可在此预览或保存。";
+    card.appendChild(tip);
+    var prevWrap = document.createElement("div");
+    prevWrap.className = "hs-preview";
+    prevWrap.id = "healthSharePreview";
+    prevWrap.hidden = true;
+    var img = document.createElement("img");
+    img.id = "healthShareImg";
+    img.alt = "电池体检长图预览";
+    prevWrap.appendChild(img);
+    card.appendChild(prevWrap);
+    slot.appendChild(card);
+    function generate() {
+      if (state.statusFailed) {
+        toast("状态读取失败，请先刷新后再生成体检长图");
+        return null;
+      }
+      var data = state.status || latestHealthData || {};
+      var canvas = drawHealthShareCanvas(data, {});
+      try {
+        shareDataUrl = canvas.toDataURL("image/png");
+        shareBase64 = shareDataUrl.replace(/^data:image\/png;base64,/, "");
+      } catch (e) {
+        shareDataUrl = "";
+        shareBase64 = "";
+        toast("本机 WebView 不支持导出 PNG，无法生成长图");
+        return null;
+      }
+      if (img)
+        img.src = shareDataUrl;
+      prevWrap.hidden = false;
+      refreshShareButtons();
+      tip.textContent = "长图已生成（" + healthShareFilename() + "）";
+      return { dataUrl: shareDataUrl, b64: shareBase64, filename: healthShareFilename() };
+    }
+    function doShare(gen) {
+      if (!gen)
+        return;
+      if (getShellFeatures().shareImage) {
+        var r = shareShellImageBase64(gen.b64, gen.filename, "梦华萤律 · 电池体检");
+        if (r === "ok") {
+          toast("已唤起系统分享面板");
+          return;
+        }
+        toast("系统分享不可用，已改为下载 PNG");
+        downloadPng(gen.dataUrl, gen.filename);
+        return;
+      }
+      if (downloadPng(gen.dataUrl, gen.filename))
+        toast("已保存体检长图到下载目录");
+      else
+        toast("当前环境不支持保存图片，请长按预览图另存");
+    }
+    genBtn.addEventListener("click", function() {
+      var gen = generate();
+      if (gen)
+        doShare(gen);
+    });
+    var prevBtn = document.getElementById("healthSharePreviewBtn");
+    if (prevBtn)
+      prevBtn.addEventListener("click", function() {
+        generate();
+      });
+    dlBtn.addEventListener("click", function() {
+      if (!shareDataUrl)
+        return;
+      if (downloadPng(shareDataUrl, healthShareFilename()))
+        toast("已保存体检长图到下载目录");
+      else
+        toast("当前环境不支持保存图片，请长按预览图另存");
+    });
+    nativeBtn.addEventListener("click", function() {
+      if (!shareBase64)
+        return;
+      var r = shareShellImageBase64(shareBase64, healthShareFilename(), "梦华萤律 · 电池体检");
+      if (r === "ok")
+        toast("已唤起系统分享面板");
+      else {
+        toast("系统分享不可用，已改为下载 PNG");
+        downloadPng(shareDataUrl, healthShareFilename());
+      }
+    });
+    refreshShareButtons();
+    return slot;
+  }
+  function renderHealthShareArea(d, failed) {
+    var slot = document.querySelector('[data-slot="health-share-image"]');
+    if (!slot)
+      return;
+    if (failed) {
+      slot.textContent = "";
+      slot.hidden = true;
+      shareBuilt = false;
+      shareDataUrl = "";
+      shareBase64 = "";
+      return;
+    }
+    latestHealthData = d || {};
+    ensureShareBuilt();
+    refreshShareButtons();
+  }
+
   // webroot-src/js/battery-detail.js
-  var SVG_NS2 = "http://www.w3.org/2000/svg";
+  var SVG_NS4 = "http://www.w3.org/2000/svg";
   var bdCsvLoadPromise = null;
   var bdCsvListSynced = false;
   function svgEl(tag, attrs, text) {
-    var el = document.createElementNS(SVG_NS2, tag);
+    var el = document.createElementNS(SVG_NS4, tag);
     if (attrs) {
       for (var k in attrs) {
         if (Object.prototype.hasOwnProperty.call(attrs, k))
@@ -11610,6 +15174,8 @@
     var copyBtn = $("bdCopySummaryBtn");
     if (copyBtn)
       copyBtn.disabled = failed || !report.ready;
+    renderHealthBasis(d, failed);
+    renderHealthShareArea(d, failed);
   }
   function openBatteryDetail(triggerEl) {
     state.subpageReturnEl = triggerEl || document.activeElement || null;
@@ -13808,6 +17374,7 @@
     }
     loadAdvInfo(false).catch(function() {});
     runConflictScan(false).catch(function() {});
+    loadStorageStats().catch(function() {});
     return true;
   }
   var conflictBusy = false;
@@ -14745,7 +18312,8 @@
     tmp_dir_unavailable: "临时目录创建失败",
     mkdir_failed: "创建 Download 导出目录失败",
     rename_failed: "诊断包生成后重命名失败，请检查存储空间或挂载状态",
-    redact_failed: "脱敏过滤失败，已中止导出"
+    redact_failed: "脱敏过滤失败，已中止导出",
+    invalid_repro_note: "问题复现说明超出长度上限或编码无效，请精简后重试"
   };
   var diagBundleBusy = false;
   var lastExportedBundlePath = "";
@@ -14814,7 +18382,10 @@
     setDiagBundleBusy(true);
     setDiagBundleResult("正在打包脱敏诊断包…", false);
     try {
-      var res = await execAsync(sh("diag_bundle"), 30000);
+      var exportArgs = getBundleExportArgs();
+      if (isBundleReproTruncated())
+        toast("复现说明超出长度上限，已自动截断后导出");
+      var res = await execAsync(shArgs(["diag_bundle"].concat(exportArgs)), 30000);
       var kv = parseKV(res.out);
       if (isCmdOk(res, kv)) {
         var p = kv.PATH || "";
@@ -17567,8 +21138,10 @@
         toast("没有需要保存的改动");
         return;
       }
-      enqueueMutation(function() {
-        return applyConfPairs(pairs);
+      requestConfSave(pairs, function() {
+        enqueueMutation(function() {
+          return applyConfPairs(pairs);
+        });
       });
     });
     onEl("presetSheetTrigger", "click", function() {
@@ -17707,6 +21280,7 @@
       }
     });
     onEl("csvModalClose", "click", closeCsvModal);
+    onEl("csvNoteSaveBtn", "click", saveCsvNote);
     onEl("csvModalDelete", "click", function() {
       var fn = state.csvDetail ? state.csvDetail.file : $("csvSelect").value;
       requestDeleteCsv(fn);
@@ -18326,14 +21900,21 @@
       loadAdvInfo(false).catch(function() {});
     } else if (key === "diag:hooks") {
       loadNodes().catch(function() {});
+      refreshOwnership();
     } else if (key === "diag:conflicts") {
       runConflictScan(false).catch(function() {});
     } else if (key === "diag:logs") {
       loadLogs().catch(function() {});
+      refreshConfTxn();
+    } else if (key === "settings:update") {
+      runPreflightAudit();
+    } else if (key === "features:app_workbench") {
+      refreshAppWorkbench().catch(function() {});
     } else if (key === "settings:shell") {
       refreshShellApkProbe();
     }
   };
+  hooks.refreshConfTxn = refreshConfTxn;
   window.__menghuaNavigateTarget = function(target) {
     try {
       if (target === "battery_detail") {
@@ -18379,6 +21960,11 @@
   initSubpages();
   initPersonalize();
   bindBatteryDetail();
+  bindCsvCompare();
+  bindStorage();
+  bindGovernance({ jumpToCard });
+  bindAppWorkbench();
+  bindBundlePreview();
   bindGlobalSearch();
   bindEvents();
   bindSwipe();
@@ -18396,6 +21982,10 @@
     homeEditSheet: closeHomeEditSheet,
     csvSheet: closeCsvSheet,
     csvModal: closeCsvModal,
+    csvCompareSheet: closeCompareSheet,
+    csvCompareModal: closeCompareModal,
+    confDiffSheet: closeConfDiffSheet,
+    appWorkbenchSheet: closeWorkbenchSheet,
     modal: closeModal,
     appPicker: closeAppPicker,
     ruleEdit: closeRuleEdit,
@@ -18417,13 +22007,9 @@
   }, 600);
   maybeStartWizard();
   loadAppNames().then(function() {
-    return Promise.all([
-      loadTouchRules().catch(function() {}),
-      loadAppChargeRules().catch(function() {})
-    ]);
+    return refreshAppWorkbench();
   }).catch(function() {
-    loadTouchRules().catch(function() {});
-    loadAppChargeRules().catch(function() {});
+    renderAppWorkbench();
   });
   setInterval(function() {
     if (!document.hidden)

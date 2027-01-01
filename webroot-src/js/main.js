@@ -7,7 +7,12 @@ import { afterSlide, bindBackTop, bindBottomSafePadWatchers, bindEdgeBackSwipe, 
 import { applyConfPairs, closePresetSheet, closeShareSheet, confirmShareImport, copyShareCode, fmtZramSize, invalidateShareParse, isFormDirty, loadAppChargeRules, openPresetSheet, openShareSheet, parseShareInput, readNumInput, readShareFromClipboard, renderBrightCap, renderDisplayOc, renderPresets, renderVolumeControls, renderZramControls, requestApplyPreset, restoreAllFieldsFromBaseline, restoreHvFieldsFromBaseline, setDirty, syncFormDraftHints, syncFsRecoverMax } from "./tuning.js";
 import { closeSubpage, closeSubpageDom, confirmLeaveIfDirty, exitSubpageQuiet, initSubpages, isSubpageOpen, openSubpage, renderSubpageSummaries, requestSubpageBack } from "./subpages.js";
 import { RULE_EDIT, clearTouchRuleDeleteError, closeAppPicker, closeRuleEdit, doAppSearch, loadAppNames, loadTouchRules, openAppPicker, renderTouchAuto, renderTouchRate, setTouchRuleDeleteError, updateTouchSelectedPreview } from "./touch.js";
-import { closeCsvModal, closeCsvSheet, loadCsvData, openCsvModal, openCsvSheet, renderCsvChart, renderCsvDetailChart, requestDeleteCsv, scrubCsvAtClientX, syncSeriesChipsUi, updateCsvScrubVisual } from "./sessions.js";
+import { closeCsvModal, closeCsvSheet, loadCsvData, openCsvModal, openCsvSheet, renderCsvChart, renderCsvDetailChart, requestDeleteCsv, saveCsvNote, scrubCsvAtClientX, syncSeriesChipsUi, updateCsvScrubVisual } from "./sessions.js";
+import { bindCsvCompare, closeCompareModal, closeCompareSheet } from "./csv-compare.js";
+import { bindStorage } from "./storage.js";
+import { bindGovernance, closeConfDiffSheet, refreshConfTxn, refreshOwnership, requestConfSave, runPreflightAudit } from "./governance.js";
+import { bindAppWorkbench, closeWorkbenchSheet, refreshAppWorkbench, renderAppWorkbench } from "./app-workbench.js";
+import { bindBundlePreview } from "./bundle-preview.js";
 import { ackOta, closeHealthSheet, loadStatus, openDtboToolbox, openHealthSheet, renderStatus } from "./overview.js";
 import { bindBatteryDetail, openBatteryDetail, renderBatteryDetail } from "./battery-detail.js";
 import { bindGlobalSearch, closeSearchSheet } from "./search.js";
@@ -1548,7 +1553,9 @@ function bindEvents() {
       return;
     }
 
-    enqueueMutation(function () { return applyConfPairs(pairs); });
+    requestConfSave(pairs, function () {
+      enqueueMutation(function () { return applyConfPairs(pairs); });
+    });
   });
 
   // V2.4.1 / V3.2.0 一键场景预设弹层：点击快捷行打开 sheet，选预设确认写入
@@ -1672,6 +1679,7 @@ function bindEvents() {
     }
   });
   onEl("csvModalClose", "click", closeCsvModal);
+  onEl("csvNoteSaveBtn", "click", saveCsvNote);
   onEl("csvModalDelete", "click", function () {
     var fn = state.csvDetail ? state.csvDetail.file : $("csvSelect").value;
     requestDeleteCsv(fn);
@@ -2178,14 +2186,21 @@ hooks.onSubpageOpen = function (key) {
     loadAdvInfo(false).catch(function () {});
   } else if (key === "diag:hooks") {
     loadNodes().catch(function () {});
+    refreshOwnership();
   } else if (key === "diag:conflicts") {
     runConflictScan(false).catch(function () {});
   } else if (key === "diag:logs") {
     loadLogs().catch(function () {});
+    refreshConfTxn();
+  } else if (key === "settings:update") {
+    runPreflightAudit();
+  } else if (key === "features:app_workbench") {
+    refreshAppWorkbench().catch(function () {});
   } else if (key === "settings:shell") {
     refreshShellApkProbe();
   }
 };
+hooks.refreshConfTxn = refreshConfTxn;
 
 // 桌面长按快捷方式 / 拔线快充小战报通知 / 桌面 2×2 小组件点击直达深层路由
 window.__menghuaNavigateTarget = function (target) {
@@ -2227,6 +2242,11 @@ initTabs();
 initSubpages();
 initPersonalize();
 bindBatteryDetail();
+bindCsvCompare();
+bindStorage();
+bindGovernance({ jumpToCard: jumpToCard });
+bindAppWorkbench();
+bindBundlePreview();
 bindGlobalSearch();
 bindEvents();
 bindSwipe();
@@ -2244,6 +2264,10 @@ bindLayerBack({
   homeEditSheet: closeHomeEditSheet,
   csvSheet: closeCsvSheet,
   csvModal: closeCsvModal,
+  csvCompareSheet: closeCompareSheet,
+  csvCompareModal: closeCompareModal,
+  confDiffSheet: closeConfDiffSheet,
+  appWorkbenchSheet: closeWorkbenchSheet,
   modal: closeModal,
   appPicker: closeAppPicker,
   ruleEdit: closeRuleEdit,
@@ -2263,14 +2287,10 @@ setTimeout(function () { refreshShellApkProbe(); }, 600);
 maybeStartWizard();
 loadAppNames()
   .then(function () {
-    return Promise.all([
-      loadTouchRules().catch(function () {}),
-      loadAppChargeRules().catch(function () {})
-    ]);
+    return refreshAppWorkbench();
   })
   .catch(function () {
-    loadTouchRules().catch(function () {});
-    loadAppChargeRules().catch(function () {});
+    renderAppWorkbench();
   });
 
 setInterval(function () {

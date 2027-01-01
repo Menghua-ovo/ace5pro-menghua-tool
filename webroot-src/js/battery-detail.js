@@ -6,6 +6,7 @@ import { hooks, state } from "./state.js";
 import { buildBatteryHistorySeries, formatClockHm, formatHealthTextReport, formatTrueHealthSummary, parseCsvSessionLines, resolveShutdownView } from "./strategy.js";
 import { openSubpage } from "./subpages.js";
 import { createInlineNotice, toast } from "./ui-core.js";
+import { renderHealthBasis, renderHealthShareArea } from "./health-card.js";
 
 var SVG_NS = "http://www.w3.org/2000/svg";
 var bdCsvLoadPromise = null;
@@ -275,6 +276,10 @@ export function renderBatteryDetail(d) {
   setText("bdSummaryPreview", report.text);
   var copyBtn = $("bdCopySummaryBtn");
   if (copyBtn) copyBtn.disabled = failed || !report.ready;
+
+  // V3.6.0 W1-B / F03：健康可信等级与本地 Canvas 体检分享长图
+  renderHealthBasis(d, failed);
+  renderHealthShareArea(d, failed);
 }
 
 export function openBatteryDetail(triggerEl) {

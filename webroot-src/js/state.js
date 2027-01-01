@@ -74,7 +74,8 @@ export var hooks = {
   loadStatus: null,
   loadDiag: null,
   onSubpageOpen: null,
-  onAmoledApplied: null
+  onAmoledApplied: null,
+  refreshConfTxn: null
 };
 
 /* UI 偏好读写（localStorage 不可用时静默回退） */

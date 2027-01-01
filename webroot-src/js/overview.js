@@ -8,6 +8,9 @@ import { fillTuningForm, fmtZramSize, jierongAdviceText, ppsUnlockStatText, rend
 import { appLabel, renderTouchAuto, renderTouchRate } from "./touch.js";
 import { appChargeProfileLabel, buildReasonItems, chargeOffTileStates, formatClockHm, formatMiB, formatTrueHealthSummary, formatZramRatio, pdWiredBoostViewState, pps55wViewState, protoPresetLabel, resolveHeroPrimaryReason, resolveOverviewScenario, resolveShutdownView, volumePendingState, zramLz4kdsState } from "./strategy.js";
 import { openSubpage, renderSubpageSummaries } from "./subpages.js";
+import { maybeRefreshReasonTimeline } from "./timeline.js";
+import { renderTempSessionCard } from "./temp-session.js";
+import { parseSvoocStat, parseTfgState } from "./v360-pure.js";
 
 var polling = false;
 var statusGen = 0;
@@ -195,22 +198,6 @@ function renderKvTwoLine(el, mainText, subText) {
   }
 }
 
-/* SVOOC_STAT 仅解析前 3 列（curr_ok/full_ok/warm_ok），其余原样展示；列数随 ko_abi 变化，前端不做硬绑定。 */
-function parseSvoocStat(d) {
-  var raw = String((d && d.SVOOC_STAT) || "").trim();
-  var parts = raw ? raw.split(/\s+/) : [];
-  if (parts.length < 3) {
-    return { valid: false, currOk: false, fullOk: false, warmOk: false, raw: raw };
-  }
-  return {
-    valid: true,
-    currOk: parts[0] === "1",
-    fullOk: parts[1] === "1",
-    warmOk: parts[2] === "1",
-    raw: raw
-  };
-}
-
 function hookFailReasonText(reason) {
   var k = String(reason || "none");
   if (k === "none") return "";
@@ -223,29 +210,6 @@ function kmiStatusReasonText(status) {
   if (k === "nonstandard_kmi") return HOOK_FAIL_TEXT.nonstandard_kmi;
   if (k === "unknown") return "无法识别内核 KMI：uname -r 与 /proc/version 均无法解析出标准 GKI KMI。当前模块内置多 KMI 内核模块（GKI 6.6 / 6.12，实验性 6.1 / 6.18），请确认运行官方 GKI 内核；模块已 fail-closed 降级用户态控流，不会盲插 KO。";
   return "";
-}
-
-/* 解析 TFG_STAT（格式：ok temp01 seq），识别未采样、样本陈旧（TFG_FRESH=0）与实际降流（TFG_DERATING） */
-function parseTfgState(d) {
-  var raw = String((d && d.TFG_STAT) || "").trim();
-  var tfgT = num(d && d.TFG_TEMP, -1);
-  var fresh = !(d && d.TFG_FRESH === "0");
-  var derating = !!(d && d.TFG_DERATING === "1");
-  var deratingKnown = !!(d && (d.TFG_DERATING === "0" || d.TFG_DERATING === "1"));
-  if (raw) {
-    var parts = raw.split(/\s+/);
-    if (parts.length >= 3) {
-      var ok = parts[0] === "1";
-      var temp01 = Number(parts[1]);
-      var seq = Number(parts[2]);
-      if (!ok || !isFinite(seq) || seq <= 0 || !isFinite(temp01) || temp01 < 0) {
-        return { sampled: false, fresh: false, derating: false, deratingKnown: deratingKnown, temp: -1, raw: raw };
-      }
-      return { sampled: true, fresh: fresh, derating: derating, deratingKnown: deratingKnown, temp: temp01, raw: raw };
-    }
-  }
-  if (tfgT > 0) return { sampled: true, fresh: fresh, derating: derating, deratingKnown: deratingKnown, temp: tfgT, raw: raw };
-  return { sampled: false, fresh: false, derating: false, deratingKnown: deratingKnown, temp: -1, raw: raw };
 }
 
 function isTfgDeratingActive(tfgInfo) {
@@ -280,17 +244,20 @@ function renderDiagHookStates(d, hookLoaded) {
   var tfgMain = !tfgInfo.sampled
     ? "未采样"
     : ((tfgInfo.temp / 10).toFixed(1) + "°C" + (!tfgInfo.fresh ? "（样本陈旧 >15s）" : ""));
-  renderKvTwoLine(
-    $("tfgState"),
-    tfgMain,
-    tfgInfo.raw || "TFG_STAT 为空"
-  );
+  var tfgSub = !tfgInfo.sampled
+    ? (tfgInfo.raw ? "探针未就绪 · 无有效采样" : "探针未就绪 · TFG_STAT 为空")
+    : ("探针就绪 · 采样 #" + (tfgInfo.seq > 0 ? tfgInfo.seq : "—"));
+  renderKvTwoLine($("tfgState"), tfgMain, tfgSub);
+  if ($("tfgState")) $("tfgState").title = tfgInfo.raw || "TFG_STAT 为空";
   var svs = parseSvoocStat(d);
   var svMain = svs.valid
     ? ("SVOOC 加速 · curr " + (svs.currOk ? "✓" : "✗") + " / full " + (svs.fullOk ? "✓" : "✗") + " / warm " + (svs.warmOk ? "✓" : "✗"))
     : "SVOOC 状态不可用";
-  var svSub = "IBUS " + num(d.SVOOC_IBUS_MA, 0) + "mA · INIT " + num(d.SVOOC_INIT_CAP_MA, 0) + "mA · " + (svs.raw || "svooc_stat 为空");
+  var svSub = "IBUS " + num(d.SVOOC_IBUS_MA, 0) + "mA · INIT " + num(d.SVOOC_INIT_CAP_MA, 0) + "mA · txbuff " +
+    (svs.txbuffKnown ? (svs.txbuffOk ? "✓" : "✗") : "—") + " · " +
+    (svs.warmAct ? "活跃" : "待机") + (svs.currPatched ? " · 电流已改写" : "");
   renderKvTwoLine($("svoocState"), svMain, svSub);
+  if ($("svoocState")) $("svoocState").title = svs.raw || "svooc_stat 为空";
   var siState = String(d.SHELL_INJECT_STATE || "");
   var siText = SHELL_INJECT_STATE_TEXT[siState] || (siState || "—");
   renderKvTwoLine(
@@ -389,11 +356,19 @@ function renderFeatureOverview(d) {
       setOvTile("ovLimitNight", "ok", "临时充满 100%", "本次忽略停充 · 拔线还原");
     } else if (limOn || nightOn) {
       var parts = [];
+      var nightEndHm = String(d.CFG_NIGHT_END_HM || "07:00").trim() || "07:00";
+      var holdRaw = Number(d.CFG_NIGHT_HOLD_SOC);
+      var holdSoc = (nightOn && isFinite(holdRaw) && holdRaw >= 70 && holdRaw <= 95) ? Math.round(holdRaw) : 0;
+      var holdActive = d.NIGHT_HOLD_ACTIVE === "1" ||
+        ((d.CTL_PHASE === "charge_limit" || d.CHARGE_LIMIT_ACT_MODE === "suspend_mmi" || d.CHARGE_LIMIT_ACT_MODE === "plc_passthrough") &&
+          String(d.EFF_CHARGE_LIMIT_SOURCE || "") === "night_hold");
       if (limOn) parts.push("停充 " + Math.round(num(d.CFG_CHARGE_LIMIT_SOC, 85)) + "%");
       if (nightOn) parts.push("夜间 " + String(d.CFG_NIGHT_START_HM || "23:00"));
-      var actSub = d.CHARGE_LIMIT_ACT_MODE === "suspend_mmi" ? "停充生效中"
+      if (holdSoc > 0) parts.push("夜间停充 " + holdSoc + "%（" + nightEndHm + " 放开）");
+      var actSub = holdActive && holdSoc > 0 ? ("夜间暂缓停充生效中 · " + nightEndHm + " 放开充满")
+        : d.CHARGE_LIMIT_ACT_MODE === "suspend_mmi" ? "停充生效中"
         : (d.CHARGE_LIMIT_ACT_MODE === "plc_passthrough" ? "PLC 旁路让渡中"
-          : (d.NIGHT_MODE_ACTIVE === "1" ? "夜间慢充生效中" : "已就绪 · 按条件触发"));
+          : (d.NIGHT_MODE_ACTIVE === "1" ? ("夜间慢充生效中" + (holdSoc > 0 ? (" · " + nightEndHm + " 放开充满") : "")) : "已就绪 · 按条件触发"));
       setOvTile("ovLimitNight", "ok", parts.join(" · "), actSub);
     } else {
       setOvTile("ovLimitNight", "offline", "未开启", "按需配置停充与夜间慢充");
@@ -521,6 +496,10 @@ function renderNotices(d) {
     d.CONFLICT_PENDING_COUNT || "",
     d.CFG_SHELL_TEMP_INJECT || "",
     d.CFG_BYPASS_FORCE_BUCK || "",
+    d.MMI_BIND_MOUNTED || "",
+    d.CFG_CHARGE_LIMIT_ENABLE || "",
+    d.CFG_NIGHT_MODE_ENABLE || "",
+    d.CFG_NIGHT_HOLD_SOC || "",
     state.ignoreHomeWarn ? "1" : "0"
   ].join("|");
   if (key === lastNoticeKey) return;
@@ -564,6 +543,9 @@ function renderNotices(d) {
     }
     if (d.CFG_SHELL_TEMP_INJECT === "1" && d.SHELL_INJECT_NODE_OK !== "1") {
       addNotice("warn", "门控壳温注入已开启，但未检测到 shell_back 节点，当前不可用。");
+    }
+    if (d.MMI_BIND_MOUNTED === "1" && (d.CFG_CHARGE_LIMIT_ENABLE === "1" || (d.CFG_NIGHT_MODE_ENABLE === "1" && Number(d.CFG_NIGHT_HOLD_SOC) >= 70))) {
+      addNotice("warn", "检测到 mmi_charging_enable 被外部模块（如 Extreme GT AB 锁频开关）只读挂载遮蔽：游戏 PLC 旁路下仍可正常让渡，日常非旁路待机将暂时无法暂停充电。");
     }
     if (d.CFG_BYPASS_FORCE_BUCK === "1" && d.PLC_FORCE_BUCK_NODE_OK !== "1") {
       addNotice("warn", "系统旁路供电增强已开启，但未检测到 PLC_FORCE_BUCK 节点，当前不可用。");
@@ -1498,6 +1480,7 @@ export function renderStatus(d, opts) {
   renderModuleStatus(d);
   renderProtoPreset(d);
   renderChargeLimitControls(d);
+  renderTempSessionCard(d);
   renderNightModeControls(d);
   renderAppChargeControls(d);
   renderVolumeControls(d);
@@ -1508,6 +1491,7 @@ export function renderStatus(d, opts) {
   livePush(d);
   liveRender();
   renderHealth(d);
+  maybeRefreshReasonTimeline(d);
 
   var activeEl = document.activeElement;
   var chgPanel = $("tab-charging");

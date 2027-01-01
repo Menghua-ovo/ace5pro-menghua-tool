@@ -723,6 +723,22 @@ pub fn run_loop(env: &SysEnv, parent_pid: u32) -> i32 {
             return 0;
         }
         let cfg = read_touch_conf(env);
+        // PERF-V360-01：触控与前台应用联动双关且无本模块待恢复归属时彻底静默，跳过 screen_is_on (0 fork) 并 5s 休眠。
+        if cfg.enable == 0 && cfg.app_charge_enable == 0 && !(last_en == 1 || owned_state(env)) {
+            last_applied_rate = None;
+            clear_fg_cache(env);
+            if last_sig != "disabled|idle" {
+                log_touch(
+                    env,
+                    "disabled; app_charge=0 & no owned touch state -> idle sleep 5s (0 fork)",
+                );
+                last_sig = "disabled|idle".to_string();
+            }
+            last_en = 0;
+            rotate_touch_log(env);
+            thread::sleep(Duration::from_secs(5));
+            continue;
+        }
         if !touch_bin.as_deref().is_some_and(is_exec) {
             touch_bin = find_touch_bin();
         }

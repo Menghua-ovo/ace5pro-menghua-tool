@@ -2,22 +2,121 @@
 // WebUI 配置事务写入与策略裁决命令：set_conf / reset_conf / set_hook / proto_preset /
 // charge_limit_temp_full / conflict_resolve / zram_lz4kds_enable / zram_lz4kds_disable。
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::config::{conf_update_keys, conf_write_default, load_config_and_policy};
+use crate::config::{conf_update_keys, conf_write_default, load_config_and_policy, Config};
 use crate::device::DevicePolicy;
 use crate::sys::{
     clear_all_forces_unlocked, clear_control_forces_unlocked, clear_kernel_hooks,
-    clear_wired_boost_forces_unlocked, cvchg_loaded, find_cmd, find_module_pids_fast, ht_hold_clear,
-    kill_module_procs, read_battery_log, read_full, read_trimmed, shell_temp_inject_clear,
-    sync_plc_force_buck_unlocked, sync_protocol_disables_unlocked, write_atomic, write_raw_line,
-    DirLock, SysEnv,
+    clear_wired_boost_forces_unlocked, cvchg_loaded, epoch_secs, find_cmd, find_module_pids_fast,
+    ht_hold_clear, kill_module_procs, read_battery_log, read_full, read_trimmed,
+    shell_temp_inject_clear, sync_plc_force_buck_unlocked, sync_protocol_disables_unlocked,
+    write_atomic, write_raw_line, DirLock, SysEnv,
 };
 use crate::uv_unlock::{evaluate_uv_conf_guard, UvConfGuardDecision, UvConfGuardInput};
 
+use super::timeline::sanitize_tl_field;
 use super::{err_out, ht_hold_status, read_log_phase_flags};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ConfTxn {
+    epoch: u64,
+    entries: Vec<(String, String, String)>, // (key, old_val, new_val)
+}
+
+fn canonical_conf_key(raw: &str) -> String {
+    match raw.trim() {
+        "CAP_MAX" => "UFCS_CAP_MAX".to_string(),
+        "PPS_55W_UNLOCK" => "PPS_55W_KO_ENABLE".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn config_kv_ordered(cfg: &Config) -> Vec<(String, String)> {
+    let mut out = Vec::with_capacity(96);
+    for line in cfg.emit_cfg_kv().lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            if let Some(key) = k.strip_prefix("CFG_") {
+                out.push((key.to_string(), v.to_string()));
+            }
+        }
+    }
+    out
+}
+
+fn config_kv_map(cfg: &Config) -> HashMap<String, String> {
+    config_kv_ordered(cfg).into_iter().collect()
+}
+
+fn write_conf_txn(env: &SysEnv, entries: &[(String, String, String)]) -> bool {
+    if entries.is_empty() {
+        return true;
+    }
+    let ep = epoch_secs();
+    let mut body = String::with_capacity(32 + entries.len() * 48);
+    body.push_str(&format!("TXN|{}|{}\n", ep, entries.len()));
+    for (k, old_v, new_v) in entries {
+        body.push_str(&format!(
+            "K|{}|{}|{}\n",
+            sanitize_tl_field(k),
+            sanitize_tl_field(old_v),
+            sanitize_tl_field(new_v)
+        ));
+    }
+    write_atomic(&env.last_conf_txn_file(), &body, 0o644, false).is_ok()
+}
+
+fn read_conf_txn(env: &SysEnv) -> Option<ConfTxn> {
+    let text = read_full(&env.last_conf_txn_file())?;
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let head = lines.next()?;
+    let hparts: Vec<&str> = head.split('|').collect();
+    if hparts.len() < 3 || hparts[0] != "TXN" {
+        return None;
+    }
+    let epoch = hparts[1].parse::<u64>().ok()?;
+    let mut entries = Vec::new();
+    for l in lines {
+        let parts: Vec<&str> = l.split('|').collect();
+        if parts.len() == 4 && parts[0] == "K" && !parts[1].is_empty() {
+            entries.push((
+                parts[1].to_string(),
+                parts[2].to_string(),
+                parts[3].to_string(),
+            ));
+        }
+    }
+    if entries.is_empty() {
+        return None;
+    }
+    Some(ConfTxn { epoch, entries })
+}
+
+fn find_txn_conflicts(env: &SysEnv, txn: &ConfTxn) -> Vec<String> {
+    let (cur_cfg, _) = load_config_and_policy(env);
+    let cur_map = config_kv_map(&cur_cfg);
+    let mut conflicts = Vec::new();
+    for (k, _old_v, new_v) in &txn.entries {
+        if cur_map.get(k).map(String::as_str) != Some(new_v.as_str()) {
+            conflicts.push(k.clone());
+        }
+    }
+    conflicts
+}
+
+fn extract_kv_line<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    for line in text.lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            if k.trim() == key {
+                return Some(v.trim());
+            }
+        }
+    }
+    None
+}
 
 /// Prefer lightweight `.state` file to check controller high-temp phase (avoids scanning
 /// up to 512 KB `cvchg.log` on `set_conf` / `reset_conf`), falling back to log scan only if `.state` is absent.
@@ -43,6 +142,19 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
     if args.is_empty() {
         return (1, err_out("invalid_arg", Some("empty_args")));
     }
+    let _lock = match DirLock::acquire(env.conf_lock_dir(), 40) {
+        Some(l) => l,
+        None => return (1, err_out("lock_busy", None)),
+    };
+    set_conf_unlocked(env, args, true)
+}
+
+/// 已持有 `conf_lock_dir` 锁的 `set_conf` 核心实现（供 `cmd_set_conf` 与 `cmd_conf_undo` 共用，
+/// 彻底消除 `conf_undo` 同进程重入 `DirLock` 自锁及检查-写入 TOCTOU 竞态）。
+fn set_conf_unlocked(env: &SysEnv, args: &[String], record_txn: bool) -> (i32, String) {
+    if args.is_empty() {
+        return (1, err_out("invalid_arg", Some("empty_args")));
+    }
     // `UV_FORCE=1` 是解容事务放行开关，绝不落盘（否则 check-conf 会报 unknown_key）。
     let mut uv_force = std::env::var("UV_FORCE").ok().as_deref() == Some("1");
     let mut conf_pairs: Vec<String> = Vec::new();
@@ -60,12 +172,13 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
     if conf_pairs.is_empty() {
         return (1, err_out("invalid_arg", Some("empty_args")));
     }
-    let _lock = match DirLock::acquire(env.conf_lock_dir(), 40) {
-        Some(l) => l,
-        None => return (1, err_out("lock_busy", None)),
-    };
 
     let (mut cfg, mut policy) = load_config_and_policy(env);
+    let old_map = if record_txn {
+        config_kv_map(&cfg)
+    } else {
+        HashMap::new()
+    };
     let old_charge_enable = cfg.charge_enable;
     let old_shutdown_enable = cfg.shutdown_enable;
     let old_shutdown_term_enable = cfg.shutdown_term_enable;
@@ -518,6 +631,32 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
         "0"
     };
 
+    // V3.6.0 F01（补强 #1）：在全部子系统同步及 ZRAM fallback 二次回写完成后，
+    // 重新从磁盘读取最终生效配置与 old_map 做 diff，仅实际变更键 >= 1 时原子记录 `.last_conf_txn`。
+    if record_txn {
+        let (final_cfg, _) = load_config_and_policy(env);
+        let final_map = config_kv_map(&final_cfg);
+        let mut seen: Vec<String> = Vec::new();
+        let mut changed: Vec<(String, String, String)> = Vec::new();
+        for arg in &conf_pairs {
+            if let Some((raw_k, _)) = arg.split_once('=') {
+                let k = canonical_conf_key(raw_k);
+                if seen.contains(&k) {
+                    continue;
+                }
+                seen.push(k.clone());
+                if let (Some(old_v), Some(new_v)) = (old_map.get(&k), final_map.get(&k)) {
+                    if old_v != new_v {
+                        changed.push((k, old_v.clone(), new_v.clone()));
+                    }
+                }
+            }
+        }
+        if !changed.is_empty() {
+            let _ = write_conf_txn(env, &changed);
+        }
+    }
+
     (
         0,
         format!(
@@ -552,7 +691,13 @@ pub fn cmd_reset_conf(env: &SysEnv) -> (i32, String) {
         Some(l) => l,
         None => return (1, err_out("lock_busy", None)),
     };
+    let had_conf = env.conf_read_path().is_file();
     let (old, _) = load_config_and_policy(env);
+    let old_ordered = if had_conf {
+        config_kv_ordered(&old)
+    } else {
+        Vec::new()
+    };
     if !conf_write_default(env, true) {
         return (
             1,
@@ -563,6 +708,20 @@ pub fn cmd_reset_conf(env: &SysEnv) -> (i32, String) {
         );
     }
     let (cfg, policy) = load_config_and_policy(env);
+    if had_conf {
+        let new_map = config_kv_map(&cfg);
+        let mut changed: Vec<(String, String, String)> = Vec::new();
+        for (k, old_v) in &old_ordered {
+            if let Some(new_v) = new_map.get(k) {
+                if old_v != new_v {
+                    changed.push((k.clone(), old_v.clone(), new_v.clone()));
+                }
+            }
+        }
+        if !changed.is_empty() {
+            let _ = write_conf_txn(env, &changed);
+        }
+    }
     // V3.2.0 3G：恢复默认后同步清理内置 LZ4KDS preinit 与一次性暂存标记。
     if let Err(code) = crate::zram_lz4kds::disable_builtin_preinit(env) {
         crate::sys::append_module_log(
@@ -947,6 +1106,210 @@ pub(super) fn cmd_proto_preset(env: &SysEnv, args: &[String]) -> (i32, String) {
             preset.as_str(),
             online,
             deferred
+        ),
+    )
+}
+
+/// V3.6.0 F08：一键清除本次充电临时策略（temp_full + 非 auto 的 proto_preset），
+/// 严禁吞写盘失败错误，严禁在 CHARGE_ENABLE=0 下写协议投票节点，且绝不篡改持久配置规则。
+pub(super) fn cmd_temp_session_clear(env: &SysEnv) -> (i32, String) {
+    let mut cleared: Vec<String> = Vec::new();
+    let mut remaining: Vec<String> = Vec::new();
+
+    // 1) 清除「本次临时充满 100%」标记（写/删失败必须显式报错，绝不吞错）
+    if crate::charge_limit::temp_full_active(env) {
+        if !crate::charge_limit::set_temp_full(env, false) {
+            return (1, err_out("write_failed", Some("temp_full")));
+        }
+        cleared.push("temp_full".to_string());
+    }
+
+    let (cfg, policy) = load_config_and_policy(env);
+    let pids = find_module_pids_fast(env);
+    let batt_opt = read_battery_log(env);
+    let online_flag = read_trimmed(&env.usb_online_file).as_deref() == Some("1")
+        || batt_opt.as_ref().is_some_and(|b| b.wired_online == 1);
+
+    // 2) 若运行态协议预设 != auto，恢复为 auto 并按既有安全策略同步节点
+    let cur_preset = crate::proto_preset::proto_preset_read(env);
+    if cur_preset != crate::proto_preset::ProtoPreset::Auto {
+        if !crate::proto_preset::proto_preset_set(env, crate::proto_preset::ProtoPreset::Auto) {
+            return (1, err_out("write_failed", Some("proto_preset")));
+        }
+        if cfg.charge_enable == 1 {
+            let (u, v, p) = crate::proto_preset::resolve_effective_proto_switches(
+                &cfg,
+                crate::proto_preset::ProtoPreset::Auto,
+            );
+            let cur_ct = if online_flag {
+                batt_opt
+                    .as_ref()
+                    .filter(|b| b.wired_online == 1 && b.charge_type > 0)
+                    .map(|b| b.charge_type)
+            } else {
+                None
+            };
+            let ht_active = read_ht_active_fast(env, pids.ctl_pid);
+            let ht_hold = ht_hold_status(env, &cfg, &policy, None, cur_ct, pids.ctl_pid, ht_active);
+            let (skip_sync, deferred_flag, (eu, ev, ep)) = proto_preset_sync_plan(
+                true,
+                pids.ctl_pid != 0,
+                ht_hold,
+                online_flag,
+                cur_ct,
+                (u, v, p),
+            );
+            if !skip_sync && !deferred_flag {
+                let _ = crate::sys::sync_protocol_disables(env, eu, ev, ep);
+            }
+        }
+        cleared.push(format!("proto_{}", cur_preset.as_str()));
+    }
+
+    // 3) 仅只读上报仍由持久配置触发的会话态（绝不篡改 menghua_tempo.conf 或 app_charge_rules.conf）
+    let mut state_phase = String::new();
+    if pids.ctl_pid != 0 && cfg.charge_enable == 1 {
+        if let Some(st_text) = read_full(&env.state_file()) {
+            for line in st_text.lines() {
+                if let Some((k, v)) = line.split_once('=') {
+                    if k.trim() == "PHASE" {
+                        state_phase = v.trim().to_string();
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let (plc_active, _) = crate::sys::plc_bypass_status(env);
+    let ui_soc = batt_opt.as_ref().map_or(0, |b| b.ui_soc);
+    let charge_limit_hold = state_phase == "charge_limit"
+        || (pids.ctl_pid == 0
+            && online_flag
+            && cfg.charge_enable == 1
+            && crate::charge_limit::evaluate_charge_limit(crate::charge_limit::ChargeLimitInput {
+                enable: cfg.charge_limit_enable == 1,
+                limit_soc: cfg.charge_limit_soc,
+                hyst: cfg.charge_limit_hyst,
+                mode: crate::charge_limit::ChargeLimitMode::from_conf(&cfg.charge_limit_mode),
+                ui_soc,
+                was_active: false,
+                temp_full_once: false,
+                plc_on: plc_active,
+                mmi_supported: env.mmi_file.exists(),
+            })
+            .is_hold());
+    if charge_limit_hold {
+        remaining.push("charge_limit_hold".to_string());
+    }
+    let app_charge_bypass = if state_phase == "app_bypass" {
+        true
+    } else if pids.ctl_pid == 0 && online_flag && cfg.charge_enable == 1 && cfg.app_charge_enable == 1
+    {
+        let rules = crate::app_charge::read_rules_file(&env.mod_dir.join("app_charge_rules.conf"));
+        let fg = crate::touch::fg_pkg(env);
+        let rule = fg
+            .as_deref()
+            .and_then(|p| crate::app_charge::lookup_rule(&rules, p));
+        let dec = crate::app_charge::evaluate_app_charge(crate::app_charge::AppChargeInput {
+            enable: true,
+            screen_on: crate::sys::screen_is_on(env),
+            fg_pkg: fg.as_deref(),
+            rule,
+            gentle_thermal: cfg.app_charge_gentle_thermal,
+            cap_ma: cfg.app_charge_cap_ma,
+            bypass_min_soc: cfg.app_charge_bypass_min_soc,
+            plc_on: plc_active,
+            ui_soc,
+            mmi_supported: env.mmi_file.exists(),
+            was_low_soc: false,
+        });
+        dec.active && dec.tag == "bypass"
+    } else {
+        false
+    };
+    if app_charge_bypass {
+        remaining.push("app_charge_bypass".to_string());
+    }
+
+    let session_id = super::status::resolve_charge_session_id(env, online_flag, pids.ctl_pid);
+    (
+        0,
+        format!(
+            "RESULT=ok\nCLEARED_ITEMS={}\nREMAINING_ITEMS={}\nSESSION_ID={}\n",
+            cleared.join(","),
+            remaining.join(","),
+            session_id,
+        ),
+    )
+}
+
+/// V3.6.0 F01：只读查询最近一次配置修改事务与冲突状态。
+pub(super) fn cmd_conf_txn_info(env: &SysEnv) -> (i32, String) {
+    let Some(txn) = read_conf_txn(env) else {
+        return (0, "RESULT=ok\nHAS_TXN=0\n".to_string());
+    };
+    let conflicts = find_txn_conflicts(env, &txn);
+    let mut out = String::with_capacity(128 + txn.entries.len() * 48);
+    out.push_str("RESULT=ok\nHAS_TXN=1\n");
+    out.push_str(&format!("TXN_EPOCH={}\n", txn.epoch));
+    out.push_str(&format!("TXN_COUNT={}\n", txn.entries.len()));
+    out.push_str(&format!(
+        "TXN_CONFLICT={}\n",
+        u8::from(!conflicts.is_empty())
+    ));
+    out.push_str(&format!("CONFLICT_KEYS={}\n", conflicts.join(",")));
+    for (i, (k, old_v, new_v)) in txn.entries.iter().enumerate() {
+        out.push_str(&format!(
+            "TXN_{}={}|{}|{}\n",
+            i + 1,
+            sanitize_tl_field(k),
+            sanitize_tl_field(old_v),
+            sanitize_tl_field(new_v)
+        ));
+    }
+    (0, out)
+}
+
+/// V3.6.0 F01：冲突安全单步撤销（全程持同一把 `conf_lock_dir` 防 TOCTOU 与同进程重入自锁）。
+pub(super) fn cmd_conf_undo(env: &SysEnv) -> (i32, String) {
+    let _lock = match DirLock::acquire(env.conf_lock_dir(), 40) {
+        Some(l) => l,
+        None => return (1, err_out("lock_busy", None)),
+    };
+    let Some(txn) = read_conf_txn(env) else {
+        return (1, err_out("no_txn", None));
+    };
+    let conflicts = find_txn_conflicts(env, &txn);
+    if !conflicts.is_empty() {
+        return (
+            1,
+            format!(
+                "RESULT=err\nCODE=undo_conflict\nERR=undo_conflict\nCONFLICT_KEYS={}\n",
+                conflicts.join(",")
+            ),
+        );
+    }
+    let undo_pairs: Vec<String> = txn
+        .entries
+        .iter()
+        .map(|(k, old_v, _)| format!("{}={}", k, old_v))
+        .collect();
+    let (rc, sub_out) = set_conf_unlocked(env, &undo_pairs, false);
+    if rc != 0 {
+        return (rc, sub_out);
+    }
+    let _ = fs::remove_file(env.last_conf_txn_file());
+    let undone_keys: Vec<&str> = txn.entries.iter().map(|(k, _, _)| k.as_str()).collect();
+    let need_reboot = extract_kv_line(&sub_out, "NEED_REBOOT").unwrap_or("0");
+    let apply_stage = extract_kv_line(&sub_out, "APPLY_STAGE").unwrap_or("saved_and_applied");
+    (
+        0,
+        format!(
+            "RESULT=ok\nUNDONE_COUNT={}\nUNDONE_KEYS={}\nNEED_REBOOT={}\nAPPLY_STAGE={}\n",
+            txn.entries.len(),
+            undone_keys.join(","),
+            need_reboot,
+            apply_stage,
         ),
     )
 }

@@ -5,7 +5,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { CSV_NAME_RE, DEFAULT_MODULE_DIR, DISPLAY_OC_SKIP_TEXT, FORM_FIELDS, HOOK_FAIL_SHORT, HOOK_FAIL_TEXT, NOTE_EVENT_MAP, PHASE_MAP, PROTO_MAP, SUBPAGE_KEYS, SUBPAGE_META, TEMPO_MINT_DARK, TEMPO_MINT_LIGHT, UPDATE_URLS, ZRAM_ALGO_DESC, parseHzCsv, parsePpsUnlockStat } from "./constants.js";
+import { CSV_NAME_RE, DEFAULT_MODULE_DIR, DISPLAY_OC_SKIP_TEXT, FORM_FIELDS, HOOK_FAIL_SHORT, HOOK_FAIL_TEXT, NOTE_EVENT_MAP, PHASE_MAP, PROTO_MAP, SHELL_INJECT_STATE_TEXT, SUBPAGE_KEYS, SUBPAGE_META, TEMPO_MINT_DARK, TEMPO_MINT_LIGHT, UPDATE_URLS, ZRAM_ALGO_DESC, parseHzCsv, parsePpsUnlockStat } from "./constants.js";
 import {
   FUTURE_SLOTS,
   GROUP_SLOTS,
@@ -63,6 +63,11 @@ import {
   isValidConfPair,
   isVotableNodeName,
   lz4kdsBlockReasonText,
+  effectiveChargeLimitInfo,
+  nightHoldSocError,
+  nightHoldLimitText,
+  chargeLimitGuardText,
+  shellInjectNodeText,
   normalizeHmInput,
   resolveLimitNodeCandidate,
   resolveOverviewScenario,
@@ -87,6 +92,56 @@ import {
   zramSelftestOk,
   zramSelftestState
 } from "./strategy.js";
+import {
+  bookmarkKindLabel,
+  clipPointsToSoc,
+  compareMetricValue,
+  computeHealthCredibility,
+  computeOverlapRange,
+  formatStorageBytes,
+  formatTimelinePower,
+  healthShareFilename,
+  isComparableSession,
+  parseBookmarks,
+  parseReasonTimelineKv,
+  parseSvoocStat,
+  parseTempSessionItems,
+  parseTfgState,
+  parseTimelineLine,
+  sessionSocRange,
+  storageBudgetPercent,
+  tempSessionItemLabel,
+  timelineReasonText,
+  timelineSignature
+} from "./v360-pure.js";
+import {
+  AW_CHARGE_OPTIONS,
+  BUNDLE_REPRO_MAX_BYTES,
+  BUNDLE_REPRO_MAX_CHARS,
+  OWNERSHIP_IDS,
+  OWNERSHIP_NAMES,
+  OWNERSHIP_TARGETS,
+  TOUCH_RATE_PRESETS,
+  awChargeLabel,
+  buildConfDiffItems,
+  buildReproNote,
+  encodeUtf8Base64,
+  mergeAppRules,
+  ownershipOwnerLabel,
+  ownershipState,
+  parseAppChargeRulesKv,
+  parseBundlePreviewKv,
+  parseConfPairList,
+  parseConfTxnInfo,
+  parseOwnershipKv,
+  parsePreflightKv,
+  parseRedactRules,
+  parseTouchRulesKv,
+  preflightSummary,
+  truncateReproNote,
+  utf8ByteLength,
+  validateTouchRate
+} from "./v360-w2-pure.js";
 
 var passed = 0;
 var failed = 0;
@@ -501,7 +556,7 @@ check("ui-core exports closeOptionSheet", uiCoreText.indexOf("export function cl
 var tuningText = readFileSync(join(jsDir, "tuning.js"), "utf8");
 var strategyText = readFileSync(join(jsDir, "strategy.js"), "utf8");
 check("tuning/strategy handles ZRAM_APPLY_RC 7", (tuningText + strategyText).indexOf('zramRc === "7"') >= 0 || (tuningText + strategyText).indexOf('ZRAM_APPLY_RC === "7"') >= 0);
-check("tuning/strategy lz4kds toast text", (tuningText + strategyText).indexOf("检测到独立 lz4kds 模块活跃，已安全跳过工具箱重建") >= 0);
+check("tuning/strategy lz4kds toast text", (tuningText + strategyText).indexOf("检测到独立 lz4kds 模块活跃，已安全跳过本模块重建") >= 0);
 check("tuning FORM_LIMITS display oc",
   tuningText.indexOf("DISPLAY_OC_DELAY_MS: { min: 200, max: 3000 }") >= 0 &&
   tuningText.indexOf("DISPLAY_OC_STEP_GAP_MS: { min: 50, max: 1000 }") >= 0);
@@ -553,7 +608,7 @@ for (var ti = 0; ti < expectedTabs.length; ti++) {
   check("index.html has tab panel tab-" + tn, htmlText.indexOf('id="tab-' + tn + '"') >= 0);
   check("index.html has nav item data-tab=" + tn, htmlText.indexOf('data-tab="' + tn + '"') >= 0);
 }
-checkEq("SUBPAGE_KEYS count is 20", SUBPAGE_KEYS.length, 20);
+checkEq("SUBPAGE_KEYS count is 21", SUBPAGE_KEYS.length, 21);
 for (var ski = 0; ski < SUBPAGE_KEYS.length; ski++) {
   var sk = SUBPAGE_KEYS[ski];
   var sm = SUBPAGE_META[sk];
@@ -677,8 +732,8 @@ var mainJava = readFileSync(join(apkJavaDir, "MainActivity.java"), "utf8");
 check("MainActivity implements onShowFileChooser", mainJava.indexOf("onShowFileChooser") >= 0 && mainJava.indexOf("onActivityResult") >= 0);
 check("MainActivity Java 8 zero lambda", mainJava.indexOf("->") < 0);
 var shellProp = readFileSync(join(rootDir, "apk", "shell.prop"), "utf8");
-check("shell.prop bumped to V2.5.4 (20504)",
-  shellProp.indexOf("versionName=V2.5.4") >= 0 && shellProp.indexOf("versionCode=20504") >= 0);
+check("shell.prop bumped to V2.5.5 (20505)",
+  shellProp.indexOf("versionName=V2.5.5") >= 0 && shellProp.indexOf("versionCode=20505") >= 0);
 
 check("ui-core exports layerBackDropQuiet", uiCoreText.indexOf("export function layerBackDropQuiet") >= 0);
 check("ui-core exposes __menghuaHandleBack", uiCoreText.indexOf("__menghuaHandleBack") >= 0);
@@ -777,8 +832,8 @@ var shellStateJava = readFileSync(join(apkJavaDir, "ShellState.java"), "utf8");
 });
 check("ShellState presets use UFCS_CAP_MAX and SVOOC_CAP_MAX", shellStateJava.indexOf('"UFCS_CAP_MAX"') >= 0 && shellStateJava.indexOf('"SVOOC_CAP_MAX"') >= 0);
 var manifestXml = readFileSync(join(rootDir, "apk", "AndroidManifest.xml"), "utf8");
-check("AndroidManifest version 20504 (V2.5.4)",
-  manifestXml.indexOf('android:versionCode="20504"') >= 0 && manifestXml.indexOf('android:versionName="V2.5.4"') >= 0);
+check("AndroidManifest version 20505 (V2.5.5)",
+  manifestXml.indexOf('android:versionCode="20505"') >= 0 && manifestXml.indexOf('android:versionName="V2.5.5"') >= 0);
 var nightTheme = readFileSync(join(rootDir, "apk", "res", "values-night", "themes.xml"), "utf8");
 check("values-night theme disables light status bar", nightTheme.indexOf("windowLightStatusBar") >= 0 && nightTheme.indexOf("false") >= 0);
 check("values-night theme uses transparent system bars", nightTheme.indexOf('name="android:statusBarColor">@android:color/transparent') >= 0 && nightTheme.indexOf('name="android:navigationBarColor">@android:color/transparent') >= 0);
@@ -905,7 +960,7 @@ var thZeroOff = formatTrueHealthSummary({
 });
 check("4E zero-offset marks no offset and explains 2800 mV", thZeroOff.rawSohText.indexOf("当前无补偿偏移") >= 0 && thZeroOff.explainText.indexOf("2800 mV") >= 0 && thZeroOff.explainText.indexOf("低于设备树补偿起算档") >= 0);
 
-// V3.3.0 / V3.5.0 / V3.5.1 / V3.5.2 元数据与更新日志对齐门禁
+// V3.3.0 / V3.5.0 / V3.5.1 / V3.5.2 / V3.6.0 元数据与更新日志对齐门禁
 var modProp330 = readFileSync(join(rootDir, "module.prop"), "utf8");
 var cargoToml330 = readFileSync(join(rootDir, "Cargo.toml"), "utf8");
 var sysRs330 = readFileSync(join(rootDir, "src", "rust", "sys.rs"), "utf8");
@@ -913,13 +968,19 @@ var cl330 = readFileSync(join(rootDir, "changelog", "V3.3.0.md"), "utf8");
 var cl350 = readFileSync(join(rootDir, "changelog", "V3.5.0.md"), "utf8");
 var cl351 = readFileSync(join(rootDir, "changelog", "V3.5.1.md"), "utf8");
 var cl352 = readFileSync(join(rootDir, "changelog", "V3.5.2.md"), "utf8");
+var cl353 = readFileSync(join(rootDir, "changelog", "V3.5.3.md"), "utf8");
 var fullCl330 = readFileSync(join(rootDir, "CHANGELOG.md"), "utf8");
-check("module.prop version aligned (V3.5.2 / 30502)",
-  modProp330.indexOf("version=V3.5.2") >= 0 && modProp330.indexOf("versionCode=30502") >= 0);
-check("Cargo.toml version aligned (3.5.2)",
-  cargoToml330.indexOf('version = "3.5.2"') >= 0);
-check("sys.rs MODULE_VERSION aligned (v3.5.2)",
-  sysRs330.indexOf('pub const MODULE_VERSION: &str = "v3.5.2";') >= 0);
+check("module.prop version aligned (V3.5.3 / 30503) and zero parentheses in description",
+  modProp330.indexOf("version=V3.5.3") >= 0 && modProp330.indexOf("versionCode=30503") >= 0 &&
+  !/^description=.*[()（）]/m.test(modProp330));
+check("Cargo.toml version aligned (3.5.3)",
+  cargoToml330.indexOf('version = "3.5.3"') >= 0);
+check("sys.rs MODULE_VERSION aligned (v3.5.3)",
+  sysRs330.indexOf('pub const MODULE_VERSION: &str = "v3.5.3";') >= 0);
+check("index.html asset cache query bumped to ?v=30503",
+  htmlText.indexOf('href="style.css?v=30503"') >= 0 &&
+  htmlText.indexOf('href="material.css?v=30503"') >= 0 &&
+  htmlText.indexOf('src="app.js?v=30503"') >= 0);
 check("V3.3.0 changelog exists and covers highlights", cl330.indexOf("V3.3.0（30300）") >= 0 && cl330.indexOf("V2.5.2（20502）") >= 0 && fullCl330.indexOf("## V3.3.0") >= 0);
 check("V3.5.0 changelog exists and covers highlights", cl350.indexOf("V3.5.0（30500）") >= 0 && cl350.indexOf("V2.5.3（20503）") >= 0 && fullCl330.indexOf("## V3.5.0") >= 0);
 check("V3.5.1 changelog exists (CN manager + EN/CN CHANGELOG)",
@@ -928,9 +989,18 @@ check("V3.5.1 changelog exists (CN manager + EN/CN CHANGELOG)",
 check("V3.5.2 changelog exists (CN manager + EN/CN CHANGELOG)",
   cl352.indexOf("V3.5.2（30502）") >= 0 &&
   cl352.indexOf("V2.5.4（20504）") >= 0 &&
-  fullCl330.indexOf("## V3.5.2") >= 0 &&
-  fullCl330.indexOf("### English") >= 0 &&
-  fullCl330.indexOf("### 简体中文") >= 0);
+  fullCl330.indexOf("## V3.5.2") >= 0);
+check("V3.5.3 changelog exists (CN manager + EN/CN CHANGELOG without extra ## truncation)",
+  (function () {
+    var i353 = fullCl330.indexOf("## V3.5.3");
+    var i352 = fullCl330.indexOf("## V3.5.2");
+    var sec353 = (i353 >= 0 && i352 > i353) ? fullCl330.slice(i353 + 9, i352) : "";
+    return cl353.indexOf("V3.5.3（30503）") >= 0 &&
+      cl353.indexOf("V2.5.5（20505）") >= 0 &&
+      sec353.indexOf("### English") >= 0 &&
+      sec353.indexOf("### 简体中文") >= 0 &&
+      !/^##\s+/m.test(sec353);
+  })());
 
 check("4C VOTABLE_ALLOWLIST >= 15 nodes", VOTABLE_ALLOWLIST.length >= 15);
 check("4C VOTABLE_ALLOWLIST covers *_NOT_ALLOW", ["VOOC_NOT_ALLOW", "PPS_NOT_ALLOW", "UFCS_NOT_ALLOW"].every(function (n) { return isVotableNodeName(n); }));
@@ -954,7 +1024,7 @@ check("4C VOTABLE_QUICK_NODES all in allowlist", VOTABLE_QUICK_NODES.every(funct
 check("4C rejects path traversal and non-votable", !isVotableNodeName("../etc/passwd") && !isVotableNodeName("mmi_charging_enable") && !isVotableNodeName(""));
 check("4C OPLUS_VOTER_DICT >= 30 entries", Object.keys(OPLUS_VOTER_DICT).length >= 30);
 checkEq("4C voterClientLabel exact", voterClientLabel("BATT_TEMP_VOTER"), "电池温控保护");
-checkEq("4C voterClientLabel DEBUG_FORCE_CLIENT", voterClientLabel("DEBUG_FORCE_CLIENT"), "强制覆盖（工具箱/调试强控）");
+checkEq("4C voterClientLabel DEBUG_FORCE_CLIENT", voterClientLabel("DEBUG_FORCE_CLIENT"), "强制覆盖（梦华萤律/调试强控）");
 check("4C voterClientLabel fuzzy fallback", voterClientLabel("CUSTOM_THERM_VOTER").indexOf("温控") >= 0);
 checkEq("4C voteTypeLabel Min", voteTypeLabel("Min"), "取最小值 (Min)");
 checkEq("4C voteTypeLabel Bool", voteTypeLabel("Bool"), "布尔或 (Bool)");
@@ -1040,7 +1110,7 @@ check("4B ChargingNotifyService has pd_boost", shellStateJava.indexOf('"pd_boost
   check("4B HTML id=" + id, htmlText.indexOf('id="' + id + '"') >= 0);
 });
 check("4B style.css & material.css have sub-fold", styleCss.indexOf(".sub-fold-head") >= 0 && materialCss.indexOf('html[data-ui-style="material"] .sub-fold') >= 0);
-check("4E charge-limit-bar uses 14px card radius in both themes", styleCss.indexOf(".hero-card > .charge-limit-bar {\n  margin: 0 0 10px;\n  padding: 9px 12px;\n  border-radius: 14px;") >= 0 && materialCss.indexOf('html[data-ui-style="material"] .hero-card > .charge-limit-bar {\n  border-radius: 14px;') >= 0);
+check("4E charge-limit-bar uses 14px card radius in both themes", styleCss.indexOf(".hero-card > .charge-limit-bar {\n  margin: 0 0 10px;\n  padding: 7px 12px;\n  border-radius: 14px;") >= 0 && materialCss.indexOf('html[data-ui-style="material"] .hero-card > .charge-limit-bar {\n  border-radius: 14px;\n  padding: 7px 12px;') >= 0);
 var strategyText4e = readFileSync(join(jsDir, "strategy.js"), "utf8");
 check("4E strategyReasonBar nested inside hero-card and deduplicates pd_boost", htmlText.indexOf('<div class="reason-bar" id="strategyReasonBar"') >= 0 && ovText.indexOf("resolveHeroPrimaryReason") >= 0 && strategyText4e.indexOf('code === "pd_boost_active"') >= 0);
 check("4E hero tele-item uses two-line column layout for wide fonts", styleCss.indexOf(".hero-card .tele-item {\n  background: var(--mx-surface-2);\n  border: 1px solid var(--mx-border);\n  border-radius: var(--radius-inner);\n  padding: 8px 11px;\n  flex-direction: column;") >= 0);
@@ -1344,11 +1414,11 @@ check("4G A07 customize.sh cmp -s migrated preservation and .zram_managed/.csv_r
 
 // 12) V3.4.0 Wave 1 (W1-WEBUI-5A)：可扩展注册表、F11 字号缩放、2A 萤律青、三态回执与三张 320px×130% 样板页回归
 // 12.1) registry.js 声明式 Schema 完整性与零占高预留插槽
-checkEq("5A PAGE_REGISTRY covers 20 subpages including battery_detail", PAGE_REGISTRY.length, 20);
+checkEq("5A PAGE_REGISTRY covers 21 subpages including battery_detail", PAGE_REGISTRY.length, 21);
 var regPageIds = PAGE_REGISTRY.map(function (p) { return p.id; });
 check("5A PAGE_REGISTRY has unique ids", new Set(regPageIds).size === PAGE_REGISTRY.length);
 check("5A PAGE_REGISTRY activates overview:battery_detail (20th subpage)", !!getPageMeta("overview:battery_detail") && getPageMeta("overview:battery_detail").ready === true);
-check("5A PAGE_REGISTRY covers all 20 active SUBPAGE_KEYS", SUBPAGE_KEYS.every(function (k) { var m = getPageMeta(k); return !!m && m.ready === true; }));
+check("5A PAGE_REGISTRY covers all 21 active SUBPAGE_KEYS", SUBPAGE_KEYS.every(function (k) { var m = getPageMeta(k); return !!m && m.ready === true; }));
 check("5A GROUP_SLOTS defines performance/sysbatt/daily/charging slots", GROUP_SLOTS.length >= 10);
 check("5A SETTING_REGISTRY non-empty with valid timing/density", SETTING_REGISTRY.length >= 25 && SETTING_REGISTRY.every(function (s) {
   return s.id && s.confKey && s.title && s.techName && Array.isArray(s.keywords) && s.keywords.length > 0 &&
@@ -1982,6 +2052,543 @@ check("N04 G5f SVGElement hidden toggles use attribute APIs (not .hidden)",
   n04BdJs.indexOf('svg.removeAttribute("hidden")') >= 0 &&
   n04BdJs.indexOf('svg.setAttribute("hidden"') >= 0 &&
   !/\bsvg\.hidden\s*=/.test(n04BdJs));
+
+/* ---- V3.6.0 W1-B：U01 / U02 / F02 / F03 / F05 / F08 / N06 回归断言 ---- */
+var v360OvText = readFileSync(join(jsDir, "overview.js"), "utf8");
+var v360BridgeText = readFileSync(join(jsDir, "bridge.js"), "utf8");
+var v360CmpText = readFileSync(join(jsDir, "csv-compare.js"), "utf8");
+var v360HcText = readFileSync(join(jsDir, "health-card.js"), "utf8");
+var v360TlText = readFileSync(join(jsDir, "timeline.js"), "utf8");
+var v360StorageText = readFileSync(join(jsDir, "storage.js"), "utf8");
+var v360TempText = readFileSync(join(jsDir, "temp-session.js"), "utf8");
+var v360SessionsText = readFileSync(join(jsDir, "sessions.js"), "utf8");
+var v360PureText = readFileSync(join(jsDir, "v360-pure.js"), "utf8");
+
+/* U01 限流条垂直居中紧致化 */
+check("V360 U01 charge-limit-bar centered nowrap",
+  styleCss.indexOf(".hero-card > .charge-limit-bar {\n  margin: 0 0 10px;\n  padding: 7px 12px;\n  border-radius: 14px;") >= 0 &&
+  styleCss.indexOf("  display: flex;\n  align-items: center;\n  flex-wrap: nowrap;\n  gap: 8px;") >= 0);
+check("V360 U01 dot margin-top 6px removed",
+  styleCss.indexOf(".charge-limit-dot {\n  width: 6px;\n  height: 6px;\n  align-self: center;") >= 0 &&
+  styleCss.indexOf("margin-top: 6px;\n  border-radius: 50%;") < 0);
+check("V360 U01 voters btn tightened to 28px",
+  styleCss.indexOf("  min-height: 28px;\n  padding: 3px 10px;") >= 0 &&
+  styleCss.indexOf(".charge-limit-voters-btn {\n  min-height: 36px;") < 0 &&
+  styleCss.indexOf("  min-height: 36px;\n  padding: 4px 12px;") < 0);
+check("V360 U01 material padding tightened", materialCss.indexOf('html[data-ui-style="material"] .hero-card > .charge-limit-bar {\n  border-radius: 14px;\n  padding: 7px 12px;') >= 0);
+check("V360 U01 narrow-screen guard", styleCss.indexOf("@media (max-width: 360px)") >= 0 && styleCss.indexOf(".hero-card > .charge-limit-bar .charge-limit-voter {\n    display: none;") >= 0);
+
+/* U02 诊断页副行精简 */
+var v360Svooc18 = parseSvoocStat({ SVOOC_STAT: "1 1 1 2 3 0 1 0 1 1 480 500 510 0 0 1 1200 1" });
+check("V360 U02 svooc 18-col txbuff index 15", v360Svooc18.valid && v360Svooc18.txbuffKnown && v360Svooc18.txbuffOk === true && v360Svooc18.warmAct === true && v360Svooc18.currPatched === true);
+var v360Svooc19 = parseSvoocStat({ SVOOC_STAT: "1 1 1 2 3 0 0 0 1 0 480 500 510 0 0 0 0 1200 1" });
+check("V360 U02 svooc 19-col txbuff index 16", v360Svooc19.txbuffKnown && v360Svooc19.txbuffOk === false && v360Svooc19.currPatched === false);
+var v360Svooc16 = parseSvoocStat({ SVOOC_STAT: "1 1 1 2 3 0 0 0 1 0 480 500 510 0 0 0" });
+check("V360 U02 svooc 16-col txbuff unknown", v360Svooc16.valid && v360Svooc16.txbuffKnown === false);
+var v360Tfg = parseTfgState({ TFG_STAT: "1 382 3264", TFG_TEMP: "382" });
+check("V360 U02 tfg seq parsed", v360Tfg.sampled && v360Tfg.seq === 3264 && v360Tfg.temp === 382);
+check("V360 U02 tfg not-ready degraded", parseTfgState({ TFG_STAT: "0 0 0" }).sampled === false && parseTfgState({}).seq === 0);
+check("V360 U02 overview renders readable sub lines with title",
+  v360OvText.indexOf("探针就绪 · 采样 #") >= 0 &&
+  v360OvText.indexOf('$("tfgState").title') >= 0 &&
+  v360OvText.indexOf("txbuff ") >= 0 &&
+  v360OvText.indexOf("电流已改写") >= 0 &&
+  v360OvText.indexOf('$("svoocState").title') >= 0);
+
+/* F02 时间线解析与单位换算 */
+var v360Tl = parseTimelineLine("1700000000|change|engaged|thermal_soft|14|45200|382|62");
+check("V360 F02 timeline units mW->W temp01->C",
+  !!v360Tl && v360Tl.powerW === 45.2 && v360Tl.tempC === 38.2 && v360Tl.soc === 62 && v360Tl.proto === "14");
+check("V360 F02 timeline power sign formatting",
+  formatTimelinePower(45.2) === "+45.2 W" && formatTimelinePower(-5.2) === "-5.2 W" && formatTimelinePower(NaN) === "—");
+var v360TlItems = parseReasonTimelineKv({
+  TL_COUNT: "3",
+  TL_1: "1700000300|disconnect|idle|unplugged|0|0|300|58",
+  TL_2: "1700000200|change|engaged|high_temp|14|30000|420|50",
+  TL_3: "1700000100|connect|engaged|none|14|60000|350|20"
+});
+checkEq("V360 F02 timeline count", v360TlItems.length, 3);
+check("V360 F02 timeline newest first", v360TlItems[0].ts === 1700000300 && v360TlItems[2].ts === 1700000100);
+check("V360 F02 timeline empty contract", parseReasonTimelineKv({ TL_COUNT: "0" }).length === 0 && parseReasonTimelineKv({}).length === 0);
+check("V360 F02 timeline invalid lines dropped", parseTimelineLine("x|change|a|b|1|2|3|4") === null && parseTimelineLine("1700000000|weird|a|b|1|2|3|4") === null);
+check("V360 F02 timeline reason map known codes",
+  timelineReasonText("thermal_soft") === "温控软降流" &&
+  timelineReasonText("high_temp") === "高温退回原厂" &&
+  timelineReasonText("cv_taper") === "CV 恒压降流" &&
+  timelineReasonText("charge_limit") === "已达停充阈值" &&
+  timelineReasonText("app_bypass") === "应用旁路停充" &&
+  timelineReasonText("bright_cap") === "亮屏电流上限" &&
+  timelineReasonText("night_slow") === "夜间慢充" &&
+  timelineReasonText("tfg_protect") === "保护板温降流" &&
+  timelineReasonText("ovp") === "过压保护" &&
+  timelineReasonText("failsafe") === "过压锁存停充" &&
+  timelineReasonText("unplugged") === "未插电" &&
+  timelineReasonText("reboot") === "重启后待接管" &&
+  timelineReasonText("none") === "");
+check("V360 F02 timeline unknown reason passthrough", timelineReasonText("weird_code") === "weird_code");
+check("V360 F02 timeline signature", timelineSignature({ CTL_PHASE: "engaged", LIMIT_CODE: "thermal_soft", PROTO: "14", WIRED_ONLINE: "1" }) === "engaged|thermal_soft|14|1");
+check("V360 F02 timeline module contract",
+  v360TlText.indexOf('shArgs(["reason_timeline", "16"])') >= 0 &&
+  v360TlText.indexOf('data-slot="reason-timeline"') >= 0 &&
+  v360TlText.indexOf("setAttribute(\"hidden\", \"\")") >= 0 &&
+  v360TlText.indexOf("removeAttribute(\"hidden\")") >= 0);
+
+/* F03 健康可信等级 */
+var v360HcA = computeHealthCredibility({ BATT_TERM_COEFF_OK: "1", BATT_TERM_TABLE_MATCH: "exact_model", BATT_TERM_VBAT_SRC: "votable", BATT_RAW_SOH: "96.5", BATT_RAW_SOH_CAPPED: "0", BATT_QMAX_MAH: "5800", CSV_EST_SAMPLES: "4" });
+checkEq("V360 F03 grade A", v360HcA.grade, "A");
+check("V360 F03 A basis badge", v360HcA.basis.some(function (x) { return x.text === "设备树补偿表精确匹配"; }));
+var v360HcB1 = computeHealthCredibility({ BATT_TERM_COEFF_OK: "1", BATT_TERM_TABLE_MATCH: "consensus_fallback", BATT_TERM_VBAT_SRC: "sysfs", BATT_RAW_SOH: "94", BATT_QMAX_MAH: "5800", CSV_EST_SAMPLES: "2" });
+checkEq("V360 F03 grade B fallback table", v360HcB1.grade, "B");
+var v360HcB2 = computeHealthCredibility({ BATT_TERM_COEFF_OK: "1", BATT_TERM_TABLE_MATCH: "exact_model", BATT_TERM_VBAT_SRC: "votable", BATT_RAW_SOH: "96", BATT_RAW_SOH_CAPPED: "1", BATT_QMAX_MAH: "5800", CSV_EST_SAMPLES: "2" });
+checkEq("V360 F03 grade B capped", v360HcB2.grade, "B");
+check("V360 F03 capped lower-bound badge", v360HcB2.limits.some(function (x) { return x.text === "表显封顶 100% 呈下界区间"; }));
+var v360HcB3 = computeHealthCredibility({ BATT_TERM_COEFF_OK: "1", BATT_TERM_TABLE_MATCH: "exact_model", BATT_TERM_VBAT_SRC: "default_3100", BATT_RAW_SOH: "95", BATT_QMAX_MAH: "5800", CSV_EST_SAMPLES: "2" });
+checkEq("V360 F03 grade B estimated source", v360HcB3.grade, "B");
+var v360HcC = computeHealthCredibility({ BATT_TERM_COEFF_OK: "0" });
+checkEq("V360 F03 grade C no coeff", v360HcC.grade, "C");
+var v360HcMiss = computeHealthCredibility({ BATT_TERM_COEFF_OK: "1", BATT_TERM_TABLE_MATCH: "exact_model", BATT_TERM_VBAT_SRC: "sysfs", BATT_RAW_SOH: "95" });
+check("V360 F03 missing qmax / csv badges",
+  v360HcMiss.limits.some(function (x) { return x.text === "缺少 Qmax"; }) &&
+  v360HcMiss.limits.some(function (x) { return x.text === "缺少有效 CSV 样本"; }));
+check("V360 F03 share filename pattern", /^menghua-tempo-health-\d{8}-\d{4}\.png$/.test(healthShareFilename(new Date(2027, 0, 1, 9, 5).getTime())));
+check("V360 F03 canvas share + bridge + download fallback toast",
+  v360HcText.indexOf('createElement("canvas")') >= 0 &&
+  v360HcText.indexOf("shareShellImageBase64") >= 0 &&
+  v360HcText.indexOf("系统分享不可用，已改为下载 PNG") >= 0 &&
+  v360HcText.indexOf('toDataURL("image/png")') >= 0);
+check("V360 F03 bridge shareImage capability",
+  v360BridgeText.indexOf("export function shareShellImageBase64") >= 0 &&
+  v360BridgeText.indexOf("shareImage: false") >= 0 &&
+  v360BridgeText.indexOf("f.shareImage = !!obj.shareImage") >= 0 &&
+  v360BridgeText.indexOf("window.ksu.shareImageBase64") >= 0);
+
+/* F05 多会话重叠 SOC 对比与书签 */
+check("V360 F05 comparable rows >= 20 only",
+  isComparableSession({ rows: 20 }) === true && isComparableSession({ rows: 19 }) === false && isComparableSession(null) === false);
+var v360OvRange = computeOverlapRange([{ startSoc: 10, endSoc: 60 }, { startSoc: 30, endSoc: 90 }]);
+check("V360 F05 overlap range max/min", v360OvRange.ok && v360OvRange.startSoc === 30 && v360OvRange.endSoc === 60);
+check("V360 F05 overlap none", computeOverlapRange([{ startSoc: 10, endSoc: 20 }, { startSoc: 40, endSoc: 60 }]).ok === false);
+check("V360 F05 overlap requires 2 sessions", computeOverlapRange([{ startSoc: 10, endSoc: 60 }]).ok === false);
+check("V360 F05 session soc range", sessionSocRange([{ soc: 40 }, { soc: 12 }, { soc: 88 }]).startSoc === 12 && sessionSocRange([{ soc: 40 }, { soc: 12 }, { soc: 88 }]).endSoc === 88);
+var v360CmpPts = clipPointsToSoc([{ soc: 10, power: 10 }, { soc: 30, power: 30 }, { soc: 70, power: 70 }], 20, 60);
+check("V360 F05 clip points to overlap", v360CmpPts.length === 1 && v360CmpPts[0].soc === 30);
+check("V360 F05 metric value vbat volts", compareMetricValue({ power: 45.2, temp: 38.2, vbat: 4320 }, "vbat") === 4.32);
+var v360Bms = parseBookmarks({ BOOKMARK_COUNT: "2", BOOKMARK_1: "1700000000|62|proto_switch|UFCS->PPS", BOOKMARK_2: "1700000100|80|cv_taper|taper" });
+check("V360 F05 parse bookmarks", v360Bms.length === 2 && v360Bms[0].soc === 62 && v360Bms[0].kind === "proto_switch" && v360Bms[0].detail === "UFCS->PPS");
+check("V360 F05 bookmark kind labels",
+  bookmarkKindLabel("proto_switch") === "协议切换" && bookmarkKindLabel("thermal_derate") === "温控降流" &&
+  bookmarkKindLabel("cv_taper") === "CV 拐点" && bookmarkKindLabel("charge_limit") === "停充" &&
+  bookmarkKindLabel("weird") === "weird");
+check("V360 F05 sessions note/bookmark hooks",
+  v360SessionsText.indexOf("csv_note_set") >= 0 &&
+  v360SessionsText.indexOf("USER_NOTE") >= 0 &&
+  v360SessionsText.indexOf("renderCsvBookmarks") >= 0 &&
+  v360PureText.indexOf("BOOKMARK_") >= 0);
+check("V360 F05 csv-compare svg hidden attribute API",
+  v360CmpText.indexOf('svg.setAttribute("hidden", "")') >= 0 &&
+  v360CmpText.indexOf('svg.removeAttribute("hidden")') >= 0 &&
+  !/\bsvg\.hidden\s*=/.test(v360CmpText));
+check("V360 F05 csv-compare no native select",
+  v360CmpText.indexOf('createElement("select")') < 0 && v360CmpText.indexOf("<select") < 0);
+
+/* F08 临时策略卡 */
+check("V360 F08 temp session items parse", parseTempSessionItems("temp_full,proto_ufcs,charge_limit_hold, ,temp_full").length === 3);
+check("V360 F08 temp session labels",
+  tempSessionItemLabel("temp_full") === "临时充满" &&
+  tempSessionItemLabel("charge_limit_hold") === "停充保持" &&
+  tempSessionItemLabel("app_charge_bypass") === "应用旁路" &&
+  tempSessionItemLabel("proto_ufcs") === "临时协议 · 仅 UFCS" &&
+  tempSessionItemLabel("unknown_x") === "unknown_x");
+check("V360 F08 temp-session module contract",
+  v360TempText.indexOf('sh("temp_session_clear")') >= 0 &&
+  v360TempText.indexOf("TEMP_SESSION_ACTIVE") >= 0 &&
+  v360TempText.indexOf("CLEARED_ITEMS") >= 0 &&
+  v360TempText.indexOf("REMAINING_ITEMS") >= 0 &&
+  v360TempText.indexOf('data-slot="temp-session-card"') >= 0);
+
+/* N06 存储统计 */
+check("V360 N06 byte formatting",
+  formatStorageBytes(512) === "512 B" && formatStorageBytes(2048) === "2.0 KB" &&
+  formatStorageBytes(1048576) === "1.0 MB" && formatStorageBytes(-1) === "—");
+check("V360 N06 budget percent clamp",
+  storageBudgetPercent(20 * 1024 * 1024, 20) === 100 &&
+  storageBudgetPercent(40 * 1024 * 1024, 20) === 100 &&
+  storageBudgetPercent(0, 20) === 0 &&
+  storageBudgetPercent(1024 * 1024, 0) === 0);
+check("V360 N06 storage module contract",
+  v360StorageText.indexOf('sh("storage_stats")') >= 0 &&
+  v360StorageText.indexOf('sh("storage_prune")') >= 0 &&
+  v360StorageText.indexOf("openModal(") >= 0 &&
+  v360StorageText.indexOf("OVER_BUDGET") >= 0);
+check("V360 N06 FORM_FIELDS budget keys",
+  !!formMap.CSV_MAX_FILES && formMap.CSV_MAX_FILES[1] === "inCsvMaxFiles" && formMap.CSV_MAX_FILES[4] === 60 &&
+  !!formMap.LOG_BUDGET_MB && formMap.LOG_BUDGET_MB[1] === "inLogBudgetMb" && formMap.LOG_BUDGET_MB[4] === 20);
+check("V360 N06 FORM_LIMITS budget ranges",
+  tuningText.indexOf("CSV_MAX_FILES: { min: 10, max: 500 }") >= 0 &&
+  tuningText.indexOf("LOG_BUDGET_MB: { min: 5, max: 200 }") >= 0);
+check("V360 N06 registry budget settings",
+  !!getSettingMeta("CSV_MAX_FILES") && getSettingMeta("CSV_MAX_FILES").pageId === "diag:logs" &&
+  getSettingMeta("CSV_MAX_FILES").targetElId === "inCsvMaxFiles" &&
+  !!getSettingMeta("LOG_BUDGET_MB") && getSettingMeta("LOG_BUDGET_MB").targetElId === "inLogBudgetMb");
+check("V360 N06 ERR_MAP new codes", constText.indexOf("note_too_long:") >= 0 && constText.indexOf("storage_busy:") >= 0);
+
+/* 静态 DOM 挂载与主循环接线 */
+var v360Ids = [
+  "csvCompareOpenBtn", "csvCompareSheet", "csvCompareOptions", "csvCompareRunBtn", "csvCompareModal",
+  "csvCompareClose", "csvCompareSvg", "csvCompareEmpty", "csvCompareLegend", "csvBookmarks",
+  "csvNoteInput", "csvNoteSaveBtn", "storageCard", "storageCsvStat", "storageLogStat",
+  "storageExportStat", "storageTotalStat", "storageBudgetBar", "storageBudgetFill", "storageBudgetTip",
+  "storageRefreshBtn", "storagePruneBtn", "inCsvMaxFiles", "inLogBudgetMb"
+];
+for (var v360i = 0; v360i < v360Ids.length; v360i++) {
+  check("V360 index.html has id " + v360Ids[v360i], htmlText.indexOf('id="' + v360Ids[v360i] + '"') >= 0);
+}
+check("V360 index.html mounts all four reserved slots unhidden-able",
+  htmlText.indexOf('data-slot="reason-timeline"') >= 0 &&
+  htmlText.indexOf('data-slot="health-model-basis"') >= 0 &&
+  htmlText.indexOf('data-slot="health-share-image"') >= 0 &&
+  htmlText.indexOf('data-slot="temp-session-card"') >= 0);
+check("V360 main.js wires new modules",
+  mainJsText.indexOf("bindCsvCompare();") >= 0 &&
+  mainJsText.indexOf("bindStorage();") >= 0 &&
+  mainJsText.indexOf('onEl("csvNoteSaveBtn", "click", saveCsvNote)') >= 0 &&
+  mainJsText.indexOf("csvCompareSheet: closeCompareSheet") >= 0 &&
+  mainJsText.indexOf("csvCompareModal: closeCompareModal") >= 0);
+check("V360 overview mounts timeline and temp-session",
+  v360OvText.indexOf("maybeRefreshReasonTimeline(d)") >= 0 && v360OvText.indexOf("renderTempSessionCard(d)") >= 0);
+
+/* ================= V3.6.0 W2-B（F01 / F04 / F06 / F09 / F12） ================= */
+check("V360 W2B F01 parseConfPairList parses pairs",
+  parseConfPairList(["THERMAL_TARGET=480", "bad", "CHARGE_ENABLE=1"]).length === 2 &&
+  parseConfPairList(["THERMAL_TARGET=480"])[0].key === "THERMAL_TARGET" &&
+  parseConfPairList(["THERMAL_TARGET=480"])[0].value === "480");
+check("V360 W2B F01 buildConfDiffItems labels and values",
+  (function () {
+    var items = buildConfDiffItems(["THERMAL_TARGET=480"], { THERMAL_TARGET: 500 }, FORM_FIELDS, getSettingMeta);
+    return items.length === 1 && items[0].label === getSettingMeta("THERMAL_TARGET").title &&
+      items[0].oldText.indexOf("50") === 0 && items[0].newText.indexOf("48") === 0;
+  })());
+check("V360 W2B F01 parseConfTxnInfo",
+  (function () {
+    var info = parseConfTxnInfo({ HAS_TXN: "1", TXN_EPOCH: "1700000000", TXN_COUNT: "2", TXN_CONFLICT: "1", CONFLICT_KEYS: "A_KEY,B_KEY", TXN_1: "A_KEY|1|2", TXN_2: "B_KEY|old|new|with|pipe" });
+    return info.hasTxn === true && info.count === 2 && info.conflict === true &&
+      info.conflictKeys.length === 2 && info.items[0].old === "1" && info.items[0].new === "2" &&
+      info.items[1].new === "new|with|pipe";
+  })());
+check("V360 W2B F01 no txn empty state", parseConfTxnInfo({ HAS_TXN: "0", TXN_COUNT: "0" }).hasTxn === false);
+
+check("V360 W2B F04 ownership owner labels",
+  ownershipOwnerLabel("tempo") === "本模块" && ownershipOwnerLabel("module") === "本模块" &&
+  ownershipOwnerLabel("builtin") === "内置" && ownershipOwnerLabel("external:foo") === "外部 (foo)" &&
+  ownershipOwnerLabel("external:") === "外部模块" && ownershipOwnerLabel("stock") === "原厂" &&
+  ownershipOwnerLabel("factory") === "原厂" && ownershipOwnerLabel("none") === "未接管" &&
+  ownershipOwnerLabel("") === "未接管");
+check("V360 W2B F04 ownership state 7 observed",
+  ownershipState({ observed: "ok" }).tone === "ok" && ownershipState({ observed: "idle" }).tone === "muted" &&
+  ownershipState({ observed: "off" }).tone === "muted" && ownershipState({ observed: "deferred" }).tone === "info" &&
+  ownershipState({ observed: "degraded" }).tone === "warn" && ownershipState({ observed: "conflict" }).tone === "danger" &&
+  ownershipState({ observed: "unknown" }).text === "未知");
+check("V360 W2B F04 ownership cleanup/restore warnings",
+  ownershipState({ observed: "degraded", cleanupPending: true }).text === "降级" &&
+  ownershipState({ observed: "degraded", cleanupPending: true }).tone === "warn" &&
+  ownershipState({ observed: "degraded", cleanupPending: true }).warnings.indexOf("待清理") >= 0 &&
+  ownershipState({ observed: "ok", restoreUnconfirmed: true }).text === "已接管" &&
+  ownershipState({ observed: "ok", restoreUnconfirmed: true }).warnings.indexOf("还原未确认") >= 0 &&
+  ownershipState({ observed: "conflict", restoreUnconfirmed: true }).tone === "danger");
+check("V360 W2B F04 parseOwnershipKv 8 fields",
+  (function () {
+    var data = parseOwnershipKv({ OWN_COUNT: "2", OWN_1: "zram|1|1|ok|0|0|tempo|note", OWN_2: "touch|1|0|deferred|1|1|external:foo|a|b" });
+    return data.count === 2 && data.items[0].owner === "tempo" && data.items[0].note === "note" &&
+      data.items[1].cleanupPending === true && data.items[1].restoreUnconfirmed === true && data.items[1].note === "a|b";
+  })());
+check("V360 W2B F04 ownership targets cover 8 ids",
+  OWNERSHIP_IDS.length === 8 && OWNERSHIP_IDS.every(function (id) { return !!OWNERSHIP_TARGETS[id] && !!OWNERSHIP_NAMES[id]; }));
+
+check("V360 W2B F06 parsePreflightKv",
+  (function () {
+    var data = parsePreflightKv({ PF_READY: "1", PF_WARN_COUNT: "0", PF_ITEM_COUNT: "2", PF_ITEM_1: "conf|ok|配置|正常", PF_ITEM_2: "rules|warn|规则|2 条待确认|附注" });
+    var sum = preflightSummary({ PF_READY: "1", PF_WARN_COUNT: "0", PF_ITEM_COUNT: "2", PF_ITEM_1: "conf|ok|配置|正常", PF_ITEM_2: "rules|warn|规则|2 条待确认" });
+    return data.count === 2 && data.items[1].detail === "2 条待确认|附注" && sum.text === "2 项就绪" && sum.tone === "ok" &&
+      preflightSummary({ PF_READY: "0", PF_WARN_COUNT: "3", PF_ITEM_COUNT: "7" }).text === "存在 3 项提醒" &&
+      preflightSummary(null).text === "未检测";
+  })());
+
+check("V360 W2B F09 mergeAppRules union by package",
+  (function () {
+    var merged = mergeAppRules(
+      [{ pkg: "com.a", rate: 360 }, { pkg: "com.b", rate: 120 }],
+      [{ pkg: "com.b", profile: "gentle" }, { pkg: "com.c", profile: "cap" }],
+      { "com.a": "应用A" }
+    );
+    return merged.length === 3 && merged[0].pkg === "com.a" && merged[0].name === "应用A" &&
+      merged[0].touchRate === 360 && merged[0].chargeProfile === null &&
+      merged[1].touchRate === 120 && merged[1].chargeProfile === "gentle" &&
+      merged[2].touchRate === null && merged[2].chargeProfile === "cap";
+  })());
+check("V360 W2B F09 parse rule kv + validateTouchRate",
+  (function () {
+    var t = parseTouchRulesKv({ RULE_COUNT: "1", RULE_1_PKG: "com.a", RULE_1_RATE: "240" });
+    var c = parseAppChargeRulesKv({ RULE_COUNT: "1", RULE_1_PKG: "com.a", RULE_1_PROFILE: "bypass" });
+    return t.length === 1 && t[0].rate === 240 && c.length === 1 && c[0].profile === "bypass" &&
+      validateTouchRate("360") === 360 && validateTouchRate("59") === null &&
+      validateTouchRate("1001") === null && validateTouchRate("abc") === null && validateTouchRate("120.5") === null;
+  })());
+check("V360 W2B F09 charge labels", awChargeLabel("cap") === "强力限流" && awChargeLabel("gentle") === "温和控温" && awChargeLabel(null) === "不设");
+check("V360 W2B F09 workbench options",
+  TOUCH_RATE_PRESETS.join(",") === "120,240,360" && AW_CHARGE_OPTIONS.join(",") === "gentle,cap,bypass");
+
+check("V360 W2B F12 utf8ByteLength", utf8ByteLength("abc") === 3 && utf8ByteLength("中") === 3 && utf8ByteLength("😀") === 4 && utf8ByteLength("") === 0);
+check("V360 W2B F12 truncateReproNote dual limit (chars<=1500 & bytes<=1800)",
+  (function () {
+    var long = new Array(2001).join("汉");
+    var r = truncateReproNote(long, BUNDLE_REPRO_MAX_CHARS, BUNDLE_REPRO_MAX_BYTES);
+    return r.truncated === true && r.chars === 600 && r.bytes === 1800 && utf8ByteLength(r.text) === 1800;
+  })());
+check("V360 W2B F12 truncateReproNote char limit for ASCII",
+  (function () {
+    var r = truncateReproNote(new Array(1601).join("a"), BUNDLE_REPRO_MAX_CHARS, BUNDLE_REPRO_MAX_BYTES);
+    return r.truncated === true && r.chars === 1500 && r.bytes === 1500;
+  })());
+check("V360 W2B F12 truncateReproNote no split multibyte",
+  (function () {
+    var r = truncateReproNote("ab中中", 4, 6);
+    return r.truncated === true && r.text === "ab中" && r.bytes === 5 && r.chars === 3;
+  })());
+check("V360 W2B F12 buildReproNote + base64",
+  (function () {
+    var note = buildReproNote({ symptom: "功率跳变", charger: "", dtbo: "否" });
+    return note.indexOf("问题现象与复现步骤：功率跳变") === 0 && note.indexOf("充电器/线材型号") < 0 &&
+      note.indexOf("是否修改 DTBO：否") > 0 &&
+      encodeUtf8Base64("功率") === "5Yqf546H" && encodeUtf8Base64("a") === "YQ==" && encodeUtf8Base64("") === "";
+  })());
+check("V360 W2B F12 parseBundlePreviewKv + redact rules",
+  (function () {
+    var data = parseBundlePreviewKv({ PREVIEW_FILES: "3", PREVIEW_EST_BYTES: "2048", PREVIEW_CSV_COUNT: "1", PREVIEW_REDACT_RULES: "serial,imei,mac,ipv4,pkg", PREVIEW_ITEM_1: "conf/menghua_tempo.conf|120|config", PREVIEW_ITEM_2: "logs/a.log|88|log" });
+    return data.files === 3 && data.estBytes === 2048 && data.csvCount === 1 && data.items.length === 2 &&
+      data.items[0].path === "conf/menghua_tempo.conf" && data.items[0].category === "config" &&
+      data.redactRules.join(",") === "序列号,IMEI,MAC,IPv4,第三方包名" &&
+      parseRedactRules("6").join(",") === "6 条脱敏规则" &&
+      parseRedactRules("serialno,battery_sn,imei,mac,ipv4,third_party_pkgs").join(",") === "序列号,电池 SN,IMEI,MAC,IPv4,第三方包名";
+  })());
+
+/* W2-B 静态红线与挂载断言 */
+var w2bHtmlIds = ["ownershipCard", "ownershipBadge", "ownershipRefreshBtn", "ownershipList",
+  "confUndoRow", "confUndoInfo", "confUndoBtn", "confDiffSheet", "confDiffList", "confDiffSkip", "confDiffConfirm",
+  "preflightCard", "preflightBadge", "preflightRefreshBtn", "preflightList",
+  "appWorkbenchCard", "appWorkbenchCount", "appWorkbenchAddBtn", "appWorkbenchRefreshBtn", "appWorkbenchList", "inAppWorkbenchPkg",
+  "appWorkbenchSheet", "awSheetTitle", "awSheetPkg", "awTouchRates", "awTouchCustom", "awChargeProfiles", "awSaveBtn",
+  "bundleCsvToggle", "bundlePreviewBtn", "bundlePreviewSummary", "bundlePreviewRedact", "bundlePreviewList",
+  "bundleReproSymptom", "bundleReproCharger", "bundleReproDtbo", "bundleReproCount"];
+for (var w2bi = 0; w2bi < w2bHtmlIds.length; w2bi++) {
+  check("V360 W2B index.html has id " + w2bHtmlIds[w2bi], htmlText.indexOf('id="' + w2bHtmlIds[w2bi] + '"') >= 0);
+}
+check("V360 W2B index.html mounts app_workbench subpage and entry",
+  htmlText.indexOf('data-subpage="features:app_workbench"') >= 0 &&
+  htmlText.indexOf('data-open-subpage="features:app_workbench"') >= 0 &&
+  htmlText.indexOf('data-slot="bundle-preview"') >= 0);
+check("V360 W2B registry registers app_workbench",
+  !!getPageMeta("features:app_workbench") && getPageMeta("features:app_workbench").ready === true);
+check("V360 W2B ERR_MAP new codes", constText.indexOf("no_txn:") >= 0 && constText.indexOf("undo_conflict:") >= 0 && constText.indexOf("invalid_repro_note:") >= 0);
+check("V360 W2B main.js wires governance/workbench/bundle-preview",
+  mainJsText.indexOf("bindGovernance({ jumpToCard: jumpToCard })") >= 0 &&
+  mainJsText.indexOf("bindAppWorkbench();") >= 0 &&
+  mainJsText.indexOf("bindBundlePreview();") >= 0 &&
+  mainJsText.indexOf("requestConfSave(pairs, function () {") >= 0 &&
+  mainJsText.indexOf("hooks.refreshConfTxn = refreshConfTxn;") >= 0);
+check("V360 W2B touch.js quiet picker close",
+  touchJsText.indexOf("closeAppPickerQuiet") >= 0 && touchJsText.indexOf('layerBackDropQuiet("appPicker")') >= 0);
+check("V360 W2B diag.js export args",
+  diagText.indexOf("getBundleExportArgs()") >= 0 && diagText.indexOf('shArgs(["diag_bundle"].concat(exportArgs))') >= 0);
+check("V360 W2B new modules exist and have zero innerHTML",
+  ["governance.js", "app-workbench.js", "bundle-preview.js", "v360-w2-pure.js"].every(function (f) {
+    var p = join(jsDir, f);
+    return existsSync(p) && readFileSync(p, "utf8").indexOf("inner" + "HTML") < 0;
+  }));
+
+/* ================= V3.6.0 W3-B（F13 / UX-V360-03 / OPT-V360-02） ================= */
+check("V360 W3B F13 FORM_FIELDS NIGHT_HOLD_SOC",
+  !!formMap.NIGHT_HOLD_SOC && formMap.NIGHT_HOLD_SOC[1] === "inNightHoldSoc" && formMap.NIGHT_HOLD_SOC[4] === 0);
+check("V360 W3B F13 index.html night hold controls & guidance",
+  htmlText.indexOf('id="inNightHoldSoc"') >= 0 &&
+  htmlText.indexOf('id="nightHoldGroup"') >= 0 &&
+  htmlText.indexOf('data-night-hold="0"') >= 0 &&
+  htmlText.indexOf('data-night-hold="80"') >= 0 &&
+  htmlText.indexOf("80%（推荐）") >= 0 &&
+  htmlText.indexOf('id="nightHoldTip"') >= 0 &&
+  htmlText.indexOf("设为 80% 时，夜间时段内充至 80% 自动暂停养电池；建议将结束时间设为早于起床闹钟 30–45 分钟（如 07:30 起床设 06:50），到点自动放开充满 100%。") >= 0);
+check("V360 W3B F13 registry night hold metadata & search",
+  !!getSettingMeta("NIGHT_HOLD_SOC") &&
+  getSettingMeta("NIGHT_HOLD_SOC").pageId === "charging:night" &&
+  getSettingMeta("NIGHT_HOLD_SOC").targetElId === "inNightHoldSoc" &&
+  getSettingMeta("NIGHT_HOLD_SOC").title === "夜间暂缓停充阈值" &&
+  getSettingMeta("NIGHT_HOLD_SOC").unit === "%" &&
+  searchRegistry("夜间停充").some(function (x) { return x.confKey === "NIGHT_HOLD_SOC" && x.pageId === "charging:night"; }) &&
+  searchRegistry("定时充满").some(function (x) { return x.pageId === "charging:night"; }) &&
+  searchRegistry("起床充满").some(function (x) { return x.pageId === "charging:night"; }) &&
+  !!(getPageMeta("charging:night") && getPageMeta("charging:night").keywords.indexOf("起床充满") >= 0));
+check("V360 W3B F13 tuning validation & chip wiring present",
+  tuningText.indexOf("NIGHT_HOLD_SOC: { min: 0, max: 95 }") >= 0 &&
+  tuningText.indexOf("nightHoldSocError(") >= 0 &&
+  tuningText.indexOf("nightHoldGroup") >= 0 &&
+  tuningText.indexOf("data-night-hold") >= 0 &&
+  strategyText.indexOf("NIGHT_HOLD_SOC - CHARGE_LIMIT_HYST ≥ 60") >= 0);
+checkEq("V360 W3B F13 nightHoldSocError 0 off", nightHoldSocError(0, 3), "");
+checkEq("V360 W3B F13 nightHoldSocError 70/10 ok", nightHoldSocError(70, 10), "");
+checkEq("V360 W3B F13 nightHoldSocError 80/3 ok", nightHoldSocError(80, 3), "");
+check("V360 W3B F13 nightHoldSocError rejects 1..69, >95 and non-int",
+  nightHoldSocError(1, 3).indexOf("0（关闭）或 70–95%") >= 0 &&
+  nightHoldSocError(69, 3).indexOf("0（关闭）或 70–95%") >= 0 &&
+  nightHoldSocError(96, 3).indexOf("0（关闭）或 70–95%") >= 0 &&
+  nightHoldSocError(80.5, 3).indexOf("整数") >= 0);
+check("V360 W3B F13 nightHoldSocError cross-key >= 60",
+  nightHoldSocError(70, 11).indexOf("≥ 60") >= 0 &&
+  nightHoldSocError(71, 12).indexOf("≥ 60") >= 0);
+var nhSummaryAct = formatNightWindowSummary({
+  CFG_NIGHT_MODE_ENABLE: "1", NIGHT_MODE_ACTIVE: "1",
+  CFG_NIGHT_START_HM: "23:00", CFG_NIGHT_END_HM: "06:50",
+  CFG_NIGHT_HOLD_SOC: "80", NIGHT_EFF_THERMAL_TARGET: "380", NIGHT_EFF_CAP_MAX: "0"
+});
+check("V360 W3B F13 formatNightWindowSummary active includes night hold tail",
+  nhSummaryAct.state === "active" && nhSummaryAct.hint.indexOf("执行中") >= 0 &&
+  nhSummaryAct.hint.indexOf("夜间停充 80%（06:50 放开充满）") >= 0);
+var nhSummarySched = formatNightWindowSummary({
+  CFG_NIGHT_MODE_ENABLE: "1", NIGHT_MODE_ACTIVE: "0",
+  CFG_NIGHT_START_HM: "23:00", CFG_NIGHT_END_HM: "06:50", CFG_NIGHT_HOLD_SOC: "80"
+});
+check("V360 W3B F13 formatNightWindowSummary scheduled includes night hold tail",
+  nhSummarySched.state === "scheduled" &&
+  nhSummarySched.hint.indexOf("尚未到时") >= 0 &&
+  nhSummarySched.hint.indexOf("夜间停充 80%（06:50 放开充满）") >= 0);
+var nhSummaryOffHold = formatNightWindowSummary({
+  CFG_NIGHT_MODE_ENABLE: "1", NIGHT_MODE_ACTIVE: "0",
+  CFG_NIGHT_START_HM: "23:00", CFG_NIGHT_END_HM: "07:00", CFG_NIGHT_HOLD_SOC: "0"
+});
+check("V360 W3B F13 no night hold tail when disabled or out of range",
+  nhSummaryOffHold.hint.indexOf("夜间停充") < 0 &&
+  formatNightWindowSummary({ CFG_NIGHT_MODE_ENABLE: "1", NIGHT_MODE_ACTIVE: "0", CFG_NIGHT_HOLD_SOC: "69" }).hint.indexOf("夜间停充") < 0 &&
+  formatNightWindowSummary({ CFG_NIGHT_MODE_ENABLE: "1", NIGHT_MODE_ACTIVE: "0", CFG_NIGHT_HOLD_SOC: "96" }).hint.indexOf("夜间停充") < 0);
+
+/* UX-V360-03：停充防呆（含 全天停充关闭 + 仅夜间暂缓停充 组合与 PLC 旁路让渡） */
+var nhOnlyState = resolveOverviewScenario({
+  WIRED_ONLINE: "1", CFG_CHARGE_ENABLE: "1",
+  CFG_CHARGE_LIMIT_ENABLE: "0", CFG_NIGHT_MODE_ENABLE: "1", CFG_NIGHT_HOLD_SOC: "80",
+  CTL_PHASE: "charge_limit", EFF_CHARGE_LIMIT_SOURCE: "night_hold", NIGHT_HOLD_ACTIVE: "1",
+  EFF_CHARGE_LIMIT_SOC: "80", CFG_NIGHT_END_HM: "06:50", CHARGE_LIMIT_ACT_MODE: "suspend_mmi", PACK_MW: "0"
+});
+check("V360 W3B UX night-hold-only (CFG_CHARGE_LIMIT_ENABLE=0) shows no-fault copy",
+  nhOnlyState.scenario === "charge_limit" &&
+  nhOnlyState.pillText === "夜间暂缓停充" &&
+  nhOnlyState.kicker.indexOf("夜间暂缓停充：已达 80% 保护线（至 06:50 自动放开充满 · 非故障）") >= 0);
+var nhOnlyPlc = resolveOverviewScenario({
+  WIRED_ONLINE: "1", CFG_CHARGE_ENABLE: "1",
+  CFG_CHARGE_LIMIT_ENABLE: "0", CFG_NIGHT_MODE_ENABLE: "1", CFG_NIGHT_HOLD_SOC: "80",
+  CTL_PHASE: "charge_limit", EFF_CHARGE_LIMIT_SOURCE: "night_hold", NIGHT_HOLD_ACTIVE: "1",
+  EFF_CHARGE_LIMIT_SOC: "80", CFG_NIGHT_END_HM: "06:50", CHARGE_LIMIT_ACT_MODE: "plc_passthrough", PACK_MW: "0"
+});
+check("V360 W3B UX night-hold-only compatible with plc_passthrough",
+  nhOnlyPlc.scenario === "charge_limit" &&
+  nhOnlyPlc.pillText === "夜间暂缓停充" &&
+  nhOnlyPlc.kicker.indexOf("夜间暂缓停充：已达 80% 保护线（至 06:50 自动放开充满 · 非故障）") >= 0 &&
+  nhOnlyPlc.kicker.indexOf("PLC 旁路供电") >= 0);
+var nhOnlyReason = buildReasonItems({
+  CFG_CHARGE_LIMIT_ENABLE: "0", CFG_NIGHT_MODE_ENABLE: "1", CFG_NIGHT_HOLD_SOC: "80",
+  CTL_PHASE: "charge_limit", EFF_CHARGE_LIMIT_SOURCE: "night_hold", NIGHT_HOLD_ACTIVE: "1",
+  EFF_CHARGE_LIMIT_SOC: "80", CFG_NIGHT_END_HM: "06:50", CHARGE_LIMIT_ACT_MODE: "suspend_mmi"
+});
+check("V360 W3B UX buildReasonItems night_hold without CFG_CHARGE_LIMIT_ENABLE",
+  nhOnlyReason.some(function (x) {
+    return x.key === "night_hold" && x.label === "夜间暂缓停充" &&
+      x.detail.indexOf("80%") >= 0 && x.detail.indexOf("06:50") >= 0 && x.detail.indexOf("非故障") >= 0;
+  }));
+var nhOnlyHero = resolveHeroPrimaryReason({
+  WIRED_ONLINE: "1", CFG_CHARGE_LIMIT_ENABLE: "0", CFG_NIGHT_MODE_ENABLE: "1", CFG_NIGHT_HOLD_SOC: "80",
+  CTL_PHASE: "charge_limit", EFF_CHARGE_LIMIT_SOURCE: "night_hold", NIGHT_HOLD_ACTIVE: "1",
+  EFF_CHARGE_LIMIT_SOC: "80", CFG_NIGHT_END_HM: "06:50", CHARGE_LIMIT_ACT_MODE: "suspend_mmi",
+  LIMIT_CODE: "charge_limit", LIMIT_LEVEL: "warn", LIMIT_TEXT: "已达停充阈值"
+});
+check("V360 W3B UX resolveHeroPrimaryReason night_hold-only text & targetKey",
+  nhOnlyHero.visible &&
+  nhOnlyHero.targetKey === "night_hold" &&
+  nhOnlyHero.text.indexOf("夜间暂缓停充：已达 80% 保护线（至 06:50 自动放开充满 · 非故障）") >= 0);
+var guardSc = resolveOverviewScenario({
+  WIRED_ONLINE: "1", CFG_CHARGE_ENABLE: "1",
+  CHARGE_LIMIT_ACT_MODE: "suspend_mmi", CFG_CHARGE_LIMIT_SOC: "85", CFG_CHARGE_LIMIT_HYST: "4",
+  EFF_CHARGE_LIMIT_SOC: "85", EFF_CHARGE_LIMIT_SOURCE: "charge_limit", PACK_MW: "0"
+});
+check("V360 W3B UX charge_limit guard copy with fallback & resume math",
+  guardSc.scenario === "charge_limit" &&
+  guardSc.pillText === "到量暂停充电" &&
+  guardSc.kicker.indexOf("已达您设定的 85% 停充保护线（非故障）") >= 0 &&
+  guardSc.kicker.indexOf("降至 81% 后恢复") >= 0);
+var guardPlc = resolveOverviewScenario({
+  WIRED_ONLINE: "1", CFG_CHARGE_ENABLE: "1",
+  CHARGE_LIMIT_ACT_MODE: "plc_passthrough", CFG_CHARGE_LIMIT_SOC: "85", CFG_CHARGE_LIMIT_HYST: "4",
+  EFF_CHARGE_LIMIT_SOC: "0", EFF_CHARGE_LIMIT_SOURCE: "charge_limit", PACK_MW: "0"
+});
+check("V360 W3B UX charge_limit PLC pill + 0 EFF SOC fallback",
+  guardPlc.pillText === "旁路供电中" &&
+  guardPlc.kicker.indexOf("已达您设定的 85% 停充保护线（非故障）") >= 0);
+var guardHero = resolveHeroPrimaryReason({
+  WIRED_ONLINE: "1", CHARGE_LIMIT_ACT_MODE: "suspend_mmi",
+  CFG_CHARGE_LIMIT_SOC: "85", CFG_CHARGE_LIMIT_HYST: "4",
+  EFF_CHARGE_LIMIT_SOC: "85", EFF_CHARGE_LIMIT_SOURCE: "charge_limit",
+  LIMIT_CODE: "charge_limit", LIMIT_LEVEL: "warn", LIMIT_TEXT: "已达停充阈值"
+});
+check("V360 W3B UX resolveHeroPrimaryReason charge_limit guard text & targetKey",
+  guardHero.visible && guardHero.targetKey === "charge_limit" &&
+  guardHero.text.indexOf("已达您设定的 85% 停充保护线（非故障）") >= 0 &&
+  mainJsText.indexOf("/limit|bypass|plc|suspend|temp_full/i") >= 0 &&
+  mainJsText.indexOf("/night/i") >= 0);
+check("V360 W3B UX effectiveChargeLimitInfo fallback chain",
+  effectiveChargeLimitInfo({ EFF_CHARGE_LIMIT_SOC: "80" }).soc === 80 &&
+  effectiveChargeLimitInfo({ CFG_CHARGE_LIMIT_SOC: "85" }).soc === 85 &&
+  effectiveChargeLimitInfo({}).soc === 0 &&
+  effectiveChargeLimitInfo({ NIGHT_HOLD_ACTIVE: "1", CFG_NIGHT_HOLD_SOC: "80" }).nightHold === true &&
+  nightHoldLimitText({ EFF_CHARGE_LIMIT_SOC: "80", EFF_CHARGE_LIMIT_SOURCE: "night_hold", CFG_NIGHT_END_HM: "06:50" }).indexOf("80% 保护线（至 06:50 自动放开充满 · 非故障）") >= 0 &&
+  chargeLimitGuardText({ EFF_CHARGE_LIMIT_SOC: "85" }) === "已达您设定的 85% 停充保护线（非故障）");
+check("V360 W3B UX old 工具箱 self-reference cleared except historical name",
+  strategyText.indexOf("已安全跳过工具箱重建") < 0 &&
+  strategyText.indexOf("工具箱/调试强控") < 0 &&
+  strategyText.indexOf("梦华萤律/调试强控") >= 0 &&
+  htmlText.indexOf("原「梦华 Ace 5 Pro 工具箱」") >= 0 &&
+  diagText.indexOf("原「梦华 Ace 5 Pro 工具箱」") >= 0);
+check("V360 W3B UX tempSessionItemLabel night_hold",
+  tempSessionItemLabel("night_hold") === "夜间暂缓停充保持");
+var mmiZeroOfflineMock = resolveOverviewScenario({
+  WIRED_ONLINE: "0", CFG_CHARGE_ENABLE: "1",
+  CTL_PHASE: "charge_limit", NIGHT_HOLD_ACTIVE: "1", EFF_CHARGE_LIMIT_SOURCE: "night_hold",
+  EFF_CHARGE_LIMIT_SOC: "80", CFG_NIGHT_END_HM: "06:50", CHARGE_LIMIT_ACT_MODE: "suspend_mmi", PACK_MW: "0"
+});
+check("V360 W3B UX mmi=0 wired_online=0 hold still stays in charge_limit scenario",
+  mmiZeroOfflineMock.scenario === "charge_limit" && mmiZeroOfflineMock.pillText === "夜间暂缓停充");
+
+/* OPT-V360-02：三路壳温 / ext_low_yield / MMI_BIND_MOUNTED */
+check("V360 W3B OPT shell inject ext_low_yield state text",
+  SHELL_INJECT_STATE_TEXT.ext_low_yield === "外部低温生效 · 自动让渡待命" &&
+  constText.indexOf("ext_low_yield") >= 0);
+check("V360 W3B OPT shellInjectNodeText tz count & fallback",
+  shellInjectNodeText({ SHELL_INJECT_NODE_OK: "1", SHELL_INJECT_TZ_COUNT: "3" }) === "可用（3 路温区）" &&
+  shellInjectNodeText({ SHELL_INJECT_NODE_OK: "1" }) === "节点可用" &&
+  shellInjectNodeText({ SHELL_INJECT_NODE_OK: "0", SHELL_INJECT_TZ_COUNT: "3" }) === "节点不可用");
+check("V360 W3B OPT shellInjectCard copy mentions 3 routes, 40C, 15C and Extreme GT AB",
+  htmlText.indexOf("shell_back / front / frame") >= 0 &&
+  htmlText.indexOf("外壳 ≥40°C 智能护航") >= 0 &&
+  htmlText.indexOf("Extreme GT AB") >= 0 &&
+  htmlText.indexOf("15°C 温差断充") >= 0);
+check("V360 W3B OPT MMI_BIND_MOUNTED notice in overview",
+  ovText.indexOf("MMI_BIND_MOUNTED") >= 0 &&
+  ovText.indexOf("检测到 mmi_charging_enable 被外部模块（如 Extreme GT AB 锁频开关）只读挂载遮蔽：游戏 PLC 旁路下仍可正常让渡，日常非旁路待机将暂时无法暂停充电。") >= 0 &&
+  ovText.indexOf("CFG_NIGHT_HOLD_SOC") >= 0);
+
+/* 工作区现场保护：3 处 FAQ 未提交文案 + 3 处 ?v=30600 原样保留 */
+check("V360 W3B preserves uncommitted FAQ copy and 3 cache-busting queries",
+  htmlText.indexOf("到达阈值后按所选模式停充（建议关闭系统设置中的「智能充电保护 / 自定义充电上限」，避免被系统提前在 80% 截停）；回差用于避免阈值附近抖动。") >= 0 &&
+  htmlText.indexOf("游戏 PLC 旁路激活时保留旁路，日常待机则安全暂停充电") >= 0 &&
+  htmlText.indexOf("复用触控通道零常驻轮询；检测到系统游戏助手 PLC 旁路时自动让位，非游戏应用也可按前后台自动控温、限流或暂停充电。") >= 0 &&
+  htmlText.indexOf('href="style.css?v=30503"') >= 0 &&
+  htmlText.indexOf('href="material.css?v=30503"') >= 0 &&
+  htmlText.indexOf('src="app.js?v=30503"') >= 0 &&
+  htmlText.split("?v=30503").length - 1 === 3);
 
 if (failed > 0) {
   console.error("selftest: " + passed + " passed, " + failed + " failed");

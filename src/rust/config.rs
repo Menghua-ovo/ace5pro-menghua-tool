@@ -127,6 +127,8 @@ pub struct Config {
     pub night_end_hm: String,
     pub night_thermal_target: i64,
     pub night_cap_max: i64,
+    /// V3.6.0 F13：夜间暂缓停充电量（0=关闭，70..=95=夜间时段内充至该电量暂停，到结束时间自动放开充满）。
+    pub night_hold_soc: i64,
     // ---- V3.1.0 2D：前台应用联动充电策略（默认关闭）----
     pub app_charge_enable: u8,
     pub app_charge_gentle_thermal: i64,
@@ -136,6 +138,9 @@ pub struct Config {
     pub pd_wired_boost_enable: u8,
     pub pd_wired_icl_ma: i64,
     pub pd_wired_fcc_ma: i64,
+    // ---- V3.6.0 N06：本地空间留存预算与自动/手动清理 ----
+    pub csv_max_files: i64,
+    pub log_budget_mb: i64,
 }
 
 #[derive(Default)]
@@ -260,6 +265,7 @@ impl Config {
             night_end_hm: "07:00".to_string(),
             night_thermal_target: 380,
             night_cap_max: 0,
+            night_hold_soc: 0,
             app_charge_enable: 0,
             app_charge_gentle_thermal: 390,
             app_charge_cap_ma: 3000,
@@ -267,6 +273,8 @@ impl Config {
             pd_wired_boost_enable: 0,
             pd_wired_icl_ma: 2200,
             pd_wired_fcc_ma: 2200,
+            csv_max_files: 60,
+            log_budget_mb: 20,
         }
     }
 
@@ -465,6 +473,7 @@ impl Config {
             }
             "NIGHT_THERMAL_TARGET" => self.night_thermal_target = parse_num(val)?,
             "NIGHT_CAP_MAX" => self.night_cap_max = parse_num(val)?,
+            "NIGHT_HOLD_SOC" => self.night_hold_soc = parse_num(val)?,
             "APP_CHARGE_ENABLE" => self.app_charge_enable = parse_bool(val)?,
             "APP_CHARGE_GENTLE_THERMAL" => self.app_charge_gentle_thermal = parse_num(val)?,
             "APP_CHARGE_CAP_MA" => self.app_charge_cap_ma = parse_num(val)?,
@@ -490,6 +499,8 @@ impl Config {
                 }
                 self.pd_wired_fcc_ma = n;
             }
+            "CSV_MAX_FILES" => self.csv_max_files = parse_num(val)?,
+            "LOG_BUDGET_MB" => self.log_budget_mb = parse_num(val)?,
             _ => {
                 return Err(ConfError {
                     code: "unknown_key",
@@ -877,6 +888,16 @@ impl Config {
         if self.night_cap_max != 0 && !(1000..=9100).contains(&self.night_cap_max) {
             self.night_cap_max = 0;
         }
+        if self.night_hold_soc != 0 {
+            if self.night_hold_soc < 70 {
+                self.night_hold_soc = 0;
+            } else if self.night_hold_soc > 95 {
+                self.night_hold_soc = 95;
+            }
+            if self.night_hold_soc != 0 && self.night_hold_soc - self.charge_limit_hyst < 60 {
+                self.charge_limit_hyst = (self.night_hold_soc - 60).clamp(1, 10);
+            }
+        }
         if self.app_charge_enable > 1 {
             self.app_charge_enable = 0;
         }
@@ -897,6 +918,12 @@ impl Config {
         }
         if !(1000..=4500).contains(&self.pd_wired_fcc_ma) {
             self.pd_wired_fcc_ma = 2200;
+        }
+        if !(10..=500).contains(&self.csv_max_files) {
+            self.csv_max_files = 60;
+        }
+        if !(5..=200).contains(&self.log_budget_mb) {
+            self.log_budget_mb = 20;
         }
     }
 
@@ -1195,6 +1222,12 @@ impl Config {
         if self.night_cap_max != 0 && !(1000..=9100).contains(&self.night_cap_max) {
             return err("invalid_value", "NIGHT_CAP_MAX");
         }
+        if self.night_hold_soc != 0
+            && (!(70..=95).contains(&self.night_hold_soc)
+                || self.night_hold_soc - self.charge_limit_hyst < 60)
+        {
+            return err("out_of_range", "NIGHT_HOLD_SOC");
+        }
         if self.app_charge_enable > 1 {
             return err("invalid_value", "APP_CHARGE_ENABLE");
         }
@@ -1216,6 +1249,12 @@ impl Config {
         if !(1000..=4500).contains(&self.pd_wired_fcc_ma) {
             return err("invalid_value", "PD_WIRED_FCC_MA");
         }
+        if !(10..=500).contains(&self.csv_max_files) {
+            return err("invalid_value", "CSV_MAX_FILES");
+        }
+        if !(5..=200).contains(&self.log_budget_mb) {
+            return err("invalid_value", "LOG_BUDGET_MB");
+        }
         Ok(())
     }
 
@@ -1225,8 +1264,8 @@ impl Config {
     }
 
     pub fn emit_cfg_kv(&self) -> String {
-        let mut s = String::with_capacity(1152);
-        let pairs: [(&str, i64); 85] = [
+        let mut s = String::with_capacity(1200);
+        let pairs: [(&str, i64); 88] = [
             ("CFG_THERMAL_TARGET", self.thermal_target),
             ("CFG_DERATE_FLOOR_MA", self.derate_floor_ma),
             ("CFG_SHELL_TEMP_INJECT", self.shell_temp_inject as i64),
@@ -1304,6 +1343,7 @@ impl Config {
             ("CFG_NIGHT_MODE_ENABLE", self.night_mode_enable as i64),
             ("CFG_NIGHT_THERMAL_TARGET", self.night_thermal_target),
             ("CFG_NIGHT_CAP_MAX", self.night_cap_max),
+            ("CFG_NIGHT_HOLD_SOC", self.night_hold_soc),
             ("CFG_APP_CHARGE_ENABLE", self.app_charge_enable as i64),
             (
                 "CFG_APP_CHARGE_GENTLE_THERMAL",
@@ -1321,6 +1361,8 @@ impl Config {
             ),
             ("CFG_PD_WIRED_ICL_MA", self.pd_wired_icl_ma),
             ("CFG_PD_WIRED_FCC_MA", self.pd_wired_fcc_ma),
+            ("CFG_CSV_MAX_FILES", self.csv_max_files),
+            ("CFG_LOG_BUDGET_MB", self.log_budget_mb),
         ];
         for (k, v) in pairs {
             s.push_str(k);
@@ -1844,6 +1886,8 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
          NIGHT_THERMAL_TARGET={night_thermal_target}\n\
          # 夜间附加电流封顶 mA（0 = 不额外限流；1000..9100）\n\
          NIGHT_CAP_MAX={night_cap_max}\n\
+         # 夜间暂缓停充电量 %（0 = 关闭；70..95 = 夜间充至该电量暂停，到结束时间自动放开充满）\n\
+         NIGHT_HOLD_SOC={night_hold_soc}\n\
          \n\
          # ---- 前台应用联动充电策略（默认关闭）----\n\
          # 1 = 启用；0 = 关闭（默认）\n\
@@ -1863,7 +1907,13 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
          PD_WIRED_ICL_MA={pd_wired_icl_ma}\n\
          # 2S 电池端等效充电电流上限（mA，1000..4500，默认 2200），对应写入 WIRED_FCC；\n\
          # 运行期同时受温控闭环、亮屏上限、夜间慢充、前台应用联动与自定义停充/PLC 旁路约束。\n\
-         PD_WIRED_FCC_MA={pd_wired_fcc_ma}\n",
+         PD_WIRED_FCC_MA={pd_wired_fcc_ma}\n\
+         \n\
+         # ---- 本地空间留存预算与自动清理（V3.6.0 N06）----\n\
+         # 历史充电会话 CSV 最多保留份数（10..500，默认 60）\n\
+         CSV_MAX_FILES={csv_max_files}\n\
+         # 本地日志 + CSV + 导出诊断包总空间预算（MiB，5..200，默认 20）\n\
+         LOG_BUDGET_MB={log_budget_mb}\n",
         pps_5a_enable = cfg.pps_5a_enable,
         pps_55w_ko_enable = cfg.pps_55w_ko_enable,
         bright_screen_cap_enable = cfg.bright_screen_cap_enable,
@@ -1898,6 +1948,7 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
         night_end_hm = cfg.night_end_hm,
         night_thermal_target = cfg.night_thermal_target,
         night_cap_max = cfg.night_cap_max,
+        night_hold_soc = cfg.night_hold_soc,
         app_charge_enable = cfg.app_charge_enable,
         app_charge_gentle_thermal = cfg.app_charge_gentle_thermal,
         app_charge_cap_ma = cfg.app_charge_cap_ma,
@@ -1905,6 +1956,8 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
         pd_wired_boost_enable = cfg.pd_wired_boost_enable,
         pd_wired_icl_ma = cfg.pd_wired_icl_ma,
         pd_wired_fcc_ma = cfg.pd_wired_fcc_ma,
+        csv_max_files = cfg.csv_max_files,
+        log_budget_mb = cfg.log_budget_mb,
     ));
     out
 }

@@ -1,9 +1,10 @@
 /* 梦华萤律（Menghua Tempo）WebUI —— sessions 模块（由 webroot-src 构建为 webroot/app.js） */
 import { CSV_SERIES_META, NOTE_EVENT_MAP, PROTO_MAP } from "./constants.js";
-import { $, enqueueMutation, execAsync, formatCmdError, isCmdOk, isValidCsvName, num, parseKV, sh, shQuote, valOr } from "./bridge.js";
+import { $, enqueueMutation, execAsync, formatCmdError, isCmdOk, isValidCsvName, num, parseKV, sh, shArgs, shQuote, valOr } from "./bridge.js";
 import { hooks, runtime, setBusy, state } from "./state.js";
 import { groupCsvSessionsByDate, parseCsvSessionLines } from "./strategy.js";
 import { dSvgRect, layerBackPush, layerBackRequestClose, openModal, popModalFocus, pushModalFocus, syncScrollLock, toast } from "./ui-core.js";
+import { bookmarkKindLabel, parseBookmarks } from "./v360-pure.js";
 
 var csvScrubEls = null;
 var csvReadoutEls = null;
@@ -324,7 +325,7 @@ function fmtDuration(sec) {
 }
 
 /* 功率换算的电芯串联数：优先 csv_read 返回的 CELL_SERIES，其次 state.status.CELL_SERIES，缺失回退 2S */
-function resolveCsvSeries(kv) {
+export function resolveCsvSeries(kv) {
   var cand = kv && kv.CELL_SERIES;
   if (cand === undefined || cand === null || cand === "") {
     cand = state.status && state.status.CELL_SERIES;
@@ -333,7 +334,7 @@ function resolveCsvSeries(kv) {
   return (n === 1 || n === 2) ? n : 2;
 }
 
-function parseCsvPoints(rows, series) {
+export function parseCsvPoints(rows, series) {
   var s = (series === 1 || series === 2) ? series : 2;
   var out = [];
   for (var i = 0; i < rows.length; i++) {
@@ -357,6 +358,77 @@ function parseCsvPoints(rows, series) {
     });
   }
   return out;
+}
+
+/* V3.6.0 W1-B / F05：自动事件书签与用户备注（解析纯函数在 v360-pure.js；旧后端缺字段时静默为空） */
+export function renderCsvBookmarks() {
+  var box = $("csvBookmarks");
+  if (!box) return;
+  var detail = state.csvDetail;
+  var list = detail && Array.isArray(detail.bookmarks) ? detail.bookmarks : [];
+  box.textContent = "";
+  if (!list.length) {
+    box.hidden = true;
+    return;
+  }
+  box.removeAttribute("hidden");
+  var head = document.createElement("span");
+  head.className = "csv-bm-head";
+  head.textContent = "自动事件书签";
+  box.appendChild(head);
+  for (var i = 0; i < list.length; i++) {
+    var bm = list[i];
+    var chip = document.createElement("span");
+    chip.className = "csv-bm-chip";
+    var bits = [bm.ts > 0 ? fmtClock(bm.ts, false).slice(0, 5) : "—"];
+    if (isFinite(bm.soc)) bits.push(Math.round(bm.soc) + "%");
+    bits.push(bookmarkKindLabel(bm.kind));
+    if (bm.detail) bits.push(bm.detail);
+    chip.textContent = bits.join(" · ");
+    box.appendChild(chip);
+  }
+}
+
+export function syncCsvNoteInput() {
+  var input = $("csvNoteInput");
+  if (!input) return;
+  if (document.activeElement === input) return;
+  var detail = state.csvDetail;
+  input.value = detail && detail.userNote ? detail.userNote : "";
+}
+
+export function saveCsvNote() {
+  var detail = state.csvDetail;
+  var input = $("csvNoteInput");
+  if (!detail || !detail.file) {
+    toast("暂无可保存备注的会话");
+    return;
+  }
+  if (!isValidCsvName(detail.file)) {
+    toast("无效的记录文件名");
+    return;
+  }
+  var note = input ? String(input.value || "").replace(/[\r\n]+/g, " ").trim() : "";
+  if (note.length > 80) {
+    toast("备注最多 80 个字符，请精简后再保存");
+    return;
+  }
+  enqueueMutation(async function () {
+    setBusy(true);
+    try {
+      var res = await execAsync(shArgs(["csv_note_set", detail.file, note]), 12000);
+      var kv = parseKV(res.out);
+      if (!isCmdOk(res, kv)) {
+        toast(formatCmdError(res, kv, "保存备注失败"));
+        return;
+      }
+      detail.userNote = kv.NOTE !== undefined ? String(kv.NOTE || "") : note;
+      if (input) input.value = detail.userNote;
+      toast(detail.userNote ? "备注已保存" : "备注已清空");
+    } finally {
+      setBusy(false);
+    }
+  });
 }
 
 function getSeriesVal(pt, key) {
@@ -799,6 +871,8 @@ export function openCsvModal() {
   state.csvScrubIdx = null;
   syncSeriesChipsUi();
   renderCsvDetailKpis(kv, detail.points);
+  renderCsvBookmarks();
+  syncCsvNoteInput();
   try { renderCsvDetailChart(); } catch (e) { runtime.csvDetailPlot = null; }
   var bd = $("csvModalBackdrop");
   var wasHidden = bd.hidden;
@@ -870,7 +944,13 @@ export async function loadCsvData(filename) {
 
   var rows = String(kv._BODY || "").trim().split(/\r?\n/).filter(Boolean);
   var points = parseCsvPoints(rows, resolveCsvSeries(kv));
-  state.csvDetail = { file: filename, kv: kv, points: points };
+  state.csvDetail = {
+    file: filename,
+    kv: kv,
+    points: points,
+    bookmarks: parseBookmarks(kv),
+    userNote: String(kv.USER_NOTE || "").trim()
+  };
   state.csvPoints = points;
   renderCsvChart(points);
   var modal = $("csvModalBackdrop");

@@ -141,7 +141,12 @@ export var ERR_MAP = {
   rename_failed: "诊断包生成后重命名失败，请检查存储空间或挂载状态",
   empty_image: "图片内容为空，请重新选择图片",
   invalid_base64: "图片编码数据无效，请换一张图片重试",
-  invalid_path: "壁纸文件路径无效"
+  invalid_path: "壁纸文件路径无效",
+  note_too_long: "备注最多 80 个字符，请精简后再保存",
+  storage_busy: "存储清理正在执行，请稍候再试",
+  no_txn: "没有可撤销的保存事务",
+  undo_conflict: "磁盘配置已被外部修改，已中止撤销，未做任何改动",
+  invalid_repro_note: "问题复现说明超出长度上限或编码无效，请精简后重试"
 };
 
 export var CSV_SERIES_META = [
@@ -197,12 +202,64 @@ export var FORM_FIELDS = [
   ["CHARGE_LIMIT_HYST",       "inChargeLimitHyst",  "停充回差",                 1,  3,     false],
   ["NIGHT_THERMAL_TARGET",    "inNightThermal",     "夜间温控目标",             10, 380,   false],
   ["NIGHT_CAP_MAX",           "inNightCap",         "夜间电流封顶",             1,  0,     false],
+  ["NIGHT_HOLD_SOC",          "inNightHoldSoc",     "夜间暂缓停充上限",         1,  0,     false],
   ["APP_CHARGE_GENTLE_THERMAL", "inAppChargeThermal", "前台联动温和控温目标",   10, 390,   false],
   ["APP_CHARGE_CAP_MA",       "inAppChargeCap",     "前台联动限流上限",         1,  3000,  false],
   ["APP_CHARGE_BYPASS_MIN_SOC", "inAppChargeBypassSoc", "前台联动旁路最低电量", 1,  20,    false],
   ["PD_WIRED_ICL_MA",         "inPdWiredIcl",       "固定档 PD 输入上限",       1,  2200,  false],
-  ["PD_WIRED_FCC_MA",         "inPdWiredFcc",       "固定档 PD 电池端上限",     1,  2200,  false]
+  ["PD_WIRED_FCC_MA",         "inPdWiredFcc",       "固定档 PD 电池端上限",     1,  2200,  false],
+  ["CSV_MAX_FILES",           "inCsvMaxFiles",      "会话归档保留份数",         1,  60,    false],
+  ["LOG_BUDGET_MB",           "inLogBudgetMb",      "日志空间预算",             1,  20,    false]
 ];
+
+/* V3.6.0 F02：功率因果跳变时间线事件与限流原因文案（未知码一律原样展示，不猜语义） */
+export var TIMELINE_EVENT_MAP = {
+  boot:       { text: "重启",     cls: "info" },
+  connect:    { text: "接入",     cls: "ok" },
+  change:     { text: "策略变化", cls: "accent" },
+  disconnect: { text: "断线",     cls: "danger" }
+};
+
+export var TIMELINE_REASON_MAP = {
+  none:         "",
+  stock_auto:   "原厂自动（未接管）",
+  stock_thermal: "原厂温控",
+  normal_fast:  "正常快充",
+  adapter_cap:  "适配器能力封顶",
+  dtbo_3a:      "DTBO 3A 限制",
+  cfg_pps_3a:   "PPS 配置 3A 封顶",
+  cv_stage:     "恒压阶段",
+  mod_thermal:  "温控目标限流",
+  ko_fallback:  "内核钩子降级（用户态控流）",
+  app_charge:   "前台应用联动限流",
+  adsp_assist:  "SVOOC 辅助控温",
+  thermal_soft: "温控软降流",
+  thermal_derate: "温控降流",
+  high_temp:    "高温退回原厂",
+  low_temp:     "低温退回原厂",
+  cv_taper:     "CV 恒压降流",
+  charge_limit: "已达停充阈值",
+  app_bypass:   "应用旁路停充",
+  bright_cap:   "亮屏电流上限",
+  bright_fcc:   "亮屏电流上限",
+  night_slow:   "夜间慢充",
+  night_mode:   "夜间慢充",
+  tfg_protect:  "保护板温降流",
+  ovp:          "过压保护",
+  failsafe:     "过压锁存停充",
+  failsafe_breaker: "过压保护熔断（已交还原厂）",
+  plc_bypass:   "系统旁路供电（PLC）",
+  drop_latched: "掉 5V 重接管保护",
+  done_full:    "已充满",
+  pd_boost_active: "固定档 PD 9V 提速生效",
+  pd_boost_cap: "固定档 PD 提速被封顶",
+  pd_boost_low_vbus: "固定档 PD 停在 5V",
+  pd_boost_user_target_low: "PD 提速目标低于下限",
+  pd_boost_oem_cap_low: "原厂上限过低，PD 提速让渡",
+  pd_boost_oem_unverified: "原厂上限不可核实，PD 提速让渡",
+  unplugged:    "未插电",
+  reboot:       "重启后待接管"
+};
 
 export var NOTE_EVENT_MAP = {
   BUS_DROP:          "掉 5V 释放",
@@ -288,7 +345,8 @@ export var SHELL_INJECT_STATE_TEXT = {
   bypass_restored: "旁路恢复原厂",
   unplugged: "未插电",
   standby: "待接管",
-  idle_proto: "协议未接管"
+  idle_proto: "协议未接管",
+  ext_low_yield: "外部低温生效 · 自动让渡待命"
 };
 
 // 实时曲线：每 POLL_MS 采一点，保留最近 10 分钟（240 点）
@@ -554,6 +612,7 @@ export var SUBPAGE_KEYS = [
   "features:zram",
   "features:display_oc",
   "features:touch",
+  "features:app_workbench",
   "features:volume",
   "features:jierong",
   "features:super_ps",
@@ -665,6 +724,16 @@ export var SUBPAGE_META = {
       what: "通过 touchHidlTest 写入目标触控采样率；24811 静态触控 XML 仅 PKR110 机型开机挂载，外机自动跳过，支持按前台应用自动切换省电档与游戏高刷档。",
       recommend: "日常推荐全局 240Hz 或 360Hz；若在意续航，展开「按应用切换采样率」设全局 120Hz、仅给竞技游戏单独添加 360Hz 规则。",
       effect: "采样率与按应用规则即时生效（轮询约 2 秒切换）；PKR110 的 24811 静态触控 XML 随总开关在下次重启后生效。"
+    }
+  },
+  "features:app_workbench": {
+    tab: "features",
+    title: "统一应用规则工作台",
+    badge: "按应用聚合",
+    guide: {
+      what: "按包名把「触控采样率规则（touch_rules）」与「前台应用联动充电规则（app_charge_rules）」聚合到同一张应用卡片，一次编辑两侧策略。",
+      recommend: "竞技游戏可同时设 360Hz 采样率与「温和控温」或「优先旁路」；普通应用保持不设即可，回落到全局采样率与默认充电策略。",
+      effect: "保存时仅对实际改动的一侧调用既有写入命令；触控规则即时生效（约 2 秒轮询），前台充电规则在应用处于前台且亮屏时生效，切出自动还原。"
     }
   },
   "features:volume": {

@@ -78,7 +78,7 @@ export var PAGE_REGISTRY = [
     title: "分时段 / 夜间慢充",
     techName: "NIGHT_MODE / NIGHT_THERMAL_TARGET",
     shortHint: "在设定时段内自动收紧温控与电流，支持跨午夜，时段外自动恢复。",
-    keywords: ["夜间", "慢充", "分时段", "定时", "跨午夜", "night", "sleep"],
+    keywords: ["夜间", "慢充", "分时段", "定时", "跨午夜", "夜间停充", "夜间暂缓停充", "定时充满", "起床充满", "night", "sleep"],
     applyTiming: "instant",
     density: "both",
     deviceScope: "universal",
@@ -147,6 +147,19 @@ export var PAGE_REGISTRY = [
     applyTiming: "instant",
     density: "both",
     deviceScope: "probe_gated",
+    ready: true
+  },
+  {
+    id: "features:app_workbench",
+    tab: "features",
+    groupSlot: "features_perf",
+    title: "统一应用规则工作台",
+    techName: "touch_rules + app_charge_rules",
+    shortHint: "按应用一卡聚合触控采样率与前台联动充电策略，一次编辑两侧规则。",
+    keywords: ["应用", "工作台", "触控", "采样率", "前台", "充电", "聚合", "app", "workbench"],
+    applyTiming: "instant",
+    density: "both",
+    deviceScope: "universal",
     ready: true
   },
   {
@@ -313,6 +326,7 @@ export var SETTING_REGISTRY = [
   { id: "night_end_hm",         confKey: "NIGHT_END_HM",              pageId: "charging:night",     targetElId: "inNightEnd",         groupSlot: "charging_sched",  title: "夜间结束时间",         techName: "NIGHT_END_HM",              unit: "",    applyTiming: "instant", density: "both",   deviceScope: "universal",   keywords: ["结束时间", "夜间", "07:00"] },
   { id: "night_thermal_target", confKey: "NIGHT_THERMAL_TARGET",      pageId: "charging:night",     targetElId: "inNightThermal",     groupSlot: "charging_sched",  title: "夜间温控目标",         techName: "NIGHT_THERMAL_TARGET",      unit: "°C",  applyTiming: "instant", density: "both",   deviceScope: "universal",   keywords: ["夜间", "温控", "38"] },
   { id: "night_cap_max",        confKey: "NIGHT_CAP_MAX",             pageId: "charging:night",     targetElId: "inNightCap",         groupSlot: "charging_sched",  title: "夜间电流封顶",         techName: "NIGHT_CAP_MAX",             unit: "mA",  applyTiming: "instant", density: "both",   deviceScope: "universal",   keywords: ["夜间", "电流", "限流"] },
+  { id: "night_hold_soc",       confKey: "NIGHT_HOLD_SOC",            pageId: "charging:night",     targetElId: "inNightHoldSoc",     groupSlot: "charging_sched",  title: "夜间暂缓停充阈值",     techName: "NIGHT_HOLD_SOC",            unit: "%",   applyTiming: "instant", density: "both",   deviceScope: "universal",   keywords: ["夜间停充", "夜间暂缓停充", "定时充满", "起床充满", "night", "hold"] },
   { id: "app_charge_thermal",   confKey: "APP_CHARGE_GENTLE_THERMAL", pageId: "charging:app",       targetElId: "inAppChargeThermal", groupSlot: "charging_sched",  title: "前台温和控温目标",     techName: "APP_CHARGE_GENTLE_THERMAL", unit: "°C",  applyTiming: "instant", density: "both",   deviceScope: "universal",   keywords: ["前台", "游戏", "温控"] },
   { id: "app_charge_cap",       confKey: "APP_CHARGE_CAP_MA",         pageId: "charging:app",       targetElId: "inAppChargeCap",     groupSlot: "charging_sched",  title: "前台限流上限",         techName: "APP_CHARGE_CAP_MA",         unit: "mA",  applyTiming: "instant", density: "both",   deviceScope: "universal",   keywords: ["前台", "限流", "游戏"] },
   { id: "app_charge_bypass",    confKey: "APP_CHARGE_BYPASS_MIN_SOC", pageId: "charging:app",       targetElId: "inAppChargeBypassSoc", groupSlot: "charging_sched", title: "旁路最低电量",        techName: "APP_CHARGE_BYPASS_MIN_SOC", unit: "%",   applyTiming: "instant", density: "both",   deviceScope: "universal",   keywords: ["旁路", "最低电量", "游戏"] },
@@ -331,7 +345,9 @@ export var SETTING_REGISTRY = [
   { id: "ui_edge_back",         confKey: "UI_EDGE_BACK",              pageId: "settings:appearance", targetElId: "edgeBackRow",        groupSlot: "settings_core",   title: "横移返回手势",         techName: "Edge Back Swipe",           unit: "",    applyTiming: "instant", density: "both",   deviceScope: "universal",   keywords: ["横移返回", "边缘", "滑动关闭", "手势", "上一页"] },
   { id: "ui_page_swipe",        confKey: "UI_PAGE_SWIPE",             pageId: "settings:appearance", targetElId: "pageSwipeModeBtn",   groupSlot: "settings_core",   title: "页面切换手势",         techName: "Cross-Axis Swipe",          unit: "",    applyTiming: "instant", density: "both",   deviceScope: "universal",   keywords: ["页面切换", "翻页手势", "跨轴拦截", "横滑"] },
   { id: "ui_global_zoom",       confKey: "UI_ZOOM",                   pageId: "settings:appearance", targetElId: "uiZoomBlock",        groupSlot: "settings_core",   title: "界面缩放",             techName: "Global UI Zoom (75%-125%)", unit: "%",   applyTiming: "instant", density: "both",   deviceScope: "universal",   keywords: ["界面缩放", "显示比例", "80%", "全局缩放", "DPI"] },
-  { id: "ui_ignore_home_warn",  confKey: "UI_IGNORE_HOME_WARN",       pageId: "settings:appearance", targetElId: "ignoreHomeWarnRow",  groupSlot: "settings_core",   title: "无视主页警告",         techName: "Suppress Home Warnings",    unit: "",    applyTiming: "instant", density: "both",   deviceScope: "universal",   keywords: ["无视警告", "隐藏警告", "主页警告", "横幅", "免打扰"] }
+  { id: "ui_ignore_home_warn",  confKey: "UI_IGNORE_HOME_WARN",       pageId: "settings:appearance", targetElId: "ignoreHomeWarnRow",  groupSlot: "settings_core",   title: "无视主页警告",         techName: "Suppress Home Warnings",    unit: "",    applyTiming: "instant", density: "both",   deviceScope: "universal",   keywords: ["无视警告", "隐藏警告", "主页警告", "横幅", "免打扰"] },
+  { id: "csv_max_files",        confKey: "CSV_MAX_FILES",             pageId: "diag:logs",          targetElId: "inCsvMaxFiles",      groupSlot: "diag_tools",      title: "会话归档保留份数",     techName: "CSV_MAX_FILES",             unit: "份",  applyTiming: "instant", density: "both",   deviceScope: "universal",   keywords: ["存储", "清理", "CSV", "保留", "预算"] },
+  { id: "log_budget_mb",        confKey: "LOG_BUDGET_MB",             pageId: "diag:logs",          targetElId: "inLogBudgetMb",      groupSlot: "diag_tools",      title: "日志空间预算",         techName: "LOG_BUDGET_MB",             unit: "MB",  applyTiming: "instant", density: "both",   deviceScope: "universal",   keywords: ["存储", "日志", "预算", "清理"] }
 ];
 
 /* 未来 V3.5.0+ 预留零占高扩展插槽清单（无数据时 0px 隐藏，绝不露空废卡） */

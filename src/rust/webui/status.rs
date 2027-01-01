@@ -9,12 +9,13 @@ use crate::config::{load_config_and_policy, Config};
 use crate::control::{
     classify_pd_boost_state, effective_temp_bounds_with_svooc, parse_pps_unlock_stat,
     parse_svooc_stat, parse_warm_stat, pps_55w_unlock_active, PdBoostClassifyInput,
+    SHELL_HOT_TRIGGER_01C, SHELL_MAX_SAFE_DELTA_01C,
 };
 use crate::device::PlatformCaps;
 use crate::power::{cap_for_proto, ProtoCapReq};
 use crate::sys::{
-    cvchg_loaded, find_cmd, find_module_pids_fast, format_compact_ts,
-    parse_i64_strict, parse_kernel_bool, parse_u64_strict, plc_bypass_status,
+    cvchg_loaded, find_cmd, find_module_pids_fast, find_shell_tzs, format_compact_ts,
+    is_mmi_bind_mounted, parse_i64_strict, parse_kernel_bool, parse_u64_strict, plc_bypass_status,
     plc_force_buck_active, read_battery_log, read_full, read_num_val, read_real_fcc, read_trimmed,
     shell_temp_inject_active, SysEnv, VotableStatusLine, MODULE_VERSION, VOT_NODES,
 };
@@ -176,7 +177,7 @@ pub fn cmd_status(env: &SysEnv) -> String {
         batt_soc,
         batt_temp,
         shell_temp,
-        online,
+        mut online,
         chgtype,
         vbus_mv,
         batt_rm,
@@ -289,6 +290,7 @@ pub fn cmd_status(env: &SysEnv) -> String {
     let mut st_pd_eff_fcc: i64 = 0;
     let mut st_tfg_fresh: Option<bool> = None;
     let mut st_tfg_derating: Option<bool> = None;
+    let mut st_session_id = String::new();
 
     if pids.ctl_pid != 0 {
         if let Some(st_text) = read_full(&env.state_file()) {
@@ -343,6 +345,9 @@ pub fn cmd_status(env: &SysEnv) -> String {
                         }
                         "TFG_FRESH" => st_tfg_fresh = Some(v == "1"),
                         "TFG_DERATING" => st_tfg_derating = Some(v == "1"),
+                        "SESSION_ID" if parse_u64_strict(v).is_some_and(|n| n > 0) => {
+                            st_session_id = v.to_string();
+                        }
                         _ => {}
                     }
                 }
@@ -451,6 +456,21 @@ pub fn cmd_status(env: &SysEnv) -> String {
         ht_active,
     );
     let (plc_active, plc_status) = plc_bypass_status(env);
+    // V3.6.0 UX-V360-03：欧加内核在写 mmi_charging_enable=0 / CHG_DISABLE=1 或激活系统 PLC 旁路时，
+    // 会将 battery_log.wired_online 置 0 而物理 usb/online 仍保持 1；保持 WIRED_ONLINE=1 以防 WebUI 误落「等待插电」或伴侣 APK 误发拔线小结。
+    let mmi_paused_zero = read_trimmed(&env.mmi_file).as_deref() == Some("0");
+    if online == 0
+        && read_trimmed(&env.usb_online_file).as_deref() == Some("1")
+        && (plc_active
+            || mmi_paused_zero
+            || (st_loaded
+                && matches!(
+                    st_phase.as_str(),
+                    "charge_limit" | "app_bypass" | "bypass" | "failsafe"
+                )))
+    {
+        online = 1;
+    }
 
     let proto_managed = chgtype == 8 || chgtype == 15 || svooc_active_policy;
     let ctl_phase: String = if pids.svc_pid == 0 && pids.ctl_pid == 0 {
@@ -531,7 +551,8 @@ pub fn cmd_status(env: &SysEnv) -> String {
         "boot_delay".into()
     };
 
-    let sh_inj_ok = u8::from(caps.has_shell_back_tz);
+    let sh_inj_tz_count = find_shell_tzs(env).len().min(3);
+    let sh_inj_ok = u8::from(sh_inj_tz_count > 0 || caps.has_shell_back_tz);
     let sh_inj_act = u8::from(shell_temp_inject_active(env));
     let sh_gate_temp = if svooc_active_policy {
         crate::control::SHELL_GATE_SVOOC_ON_01C
@@ -540,10 +561,19 @@ pub fn cmd_status(env: &SysEnv) -> String {
     };
     let is_hot_dcp_preneg = online == 1
         && matches!(chgtype, 2 | 4)
-        && batt_temp >= 410
+        && (batt_temp >= 410 || shell_temp >= SHELL_HOT_TRIGGER_01C)
         && vbus_mv < 6000
         && ui_soc < 100
         && (cfg.ufcs_enable == 1 || cfg.pps_enable == 1 || cfg.vooc_enable == 1);
+    let sh_ext_low_yield = sh_inj_ok == 1
+        && cfg.shell_temp_inject == 1
+        && sh_inj_act == 0
+        && online == 1
+        && (proto_managed || is_hot_dcp_preneg)
+        && batt_temp >= sh_gate_temp
+        && shell_temp > 0
+        && shell_temp <= cfg.shell_temp_inject_val
+        && batt_temp.saturating_sub(shell_temp) < SHELL_MAX_SAFE_DELTA_01C;
     let sh_inj_state = if sh_inj_ok == 0 {
         "unavailable"
     } else if cfg.shell_temp_inject == 0 {
@@ -556,6 +586,8 @@ pub fn cmd_status(env: &SysEnv) -> String {
         "bypass_restored"
     } else if online != 1 {
         "unplugged"
+    } else if sh_ext_low_yield {
+        "ext_low_yield"
     } else if proto_managed || is_hot_dcp_preneg {
         "standby"
     } else {
@@ -1404,9 +1436,16 @@ pub fn cmd_status(env: &SysEnv) -> String {
         "ADV_SIG={}\n",
         crate::adv_info::session_adv_sig(env)
     ));
+    let night_live = crate::night_mode::evaluate_night_mode(&cfg, crate::sys::local_hhmm_if_locked());
+    let night_active = st_night_active.unwrap_or(night_live.active);
+    let eff_charge_limit = crate::charge_limit::resolve_effective_charge_limit(&cfg, night_active);
+    let (eff_charge_limit_soc, eff_charge_limit_source) = eff_charge_limit.unwrap_or((0, "none"));
+    let mmi_bind_mounted = is_mmi_bind_mounted(env);
+    let mmi_supported = env.mmi_file.exists() && !mmi_bind_mounted;
+
     let temp_full_active = crate::charge_limit::temp_full_active(env);
     let charge_limit_active = ctl_phase == "charge_limit";
-    let charge_limit_mode = if cfg.charge_limit_enable != 1 {
+    let charge_limit_mode = if eff_charge_limit.is_none() {
         "off"
     } else if temp_full_active {
         "temp_full_bypass"
@@ -1421,8 +1460,6 @@ pub fn cmd_status(env: &SysEnv) -> String {
         charge_limit_mode,
         u8::from(temp_full_active),
     ));
-    let night_live = crate::night_mode::evaluate_night_mode(&cfg, crate::sys::local_hhmm_if_locked());
-    let night_active = st_night_active.unwrap_or(night_live.active);
     let (night_eff_thermal_target, night_eff_cap_max) =
         crate::night_mode::effective_night_limits(&cfg, night_active);
     out.push_str(&format!(
@@ -1447,7 +1484,7 @@ pub fn cmd_status(env: &SysEnv) -> String {
         bypass_min_soc: cfg.app_charge_bypass_min_soc,
         plc_on: plc_active,
         ui_soc,
-        mmi_supported: env.mmi_file.exists(),
+        mmi_supported,
         was_low_soc: st_app_charge_profile == "bypass_low_soc",
     });
     let app_active = st_app_charge_active.unwrap_or(app_live.active);
@@ -1531,7 +1568,125 @@ pub fn cmd_status(env: &SysEnv) -> String {
     out.push_str(&format!("OBS_SHUTDOWN_MV={}\n", eff_shutdown_mv));
     out.push_str(&format!("OBS_ZRAM_ACTIVE={}\n", zram_active));
     out.push_str(&format!("OBS_ZRAM_ALGO={}\n", zram_algo_active));
+    // ---- V3.6.0 F08：本次充电临时策略集中管理 3 键（追加在尾部，零破坏既有快照） ----
+    let charge_session_id = if online == 1 {
+        if !st_session_id.is_empty() {
+            st_session_id
+        } else {
+            resolve_charge_session_id(env, true, pids.ctl_pid)
+        }
+    } else {
+        String::new()
+    };
+    let preset_cur = crate::proto_preset::proto_preset_read(env);
+    let charge_limit_hold = charge_limit_active
+        || (pids.ctl_pid == 0
+            && online == 1
+            && cfg.charge_enable == 1
+            && crate::charge_limit::evaluate_charge_limit(crate::charge_limit::ChargeLimitInput {
+                enable: eff_charge_limit.is_some(),
+                limit_soc: eff_charge_limit_soc,
+                hyst: cfg.charge_limit_hyst,
+                mode: crate::charge_limit::ChargeLimitMode::from_conf(&cfg.charge_limit_mode),
+                ui_soc,
+                was_active: false,
+                temp_full_once: temp_full_active,
+                plc_on: plc_active,
+                mmi_supported,
+            })
+            .is_hold());
+    let night_hold_active = charge_limit_hold && eff_charge_limit_source == "night_hold";
+    let app_charge_bypass = ctl_phase == "app_bypass"
+        || (online == 1 && cfg.charge_enable == 1 && app_active && app_profile == "bypass");
+    let temp_items = collect_temp_session_items(
+        temp_full_active,
+        preset_cur,
+        charge_limit_hold,
+        eff_charge_limit_source,
+        app_charge_bypass,
+    );
+    out.push_str(&format!("CHARGE_SESSION_ID={}\n", charge_session_id));
+    out.push_str(&format!(
+        "TEMP_SESSION_ACTIVE={}\n",
+        u8::from(!temp_items.is_empty())
+    ));
+    out.push_str(&format!("TEMP_SESSION_ITEMS={}\n", temp_items.join(",")));
+    // ---- V3.6.0 Wave 3：夜间暂缓停充、外部只读挂载感知与三路壳温计数（严格追加在尾部） ----
+    out.push_str(&format!(
+        "NIGHT_HOLD_ACTIVE={}\n",
+        u8::from(night_hold_active)
+    ));
+    out.push_str(&format!("EFF_CHARGE_LIMIT_SOC={}\n", eff_charge_limit_soc));
+    out.push_str(&format!(
+        "EFF_CHARGE_LIMIT_SOURCE={}\n",
+        eff_charge_limit_source
+    ));
+    out.push_str(&format!(
+        "MMI_BIND_MOUNTED={}\n",
+        u8::from(mmi_bind_mounted)
+    ));
+    out.push_str(&format!("SHELL_INJECT_TZ_COUNT={}\n", sh_inj_tz_count));
     out
+}
+
+/// V3.6.0 F08：统一解析有线会话单调 ID（未插线恒为空；在线时优先读活跃 `.state` 的 `SESSION_ID=`，
+/// 缺失时若控制器存活回退当前活动 CSV 时间戳）。
+pub(super) fn resolve_charge_session_id(env: &SysEnv, online: bool, ctl_pid: u32) -> String {
+    if !online {
+        return String::new();
+    }
+    if ctl_pid != 0 {
+        if let Some(st) = read_full(&env.state_file()) {
+            for line in st.lines() {
+                if let Some((k, v)) = line.split_once('=') {
+                    let v = v.trim();
+                    if k.trim() == "SESSION_ID" && parse_u64_strict(v).is_some_and(|n| n > 0) {
+                        return v.to_string();
+                    }
+                }
+            }
+        }
+        let active_csv = super::csv::resolve_active_csv_name(env);
+        if let Some(stem) = active_csv
+            .strip_prefix("cvchg-run-")
+            .or_else(|| active_csv.strip_prefix("menghua_tempo-run-"))
+            .or_else(|| active_csv.strip_prefix("menghua_ace5pro-run-"))
+            .and_then(|s| s.strip_suffix(".csv.gz").or_else(|| s.strip_suffix(".csv")))
+        {
+            if parse_u64_strict(stem).is_some_and(|n| n > 0) {
+                return stem.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+/// V3.6.0 F08：按固定枚举顺序汇总当前生效的临时/会话策略项。
+pub(super) fn collect_temp_session_items(
+    temp_full: bool,
+    preset: crate::proto_preset::ProtoPreset,
+    charge_limit_hold: bool,
+    eff_charge_limit_source: &str,
+    app_charge_bypass: bool,
+) -> Vec<String> {
+    let mut items = Vec::new();
+    if temp_full {
+        items.push("temp_full".to_string());
+    }
+    if preset != crate::proto_preset::ProtoPreset::Auto {
+        items.push(format!("proto_{}", preset.as_str()));
+    }
+    if charge_limit_hold {
+        if eff_charge_limit_source == "night_hold" {
+            items.push("night_hold".to_string());
+        } else {
+            items.push("charge_limit_hold".to_string());
+        }
+    }
+    if app_charge_bypass {
+        items.push("app_charge_bypass".to_string());
+    }
+    items
 }
 
 fn emit_nodes_body(env: &SysEnv) -> String {

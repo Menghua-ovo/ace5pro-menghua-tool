@@ -2,7 +2,7 @@
 import { APP_ALIAS } from "./constants.js";
 import { $, execAsync, formatCmdError, getShellAppIcon, getShellFeatures, isCmdOk, num, parseKV, sh, shQuote } from "./bridge.js";
 import { state } from "./state.js";
-import { createInlineNotice, layerBackPush, layerBackRequestClose, popModalFocus, pushModalFocus, setSwitch, syncScrollLock, toast } from "./ui-core.js";
+import { createInlineNotice, layerBackDropQuiet, layerBackPush, layerBackRequestClose, popModalFocus, pushModalFocus, setSwitch, syncScrollLock, toast } from "./ui-core.js";
 
 var iconLoadQueue = [];
 var iconLoadRaf = 0;
@@ -412,6 +412,7 @@ function aliasMatch(kw) {
 }
 
 var APP_PICK_TARGET = "inTouchRulePkg";
+var APP_PICK_CB = null;
 
 function renderAppRows(list, keyword) {
   var box = $("appPickerList");
@@ -476,7 +477,15 @@ function renderAppRows(list, keyword) {
         if (APP_PICK_TARGET === "inTouchRulePkg") {
           updateTouchSelectedPreview(pkg, known);
         }
-        closeAppPicker();
+        var cb = APP_PICK_CB;
+        APP_PICK_CB = null;
+        if (cb) {
+          /* V3.6.0 F09：静默收层后立即打开下一层抽屉，避免 history.back() 延迟 popstate 误关新抽屉 */
+          closeAppPickerQuiet();
+          try { cb(pkg, known); } catch (e) {}
+        } else {
+          closeAppPicker();
+        }
         toast("已选择：" + (known ? (known + "（" + pkg + "）") : pkg));
       });
     })(p, labelText);
@@ -503,8 +512,9 @@ export function doAppSearch(kw) {
   });
 }
 
-export function openAppPicker(targetId) {
+export function openAppPicker(targetId, onPick) {
   APP_PICK_TARGET = (typeof targetId === "string" && targetId) ? targetId : "inTouchRulePkg";
+  APP_PICK_CB = typeof onPick === "function" ? onPick : null;
   var layer = $("appPickerSheet");
   if (!layer) return;
   var sheet = layer.querySelector(".mx-sheet");
@@ -536,6 +546,7 @@ export function closeAppPicker() {
   var layer = $("appPickerSheet");
   if (!layer || layer.hidden) return;
   if (layerBackRequestClose("appPicker")) return;
+  APP_PICK_CB = null;
   var sheet = layer.querySelector(".mx-sheet");
   if (sheet) {
     sheet.classList.remove("is-in");
@@ -548,6 +559,19 @@ export function closeAppPicker() {
     popModalFocus(layer);
     if (typeof syncScrollLock === "function") syncScrollLock();
   }, 240);
+}
+
+/* 同步收掉选择器（不触发异步 history.back 的延迟 popstate），供选择后立即打开下一层抽屉使用 */
+function closeAppPickerQuiet() {
+  var layer = $("appPickerSheet");
+  if (!layer || layer.hidden) return;
+  layerBackDropQuiet("appPicker");
+  var sheet = layer.querySelector(".mx-sheet");
+  layer.hidden = true;
+  layer.classList.remove("is-open");
+  if (sheet) sheet.classList.remove("is-in", "is-out");
+  popModalFocus(layer);
+  syncScrollLock();
 }
 
 /* ---- 规则编辑 ---- */

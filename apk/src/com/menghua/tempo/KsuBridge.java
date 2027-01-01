@@ -1,5 +1,6 @@
 package com.menghua.tempo;
 
+import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -25,6 +26,7 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -48,6 +50,9 @@ public final class KsuBridge {
     private static final long MAX_TIMEOUT_MS = 150000L;
     private static final long SHARE_CACHE_TTL_MS = 24L * 60L * 60L * 1000L;
     private static final int SHARE_CACHE_KEEP = 8;
+    private static final int SHARE_IMAGE_B64_MAX_CHARS = 6 * 1024 * 1024;
+    private static final int SHARE_IMAGE_MAX_BYTES = 4 * 1024 * 1024;
+    private static final String PNG_DATA_URI_PREFIX = "data:image/png;base64,";
 
     private final MainActivity activity;
     private final ShellExecutor shell;
@@ -229,6 +234,7 @@ public final class KsuBridge {
             o.put("clipboardRead", true);
             o.put("consoleLogcat", true);
             o.put("shareFile", true);
+            o.put("shareImage", true);
             o.put("appIcons", true);
             o.put("shortcuts", true);
             o.put("widget", true);
@@ -246,7 +252,7 @@ public final class KsuBridge {
             return o.toString();
         } catch (Throwable t) {
             return "{\"tile\":false,\"liveNotify\":false,\"clipboardRead\":false,"
-                    + "\"consoleLogcat\":false,\"tileBinding\":\"bright_cap\","
+                    + "\"consoleLogcat\":false,\"shareImage\":false,\"tileBinding\":\"bright_cap\","
                     + "\"liveNotifyEnabled\":false,\"liveNotifyMode\":\"detailed\","
                     + "\"notifPermGranted\":false,\"plugged\":false,"
                     + "\"hostFontScale\":1.0,\"sdkInt\":0}";
@@ -450,6 +456,213 @@ public final class KsuBridge {
             return "ok";
         } catch (Throwable t) {
             return "error:" + t.getClass().getSimpleName();
+        }
+    }
+
+    /**
+     * 分享内存生成的 PNG 图片（如 F03 电池健康 Canvas 体检长图）到 Android 原生系统分享面板。
+     * 文件名做纯词法白名单校验（menghua-tempo-*.png），载荷做长度/大小护栏与 PNG 魔数校验，
+     * 写入应用私有缓存 getCacheDir()/share/ 后经 TempoShareProvider 授权分享。
+     * 返回 "ok" 或 "error:<bad_name|bad_data|too_large|write_failed|share_failed>"。
+     */
+    @JavascriptInterface
+    public String shareImageBase64(final String base64Png, final String filename, final String title) {
+        try {
+            if (!isValidShareImageName(filename)) {
+                return "error:bad_name";
+            }
+            if (base64Png == null) {
+                return "error:bad_data";
+            }
+            // 入口先按原始长度粗拦截，避免超大字符串先被 trim 复制一份再判超限
+            if (base64Png.length() > SHARE_IMAGE_B64_MAX_CHARS + 64) {
+                return "error:too_large";
+            }
+            String data = base64Png.trim();
+            if (data.startsWith(PNG_DATA_URI_PREFIX)) {
+                data = data.substring(PNG_DATA_URI_PREFIX.length());
+            }
+            if (data.length() == 0) {
+                return "error:bad_data";
+            }
+            // 解码前按字符串长度粗拦截，避免超大载荷解码时 OOM
+            if (data.length() > SHARE_IMAGE_B64_MAX_CHARS) {
+                return "error:too_large";
+            }
+            byte[] bytes;
+            try {
+                bytes = Base64.decode(data, Base64.DEFAULT);
+            } catch (Throwable t) {
+                return "error:bad_data";
+            }
+            if (bytes == null || bytes.length < 32) {
+                return "error:bad_data";
+            }
+            if (bytes.length > SHARE_IMAGE_MAX_BYTES) {
+                return "error:too_large";
+            }
+            if (!hasPngMagic(bytes)) {
+                return "error:bad_data";
+            }
+            File shareDir = new File(activity.getCacheDir(), "share");
+            if (!shareDir.isDirectory() && !shareDir.mkdirs()) {
+                return "error:write_failed";
+            }
+            File dst = new File(shareDir, filename);
+            String dirCanon;
+            String dstCanon;
+            try {
+                dirCanon = shareDir.getCanonicalPath() + File.separator;
+                dstCanon = dst.getCanonicalPath();
+            } catch (Throwable t) {
+                return "error:write_failed";
+            }
+            // 二次兜底：词法白名单已拒绝分隔符与 ".."，此处再确认规范路径仍落在私有 share/ 内
+            if (!dstCanon.startsWith(dirCanon)) {
+                return "error:bad_name";
+            }
+            FileOutputStream fos = null;
+            boolean writeOk = false;
+            try {
+                fos = new FileOutputStream(dst, false);
+                fos.write(bytes);
+                fos.flush();
+                writeOk = true;
+            } catch (Throwable t) {
+                writeOk = false;
+            } finally {
+                if (fos != null) {
+                    try {
+                        fos.close();
+                    } catch (Throwable t) {
+                        writeOk = false;
+                    }
+                }
+            }
+            if (!writeOk) {
+                //noinspection ResultOfMethodCallIgnored
+                dst.delete();
+                return "error:write_failed";
+            }
+            // 仅本应用可读写（等价 chmod 600），阻断其他应用直读缓存
+            //noinspection ResultOfMethodCallIgnored
+            dst.setReadable(false, false);
+            //noinspection ResultOfMethodCallIgnored
+            dst.setReadable(true, true);
+            //noinspection ResultOfMethodCallIgnored
+            dst.setWritable(false, false);
+            //noinspection ResultOfMethodCallIgnored
+            dst.setWritable(true, true);
+            pruneShareCache(shareDir, dst);
+            final Uri uri = TempoShareProvider.buildUriForFile(activity, dst);
+            if (uri == null) {
+                return "error:share_failed";
+            }
+            String safeTitle = (title == null) ? "" : title.trim();
+            if (safeTitle.length() > 64) {
+                safeTitle = safeTitle.substring(0, 64);
+            }
+            if (safeTitle.length() == 0) {
+                safeTitle = "分享体检长图";
+            }
+            if (!launchImageShare(uri, safeTitle)) {
+                return "error:share_failed";
+            }
+            return "ok";
+        } catch (Throwable t) {
+            return "error:share_failed";
+        }
+    }
+
+    /** 分享图片文件名纯词法白名单：menghua-tempo-*.png，仅 [A-Za-z0-9._-]，禁 ".."、分隔符与控制字符。 */
+    private static boolean isValidShareImageName(String name) {
+        if (name == null || name.length() == 0 || name.length() > 128) {
+            return false;
+        }
+        if (!name.startsWith("menghua-tempo-") || !name.endsWith(".png")) {
+            return false;
+        }
+        if (name.indexOf("..") >= 0) {
+            return false;
+        }
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** PNG 8 字节魔数校验：89 50 4E 47 0D 0A 1A 0A。 */
+    private static boolean hasPngMagic(byte[] b) {
+        if (b == null || b.length < 8) {
+            return false;
+        }
+        int[] magic = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
+        for (int i = 0; i < magic.length; i++) {
+            if ((b[i] & 0xFF) != magic[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** 在主线程拉起系统图片分享面板，返回是否成功 startActivity。 */
+    private boolean launchImageShare(final Uri uri, final String chooserTitle) {
+        if (uri == null) {
+            return false;
+        }
+        final boolean[] launched = new boolean[] { false };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            doLaunchImageShare(uri, chooserTitle, launched);
+            return launched[0];
+        }
+        final CountDownLatch latch = new CountDownLatch(1);
+        boolean posted = main.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    doLaunchImageShare(uri, chooserTitle, launched);
+                } finally {
+                    latch.countDown();
+                }
+            }
+        });
+        if (!posted) {
+            return false;
+        }
+        try {
+            if (!latch.await(3000L, TimeUnit.MILLISECONDS)) {
+                return false;
+            }
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        return launched[0];
+    }
+
+    private void doLaunchImageShare(Uri uri, String chooserTitle, boolean[] launched) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
+        try {
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("image/png");
+            send.putExtra(Intent.EXTRA_STREAM, uri);
+            send.setClipData(ClipData.newRawUri("image", uri));
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            Intent chooser = Intent.createChooser(send, chooserTitle);
+            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            if (!(activity instanceof Activity)) {
+                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            }
+            activity.startActivity(chooser);
+            launched[0] = true;
+        } catch (Throwable ignored) {
         }
     }
 

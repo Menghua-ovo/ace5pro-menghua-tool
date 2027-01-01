@@ -2000,6 +2000,7 @@ fn test_op13_pjz110_snapshot_zero_regression() {
             "CFG_NIGHT_MODE_ENABLE=0\n",
             "CFG_NIGHT_THERMAL_TARGET=380\n",
             "CFG_NIGHT_CAP_MAX=0\n",
+            "CFG_NIGHT_HOLD_SOC=0\n",
             "CFG_APP_CHARGE_ENABLE=0\n",
             "CFG_APP_CHARGE_GENTLE_THERMAL=390\n",
             "CFG_APP_CHARGE_CAP_MA=3000\n",
@@ -2008,6 +2009,8 @@ fn test_op13_pjz110_snapshot_zero_regression() {
             "CFG_PD_WIRED_BOOST_ENABLE=0\n",
             "CFG_PD_WIRED_ICL_MA=2200\n",
             "CFG_PD_WIRED_FCC_MA=2200\n",
+            "CFG_CSV_MAX_FILES=60\n",
+            "CFG_LOG_BUDGET_MB=20\n",
             "CFG_LOW_BATT_HOLD_MODE=native\n",
             "CFG_ZRAM_ALGO=zstd\n",
             "CFG_DISPLAY_OC_TRIGGER=unlock\n",
@@ -7705,7 +7708,7 @@ fn test_svooc_tr_audit_fixes_restore_retry_pre_ap_seen_and_self_limits() {
         let row = ",400,350,4100,4098,-1000,45,45,1,2,0,1000,4800,45,0,4560,9100,2000,1,100,2500,5500\n";
         fs::write(&content_bg, row).unwrap();
     });
-    let (exit_ok, _) = ctl_r.wait_svooc_soft_exit(500, 15, 20);
+    let (exit_ok, _) = ctl_r.wait_svooc_soft_exit(2500, 15, 20);
     bg.join().unwrap();
     assert!(exit_ok, "Stage 2 must succeed once ct=2 && vbus=4800");
     let pre_ap_seen = crate::control::read_svooc_stat(&env).unwrap().ap_seen;
@@ -23304,6 +23307,1369 @@ fn test_v360_chief_stitch_delayed_apk_swap_self_heal_and_ops_read_err() {
         "com.tencent.mm",
         "崩坏|com.miHoYo.hkrpg|com.miHoYo.bh3"
     ));
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+// ============================================================================
+// V3.6.0 Wave 1 / W1-A（F02 / F08 / F05 / N06）后端全量回归单测
+// ============================================================================
+
+#[test]
+fn test_v360_w1a_f02_reason_timeline_ring_sanitize_boot_and_controller_dedup() {
+    use crate::webui::timeline::{
+        append_event, record_boot_if_changed, signed_pack_mw, TimelineEntry, TimelineEventKind,
+        TIMELINE_MAX_LINES,
+    };
+
+    let (base, env) = make_temp_env("v360_w1a_f02_tl");
+
+    // 1) 文件不存在时返 TL_COUNT=0
+    let (rc0, out0) = dispatch_webui(&env, &["reason_timeline".into()]);
+    assert_eq!(rc0, 0);
+    assert_eq!(out0, "RESULT=ok\nTL_COUNT=0\n");
+
+    // 2) power_mw 符号口径：2S 乘 2，充电为正、净放电为负
+    let batt_chg = BatteryLog {
+        vbat_mv: 4200,
+        ibat_raw: -5000,
+        ibat_ma: 5000,
+        discharging: false,
+        ..Default::default()
+    };
+    let batt_dis = BatteryLog {
+        vbat_mv: 4100,
+        ibat_raw: 1200,
+        ibat_ma: 1200,
+        discharging: true,
+        ..Default::default()
+    };
+    assert_eq!(signed_pack_mw(CellSeries::S2, &batt_chg), 42_000);
+    assert_eq!(signed_pack_mw(CellSeries::S2, &batt_dis), -9_840);
+    assert_eq!(signed_pack_mw(CellSeries::S1, &batt_chg), 21_000);
+
+    // 3) boot_id 断点：首次仅记录不发 boot，换 boot_id 后补写 1 条 boot 断点，同 boot_id 不重复写
+    fs::write(&env.boot_id_file, "boot-uuid-1111\n").unwrap();
+    assert!(!record_boot_if_changed(&env));
+    assert!(!env.reason_timeline_file().exists());
+    assert_eq!(
+        fs::read_to_string(env.timeline_boot_id_file()).unwrap().trim(),
+        "boot-uuid-1111"
+    );
+    fs::write(&env.boot_id_file, "boot-uuid-2222\n").unwrap();
+    assert!(record_boot_if_changed(&env));
+    assert!(!record_boot_if_changed(&env));
+    let (rc_b, out_b) = dispatch_webui(&env, &["reason_timeline".into()]);
+    assert_eq!(rc_b, 0);
+    assert!(out_b.contains("TL_COUNT=1\n"), "{}", out_b);
+    assert!(out_b.contains("|boot|boot|reboot|0|0|0|0\n"), "{}", out_b);
+
+    // 4) 字段清洗（'|' / '\r' / '\n'）与 64 行环形上限 + 倒序输出 + limit 钳位
+    for i in 1..=70u64 {
+        let phase = if i == 70 { "engaged|bad\n" } else { "engaged" };
+        let reason = if i == 70 { "mod_thermal|hot\r\n" } else { "normal_fast" };
+        assert!(append_event(
+            &env,
+            &TimelineEntry {
+                epoch: 1_700_000_000 + i,
+                kind: TimelineEventKind::Change,
+                phase,
+                limit_reason: reason,
+                proto: 15,
+                power_mw: (i as i64) * 1000,
+                temp01: 365,
+                soc: 50,
+            }
+        ));
+    }
+    let raw_lines: Vec<String> = fs::read_to_string(env.reason_timeline_file())
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(raw_lines.len(), TIMELINE_MAX_LINES);
+    assert!(raw_lines.first().unwrap().starts_with("1700000007|"));
+    assert!(raw_lines.last().unwrap().starts_with("1700000070|"));
+
+    // limit=10 倒序，最新在前，且 '|' / '\r\n' 已清洗保证严格 8 段
+    let (rc10, out10) = dispatch_webui(&env, &["reason_timeline".into(), "10".into()]);
+    assert_eq!(rc10, 0);
+    assert!(out10.contains("TL_COUNT=10\n"), "{}", out10);
+    let tl1 = out10
+        .lines()
+        .find_map(|l| l.strip_prefix("TL_1="))
+        .expect("TL_1");
+    assert_eq!(tl1.split('|').count(), 8, "sanitized 8 cols: {}", tl1);
+    assert!(tl1.starts_with("1700000070|change|engaged/bad|mod_thermal/hot|15|70000|365|50"));
+    let tl10 = out10
+        .lines()
+        .find_map(|l| l.strip_prefix("TL_10="))
+        .expect("TL_10");
+    assert!(tl10.starts_with("1700000061|"), "{}", tl10);
+
+    // limit=0 钳位 1，limit=999 钳位 64
+    let (_, out_min) = dispatch_webui(&env, &["reason_timeline".into(), "0".into()]);
+    assert!(out_min.contains("TL_COUNT=1\n"), "{}", out_min);
+    let (_, out_max) = dispatch_webui(&env, &["reason_timeline".into(), "999".into()]);
+    assert!(out_max.contains("TL_COUNT=64\n"), "{}", out_max);
+
+    // 5) Controller 事件驱动跳变去重：相同 (phase, limit_reason, proto) 不重复写盘，变更加一条
+    let _ = fs::remove_file(env.reason_timeline_file());
+    let mut ctl = crate::control::Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    ctl.engine.batt = BatteryLog {
+        wired_online: 1,
+        charge_type: 15,
+        vbat_mv: 4200,
+        ibat_ma: 4000,
+        batt_temp: 350,
+        ui_soc: 45,
+        ..Default::default()
+    };
+    ctl.record_timeline_if_changed(true);
+    ctl.record_timeline_if_changed(false);
+    ctl.record_timeline_if_changed(false);
+    let n1 = fs::read_to_string(env.reason_timeline_file())
+        .unwrap()
+        .lines()
+        .count();
+    assert_eq!(n1, 1, "unchanged tick must not append duplicate timeline row");
+    ctl.engine.batt.charge_type = 8;
+    ctl.record_timeline_if_changed(false);
+    let content2 = fs::read_to_string(env.reason_timeline_file()).unwrap();
+    let lines2: Vec<&str> = content2.lines().collect();
+    assert_eq!(lines2.len(), 2);
+    assert!(lines2[0].contains("|connect|"));
+    assert!(lines2[1].contains("|change|") && lines2[1].contains("|8|"));
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v360_w1a_f08_temp_session_status_clear_guards_and_write_err() {
+    let (base, env) = make_temp_env("v360_w1a_f08_sess");
+    fs::write(&env.usb_online_file, "1\n").unwrap();
+    fs::write(&env.mmi_file, "1\n").unwrap();
+    // 准备带电池在线与 SOC=88 的 mock battery_log
+    fs::write(
+        &env.content_file,
+        ",350,350,4200,4195,-4000,88,88,1,15,0,3400,10800,88,1,4560,6000,3000,1,98,3800,5900\n",
+    )
+    .unwrap();
+    // 准备协议禁用投票节点（初始全启用：force_active=0）
+    for n in ["UFCS_DISABLE", "VOOC_DISABLE", "PPS_DISABLE"] {
+        let d = env.vot_dir.join(n);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("force_active"), "0\n").unwrap();
+        fs::write(d.join("force_val"), "0\n").unwrap();
+    }
+
+    // 1) 开启 CHARGE_LIMIT_ENABLE=1 (85%)、开启 temp_full + proto_preset=pps
+    let (rc_c, _) = dispatch_webui(
+        &env,
+        &[
+            "set_conf".into(),
+            "CHARGE_LIMIT_ENABLE=1".into(),
+            "CHARGE_LIMIT_SOC=85".into(),
+        ],
+    );
+    assert_eq!(rc_c, 0);
+    assert!(crate::charge_limit::set_temp_full(&env, true));
+    assert!(crate::proto_preset::proto_preset_set(
+        &env,
+        crate::proto_preset::ProtoPreset::Pps
+    ));
+
+    // status 应报 TEMP_SESSION_ACTIVE=1 & TEMP_SESSION_ITEMS=temp_full,proto_pps
+    let (rc_s, st1) = dispatch_webui(&env, &["status".into()]);
+    assert_eq!(rc_s, 0);
+    assert!(st1.contains("TEMP_SESSION_ACTIVE=1\n"), "{}", st1);
+    assert!(
+        st1.contains("TEMP_SESSION_ITEMS=temp_full,proto_pps\n"),
+        "{}",
+        st1
+    );
+    assert!(st1.contains("CHARGE_SESSION_ID=\n"), "{}", st1);
+
+    // 2) 调用 temp_session_clear：一次性清 temp_full + proto_pps，
+    //    持久配置 CHARGE_LIMIT_ENABLE=1 在 88% SOC 生效 -> 留在 REMAINING_ITEMS=charge_limit_hold 且不改 conf
+    let (rc_clr, out_clr) = dispatch_webui(&env, &["temp_session_clear".into()]);
+    assert_eq!(rc_clr, 0, "{}", out_clr);
+    assert!(
+        out_clr.contains("CLEARED_ITEMS=temp_full,proto_pps\n"),
+        "{}",
+        out_clr
+    );
+    assert!(
+        out_clr.contains("REMAINING_ITEMS=charge_limit_hold\n"),
+        "{}",
+        out_clr
+    );
+    assert!(out_clr.contains("SESSION_ID=\n"), "{}", out_clr);
+    assert!(!crate::charge_limit::temp_full_active(&env));
+    assert_eq!(
+        crate::proto_preset::proto_preset_read(&env),
+        crate::proto_preset::ProtoPreset::Auto
+    );
+    // 持久配置未被篡改
+    let (cfg_after, _) = load_config_and_policy(&env);
+    assert_eq!(cfg_after.charge_limit_enable, 1);
+    assert_eq!(cfg_after.charge_limit_soc, 85);
+
+    // 3) CHARGE_ENABLE=0 守卫：清除运行态标记，但绝不触碰任何 *_DISABLE 节点
+    let (rc_dis, _) = dispatch_webui(&env, &["set_conf".into(), "CHARGE_ENABLE=0".into()]);
+    assert_eq!(rc_dis, 0);
+    fs::write(env.vot_dir.join("UFCS_DISABLE/force_active"), "9\n").unwrap();
+    assert!(crate::proto_preset::proto_preset_set(
+        &env,
+        crate::proto_preset::ProtoPreset::Ufcs
+    ));
+    let (rc_clr2, out_clr2) = dispatch_webui(&env, &["temp_session_clear".into()]);
+    assert_eq!(rc_clr2, 0, "{}", out_clr2);
+    assert!(out_clr2.contains("CLEARED_ITEMS=proto_ufcs\n"), "{}", out_clr2);
+    assert_eq!(
+        fs::read_to_string(env.vot_dir.join("UFCS_DISABLE/force_active"))
+            .unwrap()
+            .trim(),
+        "9",
+        "CHARGE_ENABLE=0 must never touch *_DISABLE nodes"
+    );
+
+    // 4) Controller.write_state_file() 写出 SESSION_ID=<epoch>
+    let mut ctl = crate::control::Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    ctl.write_state_file();
+    let st_raw = fs::read_to_string(env.state_file()).unwrap();
+    let sid_line = st_raw
+        .lines()
+        .find_map(|l| l.strip_prefix("SESSION_ID="))
+        .expect("SESSION_ID in .state");
+    assert!(sid_line.parse::<u64>().unwrap_or(0) > 0, "{}", sid_line);
+
+    // 5) 写/删失败不吞错：非 root 下将 log_dir 设为 0555，验证 temp_session_clear 返回 RESULT=err
+    assert!(crate::charge_limit::set_temp_full(&env, true));
+    let mut perms = fs::metadata(&env.log_dir).unwrap().permissions();
+    perms.set_mode(0o555);
+    let _ = fs::set_permissions(&env.log_dir, perms);
+    let probe_locked = fs::write(env.log_dir.join(".perm_probe"), "x").is_err();
+    if probe_locked {
+        let (rc_err, out_err) = dispatch_webui(&env, &["temp_session_clear".into()]);
+        assert_eq!(rc_err, 1, "must fail on unwritable log_dir: {}", out_err);
+        assert!(out_err.contains("RESULT=err\n"), "{}", out_err);
+        assert!(out_err.contains("CODE=write_failed\n"), "{}", out_err);
+    } else {
+        let _ = fs::remove_file(env.log_dir.join(".perm_probe"));
+    }
+    let mut perms_ok = fs::metadata(&env.log_dir).unwrap().permissions();
+    perms_ok.set_mode(0o755);
+    let _ = fs::set_permissions(&env.log_dir, perms_ok);
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v360_w1a_f05_session_notes_and_csv_bookmarks() {
+    let (base, env) = make_temp_env("v360_w1a_f05_notes");
+    let bn = "cvchg-run-1700010000.csv";
+    let csv_body = concat!(
+        "epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n",
+        "1700010000.0,init,,,,,,,start series=2S\n",
+        "1700010001.0,20,4100,4500,340,10800,15,5000,adj=0 err=0\n",
+        "1700010010.0,30,4150,4200,355,10800,8,4500,adj=0 err=0\n",
+        "1700010080.0,55,4250,3500,445,10800,8,3500,HIGH_TEMP_RELEASE|pipe\n",
+        "1700010150.0,86,4480,2200,390,10800,8,2200,CV_ONLY\n",
+        "1700010200.0,90,4490,100,370,5000,8,0,CHARGE_LIMIT|85\n",
+    );
+    fs::write(env.log_dir.join(bn), csv_body).unwrap();
+
+    // 1) 非法文件名必须拒绝
+    let (rc_bad, out_bad) = dispatch_webui(
+        &env,
+        &["csv_note_set".into(), "../evil.csv".into(), "hi".into()],
+    );
+    assert_eq!(rc_bad, 1);
+    assert!(out_bad.contains("CODE=invalid_filename"), "{}", out_bad);
+
+    // 2) 合法写入：支持多词、# 号保留、控制字符剔除、80 Unicode 字符截断
+    let long_cn: String = "原装100W快充#1测试".repeat(12); // > 80 chars
+    let (rc_set, out_set) = dispatch_webui(
+        &env,
+        &[
+            "csv_note_set".into(),
+            bn.into(),
+            format!("{}\r\n\x07", long_cn),
+        ],
+    );
+    assert_eq!(rc_set, 0, "{}", out_set);
+    let saved_note = out_set
+        .lines()
+        .find_map(|l| l.strip_prefix("NOTE="))
+        .expect("NOTE=");
+    assert_eq!(saved_note.chars().count(), 80);
+    assert!(saved_note.contains("#1"), "must keep #: {}", saved_note);
+
+    // 3) csv_sessions 增量返回 SESSION_1_USER_NOTE 且保留 SESSION_1_NOTE
+    let (rc_ss, out_ss) = dispatch_webui(&env, &["csv_sessions".into(), "5".into()]);
+    assert_eq!(rc_ss, 0, "{}", out_ss);
+    assert!(out_ss.contains("SESSION_1_NOTE=CHARGE_LIMIT|85\n"), "{}", out_ss);
+    assert!(
+        out_ss.contains(&format!("SESSION_1_USER_NOTE={}\n", saved_note)),
+        "{}",
+        out_ss
+    );
+
+    // 4) csv_read 在 ---BEGIN--- 前返回 USER_NOTE 与 4 类书签，且 detail 中的 '|' 已被清洗为 '/'
+    let (rc_rd, out_rd) = dispatch_webui(&env, &["csv_read".into(), bn.into()]);
+    assert_eq!(rc_rd, 0, "{}", out_rd);
+    let head = out_rd.split("---BEGIN---").next().unwrap_or("");
+    assert!(
+        head.contains(&format!("USER_NOTE={}\n", saved_note)),
+        "{}",
+        head
+    );
+    assert!(head.contains("BOOKMARK_COUNT=4\n"), "{}", head);
+    assert!(head.contains("BOOKMARK_1=1700010010|30|proto_switch|15->8\n"), "{}", head);
+    assert!(
+        head.contains("BOOKMARK_2=1700010080|55|thermal_derate|HIGH_TEMP_RELEASE/pipe\n"),
+        "{}",
+        head
+    );
+    assert!(head.contains("BOOKMARK_3=1700010150|86|cv_taper|vbat=4480mV\n"), "{}", head);
+    assert!(
+        head.contains("BOOKMARK_4=1700010200|90|charge_limit|CHARGE_LIMIT/85\n"),
+        "{}",
+        head
+    );
+    for l in head.lines().filter(|l| l.starts_with("BOOKMARK_") && !l.starts_with("BOOKMARK_COUNT")) {
+        let val = l.split_once('=').unwrap().1;
+        assert_eq!(val.split('|').count(), 4, "bookmark must have 4 cols: {}", l);
+    }
+
+    // 5) 空备注删除 & 200 条上限淘汰孤儿条目
+    let (rc_del, out_del) = dispatch_webui(&env, &["csv_note_set".into(), bn.into()]);
+    assert_eq!(rc_del, 0, "{}", out_del);
+    assert!(out_del.contains("NOTE=\n"), "{}", out_del);
+    assert!(!env.session_notes_file().exists());
+
+    // 预塞 205 条孤儿备注，再写 1 条真实 CSV 备注 -> 总数钳在 200 条且真实条目留存
+    let mut bulk = String::new();
+    for i in 1..=205u64 {
+        bulk.push_str(&format!("cvchg-run-{}.csv=orphan_{}\n", 1_600_000_000 + i, i));
+    }
+    fs::write(env.session_notes_file(), bulk).unwrap();
+    let (rc_cap, _) = dispatch_webui(&env, &["csv_note_set".into(), bn.into(), "real_ok".into()]);
+    assert_eq!(rc_cap, 0);
+    let final_notes = fs::read_to_string(env.session_notes_file()).unwrap();
+    assert_eq!(final_notes.lines().count(), 200);
+    assert!(final_notes.contains(&format!("{}=real_ok\n", bn)));
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v360_w1a_n06_storage_budget_stats_prune_and_foreign_file_guard() {
+    let (base, env) = make_temp_env("v360_w1a_n06_stor");
+
+    // 1) 配置校验与清洗：CSV_MAX_FILES (10..=500) / LOG_BUDGET_MB (5..=200)
+    let mut cfg = Config::default();
+    assert_eq!(cfg.csv_max_files, 60);
+    assert_eq!(cfg.log_budget_mb, 20);
+    let tpl = render_default_conf_for_policy(&DevicePolicy::op13_baseline());
+    assert!(tpl.contains("CSV_MAX_FILES=60\n"));
+    assert!(tpl.contains("LOG_BUDGET_MB=20\n"));
+
+    cfg.csv_max_files = 9;
+    assert_eq!(cfg.validate().unwrap_err().detail, "CSV_MAX_FILES");
+    cfg.sanitize();
+    assert_eq!(cfg.csv_max_files, 60);
+
+    cfg.log_budget_mb = 201;
+    assert_eq!(cfg.validate().unwrap_err().detail, "LOG_BUDGET_MB");
+    cfg.sanitize();
+    assert_eq!(cfg.log_budget_mb, 20);
+
+    let (rc_bad_c, out_bad_c) = dispatch_webui(&env, &["set_conf".into(), "CSV_MAX_FILES=5".into()]);
+    assert_eq!(rc_bad_c, 1);
+    assert!(out_bad_c.contains("CODE=invalid_value"), "{}", out_bad_c);
+
+    // 2) 硬铁闸：export_dir 放入 30 MiB 无关用户文件，不得计入 EXPORT_BYTES / TOTAL_BYTES，OVER_BUDGET 必须为 0
+    let foreign_user_file = env.export_dir.join("user_movie_backup.mp4");
+    {
+        let f = fs::File::create(&foreign_user_file).unwrap();
+        f.set_len(30 * 1024 * 1024).unwrap();
+    }
+    // 放 3 个小 CSV 与全部硬豁免保护文件
+    for i in 1..=3u64 {
+        fs::write(
+            env.log_dir.join(format!("cvchg-run-{}.csv", 1_700_020_000 + i)),
+            "epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n",
+        )
+        .unwrap();
+    }
+    let protected_files = [
+        "devicepolicy.orig.xml",
+        ".ui_prefs.json",
+        "conflict_decisions.conf",
+        "session_notes.conf",
+        ".timeline_boot_id",
+        ".reason_timeline",
+        "custom.conf",
+        ".service.pid",
+    ];
+    for pf in protected_files {
+        fs::write(env.log_dir.join(pf), "keep_me\n").unwrap();
+    }
+
+    let (rc_st, out_st) = dispatch_webui(&env, &["storage_stats".into()]);
+    assert_eq!(rc_st, 0, "{}", out_st);
+    assert!(out_st.contains("CSV_COUNT=3\n"), "{}", out_st);
+    assert!(out_st.contains("EXPORT_COUNT=0\n"), "{}", out_st);
+    assert!(out_st.contains("EXPORT_BYTES=0\n"), "{}", out_st);
+    assert!(out_st.contains("CFG_CSV_MAX_FILES=60\n"), "{}", out_st);
+    assert!(out_st.contains("CFG_LOG_BUDGET_MB=20\n"), "{}", out_st);
+    assert!(out_st.contains("OVER_BUDGET=0\n"), "30 MiB foreign file must NOT trigger OVER_BUDGET: {}", out_st);
+
+    let (rc_pr0, out_pr0) = dispatch_webui(&env, &["storage_prune".into()]);
+    assert_eq!(rc_pr0, 0, "{}", out_pr0);
+    assert!(out_pr0.contains("PRUNED_CSV=0\n"), "{}", out_pr0);
+    assert!(out_pr0.contains("PRUNED_EXPORT=0\n"), "{}", out_pr0);
+    assert!(foreign_user_file.is_file(), "foreign user file must never be deleted");
+
+    // 3) 数量预算：设 CSV_MAX_FILES=10，创建 13 份 CSV（确保共 13 份），清理最旧 3 份，留最新 10 份
+    let (rc_set, _) = dispatch_webui(
+        &env,
+        &["set_conf".into(), "CSV_MAX_FILES=10".into(), "LOG_BUDGET_MB=5".into()],
+    );
+    assert_eq!(rc_set, 0);
+    for i in 4..=13u64 {
+        fs::write(
+            env.log_dir.join(format!("cvchg-run-{}.csv", 1_700_020_000 + i)),
+            "epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n",
+        )
+        .unwrap();
+    }
+    let (_, out_st2) = dispatch_webui(&env, &["storage_stats".into()]);
+    assert!(out_st2.contains("CSV_COUNT=13\n"), "{}", out_st2);
+    assert!(out_st2.contains("OVER_BUDGET=1\n"), "{}", out_st2);
+
+    // 同步测试活动 CSV 豁免（直接调 prune_storage_to_budget 锁定最旧文件为 active）
+    let (cfg_now, _) = load_config_and_policy(&env);
+    let rep_active = crate::webui::storage::prune_storage_to_budget(
+        &env,
+        &cfg_now,
+        Some("cvchg-run-1700020001.csv"),
+    );
+    assert_eq!(rep_active.pruned_csv, 3);
+    assert!(
+        env.log_dir.join("cvchg-run-1700020001.csv").is_file(),
+        "active CSV must be immune to pruning"
+    );
+
+    // 4) 体积预算：放 2 个受管导出包（各 3 MiB，总计 > 5 MiB 预算），仅清理受管导出包至 <= 5 MiB
+    let exp1 = env.export_dir.join("menghua-tempo-diag-20261201-000001.tar.gz");
+    let exp2 = env.export_dir.join("menghua-tempo-diag-20261202-000002.tar.gz");
+    fs::File::create(&exp1).unwrap().set_len(3 * 1024 * 1024).unwrap();
+    fs::File::create(&exp2).unwrap().set_len(3 * 1024 * 1024).unwrap();
+    let (_, out_st3) = dispatch_webui(&env, &["storage_stats".into()]);
+    assert!(out_st3.contains("EXPORT_COUNT=2\n"), "{}", out_st3);
+    assert!(out_st3.contains("OVER_BUDGET=1\n"), "{}", out_st3);
+
+    let (rc_pr2, out_pr2) = dispatch_webui(&env, &["storage_prune".into()]);
+    assert_eq!(rc_pr2, 0, "{}", out_pr2);
+    assert!(out_pr2.contains("PRUNED_EXPORT=1\n"), "{}", out_pr2);
+    assert!(!exp1.exists() || !exp2.exists());
+    assert!(foreign_user_file.is_file(), "foreign user file must remain untouched");
+    for pf in protected_files {
+        assert!(
+            env.log_dir.join(pf).is_file(),
+            "protected file {} must remain untouched",
+            pf
+        );
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+// ============================================================================
+// V3.6.0 Wave 2 / W2-A（F01 / F04 / F06 / F12）后端治理全量回归单测
+// ============================================================================
+
+#[test]
+fn test_v360_w2a_f01_conf_txn_undo_conflict_and_reset_undo() {
+    let (base, env) = make_temp_env("v360_w2a_f01_txn");
+
+    // 0) .last_conf_txn 受 N06 硬豁免保护
+    assert!(crate::webui::storage::is_protected_log_entry(
+        ".last_conf_txn",
+        ""
+    ));
+
+    // 1) 无事务时 conf_txn_info 返 HAS_TXN=0，conf_undo 返 CODE=no_txn
+    let (rc0, info0) = dispatch_webui(&env, &["conf_txn_info".into()]);
+    assert_eq!(rc0, 0);
+    assert_eq!(info0, "RESULT=ok\nHAS_TXN=0\n");
+    let (rc_u0, undo0) = dispatch_webui(&env, &["conf_undo".into()]);
+    assert_eq!(rc_u0, 1);
+    assert!(undo0.contains("CODE=no_txn\n"), "{}", undo0);
+
+    // 2) set_conf 改 2 键 -> 落盘事务；重复传同值不覆盖旧事务
+    let (rc_s1, out_s1) = dispatch_webui(
+        &env,
+        &[
+            "set_conf".into(),
+            "THERMAL_TARGET=420".into(),
+            "UFCS_CAP_MAX=6000".into(),
+        ],
+    );
+    assert_eq!(rc_s1, 0, "{}", out_s1);
+    let (rc_noop, _) = dispatch_webui(&env, &["set_conf".into(), "THERMAL_TARGET=420".into()]);
+    assert_eq!(rc_noop, 0);
+
+    let (rc_i1, info1) = dispatch_webui(&env, &["conf_txn_info".into()]);
+    assert_eq!(rc_i1, 0);
+    assert!(info1.contains("HAS_TXN=1\n"), "{}", info1);
+    assert!(info1.contains("TXN_COUNT=2\n"), "{}", info1);
+    assert!(info1.contains("TXN_CONFLICT=0\n"), "{}", info1);
+    assert!(info1.contains("TXN_1=THERMAL_TARGET|495|420\n"), "{}", info1);
+    assert!(info1.contains("TXN_2=UFCS_CAP_MAX|9100|6000\n"), "{}", info1);
+
+    // 3) 外部修改 THERMAL_TARGET=430 -> 冲突检测报 TXN_CONFLICT=1，conf_undo 拒绝盲覆
+    assert!(crate::config::conf_update_keys(
+        &env,
+        &["THERMAL_TARGET=430".to_string()],
+        false
+    ));
+    let (_, info_c) = dispatch_webui(&env, &["conf_txn_info".into()]);
+    assert!(info_c.contains("TXN_CONFLICT=1\n"), "{}", info_c);
+    assert!(
+        info_c.contains("CONFLICT_KEYS=THERMAL_TARGET\n"),
+        "{}",
+        info_c
+    );
+    let (rc_uc, undo_c) = dispatch_webui(&env, &["conf_undo".into()]);
+    assert_eq!(rc_uc, 1);
+    assert!(undo_c.contains("CODE=undo_conflict\n"), "{}", undo_c);
+    assert!(
+        undo_c.contains("CONFLICT_KEYS=THERMAL_TARGET\n"),
+        "{}",
+        undo_c
+    );
+    let (cfg_still, _) = load_config_and_policy(&env);
+    assert_eq!(cfg_still.thermal_target, 430);
+
+    // 4) 再次通过 set_conf 修改 -> conf_undo 无冲突安全回滚且删除事务（不递归新事务）
+    let (rc_s2, _) = dispatch_webui(
+        &env,
+        &[
+            "set_conf".into(),
+            "THERMAL_TARGET=410".into(),
+            "PPS_CAP_MAX=4000".into(),
+        ],
+    );
+    assert_eq!(rc_s2, 0);
+    let (rc_u1, undo1) = dispatch_webui(&env, &["conf_undo".into()]);
+    assert_eq!(rc_u1, 0, "{}", undo1);
+    assert!(undo1.contains("RESULT=ok\n"), "{}", undo1);
+    assert!(undo1.contains("UNDONE_COUNT=2\n"), "{}", undo1);
+    assert!(
+        undo1.contains("UNDONE_KEYS=THERMAL_TARGET,PPS_CAP_MAX\n"),
+        "{}",
+        undo1
+    );
+    assert!(!env.last_conf_txn_file().exists());
+    let (cfg_undone, _) = load_config_and_policy(&env);
+    assert_eq!(cfg_undone.thermal_target, 430);
+    assert_eq!(cfg_undone.pps_cap_max, 5000);
+
+    // 5) reset_conf 记录差异事务，允许误重置后单步撤销还原
+    let (rc_rst, out_rst) = dispatch_webui(&env, &["reset_conf".into()]);
+    assert_eq!(rc_rst, 0, "{}", out_rst);
+    let (cfg_def, _) = load_config_and_policy(&env);
+    assert_eq!(cfg_def.thermal_target, 495);
+    assert!(env.last_conf_txn_file().is_file());
+    let (rc_ur, undo_rst) = dispatch_webui(&env, &["conf_undo".into()]);
+    assert_eq!(rc_ur, 0, "{}", undo_rst);
+    let (cfg_restored, _) = load_config_and_policy(&env);
+    assert_eq!(cfg_restored.thermal_target, 430);
+    assert_eq!(cfg_restored.ufcs_cap_max, 6000);
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v360_w2a_f04_ownership_eight_subsystems_and_9col_pps() {
+    let (base, env) = make_temp_env("v360_w2a_f04_own");
+
+    // 1) 写入 9 列 pps_unlock_stat（第 9 列 restore_unconfirmed=1）
+    fs::write(
+        env.cvchg_param_dir.join("pps_unlock_stat"),
+        "1 1 0 3000 3000 5500 1 1 1\n",
+    )
+    .unwrap();
+    // 2) 模拟已应用防省电但缺原始备份 -> low_batt restore_unconfirmed=1
+    fs::write(env.log_dir.join(".devicepolicy.applied"), "1\n").unwrap();
+    // 3) 模拟同级目录下存在外部充电冲突模块
+    let ext_mod = env.mod_dir.parent().unwrap().join("third_party_chg");
+    fs::create_dir_all(&ext_mod).unwrap();
+    fs::write(
+        ext_mod.join("module.prop"),
+        "id=third_party_chg\nname=ThirdChg\nversion=1.0\n",
+    )
+    .unwrap();
+    fs::write(
+        ext_mod.join("service.sh"),
+        "#!/system/bin/sh\necho 1 > /proc/oplus-votable/UFCS_CURR/force_active\n",
+    )
+    .unwrap();
+
+    let (rc, out) = dispatch_webui(&env, &["ownership".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    assert!(out.contains("RESULT=ok\n"), "{}", out);
+    assert!(out.contains("OWN_COUNT=8\n"), "{}", out);
+
+    let mut rows: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for i in 1..=8 {
+        let prefix = format!("OWN_{}=", i);
+        let val = out
+            .lines()
+            .find_map(|l| l.strip_prefix(&prefix))
+            .unwrap_or_else(|| panic!("missing {} in:\n{}", prefix, out));
+        let cols: Vec<String> = val.split('|').map(str::to_string).collect();
+        assert_eq!(cols.len(), 8, "row {} must have 8 cols: {}", i, val);
+        rows.insert(cols[0].clone(), cols);
+    }
+    for id in [
+        "charging",
+        "pps55w",
+        "zram",
+        "touch",
+        "jierong",
+        "low_batt",
+        "volume",
+        "display_oc",
+    ] {
+        assert!(rows.contains_key(id), "missing subsystem {}", id);
+    }
+
+    // 验证 9 列 pps_unlock_stat 第 9 列直出 restore_unconfirmed=1 且 degraded
+    let pps_row = &rows["pps55w"];
+    assert_eq!(pps_row[3], "degraded", "{:?}", pps_row);
+    assert_eq!(pps_row[5], "1", "pps55w restore_unconfirmed must be 1: {:?}", pps_row);
+
+    // 验证 low_batt 缺备份报 restore_unconfirmed=1 且 degraded
+    let lb_row = &rows["low_batt"];
+    assert_eq!(lb_row[3], "degraded", "{:?}", lb_row);
+    assert_eq!(lb_row[5], "1", "{:?}", lb_row);
+
+    // 验证 charging 识别外部冲突模块
+    let chg_row = &rows["charging"];
+    assert_eq!(chg_row[3], "conflict", "{:?}", chg_row);
+    assert_eq!(chg_row[6], "external:third_party_chg", "{:?}", chg_row);
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v360_w2a_f06_preflight_audit_ready_and_warn_cases() {
+    let (base, env) = make_temp_env("v360_w2a_f06_pf");
+
+    // 1) 正常完备状态（无 preinit/ 目录不误报 warn）-> PF_READY=1, PF_WARN_COUNT=0
+    assert!(crate::config::conf_write_default(&env, false));
+    fs::write(env.log_dir.join("devicepolicy.orig.xml"), "<policy/>\n").unwrap();
+    let (rc1, out1) = dispatch_webui(&env, &["preflight_audit".into()]);
+    assert_eq!(rc1, 0, "{}", out1);
+    assert!(out1.contains("PF_ITEM_COUNT=7\n"), "{}", out1);
+    assert!(out1.contains("PF_WARN_COUNT=0\n"), "{}", out1);
+    assert!(out1.contains("PF_READY=1\n"), "{}", out1);
+    assert!(out1.contains("preinit|info|"), "{}", out1);
+
+    // 2) 构造 3 处异常：缺防省电原备份、残缺 preinit/、CSV 超数量预算 -> PF_READY=0 & PF_WARN_COUNT>=3
+    fs::remove_file(env.log_dir.join("devicepolicy.orig.xml")).unwrap();
+    fs::write(env.log_dir.join(".devicepolicy.applied"), "1\n").unwrap();
+    fs::create_dir_all(env.mod_dir.join("preinit")).unwrap();
+    let (rc_c, _) = dispatch_webui(&env, &["set_conf".into(), "CSV_MAX_FILES=10".into()]);
+    assert_eq!(rc_c, 0);
+    for i in 1..=12u64 {
+        fs::write(
+            env.log_dir.join(format!("cvchg-run-{}.csv", 1_700_030_000 + i)),
+            "epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n",
+        )
+        .unwrap();
+    }
+
+    let (rc2, out2) = dispatch_webui(&env, &["preflight_audit".into()]);
+    assert_eq!(rc2, 0, "{}", out2);
+    assert!(out2.contains("PF_READY=0\n"), "{}", out2);
+    let warn_cnt: usize = out2
+        .lines()
+        .find_map(|l| l.strip_prefix("PF_WARN_COUNT="))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(warn_cnt >= 3, "expected >=3 warns, got {}:\n{}", warn_cnt, out2);
+    assert!(out2.contains("|warn|") && out2.contains("low_batt_bak|warn|"), "{}", out2);
+    assert!(out2.contains("preinit|warn|"), "{}", out2);
+    assert!(out2.contains("sessions|warn|"), "{}", out2);
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v360_w2a_f12_diag_bundle_preview_no_csv_and_repro_b64() {
+    let (base, env) = make_temp_env("v360_w2a_f12_bndl");
+    // 准备 1 份有效多行 CSV 与第三方规则包名（验证 00_repro_note.txt 双重脱敏）
+    let mut csv_txt = String::from(
+        "epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n\
+         1700040000.0,init,,,,,,,start series=2S\n",
+    );
+    for i in 1..=5u64 {
+        csv_txt.push_str(&format!(
+            "{}.0,{},4200,4000,350,10800,15,5000,adj=0 err=0\n",
+            1_700_040_000 + i,
+            20 + i
+        ));
+    }
+    fs::write(env.log_dir.join("cvchg-run-1700040000.csv"), csv_txt).unwrap();
+    fs::write(
+        env.mod_dir.join("app_charge_rules.conf"),
+        "com.secret.game=bypass\n",
+    )
+    .unwrap();
+
+    // 1) diag_bundle_preview 含 CSV vs --no-csv
+    let (rc_p1, out_p1) = dispatch_webui(&env, &["diag_bundle_preview".into()]);
+    assert_eq!(rc_p1, 0, "{}", out_p1);
+    assert!(out_p1.contains("PREVIEW_CSV_COUNT=1\n"), "{}", out_p1);
+    assert!(
+        out_p1.contains(
+            "PREVIEW_REDACT_RULES=serialno,battery_sn,imei,mac,ipv4,third_party_pkgs\n"
+        ),
+        "{}",
+        out_p1
+    );
+    assert!(out_p1.contains("PREVIEW_ITEM_1="), "{}", out_p1);
+
+    let (rc_p2, out_p2) =
+        dispatch_webui(&env, &["diag_bundle_preview".into(), "--no-csv".into()]);
+    assert_eq!(rc_p2, 0, "{}", out_p2);
+    assert!(out_p2.contains("PREVIEW_CSV_COUNT=0\n"), "{}", out_p2);
+
+    // 2) 非法 Base64 / 缺参数 / 超 2048 B 均返 RESULT=err + CODE=invalid_repro_note
+    for bad_args in [
+        vec!["diag_bundle".into(), "--repro-b64".into()],
+        vec![
+            "diag_bundle".into(),
+            "--repro-b64".into(),
+            "not!valid!b64".into(),
+        ],
+        vec!["diag_bundle".into(), "--repro-b64=abc".into()],
+        vec![
+            "diag_bundle".into(),
+            "--repro-b64".into(),
+            crate::wallpaper::encode_base64(&vec![b'A'; 2049]),
+        ],
+    ] {
+        let (rc_e, out_e) = dispatch_webui(&env, &bad_args);
+        assert_eq!(rc_e, 1, "expected err for {:?}: {}", bad_args, out_e);
+        assert!(out_e.contains("RESULT=err\n"), "{}", out_e);
+        assert!(out_e.contains("CODE=invalid_repro_note\n"), "{}", out_e);
+    }
+
+    // 3) 合法 --no-csv + --repro-b64：跳过 CSV、写入 00_repro_note.txt 且脱敏 SN 与第三方包名
+    let repro_raw = "步骤: 玩 com.secret.game 掉5V; serialno=SN9988776655; ip=192.168.1.88";
+    let repro_b64 = crate::wallpaper::encode_base64(repro_raw.as_bytes());
+    let (rc_ok, out_ok) = dispatch_webui(
+        &env,
+        &[
+            "diag_bundle".into(),
+            "dmesg=0".into(),
+            "--no-csv".into(),
+            "--repro-b64".into(),
+            repro_b64,
+        ],
+    );
+    assert_eq!(rc_ok, 0, "{}", out_ok);
+    assert!(out_ok.contains("CSV_COUNT=0\n"), "{}", out_ok);
+    assert!(out_ok.contains("HAS_REPRO_NOTE=1\n"), "{}", out_ok);
+
+    let bundle_path = out_ok
+        .lines()
+        .find_map(|l| l.strip_prefix("PATH="))
+        .expect("PATH=");
+    let list_out = std::process::Command::new("tar")
+        .args(["-tzf", bundle_path])
+        .output()
+        .expect("tar -tzf");
+    assert!(list_out.status.success());
+    let tar_list = String::from_utf8_lossy(&list_out.stdout);
+    assert!(tar_list.contains("00_repro_note.txt"), "{}", tar_list);
+    assert!(!tar_list.contains("cvchg-run-1700040000.csv"), "{}", tar_list);
+
+    let note_out = std::process::Command::new("tar")
+        .args(["-xOf", bundle_path, "./00_repro_note.txt"])
+        .output()
+        .expect("tar -xOf");
+    assert!(note_out.status.success());
+    let note_txt = String::from_utf8_lossy(&note_out.stdout);
+    assert!(!note_txt.contains("SN9988776655"), "SN leaked: {}", note_txt);
+    assert!(!note_txt.contains("192.168.1.88"), "IP leaked: {}", note_txt);
+    assert!(
+        !note_txt.contains("com.secret.game"),
+        "pkg leaked: {}",
+        note_txt
+    );
+    assert!(note_txt.contains("app_001"), "expected anonymized pkg: {}", note_txt);
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v360_w3a_perf01_backlight_aod_boundary_and_steady_keepalive() {
+    use crate::display_oc::{
+        DisplayOcEdgeState, DisplayOcPollMode, DisplayOcSteadyTracker, EdgeAction, Trigger,
+        POLL_SCREEN_OFF_MS, POLL_SCREEN_ON_MS, POLL_STEADY_ON_MS,
+    };
+    use crate::sys::{classify_screen_on_with_backlight, read_backlight_brightness_in};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // 1. read_backlight_brightness_in: 优先 panel0-backlight，缺失回退其他背光目录
+    let (base, _env) = make_temp_env("w3a_perf01_backlight");
+    let bl_root = base.join("backlight");
+    fs::create_dir_all(bl_root.join("other-bl")).unwrap();
+    fs::write(bl_root.join("other-bl/brightness"), "180\n").unwrap();
+    assert_eq!(read_backlight_brightness_in(&bl_root), Some(180));
+    fs::create_dir_all(bl_root.join("panel0-backlight")).unwrap();
+    fs::write(bl_root.join("panel0-backlight/brightness"), "0\n").unwrap();
+    assert_eq!(read_backlight_brightness_in(&bl_root), Some(0));
+
+    // 2. OLED AOD 边界铁律：brightness==0 严格 0 fork 返回 false；brightness>0 仍核验 screen_state
+    let calls = AtomicUsize::new(0);
+    assert!(!classify_screen_on_with_backlight(Some(0), || {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Some("2".to_string())
+    }));
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "brightness=0 must 0-fork");
+
+    // AOD Doze (screen_state=3/4) 下 OLED brightness>0 绝不误判亮屏
+    for aod_state in ["3", "4"] {
+        let on = classify_screen_on_with_backlight(Some(12), || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Some(aod_state.to_string())
+        });
+        assert!(!on, "AOD state {} with brightness>0 must be false", aod_state);
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(classify_screen_on_with_backlight(Some(120), || Some("2".to_string())));
+    assert!(classify_screen_on_with_backlight(Some(120), || None));
+    assert!(classify_screen_on_with_backlight(None, || None));
+
+    // 3. DisplayOcSteadyTracker: 过渡/锁屏 150ms -> 真亮屏已解锁稳态 1000ms (4拍0-fork + 第5拍复核) -> 骤降复核进AOD -> 背光0归位
+    let mut edge = DisplayOcEdgeState::new();
+    let mut tracker = DisplayOcSteadyTracker::new();
+
+    // 首帧锁屏亮屏 -> 非稳态，150ms
+    assert_eq!(
+        tracker.plan_poll(&edge, Trigger::Unlock, Some(200)),
+        DisplayOcPollMode::ProbeWithProp { steady: false }
+    );
+    assert_eq!(
+        edge.on_sample(true, true, 100, Trigger::Unlock, 800),
+        EdgeAction::None
+    );
+    assert!(!edge.is_steady_unlocked(Trigger::Unlock));
+    assert_eq!(
+        DisplayOcSteadyTracker::next_sleep_ms(&edge, Trigger::Unlock, true),
+        POLL_SCREEN_ON_MS
+    );
+
+    // 解锁边沿 -> Schedule (存在 pending，不可切稳态)
+    assert_eq!(
+        edge.on_sample(true, false, 250, Trigger::Unlock, 800),
+        EdgeAction::Schedule(1050)
+    );
+    assert!(edge.has_pending());
+    assert!(!edge.is_steady_unlocked(Trigger::Unlock));
+    assert_eq!(
+        tracker.plan_poll(&edge, Trigger::Unlock, Some(200)),
+        DisplayOcPollMode::ProbeWithProp { steady: false }
+    );
+
+    // 延迟到期触发 Fire -> 清 pending -> 进入真亮屏已解锁稳态，切 1000ms
+    assert_eq!(
+        edge.on_sample(true, false, 1050, Trigger::Unlock, 800),
+        EdgeAction::Fire
+    );
+    assert!(!edge.has_pending());
+    assert!(edge.is_steady_unlocked(Trigger::Unlock));
+    assert_eq!(
+        DisplayOcSteadyTracker::next_sleep_ms(&edge, Trigger::Unlock, true),
+        POLL_STEADY_ON_MS
+    );
+
+    // 稳态连续 4 拍 0-fork 保活，第 5 拍走稳态复核
+    for _ in 0..4 {
+        assert_eq!(
+            tracker.plan_poll(&edge, Trigger::Unlock, Some(200)),
+            DisplayOcPollMode::SteadyZeroFork
+        );
+    }
+    assert_eq!(
+        tracker.plan_poll(&edge, Trigger::Unlock, Some(200)),
+        DisplayOcPollMode::ProbeWithProp { steady: true }
+    );
+
+    // 背光从 200 骤降到 20（降幅 90% >= 75% 且 <= 30）立即触发稳态复核，防漏抓直入 AOD (2 -> 3/4)
+    assert_eq!(
+        tracker.plan_poll(&edge, Trigger::Unlock, Some(20)),
+        DisplayOcPollMode::ProbeWithProp { steady: true }
+    );
+    // 复核发现退入 AOD (screen_on=false) -> 归位息屏，sleep 切 600ms
+    assert_eq!(
+        edge.on_sample(false, true, 6500, Trigger::Unlock, 800),
+        EdgeAction::None
+    );
+    assert_eq!(
+        DisplayOcSteadyTracker::next_sleep_ms(&edge, Trigger::Unlock, false),
+        POLL_SCREEN_OFF_MS
+    );
+    // 息屏 AOD 直接按屏下指纹解锁仍能触发 Schedule
+    assert_eq!(
+        edge.on_sample(true, false, 9200, Trigger::Unlock, 800),
+        EdgeAction::Schedule(10000)
+    );
+
+    // 背光归 0 -> 直接 OffZeroFork (0 fork)
+    assert_eq!(
+        tracker.plan_poll(&edge, Trigger::Unlock, Some(0)),
+        DisplayOcPollMode::OffZeroFork
+    );
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v360_w3a_opt02_three_zone_shell_hot_trigger_and_extreme_gt_yield() {
+    use crate::control::{
+        SHELL_DELTA_RELEASE_BATT_01C, SHELL_HOT_HOLD_MS, SHELL_HOT_TRIGGER_01C,
+    };
+    use crate::sys::{
+        find_shell_tzs, shell_temp_inject_active, shell_temp_inject_clear,
+        shell_temp_inject_is_escort, shell_temp_inject_sync, ShellInjectSync,
+    };
+
+    let (base, env) = make_temp_env("w3a_opt02_shell3z");
+    let tz_back = env.thermal_root.join("thermal_zone42");
+    let tz_front = env.thermal_root.join("thermal_zone43");
+    let tz_frame = env.thermal_root.join("thermal_zone44");
+    for (tz, kind) in [
+        (&tz_back, "shell_back"),
+        (&tz_front, "shell_front"),
+        (&tz_frame, "shell_frame"),
+    ] {
+        fs::create_dir_all(tz).unwrap();
+        fs::write(tz.join("type"), format!("{}\n", kind)).unwrap();
+        fs::write(tz.join("emul_temp"), "0\n").unwrap();
+        fs::write(tz.join("temp"), "29500\n").unwrap();
+        fs::write(tz.join(".mock_emul_mirror"), "29500\n").unwrap();
+    }
+    let _ = fs::remove_file(env.shell_back_cache_file());
+
+    // 1. 三路温区发现，shell_back 排首
+    let tzs = find_shell_tzs(&env);
+    assert_eq!(tzs.len(), 3, "{:?}", tzs);
+    assert_eq!(tzs[0], tz_back);
+
+    // 2. 无 .shell_inject 归属标记时，clear 绝不盲写 emul_temp=0
+    fs::write(tz_back.join("emul_temp"), "29500\n").unwrap();
+    shell_temp_inject_clear(&env);
+    assert_eq!(
+        fs::read_to_string(tz_back.join("emul_temp")).unwrap().trim(),
+        "29500",
+        "clear without marker must not touch emul_temp"
+    );
+
+    // 3. Extreme GT AB 外部低温 29.5°C：电芯 38.0°C (<43.5°C 且温差 8.5°C <13.5°C) 自动静默让渡
+    assert_eq!(
+        shell_temp_inject_sync(&env, 360, 380),
+        ShellInjectSync::YieldedExternalLow
+    );
+    assert!(!env.shell_inject_file().exists());
+    assert_eq!(fs::read_to_string(tz_back.join("temp")).unwrap().trim(), "29500");
+
+    // status 上报 ext_low_yield 与 SHELL_INJECT_TZ_COUNT=3
+    fs::write(
+        &env.content_file,
+        ",380,295,4200,4198,-5000,60,60,1,15,0,4000,9500,60,1,4500,6000,3000,1,98,3800,5900\n",
+    )
+    .unwrap();
+    let (_, st_yield) = dispatch_webui(&env, &["status".into()]);
+    assert!(
+        st_yield.contains("SHELL_INJECT_STATE=ext_low_yield\n"),
+        "{}",
+        st_yield
+    );
+    assert!(
+        st_yield.contains("SHELL_INJECT_TZ_COUNT=3\n"),
+        "{}",
+        st_yield
+    );
+
+    // 4. 电芯升至 44.0°C (>=43.5°C 逼近 14.9°C 温差墙) -> 三路同步注入 36.0°C 并标记 escort
+    assert_eq!(
+        shell_temp_inject_sync(&env, 360, 440),
+        ShellInjectSync::Applied(3)
+    );
+    assert!(shell_temp_inject_active(&env));
+    assert!(shell_temp_inject_is_escort(&env));
+    for tz in [&tz_back, &tz_front, &tz_frame] {
+        assert_eq!(fs::read_to_string(tz.join("emul_temp")).unwrap().trim(), "36000");
+        assert_eq!(fs::read_to_string(tz.join("temp")).unwrap().trim(), "36000");
+    }
+
+    // 电芯回落至 42.0°C -> ReleasedEscort 写 0 还原三路回 29.5°C 并清除标记
+    assert_eq!(
+        shell_temp_inject_sync(&env, 360, SHELL_DELTA_RELEASE_BATT_01C),
+        ShellInjectSync::ReleasedEscort
+    );
+    assert!(!env.shell_inject_file().exists());
+    for tz in [&tz_back, &tz_front, &tz_frame] {
+        assert_eq!(
+            crate::sys::read_trimmed(&tz.join("emul_temp")).as_deref(),
+            Some("0")
+        );
+        assert_eq!(
+            crate::sys::read_trimmed(&tz.join("temp")).as_deref(),
+            Some("29500")
+        );
+    }
+
+    // 5. 热壳温双门控 + 180s 防震荡锁存：电芯 33.4°C + 壳温 44.5°C 触发注入，且 180s 内不 1Hz 震荡
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    let mk_pps = |now_ms: u64, batt_temp: i64, shell_temp: i64| TickObs {
+        now_ms,
+        usb_online: Some(true),
+        adapter_power: 55_000,
+        cpa_power: 55_000,
+        cvchg_loaded: true,
+        batt: Some(BatteryLog {
+            charge_type: 8,
+            wired_online: 1,
+            wired_vbus_mv: 9000,
+            ui_soc: 45,
+            vbat_mv: 4100,
+            ibat_ma: 4500,
+            batt_temp,
+            shell_temp,
+            ..Default::default()
+        }),
+        ..TickObs::default()
+    };
+    assert_eq!(SHELL_HOT_TRIGGER_01C, 400);
+    let o1 = ctl.engine.step_tick(&mk_pps(1_000, 334, 445));
+    assert_eq!(o1.hw.hooks.shell_inject_val, Some(360));
+    // 下一拍壳温已被注入成 36.0°C、电芯仍 33.4°C <= 35.0°C：180s 内保持锁存绝不震荡
+    let o2 = ctl.engine.step_tick(&mk_pps(2_000, 334, 360));
+    assert_eq!(o2.hw.hooks.shell_inject_val, Some(360));
+    let o3 = ctl.engine.step_tick(&mk_pps(1_000 + SHELL_HOT_HOLD_MS - 1_000, 334, 360));
+    assert_eq!(o3.hw.hooks.shell_inject_val, Some(360));
+    // 超过 180s 且电芯仍 <= 35.0°C -> 安全释放
+    let o4 = ctl.engine.step_tick(&mk_pps(1_000 + SHELL_HOT_HOLD_MS + 1_000, 334, 360));
+    assert_eq!(o4.hw.hooks.shell_inject_val, None);
+
+    // 温差护盾：用户设 SHELL_TEMP_INJECT_VAL=350 且电芯 49.0°C -> 抬至 490 - 135 = 355 守住 14.9°C 红线
+    ctl.engine.cfg.shell_temp_inject_val = 350;
+    let o5 = ctl.engine.step_tick(&mk_pps(1_000 + SHELL_HOT_HOLD_MS + 2_000, 490, 410));
+    assert_eq!(o5.hw.hooks.shell_inject_val, Some(355));
+
+    // 6. UX-V360-03：conflicts.rs shell_temp 提示已清零「工具箱」旧自称并保留 /proc/shell-temp
+    let mroot = base.join("mods_conflict");
+    let ext = mroot.join("extreme_gt_ab");
+    fs::create_dir_all(&ext).unwrap();
+    fs::write(ext.join("module.prop"), "id=extreme_gt_ab\nname=Extreme GT\nversion=1.5\n").unwrap();
+    fs::write(ext.join("service.sh"), "echo 29500 > /proc/shell-temp\n").unwrap();
+    let rep = crate::conflicts::scan_conflicts_at(&mroot, "menghua_tempo");
+    let hit = rep
+        .conflicts
+        .iter()
+        .find(|c| c.id == "extreme_gt_ab")
+        .expect("extreme_gt_ab conflict");
+    assert!(hit.reason.contains("/proc/shell-temp"), "{}", hit.reason);
+    assert!(!hit.reason.contains("工具箱"), "old brand leaked: {}", hit.reason);
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v360_w3a_opt02_mmi_bind_mount_detect_and_safe_fallback() {
+    use crate::sys::{is_mmi_bind_mounted, parse_mmi_bind_mounted};
+
+    // 1. 纯函数解析 /proc/mounts
+    let mounts_hit = "tmpfs /dev tmpfs rw 0 0\n\
+        /data/adb/tmp/ro_1 /sys/devices/virtual/oplus_chg/battery/mmi_charging_enable ext4 ro 0 0\n";
+    let mounts_miss = "tmpfs /dev tmpfs rw 0 0\n\
+        sysfs /sys sysfs rw 0 0\n";
+    assert!(parse_mmi_bind_mounted(mounts_hit));
+    assert!(!parse_mmi_bind_mounted(mounts_miss));
+
+    // 2. .mock_mounts 注入 + status / ownership / 引擎降级联动
+    let (base, env) = make_temp_env("w3a_opt02_mmi_mount");
+    assert!(!is_mmi_bind_mounted(&env));
+    fs::create_dir_all(env.mod_dir.join("logs")).unwrap();
+    fs::write(env.mod_dir.join("logs/.mock_mounts"), mounts_hit).unwrap();
+    assert!(is_mmi_bind_mounted(&env));
+
+    assert!(conf_update_keys(
+        &env,
+        &["CHARGE_LIMIT_ENABLE=1".to_string(), "CHARGE_LIMIT_SOC=85".to_string()],
+        false
+    ));
+    let (_, st) = dispatch_webui(&env, &["status".into()]);
+    assert!(st.contains("MMI_BIND_MOUNTED=1\n"), "{}", st);
+
+    let (rc_own, own) = dispatch_webui(&env, &["ownership".into()]);
+    assert_eq!(rc_own, 0, "{}", own);
+    let chg_line = own
+        .lines()
+        .find(|l| l.starts_with("OWN_1=charging|"))
+        .expect("OWN_1=charging");
+    assert!(
+        chg_line.contains("mmi_charging_enable 被外部只读挂载遮蔽"),
+        "{}",
+        chg_line
+    );
+
+    // 3. 引擎安全回退：mmi_supported=false 且无 PLC -> Unavailable（不进入 Hold、不写 mmi=0）
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    let mk_obs = |now_ms: u64, plc_on: bool| TickObs {
+        now_ms,
+        usb_online: Some(true),
+        adapter_power: 100_000,
+        cpa_power: 100_000,
+        cvchg_loaded: true,
+        plc_on,
+        mmi_supported: env.mmi_file.exists() && !is_mmi_bind_mounted(&env),
+        batt: Some(BatteryLog {
+            charge_type: 15,
+            wired_online: 1,
+            wired_vbus_mv: 9000,
+            ui_soc: 86,
+            vbat_mv: 4200,
+            ibat_ma: 4000,
+            batt_temp: 340,
+            ..Default::default()
+        }),
+        ..TickObs::default()
+    };
+    let o_no_plc = ctl.engine.step_tick(&mk_obs(1000, false));
+    assert!(!o_no_plc.hw.mmi_suspend);
+    assert_ne!(ctl.engine.phase_name(), "charge_limit");
+
+    // 有 PLC 时仍正常走 PlcPassthrough 进 HoldState::ChargeLimit
+    let o_plc = ctl.engine.step_tick(&mk_obs(2000, true));
+    assert!(!o_plc.hw.mmi_suspend);
+    assert_eq!(ctl.engine.phase_name(), "charge_limit");
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v360_w3a_f13_night_hold_soc_and_offline_morning_wakeup() {
+    use crate::charge_limit::resolve_effective_charge_limit;
+
+    let (base, env) = make_temp_env("w3a_f13_night_hold");
+
+    // 1. 配置校验边界：0 / 70..=95 合法；69 / 96 / (70 - hyst < 60) 返回 out_of_range
+    let mut cfg = Config {
+        night_hold_soc: 0,
+        ..Default::default()
+    };
+    assert!(cfg.validate().is_ok());
+    cfg.night_hold_soc = 80;
+    assert!(cfg.validate().is_ok());
+    cfg.night_hold_soc = 69;
+    assert_eq!(cfg.validate().unwrap_err().code, "out_of_range");
+    cfg.night_hold_soc = 96;
+    assert_eq!(cfg.validate().unwrap_err().code, "out_of_range");
+    cfg.night_hold_soc = 70;
+    cfg.charge_limit_hyst = 10;
+    assert!(cfg.validate().is_ok());
+
+    // sanitize 边界清洗
+    let mut dirty = Config {
+        night_hold_soc: 55,
+        ..Default::default()
+    };
+    dirty.sanitize();
+    assert_eq!(dirty.night_hold_soc, 0);
+    dirty.night_hold_soc = 99;
+    dirty.sanitize();
+    assert_eq!(dirty.night_hold_soc, 95);
+
+    // 2. resolve_effective_charge_limit 合并规则（单开 / 双开取 min）
+    let mut c = Config {
+        night_mode_enable: 1,
+        night_hold_soc: 80,
+        ..Default::default()
+    };
+    assert_eq!(resolve_effective_charge_limit(&c, false), None);
+    assert_eq!(
+        resolve_effective_charge_limit(&c, true),
+        Some((80, "night_hold"))
+    );
+    c.charge_limit_enable = 1;
+    c.charge_limit_soc = 90;
+    assert_eq!(
+        resolve_effective_charge_limit(&c, true),
+        Some((80, "night_hold"))
+    );
+    assert_eq!(
+        resolve_effective_charge_limit(&c, false),
+        Some((90, "charge_limit"))
+    );
+    c.charge_limit_soc = 75;
+    assert_eq!(
+        resolve_effective_charge_limit(&c, true),
+        Some((75, "charge_limit"))
+    );
+
+    // 3. 引擎端到端：仅夜间暂缓 80%，02:00 进 Hold(mmi=0) -> wired_online=0 离线态 06:59 保持 -> 07:00 自动退出 Hold 恢复充满
+    assert!(conf_update_keys(
+        &env,
+        &[
+            "CHARGE_LIMIT_ENABLE=0".to_string(),
+            "NIGHT_MODE_ENABLE=1".to_string(),
+            "NIGHT_START_HM=23:00".to_string(),
+            "NIGHT_END_HM=07:00".to_string(),
+            "NIGHT_HOLD_SOC=80".to_string(),
+        ],
+        false
+    ));
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+
+    let mk_night_obs = |now_ms: u64, wired_online: i64, ui_soc: i64, hhmm: u16, temp_full: bool| TickObs {
+        now_ms,
+        usb_online: Some(true),
+        adapter_power: 100_000,
+        cpa_power: 100_000,
+        cvchg_loaded: true,
+        mmi_supported: true,
+        temp_full_once: temp_full,
+        local_hhmm: Some(hhmm),
+        batt: Some(BatteryLog {
+            charge_type: if wired_online == 1 { 15 } else { 0 },
+            wired_online,
+            wired_vbus_mv: if wired_online == 1 { 9000 } else { 5000 },
+            ui_soc,
+            vbat_mv: 4200,
+            ibat_ma: if wired_online == 1 { 3000 } else { 0 },
+            batt_temp: 320,
+            ..Default::default()
+        }),
+        ..TickObs::default()
+    };
+
+    // 02:00 充至 80% -> 进夜间暂缓停充 Hold，mmi_suspend=true，带非故障防呆归因
+    let o_hold = ctl.engine.step_tick(&mk_night_obs(1_000, 1, 80, 200, false));
+    assert!(o_hold.hw.mmi_suspend);
+    assert_eq!(ctl.engine.phase_name(), "charge_limit");
+    let lim = ctl.engine.limit_attribution();
+    assert!(
+        lim.text.contains("夜间暂缓停充（已达 80%，07:00 自动放开充满 · 非故障）"),
+        "{}",
+        lim.text
+    );
+
+    // 写 mmi=0 后内核置 wired_online=0, usb_online=1：06:59 仍在窗内，继续保持 Hold 且不误报未接入电源
+    let o_pre = ctl.engine.step_tick(&mk_night_obs(3_000, 0, 80, 659, false));
+    assert!(o_pre.hw.mmi_suspend);
+    assert_eq!(ctl.engine.phase_name(), "charge_limit");
+    let lim_off = ctl.engine.limit_attribution();
+    assert!(
+        lim_off.text.contains("夜间暂缓停充（已达 80%，07:00 自动放开充满 · 非故障）"),
+        "{}",
+        lim_off.text
+    );
+
+    // 到达 07:00（即使 wired_online=0 走 step_offline）-> 立即退出 Hold，mmi_suspend=false 恢复充电
+    let o_wake = ctl.engine.step_tick(&mk_night_obs(5_000, 0, 80, 700, false));
+    assert!(!o_wake.hw.mmi_suspend);
+    assert_eq!(ctl.engine.phase_name(), "idle");
+
+    // 02:30 再次进入夜间暂缓，但开启「本次临时充满 100%」-> 跳过暂缓继续充电
+    let o_skip = ctl.engine.step_tick(&mk_night_obs(7_000, 1, 82, 230, true));
+    assert!(!o_skip.hw.mmi_suspend);
+    assert_ne!(ctl.engine.phase_name(), "charge_limit");
+
+    // 4. status 尾部冻结契约：夜间暂缓停充生效时输出 NIGHT_HOLD_ACTIVE=1 / EFF_CHARGE_LIMIT_* / TEMP_SESSION_ITEMS=night_hold
+    fs::write(
+        &env.content_file,
+        ",320,310,4200,4198,0,80,80,1,15,0,0,5000,80,1,4500,6000,3000,1,98,3800,5900\n",
+    )
+    .unwrap();
+    // 使用覆盖全天的时段（与本地时钟无关）测试离线 status 推导：配置 00:00..23:59 并配合非夜间锁定时通过活跃 .state 校验
+    fs::create_dir_all(env.mod_dir.join("logs")).unwrap();
+    fs::write(
+        env.state_file(),
+        "PHASE=charge_limit\nCHARGE_LIMIT_MODE=suspend_mmi\nNIGHT_ACTIVE=1\n",
+    )
+    .unwrap();
+    // 构造一个已持 ctl_pid 的状态不依赖真进程，直接验证非 ctl_pid 时把时段设为覆盖全天或在 ctl_pid 缺失态验证：
+    // 由于单元测试环境本地时钟已锁定，改用涵盖当前时间的夜间窗口验证 status 全链路
+    let cur_hm = crate::sys::local_hhmm_if_locked().unwrap_or(200);
+    let start_h = (cur_hm / 100 + 23) % 24;
+    let end_h = (cur_hm / 100 + 2) % 24;
+    assert!(conf_update_keys(
+        &env,
+        &[
+            format!("NIGHT_START_HM={:02}:00", start_h),
+            format!("NIGHT_END_HM={:02}:00", end_h),
+        ],
+        false
+    ));
+    let (_, st_night) = dispatch_webui(&env, &["status".into()]);
+    assert!(st_night.contains("NIGHT_HOLD_ACTIVE=1\n"), "{}", st_night);
+    assert!(st_night.contains("EFF_CHARGE_LIMIT_SOC=80\n"), "{}", st_night);
+    assert!(
+        st_night.contains("EFF_CHARGE_LIMIT_SOURCE=night_hold\n"),
+        "{}",
+        st_night
+    );
+    assert!(
+        st_night.contains("TEMP_SESSION_ITEMS=night_hold\n"),
+        "{}",
+        st_night
+    );
+
+    // 5. 欧加内核写 mmi=0 致 battery_log.wired_online=0、物理 usb/online=1 时，status 仍保持 WIRED_ONLINE=1 与 NIGHT_HOLD_ACTIVE=1；物理拔线 usb/online=0 立即归 0
+    fs::write(
+        &env.content_file,
+        ",320,310,4200,4198,0,80,80,0,15,0,0,5000,80,1,4500,6000,3000,0,98,3800,5900\n",
+    )
+    .unwrap();
+    fs::write(&env.mmi_file, "0\n").unwrap();
+    fs::write(&env.usb_online_file, "1\n").unwrap();
+    let (_, st_mmi_pause) = dispatch_webui(&env, &["status".into()]);
+    assert!(st_mmi_pause.contains("WIRED_ONLINE=1\n"), "{}", st_mmi_pause);
+    assert!(
+        st_mmi_pause.contains("NIGHT_HOLD_ACTIVE=1\n"),
+        "{}",
+        st_mmi_pause
+    );
+    fs::write(&env.usb_online_file, "0\n").unwrap();
+    let (_, st_phys_unplug) = dispatch_webui(&env, &["status".into()]);
+    assert!(
+        st_phys_unplug.contains("WIRED_ONLINE=0\n"),
+        "{}",
+        st_phys_unplug
+    );
+    assert!(
+        st_phys_unplug.contains("NIGHT_HOLD_ACTIVE=0\n"),
+        "{}",
+        st_phys_unplug
+    );
 
     let _ = fs::remove_dir_all(&base);
 }

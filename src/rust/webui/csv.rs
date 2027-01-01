@@ -16,6 +16,131 @@ use crate::sys::{
 use crate::units::CellSeries;
 
 use super::err_out;
+use super::timeline::sanitize_tl_field;
+
+const SESSION_NOTE_MAX_CHARS: usize = 80;
+const SESSION_NOTES_MAX_ENTRIES: usize = 200;
+const CSV_BOOKMARKS_MAX: usize = 12;
+
+/// 清洗用户会话备注：去除 `\r\n` 与控制字符，保留 `#` 等普通文本，限 80 个 Unicode 字符。
+pub(crate) fn sanitize_session_note(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|&c| c != '\r' && c != '\n' && !c.is_control())
+        .collect();
+    cleaned.trim().chars().take(SESSION_NOTE_MAX_CHARS).collect()
+}
+
+fn load_session_notes_ordered(env: &SysEnv) -> std::io::Result<Vec<(String, String)>> {
+    let path = env.session_notes_file();
+    let txt = match fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut out: Vec<(String, String)> = Vec::new();
+    for raw in txt.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            let k = k.trim();
+            if !validate_csv_name(k) {
+                continue;
+            }
+            let note = sanitize_session_note(v);
+            if note.is_empty() {
+                continue;
+            }
+            out.retain(|(ek, _)| ek != k);
+            out.push((k.to_string(), note));
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn load_session_notes_map(env: &SysEnv) -> HashMap<String, String> {
+    load_session_notes_ordered(env)
+        .unwrap_or_default()
+        .into_iter()
+        .collect()
+}
+
+pub fn cmd_csv_note_set(env: &SysEnv, args: &[String]) -> (i32, String) {
+    let bn = args.first().map(|s| s.as_str()).unwrap_or("").trim();
+    if !validate_csv_name(bn) {
+        return (1, err_out("invalid_filename", None));
+    }
+    let raw_note = if args.len() > 1 {
+        args[1..].join(" ")
+    } else {
+        String::new()
+    };
+    let note = sanitize_session_note(&raw_note);
+    let mut notes = match load_session_notes_ordered(env) {
+        Ok(v) => v,
+        Err(_) => return (1, err_out("read_failed", None)),
+    };
+    notes.retain(|(k, _)| k != bn);
+    if !note.is_empty() {
+        notes.push((bn.to_string(), note.clone()));
+    }
+    // 超过 200 条上限时：优先淘汰对应磁盘 CSV 已不存在的孤儿条目，仍超则淘汰最旧条目。
+    if notes.len() > SESSION_NOTES_MAX_ENTRIES {
+        let mut excess = notes.len() - SESSION_NOTES_MAX_ENTRIES;
+        let mut pruned: Vec<(String, String)> = Vec::with_capacity(notes.len());
+        for (k, v) in notes {
+            if excess > 0 && k != bn && !env.log_dir.join(&k).is_file() {
+                excess -= 1;
+                continue;
+            }
+            pruned.push((k, v));
+        }
+        if pruned.len() > SESSION_NOTES_MAX_ENTRIES {
+            let drop_n = pruned.len() - SESSION_NOTES_MAX_ENTRIES;
+            pruned.drain(0..drop_n);
+        }
+        notes = pruned;
+    }
+    let path = env.session_notes_file();
+    if notes.is_empty() {
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return (1, err_out("write_failed", None)),
+        }
+    } else {
+        let mut body = String::with_capacity(notes.len() * 48);
+        for (k, v) in &notes {
+            body.push_str(k);
+            body.push('=');
+            body.push_str(v);
+            body.push('\n');
+        }
+        if write_atomic(&path, &body, 0o644, true).is_err() {
+            return (1, err_out("write_failed", None));
+        }
+    }
+    (0, format!("RESULT=ok\nFILE={}\nNOTE={}\n", bn, note))
+}
+
+fn is_charge_limit_bookmark_note(note: &str) -> bool {
+    let up = note.to_ascii_uppercase();
+    up.starts_with("CHARGE_LIMIT")
+        || up.starts_with("APP_BYPASS")
+        || up.starts_with("PLC_BYPASS")
+        || up.starts_with("DONE_FULL")
+        || up.starts_with("TERMINATE")
+}
+
+fn is_thermal_bookmark_note(note: &str) -> bool {
+    let up = note.to_ascii_uppercase();
+    up.starts_with("HIGH_TEMP")
+        || up.starts_with("TFG_PROTECT")
+        || up.starts_with("THERMAL_DERATE")
+}
+
 pub fn validate_csv_name(bn: &str) -> bool {
     // 新旧前缀三兼容：V2.x 为 `menghua_ace5pro-run-*`，V3.4.0 起可兼容 `menghua_tempo-run-*`，
     // V3.0 起为 `cvchg-run-*`；
@@ -519,6 +644,25 @@ pub fn cmd_csv_read(env: &SysEnv, bn: &str) -> (i32, String) {
     let mut prot = 0usize;
     let mut cv_soc: i64 = -1;
     let mut proto = String::new();
+    // V3.6.0 F05：单遍自动提取 4 类事件书签（proto_switch / thermal_derate / cv_taper / charge_limit，上限 12 条）。
+    let mut bookmarks: Vec<String> = Vec::new();
+    let mut prev_bm_proto = String::new();
+    let mut in_cv_bm = false;
+    let mut peak_tgt_ma: i64 = 0;
+    let mut last_thermal_bm_ts: f64 = -1.0;
+    let mut prev_thermal_note = String::new();
+    let mut prev_limit_note = String::new();
+    let mut push_bm = |ep: i64, soc_i: i64, kind: &str, detail: &str| {
+        if bookmarks.len() < CSV_BOOKMARKS_MAX {
+            bookmarks.push(format!(
+                "{}|{}|{}|{}",
+                ep,
+                soc_i,
+                kind,
+                sanitize_tl_field(detail)
+            ));
+        }
+    };
 
     for (line_no, raw_line) in text.lines().enumerate() {
         if line_no == 0 {
@@ -682,8 +826,55 @@ pub fn cmd_csv_read(env: &SysEnv, bn: &str) -> (i32, String) {
         if cv_soc < 0 && note == "CV_ONLY" {
             cv_soc = (soc + 0.5) as i64;
         }
+        let ep_i = ts.floor() as i64;
+        let soc_i = (soc + 0.5) as i64;
+        let tgt_ma = cols[7].trim().parse::<i64>().unwrap_or(0);
+        if tgt_ma > peak_tgt_ma {
+            peak_tgt_ma = tgt_ma;
+        }
         if !chgtype_s.is_empty() && chgtype_s != "0" {
+            if !prev_bm_proto.is_empty() && prev_bm_proto != chgtype_s {
+                let d = format!("{}->{}", prev_bm_proto, chgtype_s);
+                push_bm(ep_i, soc_i, "proto_switch", &d);
+            }
+            prev_bm_proto = chgtype_s.to_string();
             proto = chgtype_s.to_string();
+        }
+        if note == "CV_ONLY" {
+            if !in_cv_bm {
+                let d = format!("vbat={}mV", (v + 0.5) as i64);
+                push_bm(ep_i, soc_i, "cv_taper", &d);
+                in_cv_bm = true;
+            }
+        } else if !note.is_empty() && note.eq_ignore_ascii_case("CV_UNLATCH") {
+            in_cv_bm = false;
+        }
+        if is_thermal_bookmark_note(note) {
+            if prev_thermal_note != note {
+                push_bm(ep_i, soc_i, "thermal_derate", note);
+                prev_thermal_note = note.to_string();
+                last_thermal_bm_ts = ts;
+            }
+        } else {
+            prev_thermal_note.clear();
+            if tp >= 430.0
+                && peak_tgt_ma >= 2000
+                && tgt_ma > 0
+                && tgt_ma * 100 <= peak_tgt_ma * 80
+                && (last_thermal_bm_ts < 0.0 || ts - last_thermal_bm_ts >= 60.0)
+            {
+                let d = format!("temp={:.1}C target={}mA", tp / 10.0, tgt_ma);
+                push_bm(ep_i, soc_i, "thermal_derate", &d);
+                last_thermal_bm_ts = ts;
+            }
+        }
+        if is_charge_limit_bookmark_note(note) {
+            if prev_limit_note != note {
+                push_bm(ep_i, soc_i, "charge_limit", note);
+                prev_limit_note = note.to_string();
+            }
+        } else {
+            prev_limit_note.clear();
         }
     }
 
@@ -736,10 +927,21 @@ pub fn cmd_csv_read(env: &SysEnv, bn: &str) -> (i32, String) {
         "CHARGE_AH={:.3}\nCHARGE_WH={:.2}\nEST_FCC_AH={}\nPROTECT_HITS={}\nCV_ONLY_SOC={}\n",
         ah, wh, fcc, prot, cv_s
     ));
+    let user_note = load_session_notes_map(env)
+        .remove(bn)
+        .unwrap_or_default();
     out.push_str(&format!(
-        "TIMER_DONE={}\nPROTO={}\nBAD_ROWS={}\n---BEGIN---\n",
-        tr, proto, bad
+        "TIMER_DONE={}\nPROTO={}\nBAD_ROWS={}\nUSER_NOTE={}\nBOOKMARK_COUNT={}\n",
+        tr,
+        proto,
+        bad,
+        user_note,
+        bookmarks.len()
     ));
+    for (bi, bm) in bookmarks.iter().enumerate() {
+        out.push_str(&format!("BOOKMARK_{}={}\n", bi + 1, bm));
+    }
+    out.push_str("---BEGIN---\n");
 
     if n <= 160 {
         for r in &rows {
@@ -786,7 +988,7 @@ pub fn cmd_csv_read(env: &SysEnv, bn: &str) -> (i32, String) {
     (0, out)
 }
 
-fn prune_csv_cache_entry(env: &SysEnv, bn: &str) {
+pub(super) fn prune_csv_cache_entry(env: &SysEnv, bn: &str) {
     let cache_path = env.csv_cache_file();
     let Some(content) = read_full(&cache_path) else {
         return;
@@ -949,6 +1151,7 @@ pub fn cmd_csv_sessions(env: &SysEnv, args: &[String]) -> (i32, String) {
         .unwrap_or(10)
         .clamp(1, 50);
     let files = list_csv_files_sorted(&env.log_dir, false);
+    let notes_map = load_session_notes_map(env);
     let (_, policy) = load_config_and_policy(env);
     let policy_series_f = f64::from(policy.cell_series.as_u8());
     let mut out = String::from("RESULT=ok\n");
@@ -1007,10 +1210,11 @@ pub fn cmd_csv_sessions(env: &SysEnv, args: &[String]) -> (i32, String) {
             }
             points.push(soc);
         }
+        let user_note = notes_map.get(bn).map(String::as_str).unwrap_or("");
         if n == 0 {
             out.push_str(&format!(
-                "SESSION_{}_FILE={}\nSESSION_{}_EMPTY=1\n",
-                idx, bn, idx
+                "SESSION_{}_FILE={}\nSESSION_{}_EMPTY=1\nSESSION_{}_USER_NOTE={}\n",
+                idx, bn, idx, idx, user_note
             ));
             continue;
         }
@@ -1032,6 +1236,7 @@ pub fn cmd_csv_sessions(env: &SysEnv, args: &[String]) -> (i32, String) {
         ));
         out.push_str(&format!("SESSION_{}_POINTS={}\n", idx, n));
         out.push_str(&format!("SESSION_{}_NOTE={}\n", idx, note));
+        out.push_str(&format!("SESSION_{}_USER_NOTE={}\n", idx, user_note));
         let spark: Vec<String> = sample_spark(&points, 24)
             .into_iter()
             .map(|v| v.to_string())

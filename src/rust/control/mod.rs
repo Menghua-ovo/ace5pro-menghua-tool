@@ -27,21 +27,25 @@ use crate::device::{probe_dtbo_pps_5a, PlatformCaps, ProtoDisableMode};
 use crate::sys::{
     classify_module_argv, clear_all_forces, clear_control_forces, clear_kernel_hooks_opts, cv_set,
     cvchg_loaded, epoch_secs, epoch_secs_f64, find_cmd, format_hms, ht_hold_clear, ht_hold_exists,
-    ht_hold_set, is_valid_cell_vbat_mv, local_hhmm_if_locked, mmi_restore, mmi_set_enable, now_ms, parse_kernel_bool, pid_alive,
-    plc_bypass_status, read_battery_log, read_num_val, read_proc_argv, read_trimmed,
-    read_full, read_ufcs_cap_voters, screen_is_on, set_disable_node, shell_temp_inject_active,
-    shell_temp_inject_clear, shell_temp_inject_set, sync_plc_force_buck, sync_protocol_disables,
-    uptime_secs, vset, write_atomic,
-    BatteryLog, SysEnv,
+    ht_hold_set, is_mmi_bind_mounted, is_valid_cell_vbat_mv, local_hhmm_if_locked, mmi_restore,
+    mmi_set_enable, now_ms, parse_kernel_bool, pid_alive, plc_bypass_status,
+    read_backlight_brightness, read_battery_log, read_full, read_num_val, read_proc_argv,
+    read_trimmed, read_ufcs_cap_voters, screen_is_on, set_disable_node, shell_temp_inject_active,
+    shell_temp_inject_clear, shell_temp_inject_is_escort, shell_temp_inject_sync,
+    sync_plc_force_buck, sync_protocol_disables, uptime_secs, vset, write_atomic, BatteryLog,
+    ShellInjectSync, SysEnv,
 };
 use crate::units::BusMa;
 
 #[cfg(test)]
 pub use arbiter::{CandidateKind, StageACandidate, StageBVotes, TwoStageArbiter, VoteSource};
+#[cfg(test)]
+pub use engine::SHELL_HOT_HOLD_MS;
 pub use engine::{
     classify_pd_boost_state, ControlEngine, ControlOut, CsvRowData, DesiredHooks, DesiredHw,
     HealthSample, PdBoostClassifyInput, StartupObs, TickEvent, TickObs, TickOutput,
-    SHELL_GATE_ON_01C, SHELL_GATE_SVOOC_ON_01C,
+    SHELL_DELTA_GUARD_BATT_01C, SHELL_DELTA_RELEASE_BATT_01C, SHELL_GATE_ON_01C,
+    SHELL_GATE_SVOOC_ON_01C, SHELL_HOT_TRIGGER_01C, SHELL_MAX_SAFE_DELTA_01C,
 };
 #[cfg(test)]
 pub use engine::{
@@ -335,6 +339,8 @@ struct HwReconciler {
     pps_canary_logged: bool,
     svooc_canary_logged: bool,
     shell_inject_val: Option<i64>,
+    shell_escort_active: bool,
+    shell_yield_logged: bool,
     ladder_mv_last: i64,
     ladder_fail_logged: bool,
     /// V3.3.0 4B：WIRED_ICL / WIRED_FCC 最近一次成功下发的原始写入值（`-1` = 需重写）。
@@ -430,6 +436,8 @@ impl HwReconciler {
         self.pps_unlock_on = false;
         self.pps_ibat_target_ma = 0;
         self.shell_inject_val = None;
+        self.shell_escort_active = false;
+        self.shell_yield_logged = false;
     }
 
     fn sync_hooks(&mut self, env: &SysEnv, h: DesiredHooks, engine: &mut ControlEngine) {
@@ -562,16 +570,59 @@ impl HwReconciler {
         }
 
         if let Some(val) = h.shell_inject_val {
-            if self.shell_inject_val != Some(val) || !shell_temp_inject_active(env) {
-                if let Some(tz) = shell_temp_inject_set(env, val) {
-                    self.shell_inject_val = Some(val);
-                    log_line(&format!("SHELL_INJECT on val={} tz={}", val, tz.display()));
+            let need_escort_release =
+                self.shell_escort_active && engine.batt.batt_temp <= SHELL_DELTA_RELEASE_BATT_01C;
+            if self.shell_inject_val != Some(val)
+                || !shell_temp_inject_active(env)
+                || need_escort_release
+            {
+                match shell_temp_inject_sync(env, val, engine.batt.batt_temp) {
+                    ShellInjectSync::Applied(cnt) => {
+                        self.shell_inject_val = Some(val);
+                        self.shell_escort_active = shell_temp_inject_is_escort(env);
+                        self.shell_yield_logged = false;
+                        log_line(&format!(
+                            "SHELL_INJECT on val={} tz_count={} escort={}",
+                            val,
+                            cnt,
+                            u8::from(self.shell_escort_active)
+                        ));
+                    }
+                    ShellInjectSync::YieldedExternalLow => {
+                        self.shell_inject_val = None;
+                        self.shell_escort_active = false;
+                        if !self.shell_yield_logged {
+                            self.shell_yield_logged = true;
+                            log_line(&format!(
+                                "SHELL_INJECT yield_external_low val={} batt={}",
+                                val, engine.batt.batt_temp
+                            ));
+                        }
+                    }
+                    ShellInjectSync::ReleasedEscort => {
+                        self.shell_inject_val = None;
+                        self.shell_escort_active = false;
+                        self.shell_yield_logged = false;
+                        log_line(&format!(
+                            "SHELL_INJECT release_escort batt={} -> external_low",
+                            engine.batt.batt_temp
+                        ));
+                    }
+                    ShellInjectSync::Failed => {}
                 }
             }
-        } else if self.shell_inject_val.is_some() || env.shell_inject_file().is_file() {
+        } else if self.shell_inject_val.is_some()
+            || env.shell_inject_file().is_file()
+            || self.shell_yield_logged
+        {
+            let had_active = self.shell_inject_val.is_some() || env.shell_inject_file().is_file();
             shell_temp_inject_clear(env);
             self.shell_inject_val = None;
-            log_line("SHELL_INJECT off");
+            self.shell_escort_active = false;
+            self.shell_yield_logged = false;
+            if had_active {
+                log_line("SHELL_INJECT off");
+            }
         }
     }
 
@@ -992,6 +1043,10 @@ pub(crate) struct Controller {
     pub(crate) temp_disabled_nodes: Vec<&'static str>,
     last_thermal_line: String,
     last_state_line: String,
+    /// V3.6.0 F08：本次有线充电会话单调 ID（起跑 epoch，写入 `.state` 的 `SESSION_ID=`，退出清空）。
+    session_id: u64,
+    /// V3.6.0 F02：最近一次写入 `.reason_timeline` 的 `(phase, limit_code, proto)`，用于严格跳变去重。
+    timeline_last: Option<(&'static str, &'static str, i64)>,
     adv_tracker: crate::adv_info::AdvCaptureTracker,
     adv_worker: crate::adv_info::AdvAsyncWorker,
     app_rules: crate::app_charge::AppChargeRulesCache,
@@ -1004,7 +1059,13 @@ impl Controller {
     pub(crate) fn new(env: SysEnv) -> Self {
         let _ = fs::create_dir_all(&env.log_dir);
         let _ = fs::create_dir_all(env.mod_dir.join("logs"));
-        let log_csv = env.log_dir.join(format!("cvchg-run-{}.csv", epoch_secs()));
+        let start_epoch = epoch_secs();
+        let session_id = if start_epoch > 0 {
+            start_epoch
+        } else {
+            (now_ms() / 1000).max(1)
+        };
+        let log_csv = env.log_dir.join(format!("cvchg-run-{}.csv", start_epoch));
         let conf_watch_path = env.conf_read_path();
         let conf_meta = file_meta_sig(&conf_watch_path);
         let (cfg, policy) = load_config_and_policy(&env);
@@ -1035,6 +1096,8 @@ impl Controller {
             temp_disabled_nodes: Vec::new(),
             last_thermal_line: String::new(),
             last_state_line: String::new(),
+            session_id,
+            timeline_last: None,
             adv_tracker: crate::adv_info::AdvCaptureTracker::with_initial_plug_ktime(
                 initial_plug_ktime_s,
             ),
@@ -1047,22 +1110,74 @@ impl Controller {
 
     fn compress_old_csvs(&self) {
         let gzip_cmd = find_cmd("gzip");
-        let Ok(entries) = fs::read_dir(&self.env.log_dir) else { return };
-        for entry in entries.flatten() {
-            let p = entry.path();
-            let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            if p != self.log_csv && p.is_file() && name.starts_with("cvchg-run-") && name.ends_with(".csv") {
-                // V3.3.0 4G（A08）：读取失败跳过保留原文件；仅当真实数据采样行为 0 才删除。
-                let Ok(text) = fs::read_to_string(&p) else {
-                    continue;
-                };
-                if crate::webui::csv_data_rows(&text) == 0 {
-                    let _ = fs::remove_file(&p);
-                } else {
-                    let _ = Command::new(&gzip_cmd).arg("-9").arg(&p).status();
+        if let Ok(entries) = fs::read_dir(&self.env.log_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if p != self.log_csv
+                    && p.is_file()
+                    && name.starts_with("cvchg-run-")
+                    && name.ends_with(".csv")
+                {
+                    // V3.3.0 4G（A08）：读取失败跳过保留原文件；仅当真实数据采样行为 0 才删除。
+                    let Ok(text) = fs::read_to_string(&p) else {
+                        continue;
+                    };
+                    if crate::webui::csv_data_rows(&text) == 0 {
+                        let _ = fs::remove_file(&p);
+                    } else {
+                        let _ = Command::new(&gzip_cmd).arg("-9").arg(&p).status();
+                    }
                 }
             }
         }
+        let cur_name = self.log_csv.file_name().and_then(|s| s.to_str());
+        crate::webui::storage::prune_storage_silent(&self.env, &self.engine.cfg, cur_name);
+    }
+
+    fn archive_current_csv_and_prune(&self) {
+        if !self.env.dry_run && self.log_csv.is_file() {
+            if let Ok(text) = fs::read_to_string(&self.log_csv) {
+                if crate::webui::csv_data_rows(&text) == 0 {
+                    let _ = fs::remove_file(&self.log_csv);
+                } else {
+                    let gzip_cmd = find_cmd("gzip");
+                    let _ = Command::new(&gzip_cmd).arg("-9").arg(&self.log_csv).status();
+                }
+            }
+        }
+        crate::webui::storage::prune_storage_silent(&self.env, &self.engine.cfg, None);
+    }
+
+    pub(crate) fn record_timeline_if_changed(&mut self, force_connect: bool) {
+        let st = self.engine.state_snapshot();
+        let proto = self.engine.batt.charge_type;
+        let key = (st.phase, st.limit_code, proto);
+        let kind = if force_connect || self.timeline_last.is_none() {
+            crate::webui::timeline::TimelineEventKind::Connect
+        } else if self.timeline_last != Some(key) {
+            crate::webui::timeline::TimelineEventKind::Change
+        } else {
+            return;
+        };
+        let power_mw = crate::webui::timeline::signed_pack_mw(
+            self.engine.policy.cell_series,
+            &self.engine.batt,
+        );
+        crate::webui::timeline::append_event(
+            &self.env,
+            &crate::webui::timeline::TimelineEntry {
+                epoch: epoch_secs(),
+                kind,
+                phase: st.phase,
+                limit_reason: st.limit_code,
+                proto,
+                power_mw,
+                temp01: self.engine.batt.batt_temp,
+                soc: self.engine.batt.ui_soc,
+            },
+        );
+        self.timeline_last = Some(key);
     }
 
     fn write_csv_row(&mut self, r: &CsvRowData) {
@@ -1103,12 +1218,12 @@ impl Controller {
             ""
         };
         let body = format!(
-            "PHASE={}\nCHARGE_LIMIT_MODE={}\nNIGHT_ACTIVE={}\nAPP_CHARGE_ACTIVE={}\nAPP_CHARGE_FG_PKG={}\nAPP_CHARGE_PROFILE={}\nENGAGED={}\nCV_ONLY={}\nTARGET_MA={}\nCEILING_MA={}\nTHERMAL_PRED={}\nTIMER_COUNT={}\nDROP_COUNT={}\nPROTO_REPLUG_MASK={}\nCSV_FILE={}\nLIMIT_CODE={}\nLIMIT_LEVEL={}\nLIMIT_TEXT={}\nLIMIT_VOTER={}\nLIMIT_VAL_MA={}\nPD_WIRED_BOOST_ACTIVE={}\nPD_WIRED_BOOST_STATE={}\nPD_WIRED_EFF_ICL_MA={}\nPD_WIRED_EFF_FCC_MA={}\nTFG_FRESH={}\nTFG_DERATING={}\n",
+            "PHASE={}\nCHARGE_LIMIT_MODE={}\nNIGHT_ACTIVE={}\nAPP_CHARGE_ACTIVE={}\nAPP_CHARGE_FG_PKG={}\nAPP_CHARGE_PROFILE={}\nENGAGED={}\nCV_ONLY={}\nTARGET_MA={}\nCEILING_MA={}\nTHERMAL_PRED={}\nTIMER_COUNT={}\nDROP_COUNT={}\nPROTO_REPLUG_MASK={}\nCSV_FILE={}\nLIMIT_CODE={}\nLIMIT_LEVEL={}\nLIMIT_TEXT={}\nLIMIT_VOTER={}\nLIMIT_VAL_MA={}\nPD_WIRED_BOOST_ACTIVE={}\nPD_WIRED_BOOST_STATE={}\nPD_WIRED_EFF_ICL_MA={}\nPD_WIRED_EFF_FCC_MA={}\nTFG_FRESH={}\nTFG_DERATING={}\nSESSION_ID={}\n",
             st.phase, st.charge_limit_mode, u8::from(st.night_active), u8::from(st.app_charge_active), st.app_charge_fg_pkg, st.app_charge_profile, u8::from(st.engaged), u8::from(st.cv_only), st.target_ma,
             st.ceiling_ma, st.thermal_pred, st.timer_count, st.drop_count, st.proto_replug_mask, csv_base,
             st.limit_code, st.limit_level, st.limit_text, st.limit_voter, st.limit_val_ma,
             u8::from(st.pd_boost_active), st.pd_boost_state, st.pd_eff_icl_ma, st.pd_eff_fcc_ma,
-            u8::from(st.tfg_fresh), u8::from(st.tfg_derating)
+            u8::from(st.tfg_fresh), u8::from(st.tfg_derating), self.session_id
         );
         let path = self.env.state_file();
         if (body != self.last_state_line || !path.is_file())
@@ -1133,14 +1248,10 @@ impl Controller {
 
     /// V3.6.0 减负：200ms 控流环屏幕状态采样（物理背光为 0 时零 fork 判灭屏；其余 2000ms 单调节流缓存）。
     fn sample_screen_on_throttled(&mut self, now_ms: u64) -> bool {
-        if let Some(v) = read_trimmed(std::path::Path::new(
-            "/sys/class/backlight/panel0-backlight/brightness",
-        )) {
-            if let Ok(n) = v.parse::<i64>() {
-                if n <= 0 {
-                    self.screen_cache = Some((now_ms, false));
-                    return false;
-                }
+        if let Some(n) = read_backlight_brightness() {
+            if n <= 0 {
+                self.screen_cache = Some((now_ms, false));
+                return false;
             }
         }
         if let Some((last_ms, cached)) = self.screen_cache {
@@ -1275,7 +1386,7 @@ impl Controller {
             kernel_safety: ks,
             health,
             temp_full_once: crate::charge_limit::temp_full_active(&self.env),
-            mmi_supported: self.env.mmi_file.exists(),
+            mmi_supported: self.env.mmi_file.exists() && !is_mmi_bind_mounted(&self.env),
             local_hhmm: local_hhmm_if_locked(),
             app_charge_fg_pkg,
             app_charge_rule,
@@ -1714,6 +1825,7 @@ impl Controller {
             self.write_thermal_file();
         }
         self.write_state_file();
+        self.record_timeline_if_changed(false);
     }
 
     fn cleanup(&mut self) {
@@ -1743,10 +1855,27 @@ impl Controller {
         let unplugged = self.engine.clean_unplug_exit
             || read_trimmed(&self.env.usb_online_file).as_deref() != Some("1");
         if unplugged {
+            if self.timeline_last.is_some() {
+                crate::webui::timeline::append_event(
+                    &self.env,
+                    &crate::webui::timeline::TimelineEntry {
+                        epoch: epoch_secs(),
+                        kind: crate::webui::timeline::TimelineEventKind::Disconnect,
+                        phase: "unplugged",
+                        limit_reason: "unplugged",
+                        proto: 0,
+                        power_mw: 0,
+                        temp01: self.engine.batt.batt_temp,
+                        soc: self.engine.batt.ui_soc,
+                    },
+                );
+                self.timeline_last = None;
+            }
             self.adv_worker.cancel_and_clear(&self.env);
         } else {
             self.adv_worker.cancel_only();
         }
+        self.archive_current_csv_and_prune();
         let _ = mmi_set_enable(&self.env, true);
         self.rec.mmi_suspended = false;
         self.last_thermal_line.clear();
@@ -1855,6 +1984,12 @@ impl Controller {
         self.rec.reconcile(&self.env, &mut self.engine, init_hw, now_ms());
         self.handle_events(init_ev);
         self.write_state_file();
+        // V3.6.0 F02：若检测到系统重启（boot_id 变化），在首条 connect 之前自动补写 1 条 boot 断点。
+        crate::webui::timeline::record_boot_if_changed(&self.env);
+        if let Some(b) = startup_batt {
+            self.engine.batt = b;
+            self.record_timeline_if_changed(true);
+        }
 
         while !STOP_REQUESTED.load(Ordering::Relaxed) {
             self.run_tick_housekeeping();

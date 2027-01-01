@@ -11,15 +11,19 @@ use std::time::{Duration, Instant};
 
 use crate::config::Config;
 use crate::sys::{
-    find_cmd, format_ymd_hms, pid_alive, read_proc_argv, send_signal, write_atomic, SysEnv,
+    find_cmd, format_ymd_hms, pid_alive, read_backlight_brightness, read_proc_argv, send_signal,
+    write_atomic, SysEnv,
 };
 
 pub const DEBOUNCE_MS: u64 = 2500;
 pub const VERIFY_SETTLE_MS: u64 = 150;
 pub const LHBM_POLL_MS: u64 = 150;
 pub const LHBM_MAX_WAITS: usize = 5;
-const POLL_SCREEN_OFF_MS: u64 = 600;
-const POLL_SCREEN_ON_MS: u64 = 150;
+pub const POLL_SCREEN_OFF_MS: u64 = 600;
+pub const POLL_SCREEN_ON_MS: u64 = 150;
+pub const POLL_STEADY_ON_MS: u64 = 1000;
+pub const STEADY_VERIFY_TICKS: u8 = 5;
+pub const STEADY_DROP_LOW_MAX: i64 = 30;
 const CFG_RELOAD_MS: u64 = 1000;
 const HZ_TOLERANCE: f64 = 1.5;
 const MAX_SF_INDEX: u32 = 64;
@@ -118,6 +122,17 @@ impl DisplayOcEdgeState {
         Self::default()
     }
 
+    pub fn has_pending(&self) -> bool {
+        self.pending_at.is_some()
+    }
+
+    /// 是否已进入「已确认真亮屏(2) + 已解锁 + 无待踢任务」稳态。
+    pub fn is_steady_unlocked(&self, trigger: Trigger) -> bool {
+        self.prev_screen_on == Some(true)
+            && !self.has_pending()
+            && (trigger == Trigger::Wake || self.prev_keyguard == Some(false))
+    }
+
     /// 输入一次采样，返回状态机动作。
     /// - `screen_on` 必须已按「`screen_state == 2` 才是 ON」归一化（3/4/空/其他统一 false）。
     /// - `keyguard_showing` 已按 prop 解析（空值回退由调用方处理）。
@@ -176,6 +191,74 @@ impl DisplayOcEdgeState {
             return EdgeAction::Schedule(at);
         }
         EdgeAction::None
+    }
+}
+
+/// 稳态背光零 fork 保活决策（离线可单测）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayOcPollMode {
+    /// 背光 `<= 0`：0 fork 直接归位息屏（`screen_on=false, keyguard=true`）。
+    OffZeroFork,
+    /// 已确认真亮屏 + 已解锁 + 无待踢任务，连续 4 拍无骤降：0 fork 保持亮屏解锁态。
+    SteadyZeroFork,
+    /// 需要执行 `getprop` 精确核验：`steady=true` 时仅每 5 拍或背光骤降复核 1 次 `read_screen_on()`
+    /// （仍为 `"2"` 则跳过 `read_keyguard()`）；`steady=false` 时处于过渡/锁屏/pending 窗全量抓边沿。
+    ProbeWithProp { steady: bool },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DisplayOcSteadyTracker {
+    pub steady_ticks: u8,
+    pub last_brightness: Option<i64>,
+}
+
+impl DisplayOcSteadyTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn plan_poll(
+        &mut self,
+        state: &DisplayOcEdgeState,
+        trigger: Trigger,
+        brightness: Option<i64>,
+    ) -> DisplayOcPollMode {
+        if let Some(b) = brightness {
+            if b <= 0 {
+                self.steady_ticks = 0;
+                self.last_brightness = Some(0);
+                return DisplayOcPollMode::OffZeroFork;
+            }
+        }
+        if state.is_steady_unlocked(trigger) {
+            if let Some(b) = brightness {
+                let sharp_drop = self
+                    .last_brightness
+                    .is_some_and(|prev| prev > 0 && b <= STEADY_DROP_LOW_MAX && b * 4 <= prev);
+                self.steady_ticks = self.steady_ticks.saturating_add(1);
+                self.last_brightness = Some(b);
+                if sharp_drop || self.steady_ticks >= STEADY_VERIFY_TICKS {
+                    self.steady_ticks = 0;
+                    return DisplayOcPollMode::ProbeWithProp { steady: true };
+                }
+                return DisplayOcPollMode::SteadyZeroFork;
+            }
+            self.steady_ticks = 0;
+            return DisplayOcPollMode::ProbeWithProp { steady: true };
+        }
+        self.steady_ticks = 0;
+        self.last_brightness = brightness;
+        DisplayOcPollMode::ProbeWithProp { steady: false }
+    }
+
+    pub fn next_sleep_ms(state: &DisplayOcEdgeState, trigger: Trigger, screen_on: bool) -> u64 {
+        if !screen_on {
+            POLL_SCREEN_OFF_MS
+        } else if state.is_steady_unlocked(trigger) {
+            POLL_STEADY_ON_MS
+        } else {
+            POLL_SCREEN_ON_MS
+        }
     }
 }
 
@@ -1226,13 +1309,14 @@ fn ensure_inner(env: &SysEnv, parent_pid: u32) -> i32 {
     }
 }
 
-/// 轻量守护主循环：热路径只做 getprop；仅在真正触发时调用 kick_once。
+/// 轻量守护主循环：息屏背光 0 与已解锁稳态走进程内 sysfs 零 fork 保活，仅过渡窗/低频复核调 getprop。
 pub fn run_loop(env: &SysEnv, parent_pid: u32) -> i32 {
     let _ = fs::create_dir_all(&env.log_dir);
     let _ = fs::write(pid_file(env), format!("{}\n", std::process::id()));
     log_line(env, &format!("display_oc loop start (parent={})", parent_pid));
     let start = Instant::now();
     let mut state = DisplayOcEdgeState::new();
+    let mut steady = DisplayOcSteadyTracker::new();
     let (mut cfg, _) = crate::config::load_config_and_policy(env);
     let mut last_reload = Instant::now();
     loop {
@@ -1249,23 +1333,31 @@ pub fn run_loop(env: &SysEnv, parent_pid: u32) -> i32 {
                 break;
             }
         }
-        let screen_on = read_screen_on();
-        let keyguard = if !screen_on {
-            true
-        } else if cfg.display_oc_trigger != "wake" {
-            read_keyguard()
-        } else {
-            false
+        let trigger = Trigger::from_cfg(&cfg.display_oc_trigger);
+        let brightness = read_backlight_brightness();
+        let (screen_on, keyguard) = match steady.plan_poll(&state, trigger, brightness) {
+            DisplayOcPollMode::OffZeroFork => (false, true),
+            DisplayOcPollMode::SteadyZeroFork => (true, false),
+            DisplayOcPollMode::ProbeWithProp { steady: true } => {
+                // 稳态第 5 拍/背光骤降复核：仍为真亮屏("2")时跳过 read_keyguard()，压至 0.2 fork/s。
+                let on = read_screen_on();
+                (on, !on)
+            }
+            DisplayOcPollMode::ProbeWithProp { steady: false } => {
+                let on = read_screen_on();
+                let kg = if !on {
+                    true
+                } else if trigger == Trigger::Unlock {
+                    read_keyguard()
+                } else {
+                    false
+                };
+                (on, kg)
+            }
         };
         let now_ms = start.elapsed().as_millis() as u64;
         let delay_ms = cfg.display_oc_delay_ms.clamp(0, 60_000) as u64;
-        let action = state.on_sample(
-            screen_on,
-            keyguard,
-            now_ms,
-            Trigger::from_cfg(&cfg.display_oc_trigger),
-            delay_ms,
-        );
+        let action = state.on_sample(screen_on, keyguard, now_ms, trigger, delay_ms);
         if action == EdgeAction::Fire {
             let out = kick_once(env, &cfg);
             log_line(
@@ -1282,11 +1374,7 @@ pub fn run_loop(env: &SysEnv, parent_pid: u32) -> i32 {
                 ),
             );
         }
-        let sleep_ms = if screen_on {
-            POLL_SCREEN_ON_MS
-        } else {
-            POLL_SCREEN_OFF_MS
-        };
+        let sleep_ms = DisplayOcSteadyTracker::next_sleep_ms(&state, trigger, screen_on);
         thread::sleep(Duration::from_millis(sleep_ms));
     }
     let _ = fs::remove_file(pid_file(env));

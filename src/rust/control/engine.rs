@@ -6,7 +6,8 @@
 use crate::config::Config;
 use crate::app_charge::{evaluate_app_charge, AppChargeDecision, AppChargeInput, AppChargeProfile};
 use crate::charge_limit::{
-    evaluate_charge_limit, ChargeLimitDecision, ChargeLimitInput, ChargeLimitMode,
+    evaluate_charge_limit, resolve_effective_charge_limit, ChargeLimitDecision, ChargeLimitInput,
+    ChargeLimitMode,
 };
 use crate::night_mode::{apply_night_cap, evaluate_night_mode};
 use crate::control::arbiter::{
@@ -605,6 +606,12 @@ pub const SHELL_GATE_ON_01C: i64 = 370;
 pub const SHELL_GATE_OFF_01C: i64 = 350;
 pub const SHELL_GATE_SVOOC_ON_01C: i64 = 330;
 pub const SHELL_GATE_SVOOC_OFF_01C: i64 = 315;
+/// V3.6.0 OPT-V360-02：热壳温双门控触发线（40.0°C）、防 1Hz 震荡最小护航窗（180s）及温差安全红线（<=13.5°C，严守内核 |ΔT|<=14.9°C）。
+pub const SHELL_HOT_TRIGGER_01C: i64 = 400;
+pub const SHELL_HOT_HOLD_MS: u64 = 180_000;
+pub const SHELL_DELTA_GUARD_BATT_01C: i64 = 435;
+pub const SHELL_DELTA_RELEASE_BATT_01C: i64 = 420;
+pub const SHELL_MAX_SAFE_DELTA_01C: i64 = 135;
 
 /// Low-frequency CSV tail sampling cadence (ms) after leaving `Active` / `AdspVoocAssist`
 /// while an already-engaged charging session remains online (`Idle` or `Hold(*)`).
@@ -725,6 +732,8 @@ pub struct SessionMemory {
     pub tfg_guard: TfgGuardState,
     pub csv_tail: StockCsvTracker,
     pub shell_gate_active: bool,
+    /// 热壳温触发后的最小护航锁存截止时间（ms），防止注入 36°C 后电芯仍低导致 1Hz 震荡。
+    pub shell_hot_hold_until_ms: u64,
     pub dropped_to_5v: bool,
     pub drop_count: i64,
     pub last_drop_ms: u64,
@@ -1101,7 +1110,12 @@ impl ControlEngine {
         let target = self.target_ma();
         let cap = self.effective_cap_ma();
 
-        if !online {
+        let mmi_held = matches!(
+            self.phase,
+            ChargePhase::Hold(HoldState::ChargeLimit { .. })
+                | ChargePhase::Hold(HoldState::AppChargeBypass)
+        );
+        if !online && !mmi_held {
             return mk("unplugged", "info", "未接入电源", "", 0);
         }
         match &self.phase {
@@ -1152,16 +1166,27 @@ impl ControlEngine {
                 );
             }
             ChargePhase::Hold(HoldState::ChargeLimit { mode_tag }) => {
-                let text = if *mode_tag == "plc_passthrough" {
+                let (soc, source) = resolve_effective_charge_limit(&self.cfg, self.session.night_active)
+                    .unwrap_or((self.cfg.charge_limit_soc, "charge_limit"));
+                let text = if source == "night_hold" {
+                    if *mode_tag == "plc_passthrough" {
+                        format!(
+                            "夜间暂缓停充（已达 {}%，{} 自动放开充满 · 非故障），已让渡系统 PLC 旁路",
+                            soc, self.cfg.night_end_hm
+                        )
+                    } else {
+                        format!(
+                            "夜间暂缓停充（已达 {}%，{} 自动放开充满 · 非故障）",
+                            soc, self.cfg.night_end_hm
+                        )
+                    }
+                } else if *mode_tag == "plc_passthrough" {
                     format!(
-                        "已达自定义停充阈值（{}%），已让渡系统 PLC 旁路供电",
-                        self.cfg.charge_limit_soc
+                        "已达您设定的 {}% 停充保护线（非故障），已让渡系统 PLC 旁路供电",
+                        soc
                     )
                 } else {
-                    format!(
-                        "已达自定义停充阈值（{}%），安全暂停充电中",
-                        self.cfg.charge_limit_soc
-                    )
+                    format!("已达您设定的 {}% 停充保护线（非故障）", soc)
                 };
                 return mk("charge_limit", "info", &text, "", 0);
             }
@@ -1602,10 +1627,14 @@ impl ControlEngine {
         // the charger briefly stays on BC1.2 DCP(4) 5V; pre-arm WARM hooks so handshake can proceed,
         // while keeping normal-temp 5V DCP / 18W PD(6) / post-100% 5V trickle strictly untouched.
         let is_hv_fast = cur_proto.is_some() && self.v_high_ok();
+        let hot_shell_preneg = (!self.session.shell_gate_active
+            && self.batt.shell_temp >= SHELL_HOT_TRIGGER_01C)
+            || self.session.shell_hot_hold_until_ms > 0;
         let is_hot_dcp_preneg = self.batt.wired_online == 1
             && matches!(self.batt.charge_type, 2 | 4)
-            && self.batt.batt_temp >= 410
-            && self.batt.wired_vbus_mv < 6000;
+            && (self.batt.batt_temp >= 410 || hot_shell_preneg)
+            && self.batt.wired_vbus_mv < 6000
+            && self.batt.ui_soc < 100;
         let post_full_5v_trickle = self.batt.ui_soc >= 100 && !is_hv_fast;
         let adsp_svooc_ready = self.cfg.vooc_enable == 1
             && self.cfg.svooc_cv_enable == 1
@@ -1654,6 +1683,7 @@ impl ControlEngine {
         );
         if !gates.shell_eligible {
             self.session.shell_gate_active = false;
+            self.session.shell_hot_hold_until_ms = 0;
             return;
         }
         let (on_t, off_t) = if gates.is_svooc {
@@ -1663,8 +1693,13 @@ impl ControlEngine {
         };
         if self.batt.batt_temp >= on_t {
             self.session.shell_gate_active = true;
-        } else if self.batt.batt_temp <= off_t {
+        } else if !self.session.shell_gate_active && self.batt.shell_temp >= SHELL_HOT_TRIGGER_01C {
+            self.session.shell_gate_active = true;
+            self.session.shell_hot_hold_until_ms = obs.now_ms.saturating_add(SHELL_HOT_HOLD_MS);
+        } else if self.batt.batt_temp <= off_t && obs.now_ms >= self.session.shell_hot_hold_until_ms
+        {
             self.session.shell_gate_active = false;
+            self.session.shell_hot_hold_until_ms = 0;
         }
     }
 
@@ -1786,8 +1821,12 @@ impl ControlEngine {
             && !ladder_dead
             && need_ladder_hook(self.eff.setpoint_mv(), &self.policy, self.batt.charge_type);
 
-        let shell_inject_val = (gates.shell_eligible && self.session.shell_gate_active)
-            .then_some(self.cfg.shell_temp_inject_val);
+        let shell_inject_val = (gates.shell_eligible && self.session.shell_gate_active).then_some(
+            self.cfg
+                .shell_temp_inject_val
+                .max(self.batt.batt_temp - SHELL_MAX_SAFE_DELTA_01C)
+                .clamp(350, 450),
+        );
 
         let temp_for_init = if self.batt.vbat_mv == 0 {
             self.init_temp
@@ -2348,6 +2387,7 @@ impl ControlEngine {
         if self.cfg.charge_enable != 1 {
             self.bright_fcc_active = false;
             self.session.shell_gate_active = false;
+            self.session.shell_hot_hold_until_ms = 0;
             if !matches!(self.phase, ChargePhase::Idle) && !self.is_failsafe_latched() {
                 Self::log(
                     &mut ev,
@@ -2434,6 +2474,7 @@ impl ControlEngine {
         self.ladder_health_ms = obs.now_ms;
         self.session.last_drop_ms = obs.now_ms;
         self.session.shell_gate_active = false;
+        self.session.shell_hot_hold_until_ms = 0;
         let hw =
             self.desired_hw(
                 obs.warm_stat.as_ref(),
@@ -2609,6 +2650,7 @@ impl ControlEngine {
         if self.cfg.charge_enable != 1 {
             self.bright_fcc_active = false;
             self.session.shell_gate_active = false;
+            self.session.shell_hot_hold_until_ms = 0;
             if self.is_failsafe_latched() && obs.usb_online == Some(true) {
                 self.preserve_chg_disable = true;
                 Self::log(
@@ -2839,6 +2881,7 @@ impl ControlEngine {
 
     fn exit_fatal(&mut self, obs: &TickObs, ev: &mut Vec<TickEvent>, reason: &str) -> TickOutput {
         self.session.shell_gate_active = false;
+        self.session.shell_hot_hold_until_ms = 0;
         if self.is_failsafe_latched() && obs.usb_online == Some(true) {
             Self::log(ev, format!("{} (failsafe_latched=1 online=1) -> release keep_chg_disable & exit", reason));
             self.preserve_chg_disable = true;
@@ -2876,6 +2919,7 @@ impl ControlEngine {
                 // V3.3.0 4G（N12）：仅确认物理拔线（Some(false)）才解除本次插电会话的过压熔断锁存。
                 self.reset_session_on_unplug();
                 self.session.shell_gate_active = false;
+                self.session.shell_hot_hold_until_ms = 0;
                 if matches!(
                     self.phase,
                     ChargePhase::Hold(HoldState::AppChargeBypass)
@@ -2906,6 +2950,7 @@ impl ControlEngine {
                 // V3.6.0 MHT-P1-09（BC07）：瞬时 usb_online=None 读错绝不当作物理拔线清空过压熔断记忆。
                 self.usb_online_none_hits = self.usb_online_none_hits.saturating_add(1);
                 self.session.shell_gate_active = false;
+                self.session.shell_hot_hold_until_ms = 0;
                 if self.is_engaged() || self.is_adsp_assist() || self.is_pd_boost() {
                     self.enter_phase(ChargePhase::Idle, false);
                 }
@@ -3374,9 +3419,18 @@ impl ControlEngine {
 
     fn step_charge_limit(&mut self, obs: &TickObs, ev: &mut Vec<TickEvent>) -> Option<TickOutput> {
         let was_active = matches!(self.phase, ChargePhase::Hold(HoldState::ChargeLimit { .. }));
+        // V3.6.0 F13：mmi=0 停充后 wired_online=0 走 step_offline -> step_charge_limit，
+        // 必须在此实时重评 obs.local_hhmm，保证到达 NIGHT_END_HM（如 07:00）立即释放恢复充满。
+        let night_now = evaluate_night_mode(&self.cfg, obs.local_hhmm).active;
+        self.session.night_active = night_now;
+        let eff_limit = resolve_effective_charge_limit(&self.cfg, night_now);
+        let (eff_enable, eff_soc, eff_source) = match eff_limit {
+            Some((soc, src)) => (true, soc, src),
+            None => (false, self.cfg.charge_limit_soc, "none"),
+        };
         let decision = evaluate_charge_limit(ChargeLimitInput {
-            enable: self.cfg.charge_limit_enable == 1,
-            limit_soc: self.cfg.charge_limit_soc,
+            enable: eff_enable,
+            limit_soc: eff_soc,
             hyst: self.cfg.charge_limit_hyst,
             mode: ChargeLimitMode::from_conf(&self.cfg.charge_limit_mode),
             ui_soc: self.batt.ui_soc,
@@ -3399,9 +3453,10 @@ impl ControlEngine {
                 Self::log(
                     ev,
                     format!(
-                        "CHARGE_LIMIT_HOLD soc={} limit={} hyst={} mode={} temp_full={} plc={}",
+                        "CHARGE_LIMIT_HOLD soc={} limit={} source={} hyst={} mode={} temp_full={} plc={}",
                         self.batt.ui_soc,
-                        self.cfg.charge_limit_soc,
+                        eff_soc,
+                        eff_source,
                         self.cfg.charge_limit_hyst,
                         tag,
                         u8::from(obs.temp_full_once),

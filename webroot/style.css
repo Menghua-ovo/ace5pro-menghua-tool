@@ -3159,43 +3159,50 @@ html[data-ui-style="material"] .bright-preset-group .chip-btn.bright-preset {
 /* ---- UI-1 限流归因：Hero 内嵌同源圆角信息条（多行折行与右侧选票按钮对齐不突兀） ---- */
 .hero-card > .charge-limit-bar {
   margin: 0 0 10px;
-  padding: 9px 12px;
+  padding: 7px 12px;
   border-radius: 14px;
   background: var(--mx-surface-2);
   border: 1px solid var(--mx-border);
   color: var(--mx-text);
   display: flex;
-  align-items: flex-start;
-  flex-wrap: wrap;
-  gap: 6px 8px;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 8px;
   -webkit-tap-highlight-color: transparent;
 }
 .charge-limit-dot {
   width: 6px;
   height: 6px;
-  margin-top: 6px;
+  align-self: center;
   border-radius: 50%;
   flex: none;
   background: var(--mx-text-muted);
 }
 .charge-limit-label {
   font-size: 11px;
-  line-height: 1.55;
+  line-height: 1.35;
   font-weight: 600;
   color: inherit;
   opacity: 0.72;
   flex: none;
+  white-space: nowrap;
 }
 .hero-card > .charge-limit-bar > b {
   font-size: 12px;
   font-weight: 600;
   line-height: 1.4;
-  flex: 1 1 170px;
+  flex: 1 1 auto;
   min-width: 0;
   overflow-wrap: anywhere;
 }
 .charge-limit-voter {
   margin-left: auto;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 38%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 10.5px;
   color: inherit;
   opacity: 0.72;
@@ -5077,19 +5084,27 @@ html.has-hero-bg.hero-immersive .hero-card .tele-item > b small {
 .charge-limit-voters-btn {
   margin-left: auto;
   flex: none;
+  position: relative;
   border: 1px solid currentColor;
   border-color: color-mix(in srgb, currentColor 28%, transparent);
   background: color-mix(in srgb, currentColor 10%, transparent);
   color: inherit;
   border-radius: 999px;
-  padding: 2px 9px;
+  min-height: 28px;
+  padding: 3px 10px;
   font-size: 11px;
   font-weight: 600;
-  line-height: 1.45;
+  line-height: 1.2;
   font-family: inherit;
   cursor: pointer;
   white-space: nowrap;
   -webkit-tap-highlight-color: transparent;
+}
+/* 视觉胶囊收紧到 28px，用不可见伪元素把触控热区补到约 40px（不改变布局） */
+.charge-limit-voters-btn::after {
+  content: "";
+  position: absolute;
+  inset: -6px -4px;
 }
 .charge-limit-voter:not([hidden]) + .charge-limit-voters-btn {
   margin-left: 4px;
@@ -5471,14 +5486,19 @@ html[data-density="simple"] .guide-card:not([open]) .guide-badge {
   display: none;
 }
 
-/* 首页限流/主因条物理独立选票按钮热区强化 */
+/* 首页限流/主因条物理独立选票按钮热区强化（视觉高度统一由 .charge-limit-voters-btn 基础规则给出 28px，
+   这里不再抬回 36px，避免与垂直居中紧致化目标冲突；热区由 ::after 伪元素扩展） */
 .hero-card > .charge-limit-bar {
   gap: 8px;
 }
-.charge-limit-voters-btn {
-  min-height: 36px;
-  padding: 4px 12px;
-  flex: none;
+/* 超窄屏（320px@130% 等）：选票计数让位给主因文案，按钮仍贴右且选票弹层入口保持可用 */
+@media (max-width: 360px) {
+  .hero-card > .charge-limit-bar .charge-limit-voter {
+    display: none;
+  }
+  .hero-card > .charge-limit-bar .charge-limit-voters-btn {
+    margin-left: auto;
+  }
 }
 
 /* 遥测微卡数值防宽字体/大字省略号吞单位 */
@@ -7166,3 +7186,179 @@ html.has-hero-bg[data-ui-style] .miuix-card.hero-card .status-pill.offline {
   border: 1px solid rgba(255, 255, 255, 0.24);
   color: #e6f2ff;
 }
+
+/* ================= V3.6.0 W1-B：时间线 / 健康可信等级 / 体检长图 / 临时策略 / 存储统计 / 会话对比 ================= */
+
+/* F02 功率因果跳变时间线（首页 Hero 插槽内紧凑可折叠卡片） */
+.rt-card { margin: 0 0 10px; border-radius: 14px; border: 1px solid var(--mx-border); background: var(--mx-surface-2); overflow: hidden; }
+.rt-toggle { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 12px; border: 0; background: transparent; color: var(--mx-text); font: inherit; font-size: 12px; font-weight: 600; text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.rt-toggle-title { flex: none; white-space: nowrap; }
+.rt-toggle-latest { flex: 1 1 auto; min-width: 0; font-weight: 500; font-size: 11px; color: var(--mx-text-sec); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-toggle .mx-chevron { flex: none; opacity: .7; transform: rotate(90deg); transition: transform .2s ease; }
+.rt-toggle[aria-expanded="true"] .mx-chevron { transform: rotate(-90deg); }
+.rt-list { list-style: none; margin: 0; padding: 4px 12px 10px; display: grid; gap: 6px; }
+.rt-list[hidden] { display: none; }
+.rt-item { display: grid; gap: 2px; padding: 6px 0 2px; border-top: 1px solid var(--mx-divider); min-width: 0; }
+.rt-item:first-child { border-top: 0; }
+.rt-item--sep { border-top: 2px solid color-mix(in srgb, var(--mx-primary) 40%, var(--mx-border)); }
+.rt-item-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.rt-time { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--mx-text-sec); }
+.rt-badge { font-size: 10px; font-weight: 600; padding: 1px 7px; border-radius: 999px; border: 1px solid transparent; line-height: 1.5; white-space: nowrap; }
+.rt-badge--ok { background: var(--mx-green-tint); color: var(--mx-green-text); }
+.rt-badge--warn { background: var(--mx-amber-tint); color: var(--mx-amber); }
+.rt-badge--danger { background: var(--mx-red-tint); color: var(--mx-red); }
+.rt-badge--accent { background: color-mix(in srgb, var(--mx-primary) 14%, transparent); color: var(--mx-primary); }
+.rt-badge--info { background: var(--mx-surface); color: var(--mx-text-sec); border-color: var(--mx-border); }
+.rt-phase { font-size: 11px; color: var(--mx-text); }
+.rt-meta { font-size: 11px; color: var(--mx-text-sec); overflow-wrap: anywhere; }
+.rt-metrics { font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--mx-text); overflow-wrap: anywhere; }
+.rt-more { list-style: none; font-size: 11px; color: var(--mx-text-muted); }
+
+/* F03 健康可信等级与依据徽章 */
+.hb-card { margin-top: 10px; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--mx-border); background: var(--mx-surface-2); display: grid; gap: 8px; min-width: 0; }
+.hb-card--a { border-color: color-mix(in srgb, var(--mx-green) 34%, var(--mx-border)); }
+.hb-card--b { border-color: color-mix(in srgb, var(--mx-amber) 34%, var(--mx-border)); }
+.hb-card--c { border-color: color-mix(in srgb, var(--mx-red) 30%, var(--mx-border)); }
+.hb-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.hb-grade { font-size: 11.5px; font-weight: 700; padding: 2px 9px; border-radius: 999px; white-space: nowrap; flex: none; }
+.hb-grade--a { background: var(--mx-green-tint); color: var(--mx-green-text); }
+.hb-grade--b { background: var(--mx-amber-tint); color: var(--mx-amber); }
+.hb-grade--c { background: var(--mx-red-tint); color: var(--mx-red); }
+.hb-summary { flex: 1 1 160px; min-width: 0; font-size: 11.5px; color: var(--mx-text-sec); overflow-wrap: anywhere; }
+.hb-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.hb-chip { font-size: 11px; line-height: 1.5; padding: 2px 8px; border-radius: 8px; border: 1px solid var(--mx-border); background: var(--mx-surface); color: var(--mx-text-sec); overflow-wrap: anywhere; max-width: 100%; }
+.hb-chip--ok { color: var(--mx-green-text); border-color: color-mix(in srgb, var(--mx-green) 30%, var(--mx-border)); }
+.hb-chip--warn { color: var(--mx-amber); border-color: color-mix(in srgb, var(--mx-amber) 30%, var(--mx-border)); }
+.hb-chip--danger { color: var(--mx-red); border-color: color-mix(in srgb, var(--mx-red) 30%, var(--mx-border)); }
+.hb-chip--muted { color: var(--mx-text-muted); }
+.hb-note { margin: 0; font-size: 11px; color: var(--mx-text-muted); line-height: 1.5; }
+
+/* F03 体检长图操作区与轻预览 */
+.hs-card { margin-top: 10px; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--mx-border); background: var(--mx-surface-2); display: grid; gap: 8px; min-width: 0; }
+.hs-head { display: grid; gap: 2px; min-width: 0; }
+.hs-head b { font-size: 12.5px; color: var(--mx-text); }
+.hs-sub { font-size: 11px; color: var(--mx-text-sec); overflow-wrap: anywhere; }
+.hs-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.hs-actions .miuix-btn { flex: 1 1 auto; min-width: 0; }
+.hs-preview { border-radius: 12px; border: 1px solid var(--mx-border); background: var(--mx-surface); padding: 8px; overflow: auto; max-height: 420px; }
+.hs-preview[hidden] { display: none; }
+.hs-preview img { display: block; width: 100%; height: auto; border-radius: 8px; }
+
+/* F08 本次充电临时策略卡 */
+.ts-card { display: grid; gap: 10px; }
+.ts-session-id { margin: 0; }
+.ts-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.ts-pill { font-size: 11.5px; font-weight: 600; padding: 3px 10px; border-radius: 999px; background: color-mix(in srgb, var(--mx-primary) 12%, transparent); color: var(--mx-primary); border: 1px solid color-mix(in srgb, var(--mx-primary) 26%, transparent); overflow-wrap: anywhere; }
+
+/* N06 本地存储占用统计 */
+.storage-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.storage-stat-cell { display: grid; gap: 2px; padding: 8px 10px; border-radius: 12px; background: var(--mx-surface-2); border: 1px solid var(--mx-border); min-width: 0; }
+.storage-stat-cell span { font-size: 11px; color: var(--mx-text-sec); }
+.storage-stat-cell b { font-size: 12.5px; font-weight: 600; color: var(--mx-text); overflow-wrap: anywhere; }
+.storage-bar { margin: 10px 0 6px; height: 8px; border-radius: 999px; background: var(--mx-surface-2); border: 1px solid var(--mx-border); overflow: hidden; }
+.storage-bar__fill { display: block; height: 100%; width: 0%; border-radius: 999px; background: var(--mx-primary); transition: width .3s ease; }
+.storage-bar.is-over { border-color: color-mix(in srgb, var(--mx-red) 40%, var(--mx-border)); }
+.storage-bar.is-over .storage-bar__fill { background: var(--mx-red); }
+
+/* F05 会话书签与用户备注 */
+.csv-bookmarks { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0 2px; }
+.csv-bookmarks[hidden] { display: none; }
+.csv-bm-head { flex: none; font-size: 11px; font-weight: 600; color: var(--mx-text-sec); }
+.csv-bm-chip { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--mx-border); background: var(--mx-surface-2); color: var(--mx-text); overflow-wrap: anywhere; max-width: 100%; }
+.csv-note-row { display: grid; gap: 6px; margin: 8px 0; }
+.csv-note-label { font-size: 11.5px; font-weight: 600; color: var(--mx-text-sec); }
+.csv-note-input { width: 100%; box-sizing: border-box; border-radius: 12px; border: 1px solid var(--mx-border); background: var(--mx-surface-2); color: var(--mx-text); font: inherit; font-size: 12.5px; padding: 8px 10px; resize: vertical; }
+.csv-note-row .miuix-btn { justify-self: start; }
+
+/* F05 多会话重叠 SOC 区间对比 */
+.csv-compare-chart-wrap { margin: 8px 0; border-radius: 14px; border: 1px solid var(--mx-border); background: var(--mx-surface-2); padding: 8px; overflow-x: auto; }
+.csv-compare-chart-wrap svg { display: block; width: 100%; height: auto; }
+.csv-compare-chart-wrap svg[hidden] { display: none; }
+.csv-compare-chart-wrap .empty-tip { font-size: 12px; color: var(--mx-text-sec); line-height: 1.6; overflow-wrap: anywhere; }
+.csv-compare-chart-wrap .empty-tip[hidden] { display: none; }
+.csv-compare-legend { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0; font-size: 11px; color: var(--mx-text-sec); }
+.cc-legend-item { display: inline-flex; align-items: center; gap: 5px; min-width: 0; overflow-wrap: anywhere; }
+.cc-legend-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; flex: none; }
+.cc-legend-range { font-weight: 600; color: var(--mx-text); }
+
+/* ================= V3.6.0 W2-B：治理工作台（F01 / F04 / F06 / F09 / F12） ================= */
+.badge.info { background: var(--mx-primary-tint); color: var(--mx-primary-text); }
+
+/* F01 保存前 Diff 预览与单步撤销 */
+.conf-undo-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.conf-undo-row[hidden] { display: none; }
+.conf-undo-info { flex: 1 1 180px; min-width: 0; margin: 0; font-size: 12px; line-height: 1.5; color: var(--mx-text-sec); overflow-wrap: anywhere; }
+.conf-diff-list { display: flex; flex-direction: column; gap: 8px; max-height: calc(44 * var(--vh-unit)); overflow-y: auto; margin: 10px 0; }
+.conf-diff-row { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 10px; background: var(--mx-surface-2); min-width: 0; }
+.conf-diff-key { font-size: 12px; font-weight: 600; color: var(--mx-text); overflow-wrap: anywhere; }
+.conf-diff-val { font-size: 12px; color: var(--mx-text-sec); overflow-wrap: anywhere; }
+.conf-diff-old { color: var(--mx-text-muted); text-decoration: line-through; font-weight: 500; }
+.conf-diff-new { color: var(--mx-primary-text); font-weight: 700; }
+.conf-diff-skip { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--mx-text-sec); margin: 4px 0 2px; }
+.conf-diff-skip input { width: 18px; height: 18px; margin: 0; }
+
+/* F04 全端接管归属总表 */
+.own-list { display: flex; flex-direction: column; gap: 6px; }
+.own-row { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; padding: 9px 10px; border: 1px solid var(--mx-border); border-radius: 12px; background: var(--mx-surface-2); color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.own-row:active { transform: scale(0.995); }
+.own-main { display: flex; flex-direction: column; gap: 2px; flex: 1 1 auto; min-width: 0; }
+.own-name { font-size: 13px; font-weight: 600; color: var(--mx-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.own-owner { font-size: 11px; color: var(--mx-text-sec); overflow-wrap: anywhere; }
+.own-end { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex: 0 0 auto; max-width: 46%; }
+.own-pill { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 1.5; background: var(--mx-surface-3); color: var(--mx-text-sec); white-space: nowrap; }
+.own-pill.is-ok { background: var(--mx-green-tint); color: var(--mx-green-text); }
+.own-pill.is-info { background: var(--mx-primary-tint); color: var(--mx-primary-text); }
+.own-pill.is-warn { background: var(--mx-amber-tint); color: var(--mx-warn-text); }
+.own-pill.is-danger { background: var(--mx-red-tint); color: var(--mx-danger-text); }
+.own-pill.is-muted { background: var(--mx-surface-3); color: var(--mx-text-muted); }
+.own-warns { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.own-warn { display: inline-flex; padding: 1px 6px; border-radius: 999px; font-size: 10px; font-weight: 700; background: var(--mx-red-tint); color: var(--mx-danger-text); white-space: nowrap; }
+
+/* F06 升级前资产自检 */
+.pf-toolbar { display: flex; justify-content: flex-end; margin: 8px 0 6px; }
+.pf-list { display: flex; flex-direction: column; gap: 6px; }
+.pf-row { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border-radius: 10px; background: var(--mx-surface-2); min-width: 0; }
+.pf-dot { flex: 0 0 auto; width: 8px; height: 8px; margin-top: 5px; border-radius: 50%; background: var(--mx-text-muted); }
+.pf-dot.is-ok { background: var(--mx-green); }
+.pf-dot.is-warn { background: var(--mx-amber); }
+.pf-dot.is-info { background: var(--mx-primary); }
+.pf-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pf-label { font-size: 12px; font-weight: 600; color: var(--mx-text); overflow-wrap: anywhere; }
+.pf-detail { font-size: 11px; line-height: 1.45; color: var(--mx-text-sec); overflow-wrap: anywhere; }
+
+/* F09 统一应用规则工作台 */
+.awb-crosslink-row { display: flex; justify-content: flex-end; margin: 0 0 8px; }
+.awb-list { display: flex; flex-direction: column; gap: 6px; }
+.awb-card { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; padding: 9px 10px; border: 1px solid var(--mx-border); border-radius: 12px; background: var(--mx-surface-2); color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.awb-card:active { transform: scale(0.995); }
+.awb-main { display: flex; flex-direction: column; gap: 2px; flex: 1 1 auto; min-width: 0; }
+.awb-name { font-size: 13px; font-weight: 600; color: var(--mx-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.awb-pkg { font-size: 11px; color: var(--mx-text-muted); overflow-wrap: anywhere; }
+.awb-badges { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex: 0 0 auto; max-width: 44%; }
+.awb-badge { display: inline-flex; padding: 1px 7px; border-radius: 999px; font-size: 10px; font-weight: 600; line-height: 1.6; white-space: nowrap; }
+.awb-badge.is-set { background: var(--mx-primary-tint); color: var(--mx-primary-text); }
+.awb-badge.is-unset { background: var(--mx-surface-3); color: var(--mx-text-muted); }
+.awb-group-label { margin: 10px 0 6px; font-size: 12px; font-weight: 700; color: var(--mx-text-sec); }
+.awb-custom-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.awb-custom-row[hidden] { display: none; }
+.awb-custom-label { flex: 1 1 auto; font-size: 12px; color: var(--mx-text-sec); }
+.awb-custom-row input { width: 110px; }
+
+/* F12 诊断包预览与复现说明 */
+.bp-panel { margin: 6px 0 2px; }
+.bp-summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border-radius: 12px; background: var(--mx-surface-2); cursor: pointer; list-style: none; }
+.bp-summary::-webkit-details-marker { display: none; }
+.bp-summary-title { font-size: 13px; font-weight: 600; color: var(--mx-text); min-width: 0; overflow-wrap: anywhere; }
+.bp-panel[open] .accordion-chev { transform: rotate(180deg); }
+.bp-body { display: flex; flex-direction: column; gap: 8px; padding: 10px 2px 2px; }
+.bp-check { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--mx-text); }
+.bp-check input { width: 18px; height: 18px; margin: 0; }
+.bp-actions { margin-top: 0; }
+.bp-redact { display: flex; flex-wrap: wrap; gap: 6px; }
+.bp-list { display: flex; flex-direction: column; gap: 4px; }
+.bp-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; background: var(--mx-surface-2); font-size: 11px; min-width: 0; }
+.bp-path { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; color: var(--mx-text); }
+.bp-cat { flex: 0 0 auto; color: var(--mx-text-muted); white-space: nowrap; }
+.bp-size { flex: 0 0 auto; color: var(--mx-text-sec); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.bp-repro { display: flex; flex-direction: column; gap: 8px; }
+.touch-tip.is-over { color: var(--mx-danger-text); font-weight: 600; }

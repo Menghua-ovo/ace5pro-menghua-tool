@@ -6,7 +6,7 @@ import { createInlineNotice, layerBackPush, layerBackRequestClose, openModal, po
 import { buildPresetChanges, matchPreset, presetById, validatePreset } from "./presets.js";
 import { SHARE_FIELD_RULES, collectShareValues, encodeShareValues, formatShareValue, parseShareCode, summarizeShareValues } from "./sharecode.js";
 import { applyTimingLabel, getSettingMeta } from "./registry.js";
-import { appChargeProfileLabel, formatMiB, formatNightWindowSummary, formatZramRatio, isValidConfPair, lz4kdsBlockReasonText, pdWiredBoostViewState, pps55wViewState, protoPresetLabel, summarizeWriteOutcome, volumePendingState, zramLz4kdsState, zramSelftestItemState, zramSelftestState } from "./strategy.js";
+import { appChargeProfileLabel, effectiveChargeLimitInfo, formatMiB, formatNightWindowSummary, formatZramRatio, isValidConfPair, lz4kdsBlockReasonText, nightHoldSocError, pdWiredBoostViewState, pps55wViewState, protoPresetLabel, shellInjectNodeText, summarizeWriteOutcome, volumePendingState, zramLz4kdsState, zramSelftestItemState, zramSelftestState } from "./strategy.js";
 import { appLabel, attachAppIconSlot } from "./touch.js";
 
 /* V3.0 阶段 E2：关键封顶/壳温字段的 JS 越界边界（不依赖 HTML min/max 属性）。 */
@@ -26,11 +26,14 @@ export var FORM_LIMITS = {
   CHARGE_LIMIT_HYST: { min: 1, max: 10 },
   NIGHT_THERMAL_TARGET: { min: 300, max: 500 },
   NIGHT_CAP_MAX: { min: 0, max: 9100 },
+  NIGHT_HOLD_SOC: { min: 0, max: 95 },
   APP_CHARGE_GENTLE_THERMAL: { min: 300, max: 500 },
   APP_CHARGE_CAP_MA: { min: 1000, max: 9100 },
   APP_CHARGE_BYPASS_MIN_SOC: { min: 10, max: 90 },
   PD_WIRED_ICL_MA: { min: 1000, max: 3000 },
-  PD_WIRED_FCC_MA: { min: 1000, max: 4500 }
+  PD_WIRED_FCC_MA: { min: 1000, max: 4500 },
+  CSV_MAX_FILES: { min: 10, max: 500 },
+  LOG_BUDGET_MB: { min: 5, max: 200 }
 };
 
 export function readNumInput(id, label, scale, confKey) {
@@ -49,6 +52,16 @@ export function readNumInput(id, label, scale, confKey) {
   if (!isFinite(n)) return failField("数值格式无效: " + label);
   var val = Math.round(n * (scale || 1));
   if (!isFinite(val) || val < 0 || val > 1e9) return failField("数值超出允许范围: " + label);
+  if (confKey === "NIGHT_HOLD_SOC") {
+    var hyEl = $("inChargeLimitHyst");
+    var hyRaw = hyEl ? String(hyEl.value || "").trim() : "";
+    var hyNum = hyRaw !== "" ? Number(hyRaw) : Number(state.status && state.status.CFG_CHARGE_LIMIT_HYST);
+    if (!isFinite(hyNum)) hyNum = 3;
+    var nhErr = nightHoldSocError(n, hyNum);
+    if (nhErr) return failField(nhErr);
+    setFieldError(el, "");
+    return val;
+  }
   var lim = confKey && FORM_LIMITS[confKey];
   if (lim) {
     if (val < lim.min || val > lim.max) {
@@ -370,11 +383,68 @@ export function renderChargeLimitControls(d) {
     $("tempFullState").className = "node-pill " + (tempOn ? "ok" : "offline");
   }
   if ($("chargeLimitHint")) {
-    $("chargeLimitHint").textContent = "停充阈值 " + Math.round(num(d.CFG_CHARGE_LIMIT_SOC, 85)) +
+    var limInfo = effectiveChargeLimitInfo(d);
+    var limSocShown = limInfo.soc > 0 ? limInfo.soc : Math.round(num(d.CFG_CHARGE_LIMIT_SOC, 85));
+    var isHoldingNight = d.NIGHT_HOLD_ACTIVE === "1" ||
+      ((d.CTL_PHASE === "charge_limit" || d.CHARGE_LIMIT_ACT_MODE === "suspend_mmi" || d.CHARGE_LIMIT_ACT_MODE === "plc_passthrough") &&
+        limInfo.source === "night_hold");
+    $("chargeLimitHint").textContent = "停充阈值 " + limSocShown +
       "%，回差 " + Math.round(num(d.CFG_CHARGE_LIMIT_HYST, 3)) + "%；" +
-      (d.CHARGE_LIMIT_ACT_MODE === "suspend_mmi" ? "当前停充中"
+      (isHoldingNight ? "当前夜间暂缓停充：已达 " + limSocShown + "% 保护线（至 " + String(d.CFG_NIGHT_END_HM || "07:00") + " 自动放开充满 · 非故障）"
+        : d.CHARGE_LIMIT_ACT_MODE === "suspend_mmi" ? "当前停充中（已达您设定的 " + limSocShown + "% 停充保护线，非故障）"
         : d.CHARGE_LIMIT_ACT_MODE === "plc_passthrough" ? "当前 PLC 旁路让渡"
+        : limInfo.source === "night_hold" ? ("当前未触发停充（夜间充至 " + limSocShown + "% 时暂缓）")
           : "当前未触发停充") + "。临时充满不改配置，拔线自动还原。";
+  }
+}
+
+var nightHoldGroupBound = false;
+var NIGHT_HOLD_PRESETS = [0, 75, 80, 85, 90];
+
+function syncNightHoldChips() {
+  var group = $("nightHoldGroup");
+  var el = $("inNightHoldSoc");
+  if (!group || !el) return;
+  var raw = String(el.value || "").trim();
+  var v = raw === "" ? NaN : Number(raw);
+  var btns = group.querySelectorAll("[data-night-hold]");
+  for (var i = 0; i < btns.length; i++) {
+    var key = btns[i].getAttribute("data-night-hold");
+    var on = key === "custom" ? (!isFinite(v) || NIGHT_HOLD_PRESETS.indexOf(Math.round(v)) < 0)
+      : (isFinite(v) && Math.round(v) === Number(key));
+    btns[i].classList.toggle("active", on);
+    btns[i].setAttribute("aria-pressed", on ? "true" : "false");
+  }
+}
+
+function bindNightHoldGroupOnce() {
+  if (nightHoldGroupBound) return;
+  var group = $("nightHoldGroup");
+  if (!group) return;
+  nightHoldGroupBound = true;
+  group.addEventListener("click", function (e) {
+    var btn = e.target && e.target.closest ? e.target.closest("[data-night-hold]") : null;
+    if (!btn || !group.contains(btn)) return;
+    var key = btn.getAttribute("data-night-hold");
+    var inp = $("inNightHoldSoc");
+    if (!inp) return;
+    if (key === "custom") {
+      try { inp.focus(); inp.select(); } catch (e2) {}
+      return;
+    }
+    var vv = Number(key);
+    if (!isFinite(vv) || (vv !== 0 && (vv < 70 || vv > 95))) return;
+    inp.value = String(vv);
+    setFieldError(inp, "");
+    syncNightHoldChips();
+    try { inp.dispatchEvent(new Event("input", { bubbles: true })); } catch (e3) {}
+  });
+  var inp2 = $("inNightHoldSoc");
+  if (inp2) {
+    inp2.addEventListener("input", function () {
+      setFieldError(this, "");
+      syncNightHoldChips();
+    });
   }
 }
 
@@ -385,6 +455,15 @@ export function renderNightModeControls(d) {
   var eEl = $("inNightEnd");
   if (sEl && document.activeElement !== sEl) sEl.value = String(d.CFG_NIGHT_START_HM || "23:00");
   if (eEl && document.activeElement !== eEl) eEl.value = String(d.CFG_NIGHT_END_HM || "07:00");
+  var holdEl = $("inNightHoldSoc");
+  if (holdEl && document.activeElement !== holdEl && !state.dirty) {
+    var holdRaw = d.CFG_NIGHT_HOLD_SOC;
+    var holdNum = Number(holdRaw);
+    holdEl.value = (holdRaw !== undefined && holdRaw !== null && String(holdRaw).trim() !== "" && isFinite(holdNum))
+      ? String(Math.round(holdNum)) : "0";
+  }
+  bindNightHoldGroupOnce();
+  syncNightHoldChips();
   var summary = formatNightWindowSummary(d);
   var pill = $("nightModePill");
   if (pill) {
@@ -517,6 +596,9 @@ export function renderShellInjectControls(d) {
     } else if (active) {
       pill.classList.add("ok");
       pill.textContent = "注入中";
+    } else if (stateKey === "ext_low_yield") {
+      pill.classList.add("warn");
+      pill.textContent = stateText;
     } else if (stateKey === "ht_restored" || stateKey === "bypass_restored") {
       pill.classList.add("warn");
       pill.textContent = stateText;
@@ -530,7 +612,7 @@ export function renderShellInjectControls(d) {
     var gate = num(d.SHELL_INJECT_GATE_TEMP, 0);
     $("shellInjectGate").textContent = gate > 0 ? (gate / 10).toFixed(1) + "°C" : "—";
   }
-  if ($("shellInjectNode")) $("shellInjectNode").textContent = nodeOk ? "节点可用" : "节点不可用";
+  if ($("shellInjectNode")) $("shellInjectNode").textContent = shellInjectNodeText(d);
   if ($("shellInjectActive")) $("shellInjectActive").textContent = active ? "1 · 生效中" : "0 · 未生效";
 }
 
@@ -800,6 +882,9 @@ export async function applyConfPairs(pairs, opts) {
       if (!opts.keepDirty) setDirty(isFormDirty());
       var statusOk = await hooks.loadStatus(true);
       if (statusOk === false) toast("配置已提交，但最新状态读取失败，请手动刷新");
+      if (typeof hooks.refreshConfTxn === "function") {
+        try { hooks.refreshConfTxn(); } catch (e) {}
+      }
       return true;
     } else {
       var errTxt = formatCmdError(res, kv, "保存失败");

@@ -66,8 +66,8 @@
     })();
   </script>
   <link rel="stylesheet" href="https://mui.kernelsu.org/internal/insets.css">
-  <link rel="stylesheet" href="style.css?v=30502">
-  <link rel="stylesheet" href="material.css?v=30502">
+  <link rel="stylesheet" href="style.css?v=30503">
+  <link rel="stylesheet" href="material.css?v=30503">
 </head>
 <body>
   <div class="wp-layer" id="wpLayer" aria-hidden="true" hidden>
@@ -988,7 +988,7 @@
                 <div class="row-title-line">
                   <b>启用停充阈值</b>
                 </div>
-                <span>到达阈值后按所选模式停充；回差用于避免阈值附近反复抖动。</span>
+                <span>到达阈值后按所选模式停充（建议关闭系统设置中的「智能充电保护 / 自定义充电上限」，避免被系统提前在 80% 截停）；回差用于避免阈值附近抖动。</span>
               </div>
               <button class="miuix-switch" id="chargeLimitSwitch" type="button" role="switch" aria-checked="false" aria-label="启用自定义停充阈值"><span></span></button>
             </div>
@@ -1005,7 +1005,7 @@
             <button type="button" class="mx-row" id="chargeLimitModeTrigger" aria-haspopup="dialog" aria-expanded="false">
               <span class="mx-row__center">
                 <span class="mx-row__title">停充模式</span>
-                <span class="mx-row__summary">优先旁路供电，受限时平滑退化安全停充</span>
+                <span class="mx-row__summary">游戏 PLC 旁路激活时保留旁路，日常待机则安全暂停充电</span>
               </span>
               <span class="mx-row__end">
                 <span class="mx-row__value" id="chargeLimitModeValue">优先 PLC 旁路</span>
@@ -1026,7 +1026,7 @@
             <div class="card-head">
               <div>
                 <h2>分时段 / 夜间慢充</h2>
-                <p>设定时段内降低温控目标与电流上限；支持跨午夜，默认关闭</p>
+                <p>设定时段内降低温控目标与电流上限，可夜间暂缓停充并于起床前放开充满；支持跨午夜，默认关闭</p>
               </div>
               <span class="node-pill offline" id="nightModePill">已关闭</span>
             </div>
@@ -1058,11 +1058,29 @@
                 <input id="inNightCap" type="number" inputmode="numeric" min="0" max="9100" step="100">
               </label>
             </div>
+            <div class="form-grid form-grid--single">
+              <label class="field">
+                <span>夜间暂缓停充上限 (%，0 关闭 / 70–95)</span>
+                <input id="inNightHoldSoc" type="number" inputmode="numeric" min="0" max="95" step="1" placeholder="0 关闭">
+              </label>
+            </div>
+            <div class="touch-rate-group" id="nightHoldGroup" role="group" aria-label="夜间暂缓停充快捷档位">
+              <button type="button" class="chip-btn" data-night-hold="0" aria-pressed="false">关闭 (0)</button>
+              <button type="button" class="chip-btn" data-night-hold="75" aria-pressed="false">75%</button>
+              <button type="button" class="chip-btn" data-night-hold="80" aria-pressed="false">80%（推荐）</button>
+              <button type="button" class="chip-btn" data-night-hold="85" aria-pressed="false">85%</button>
+              <button type="button" class="chip-btn" data-night-hold="90" aria-pressed="false">90%</button>
+              <button type="button" class="chip-btn" data-night-hold="custom" aria-pressed="false">自定义</button>
+            </div>
+            <p class="touch-tip" id="nightHoldTip">设为 80% 时，夜间时段内充至 80% 自动暂停养电池；建议将结束时间设为早于起床闹钟 30–45 分钟（如 07:30 起床设 06:50），到点自动放开充满 100%。</p>
             <p class="touch-tip" id="nightModeHint">—</p>
           </section>
         </div>
 
         <div class="subpage-view" data-subpage="charging:app" hidden>
+          <div class="awb-crosslink-row">
+            <button type="button" class="text-btn" data-open-subpage="features:app_workbench">打开统一应用工作台 ›</button>
+          </div>
           <section class="miuix-card" id="appChargeCard">
             <div class="card-head">
               <div>
@@ -1076,7 +1094,7 @@
                 <div class="row-title-line">
                   <b>启用前台应用联动</b>
                 </div>
-                <span>复用触控通道识别前台包名，不新增常驻轮询进程。</span>
+                <span>复用触控通道零常驻轮询；检测到系统游戏助手 PLC 旁路时自动让位，非游戏应用也可按前后台自动控温、限流或暂停充电。</span>
               </div>
               <button class="miuix-switch" id="appChargeSwitch" type="button" role="switch" aria-checked="false" aria-label="启用前台应用联动充电策略"><span></span></button>
             </div>
@@ -1221,7 +1239,7 @@
               <summary class="card-head accordion-head">
                 <div>
                   <h2>门控壳温注入</h2>
-                  <p>接管期向内核上报门控壳温，避免原厂温区门槛提前退回；默认开启</p>
+                  <p>覆盖 shell_back / front / frame 多路壳温：电芯升温或外壳 ≥40°C 智能护航，检测到外部低温伪造（如 Extreme GT AB）自动静默让渡，并在高电芯温度时托底防 15°C 温差断充</p>
                 </div>
                 <span class="accordion-chev" aria-hidden="true">▾</span>
               </summary>
@@ -1232,7 +1250,7 @@
                       <b>启用门控壳温注入</b>
                       <small class="node-pill" id="shellInjectPill">—</small>
                     </div>
-                    <span id="shellInjectHint">开启后按设定值注入壳温（35.0–45.0°C）；节点不可用、高温或旁路时自动恢复原厂。</span>
+                    <span id="shellInjectHint">开启后按设定值注入多路壳温（35.0–45.0°C）；外部模块已压低壳温时自动静默让渡待命，高电芯温度时托底防 15°C 温差断充；节点不可用、高温或旁路时自动恢复原厂。</span>
                   </div>
                   <button class="miuix-switch" id="shellInjectSwitch" type="button" role="switch" aria-checked="false" aria-label="启用门控壳温注入"><span></span></button>
                 </div>
@@ -1479,6 +1497,32 @@
               </span>
               <span class="mx-row__end">
                 <span class="mx-row__value dir-val" id="dirFeaturesTouchVal">—</span>
+                <svg class="mx-chevron" width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true">
+                  <path fill-rule="evenodd" clip-rule="evenodd" d="M1.65 1.469C1.929 1.19 2.381 1.19 2.66 1.469L8.721 7.53C9 7.809 9 8.261 8.721 8.54L2.66 14.601C2.381 14.88 1.929 14.88 1.65 14.601C1.371 14.322 1.371 13.87 1.65 13.591L7.205 8.035L1.65 2.479C1.371 2.2 1.371 1.748 1.65 1.469Z"/>
+                </svg>
+              </span>
+            </button>
+          </div>
+        </section>
+
+        <div class="settings-group-label">应用规则</div>
+        <section class="miuix-card dir-list-card dir-card">
+          <div class="dir-rows">
+            <button type="button" class="mx-row dir-row" data-open-subpage="features:app_workbench" id="openAppWorkbenchBtn">
+              <span class="dir-ico dir-ico--primary" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
+                  <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
+                  <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
+                  <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
+                </svg>
+              </span>
+              <span class="mx-row__center">
+                <span class="mx-row__title">统一应用规则工作台</span>
+                <span class="mx-row__summary">按应用一卡聚合触控采样率与前台充电策略</span>
+              </span>
+              <span class="mx-row__end">
+                <span class="mx-row__value dir-val" id="dirFeaturesAppWorkbenchVal">—</span>
                 <svg class="mx-chevron" width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true">
                   <path fill-rule="evenodd" clip-rule="evenodd" d="M1.65 1.469C1.929 1.19 2.381 1.19 2.66 1.469L8.721 7.53C9 7.809 9 8.261 8.721 8.54L2.66 14.601C2.381 14.88 1.929 14.88 1.65 14.601C1.371 14.322 1.371 13.87 1.65 13.591L7.205 8.035L1.65 2.479C1.371 2.2 1.371 1.748 1.65 1.469Z"/>
                 </svg>
@@ -1784,6 +1828,9 @@
         </div>
 
         <div class="subpage-view" data-subpage="features:touch" hidden>
+          <div class="awb-crosslink-row">
+            <button type="button" class="text-btn" data-open-subpage="features:app_workbench">打开统一应用工作台 ›</button>
+          </div>
           <section class="miuix-card" id="touchCard">
             <div class="card-head">
               <div>
@@ -1883,6 +1930,27 @@
 
               </div>
             </details>
+          </section>
+        </div>
+
+        <div class="subpage-view" data-subpage="features:app_workbench" hidden>
+          <section class="miuix-card" id="appWorkbenchCard">
+            <div class="card-head">
+              <div>
+                <h2>统一应用规则工作台</h2>
+                <p>按应用一卡聚合「触控采样率」与「前台充电策略」；仅对实际改动的一侧写入既有规则</p>
+              </div>
+              <span class="badge" id="appWorkbenchCount">读取中</span>
+            </div>
+            <div class="card-actions" style="margin-top:0;margin-bottom:10px">
+              <button type="button" class="miuix-btn primary small" id="appWorkbenchAddBtn">新增应用规则</button>
+              <button type="button" class="miuix-btn neutral small" id="appWorkbenchRefreshBtn">刷新列表</button>
+            </div>
+            <input type="hidden" id="inAppWorkbenchPkg" value="">
+            <p class="touch-tip" id="appWorkbenchTip">触控规则与前台充电规则互不影响；「不设」会删除对应一侧的规则，回落到全局/默认策略。</p>
+            <div class="awb-list" id="appWorkbenchList">
+              <div class="empty-tip">加载中…</div>
+            </div>
           </section>
         </div>
 
@@ -2030,6 +2098,7 @@
               <p>历史充电会话走势预览、交互分析与导出管理</p>
             </div>
             <div class="head-btns">
+              <button class="text-btn" id="csvCompareOpenBtn" type="button">多会话对比</button>
               <button class="text-btn danger" id="deleteCsvBtn" type="button">删除</button>
               <button class="text-btn" id="exportCsvBtn" type="button">导出到下载</button>
             </div>
@@ -2188,6 +2257,23 @@
         </div>
 
         <div class="subpage-view" data-subpage="diag:hooks" hidden>
+      <!-- V3.6.0 F04：全端接管归属总表 -->
+      <section class="miuix-card" id="ownershipCard">
+        <div class="card-head">
+          <div>
+            <h2>全端接管归属总表</h2>
+            <p>8 个子系统当前由谁接管、是否已生效与待清理状态；点击任一行直达对应设置</p>
+          </div>
+          <span class="badge" id="ownershipBadge">待读取</span>
+        </div>
+        <div class="card-actions" style="margin-top:0;margin-bottom:10px">
+          <button type="button" class="miuix-btn neutral small" id="ownershipRefreshBtn">刷新归属</button>
+        </div>
+        <div class="own-list" id="ownershipList">
+          <div class="empty-tip">进入本页后自动读取接管归属…</div>
+        </div>
+      </section>
+
       <section class="miuix-card" id="diagHookCard">
         <div class="card-head">
           <div>
@@ -2269,7 +2355,43 @@
           <button class="miuix-btn neutral small" id="exportLogBtn" type="button">导出日志</button>
           <button class="miuix-btn neutral small" id="reloadLogBtn" type="button">刷新日志</button>
         </div>
-        <div class="future-slot" data-slot="bundle-preview" hidden></div>
+        <!-- V3.6.0 F12：诊断包导出前清单预览、CSV 范围开关与问题复现手填模板 -->
+        <div class="future-slot bundle-preview" data-slot="bundle-preview">
+          <details class="bp-panel" id="bundlePreviewPanel">
+            <summary class="bp-summary">
+              <span class="bp-summary-title">导出选项、清单预览与问题复现说明</span>
+              <span class="accordion-chev" aria-hidden="true">▾</span>
+            </summary>
+            <div class="bp-body">
+              <label class="bp-check" for="bundleCsvToggle">
+                <input type="checkbox" id="bundleCsvToggle" checked>
+                <span>附带最近 3 份充电记录 CSV</span>
+              </label>
+              <div class="card-actions bp-actions">
+                <button type="button" class="miuix-btn neutral small" id="bundlePreviewBtn">预览导出清单</button>
+              </div>
+              <p class="touch-tip" id="bundlePreviewSummary">尚未预览；点击「预览导出清单」查看拟打包文件、体积与脱敏规则。</p>
+              <div class="bp-redact" id="bundlePreviewRedact" role="list" aria-label="脱敏规则"></div>
+              <div class="bp-list" id="bundlePreviewList"></div>
+              <div class="bp-repro">
+                <div class="awb-group-label">问题复现说明（可选，导出时脱敏写入）</div>
+                <label class="field" for="bundleReproSymptom">
+                  <span>问题现象与复现步骤</span>
+                  <textarea id="bundleReproSymptom" rows="3" maxlength="1500" placeholder="例如：插上 80W 充电器后功率在 60W 附近反复跳变" aria-label="问题现象与复现步骤"></textarea>
+                </label>
+                <label class="field" for="bundleReproCharger">
+                  <span>充电器/线材型号</span>
+                  <input id="bundleReproCharger" type="text" maxlength="200" placeholder="例如：原装 80W 头 + 原装线" aria-label="充电器与线材型号">
+                </label>
+                <label class="field" for="bundleReproDtbo">
+                  <span>是否修改 DTBO</span>
+                  <input id="bundleReproDtbo" type="text" maxlength="200" placeholder="例如：否 / 已刷萤律 DTBO" aria-label="是否修改 DTBO">
+                </label>
+                <p class="touch-tip" id="bundleReproCount">复现说明 0 / 1500 字符 · 0 / 1800 字节</p>
+              </div>
+            </div>
+          </details>
+        </div>
         <p class="diag-bundle-tip">诊断包导出至下载目录（/sdcard/Download），包含配置、状态、冲突模块检测报告、日志与最近 3 份充电记录，可直接发给开发者排查问题。</p>
         <pre class="diag-bundle-result" id="diagBundleResult" hidden></pre>
         <div class="diag-share-row" id="diagShareRow" hidden>
@@ -2287,12 +2409,52 @@
         </div>
       </section>
 
+      <!-- V3.6.0 N06：本地存储占用统计与按预算清理 -->
+      <section class="miuix-card" id="storageCard">
+        <div class="card-head">
+          <div>
+            <h2>本地存储占用</h2>
+            <p>充电 CSV、运行日志与导出包占用统计；按预算清理只动历史归档文件</p>
+          </div>
+          <span class="badge">只读统计</span>
+        </div>
+        <div class="storage-stats" id="storageStats">
+          <div class="storage-stat-cell"><span>充电 CSV</span><b id="storageCsvStat">—</b></div>
+          <div class="storage-stat-cell"><span>运行日志</span><b id="storageLogStat">—</b></div>
+          <div class="storage-stat-cell"><span>导出包</span><b id="storageExportStat">—</b></div>
+          <div class="storage-stat-cell"><span>合计占用</span><b id="storageTotalStat">—</b></div>
+        </div>
+        <div class="storage-bar" id="storageBudgetBar" role="img" aria-label="存储占用相对预算的比例">
+          <span class="storage-bar__fill" id="storageBudgetFill"></span>
+        </div>
+        <p class="touch-tip" id="storageBudgetTip">正在读取存储占用…</p>
+        <div class="form-grid">
+          <label class="field" for="inCsvMaxFiles">
+            <span>会话归档保留份数 (10–500)</span>
+            <input id="inCsvMaxFiles" type="number" inputmode="numeric" min="10" max="500" step="1" aria-label="会话归档保留份数（10 到 500 份）">
+          </label>
+          <label class="field" for="inLogBudgetMb">
+            <span>日志空间预算 (MB, 5–200)</span>
+            <input id="inLogBudgetMb" type="number" inputmode="numeric" min="5" max="200" step="1" aria-label="日志空间预算（5 到 200 MB）">
+          </label>
+        </div>
+        <div class="card-actions">
+          <button type="button" class="miuix-btn neutral small" id="storageRefreshBtn">刷新统计</button>
+          <button type="button" class="miuix-btn danger-tinted small" id="storagePruneBtn">按预算一键清理旧文件</button>
+        </div>
+        <p class="touch-tip">清理按修改时间由旧到新执行，硬豁免当前活动会话、配置文件、备份与备注；不会触碰系统备份目录。</p>
+      </section>
+
       <section class="miuix-card" id="maintenanceCard">
         <div class="card-head">
           <div>
             <h2>服务维护与重置</h2>
             <p id="svcSummary">服务状态检测中…</p>
           </div>
+        </div>
+        <div class="conf-undo-row" id="confUndoRow" hidden>
+          <p class="conf-undo-info" id="confUndoInfo">最近一次保存事务：—</p>
+          <button type="button" class="miuix-btn neutral small" id="confUndoBtn">撤销上次保存</button>
         </div>
         <div class="action-grid">
           <button class="miuix-btn tinted" id="restartSvcBtn" type="button">重启控制服务</button>
@@ -2625,6 +2787,24 @@
         </div>
 
         <div class="subpage-view" data-subpage="settings:update" hidden>
+      <!-- V3.6.0 F06：升级前资产自检 -->
+      <details class="miuix-card collapsible" id="preflightCard">
+        <summary class="card-head accordion-head">
+          <div>
+            <h2>升级前资产自检</h2>
+            <p>盘点配置、规则、充电会话、壁纸偏好、preinit、防省电原始备份与冲突裁决 7 项用户资产</p>
+          </div>
+          <span class="badge" id="preflightBadge">未检测</span>
+          <span class="accordion-chev" aria-hidden="true">▾</span>
+        </summary>
+        <div class="pf-toolbar">
+          <button type="button" class="miuix-btn neutral small" id="preflightRefreshBtn">重新盘点</button>
+        </div>
+        <div class="pf-list" id="preflightList">
+          <div class="empty-tip">展开后自动盘点，点击「重新盘点」可随时刷新</div>
+        </div>
+      </details>
+
       <section class="miuix-card about-card" id="updateCard">
         <div class="about-brand">
           <div class="about-title">
@@ -3276,6 +3456,56 @@
     </div>
   </div>
 
+  <!-- V3.6.0 F01：保存前 old → new Diff 预览确认 -->
+  <div class="mx-sheet-layer" id="confDiffSheet" hidden>
+    <div class="mx-sheet-dim" data-close></div>
+    <div class="mx-sheet" role="dialog" aria-modal="true" aria-labelledby="confDiffTitle">
+      <h2 class="mx-sheet__title" id="confDiffTitle">确认保存改动</h2>
+      <p class="mx-sheet__sub" id="confDiffSub">以下配置将写入模块配置并在应用后生效</p>
+      <div class="conf-diff-list" id="confDiffList"></div>
+      <label class="conf-diff-skip" for="confDiffSkip">
+        <input type="checkbox" id="confDiffSkip">
+        <span>本次会话跳过确认</span>
+      </label>
+      <div class="mx-sheet__actions">
+        <button type="button" class="mx-btn" id="confDiffConfirm">确认保存</button>
+        <button type="button" class="mx-btn" data-close>取消</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- V3.6.0 F09：统一应用规则聚合编辑抽屉 -->
+  <div class="mx-sheet-layer" id="appWorkbenchSheet" hidden>
+    <div class="mx-sheet-dim" data-close></div>
+    <div class="mx-sheet" role="dialog" aria-modal="true" aria-labelledby="awSheetTitle">
+      <h2 class="mx-sheet__title" id="awSheetTitle">编辑应用规则</h2>
+      <p class="sess-soc-line" id="awSheetPkg"></p>
+      <div class="awb-group-label">触控采样率</div>
+      <div class="touch-rate-group" id="awTouchRates" role="group" aria-label="触控采样率">
+        <button type="button" class="chip-btn" data-aw-touch="none">不设</button>
+        <button type="button" class="chip-btn" data-aw-touch="120">120Hz</button>
+        <button type="button" class="chip-btn" data-aw-touch="240">240Hz</button>
+        <button type="button" class="chip-btn" data-aw-touch="360">360Hz</button>
+        <button type="button" class="chip-btn" data-aw-touch="custom">自定义</button>
+      </div>
+      <div class="awb-custom-row" id="awTouchCustomWrap" hidden>
+        <label class="awb-custom-label" for="awTouchCustom">自定义采样率 (60–1000Hz)</label>
+        <input id="awTouchCustom" type="number" inputmode="numeric" min="60" max="1000" step="1" aria-label="自定义触控采样率（60 到 1000 Hz）">
+      </div>
+      <div class="awb-group-label">前台充电策略</div>
+      <div class="touch-rate-group" id="awChargeProfiles" role="group" aria-label="前台充电策略">
+        <button type="button" class="chip-btn" data-aw-charge="none">不设</button>
+        <button type="button" class="chip-btn" data-aw-charge="gentle">温和控温</button>
+        <button type="button" class="chip-btn" data-aw-charge="cap">强力限流</button>
+        <button type="button" class="chip-btn" data-aw-charge="bypass">优先旁路</button>
+      </div>
+      <div class="mx-sheet__actions">
+        <button type="button" class="mx-btn" id="awSaveBtn">保存</button>
+        <button type="button" class="mx-btn" data-close>取消</button>
+      </div>
+    </div>
+  </div>
+
   <!-- 电池全部数据底部弹层 -->
   <div class="mx-sheet-layer" id="healthSheet" hidden>
     <div class="mx-sheet-dim" data-close></div>
@@ -3398,6 +3628,12 @@
 
       <div class="csv-axis-note" id="csvAxisNote">各曲线按自身量程独立缩放</div>
       <div class="csv-detail-readout" id="csvDetailReadout">触摸图表查看详细数据</div>
+      <div class="csv-bookmarks" id="csvBookmarks" hidden></div>
+      <div class="csv-note-row">
+        <label class="csv-note-label" for="csvNoteInput">我的备注</label>
+        <textarea id="csvNoteInput" class="csv-note-input" rows="2" maxlength="80" placeholder="给这次充电记一笔（最多 80 字）" aria-label="本次会话备注"></textarea>
+        <button type="button" class="miuix-btn neutral small" id="csvNoteSaveBtn">保存备注</button>
+      </div>
 
       <div class="kv-grid csv-kpi-grid" id="csvDetailGrid"></div>
 
@@ -3405,6 +3641,49 @@
     </div>
   </div>
 
+
+  <!-- V3.6.0 F05：多会话对比选择弹层（复用 mx-sheet 风格） -->
+  <div class="mx-sheet-layer" id="csvCompareSheet" hidden>
+    <div class="mx-sheet-dim" data-close></div>
+    <div class="mx-sheet" role="dialog" aria-modal="true" aria-labelledby="csvCompareSheetTitle">
+      <h2 class="mx-sheet__title" id="csvCompareSheetTitle">选择对比会话</h2>
+      <p class="mx-sheet__sub">勾选 2–3 份有效历史会话（采样 ≥ 20 条），按公共重叠 SOC 区间同轴对比</p>
+      <div class="mx-sheet__options" id="csvCompareOptions" role="group" aria-label="可对比会话列表"></div>
+      <div class="mx-sheet__actions">
+        <button type="button" class="mx-btn" id="csvCompareRunBtn">开始对比</button>
+        <button type="button" class="mx-btn" data-close>关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- V3.6.0 F05：多会话重叠 SOC 区间对比弹窗 -->
+  <div class="modal-backdrop csv-compare-backdrop" id="csvCompareModal" hidden>
+    <div class="miuix-dialog csv-compare-sheet" role="dialog" aria-modal="true" aria-labelledby="csvCompareTitle">
+      <div class="csv-modal-topbar">
+        <span class="csv-modal-kicker">多会话对比</span>
+        <button type="button" class="close-pill" id="csvCompareClose" aria-label="关闭多会话对比">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+          </svg>
+          <span>关闭</span>
+        </button>
+      </div>
+      <h3 id="csvCompareTitle">重叠 SOC 区间叠加对比</h3>
+      <p class="csv-modal-sub" id="csvCompareSub">—</p>
+      <div class="style-segmented" id="csvCompareMetricBar" role="group" aria-label="对比指标">
+        <button type="button" class="style-seg-btn active" data-cmp-metric="power" aria-pressed="true">功率 W</button>
+        <button type="button" class="style-seg-btn" data-cmp-metric="temp" aria-pressed="false">温度 ℃</button>
+        <button type="button" class="style-seg-btn" data-cmp-metric="vbat" aria-pressed="false">电压 V</button>
+      </div>
+      <div class="csv-compare-chart-wrap">
+        <svg id="csvCompareSvg" viewBox="0 0 360 198" aria-label="多会话重叠 SOC 区间对比曲线" hidden></svg>
+        <div class="empty-tip" id="csvCompareEmpty" hidden>—</div>
+      </div>
+      <div class="csv-compare-legend" id="csvCompareLegend"></div>
+      <p class="csv-detail-note">横轴为公共重叠 SOC 区间 [max(起始 SOC), min(结束 SOC)]，各曲线按 SOC 对齐，纵轴为该指标自身量程。</p>
+    </div>
+  </div>
 
   <!-- V2.4.1 / V3.2.0 配置分享码弹层 -->
   <div class="mx-sheet-layer" id="shareSheet" hidden>
@@ -3553,6 +3832,6 @@
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="app.js?v=30502"></script>
+  <script src="app.js?v=30503"></script>
 </body>
 </html>

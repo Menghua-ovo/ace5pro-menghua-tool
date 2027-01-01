@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::device::{parse_kmi_key, PlatformCaps, ProtoDisableMode};
 
-pub const MODULE_VERSION: &str = "v3.5.2";
+pub const MODULE_VERSION: &str = "v3.5.3";
 /// V3.4.0 模块新名片（`module.prop` 的 `id=`）。
 pub const MODULE_ID: &str = "menghua_tempo";
 /// V3.4.0 前身模块 ID（跨 ID 升级后旧目录保留至重启清理）。
@@ -80,30 +80,66 @@ pub fn detect_kmi_status(uname_r: &str, proc_version: &str) -> &'static str {
     }
 }
 
-/// 梦华独占：屏幕是否点亮（对齐 Shell `screen_is_on`）。
-/// 主判据 `debug.tracing.screen_state`（2=ON，1/3/4/5/6=OFF），失败回退背光亮度，
-/// 都取不到时按亮屏处理（宁可接管也不误清）。
-pub fn screen_is_on(_env: &SysEnv) -> bool {
-    let screen_state = Command::new(find_cmd("getprop"))
-        .arg("debug.tracing.screen_state")
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default();
-    match screen_state.as_str() {
-        "2" => return true,
-        "1" | "3" | "4" | "5" | "6" => return false,
-        _ => {}
+/// 进程内直读物理背光亮度（优先 `panel0-backlight/brightness`，缺失时扫描 `backlight_root/*/brightness`）。
+pub fn read_backlight_brightness_in(backlight_root: &Path) -> Option<i64> {
+    let primary = backlight_root.join("panel0-backlight/brightness");
+    if let Some(n) = read_trimmed(&primary).and_then(|v| v.parse::<i64>().ok()) {
+        return Some(n);
     }
-    if let Some(v) = read_trimmed(Path::new(
-        "/sys/class/backlight/panel0-backlight/brightness",
-    )) {
-        if let Ok(n) = v.parse::<i64>() {
-            return n > 0;
+    let mut dirs: Vec<PathBuf> = fs::read_dir(backlight_root)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir() && p.file_name().and_then(|n| n.to_str()) != Some("panel0-backlight"))
+        .collect();
+    dirs.sort();
+    for dir in dirs {
+        if let Some(n) = read_trimmed(&dir.join("brightness")).and_then(|v| v.parse::<i64>().ok()) {
+            return Some(n);
         }
     }
-    true
+    None
+}
+
+/// 进程内直读本机背光亮度（0 fork）。
+pub fn read_backlight_brightness() -> Option<i64> {
+    read_backlight_brightness_in(Path::new("/sys/class/backlight"))
+}
+
+/// 纯函数屏幕亮灭判别（严守 OLED AOD 边界）：
+/// - `brightness <= 0`：100% 安全短路返回 `false`（0 fork）；
+/// - `brightness > 0` 或无背光节点：仍通过 `prop_getter` 核验 `debug.tracing.screen_state`
+///   （`"2"` -> `true`，`"1"|"3"|"4"|"5"|"6"` -> `false`，防止把 AOD Doze `3/4` 误判亮屏）；
+/// - prop 缺失/未知时回退 `brightness.map_or(true, |b| b > 0)`。
+pub fn classify_screen_on_with_backlight<F: FnOnce() -> Option<String>>(
+    brightness: Option<i64>,
+    prop_getter: F,
+) -> bool {
+    if let Some(b) = brightness {
+        if b <= 0 {
+            return false;
+        }
+    }
+    if let Some(raw) = prop_getter() {
+        match raw.trim() {
+            "2" => return true,
+            "1" | "3" | "4" | "5" | "6" => return false,
+            _ => {}
+        }
+    }
+    brightness.map_or(true, |b| b > 0)
+}
+
+/// 梦华独占：屏幕是否点亮（对齐 Shell `screen_is_on`，息屏背光 0 时零 fork 短路）。
+pub fn screen_is_on(_env: &SysEnv) -> bool {
+    classify_screen_on_with_backlight(read_backlight_brightness(), || {
+        Command::new(find_cmd("getprop"))
+            .arg("debug.tracing.screen_state")
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    })
 }
 
 /// Control-plane votables cleared during routine releases (`PROTO_LOST`, `BUS_DROP`,
@@ -530,6 +566,26 @@ impl SysEnv {
     /// 运行态协议互斥单选预设（`logs/.proto_preset_once`）。
     pub fn proto_preset_file(&self) -> PathBuf {
         self.log_dir.join(".proto_preset_once")
+    }
+
+    /// V3.6.0 F02：功率因果跳变时间线（`logs/.reason_timeline`）。
+    pub fn reason_timeline_file(&self) -> PathBuf {
+        self.log_dir.join(".reason_timeline")
+    }
+
+    /// V3.6.0 F02：时间线系统重启断点记录（`logs/.timeline_boot_id`）。
+    pub fn timeline_boot_id_file(&self) -> PathBuf {
+        self.log_dir.join(".timeline_boot_id")
+    }
+
+    /// V3.6.0 F05：充电会话用户备注文件（`logs/session_notes.conf`）。
+    pub fn session_notes_file(&self) -> PathBuf {
+        self.log_dir.join("session_notes.conf")
+    }
+
+    /// V3.6.0 F01：单步配置修改事务记录（`logs/.last_conf_txn`）。
+    pub fn last_conf_txn_file(&self) -> PathBuf {
+        self.log_dir.join(".last_conf_txn")
     }
 
     pub fn thermal_file(&self) -> PathBuf {
@@ -1746,39 +1802,193 @@ pub fn clear_kernel_hooks(env: &SysEnv) {
     clear_kernel_hooks_opts(env, false);
 }
 
-/// Find `shell_back` thermal zone using cached path first (verified via `type` & `emul_temp`),
-/// falling back to full `/sys/class/thermal` scan only on cache miss or invalidation.
-pub fn find_shell_back_tz(env: &SysEnv) -> Option<PathBuf> {
-    let cache = env.shell_back_cache_file();
-    if let Some(cached) = read_trimmed(&cache) {
-        if !cached.is_empty() {
-            let p = PathBuf::from(&cached);
-            if p.starts_with(&env.thermal_root)
-                && p.is_dir()
-                && read_trimmed(&p.join("type")).as_deref() == Some("shell_back")
-                && p.join("emul_temp").exists()
-            {
-                return Some(p);
+/// 三路壳温温区类型（优先级按数组顺序：`shell_back` 居首）。
+pub const SHELL_TZ_TYPES: &[&str] = &["shell_back", "shell_front", "shell_frame"];
+
+/// 三路壳温注入同步结果（支持外部低温自动让渡与高温差托底释放）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellInjectSync {
+    Applied(usize),
+    YieldedExternalLow,
+    ReleasedEscort,
+    Failed,
+}
+
+fn shell_tz_rank(tz_type: &str) -> Option<usize> {
+    SHELL_TZ_TYPES.iter().position(|&t| t == tz_type)
+}
+
+fn write_tz_emul_temp(tz: &Path, val_s: &str) -> bool {
+    let ok = write_raw_line(&tz.join("emul_temp"), val_s).is_ok();
+    #[cfg(test)]
+    if ok {
+        let mirror = tz.join(".mock_emul_mirror");
+        if mirror.is_file() {
+            if val_s == "0" {
+                if let Some(orig) = read_trimmed(&mirror) {
+                    let _ = write_raw_line(&tz.join("temp"), &orig);
+                }
+            } else {
+                let _ = write_raw_line(&tz.join("temp"), val_s);
             }
         }
     }
-    let entries = fs::read_dir(&env.thermal_root).ok()?;
+    ok
+}
+
+fn has_shell_inject_marker(env: &SysEnv) -> bool {
+    env.shell_inject_file().is_file() || env.mod_dir.join("logs/.shell_inject").is_file()
+}
+
+/// 检查 `.shell_inject` 是否处于高温差外部低温托底（`escort`）态。
+pub fn shell_temp_inject_is_escort(env: &SysEnv) -> bool {
+    for p in [env.shell_inject_file(), env.mod_dir.join("logs/.shell_inject")] {
+        if let Some(txt) = read_full(&p) {
+            if txt.lines().any(|l| l.trim() == "escort") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 发现全部带 `emul_temp` 的三路壳温温区（`shell_back` / `shell_front` / `shell_frame`），
+/// 优先将 `shell_back` 排在首位，并缓存多行路径至 `env.shell_back_cache_file()`。
+pub fn find_shell_tzs(env: &SysEnv) -> Vec<PathBuf> {
+    let cache = env.shell_back_cache_file();
+    if let Some(raw) = read_full(&cache) {
+        let mut cached_ranked: Vec<(usize, PathBuf)> = Vec::new();
+        let mut all_valid = true;
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let p = PathBuf::from(trimmed);
+            let rank = if p.starts_with(&env.thermal_root)
+                && p.is_dir()
+                && p.join("emul_temp").exists()
+            {
+                read_trimmed(&p.join("type")).and_then(|t| shell_tz_rank(&t))
+            } else {
+                None
+            };
+            if let Some(r) = rank {
+                cached_ranked.push((r, p));
+            } else {
+                all_valid = false;
+                break;
+            }
+        }
+        if all_valid && !cached_ranked.is_empty() {
+            cached_ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            cached_ranked.dedup_by(|a, b| a.1 == b.1);
+            return cached_ranked.into_iter().map(|(_, p)| p).collect();
+        }
+    }
+
+    let Ok(entries) = fs::read_dir(&env.thermal_root) else {
+        return Vec::new();
+    };
+    let mut ranked: Vec<(usize, PathBuf)> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if !name.starts_with("thermal_zone") || !path.is_dir() {
             continue;
         }
-        if read_trimmed(&path.join("type")).as_deref() == Some("shell_back")
-            && path.join("emul_temp").exists()
-        {
-            let _ = write_atomic(&cache, &format!("{}\n", path.display()), 0o644, false);
-            return Some(path);
+        if !path.join("emul_temp").exists() {
+            continue;
+        }
+        if let Some(r) = read_trimmed(&path.join("type")).and_then(|t| shell_tz_rank(&t)) {
+            ranked.push((r, path));
         }
     }
-    None
+    ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    ranked.dedup_by(|a, b| a.1 == b.1);
+    let paths: Vec<PathBuf> = ranked.into_iter().map(|(_, p)| p).collect();
+    if !paths.is_empty() {
+        let body: String = paths
+            .iter()
+            .map(|p| format!("{}\n", p.display()))
+            .collect();
+        let _ = write_atomic(&cache, &body, 0o644, false);
+    }
+    paths
 }
 
+/// Find primary shell thermal zone (`shell_back` first) using cached path, preserving legacy signature.
+pub fn find_shell_back_tz(env: &SysEnv) -> Option<PathBuf> {
+    find_shell_tzs(env).into_iter().next()
+}
+
+/// 三路壳温智能同步（支持外部低温自动让渡与电芯 `>=43.5°C` 高温差托底/降温释放）。
+pub fn shell_temp_inject_sync(env: &SysEnv, val01: i64, batt_temp01: i64) -> ShellInjectSync {
+    if env.dry_run {
+        return ShellInjectSync::Applied(1);
+    }
+    if !(350..=450).contains(&val01) {
+        return ShellInjectSync::Failed;
+    }
+    let tzs = find_shell_tzs(env);
+    if tzs.is_empty() {
+        return ShellInjectSync::Failed;
+    }
+
+    let marker_exists = has_shell_inject_marker(env);
+    let was_escort = marker_exists && shell_temp_inject_is_escort(env);
+    if was_escort && batt_temp01 <= crate::control::SHELL_DELTA_RELEASE_BATT_01C {
+        shell_temp_inject_clear(env);
+        return ShellInjectSync::ReleasedEscort;
+    }
+
+    let mut escort = was_escort;
+    if !marker_exists {
+        let mut cur_temps: Vec<i64> = Vec::new();
+        for tz in &tzs {
+            if let Some(mc) = read_trimmed(&tz.join("temp")).and_then(|s| parse_i64_strict(&s)) {
+                cur_temps.push(mc / 100);
+            }
+        }
+        if !cur_temps.is_empty() {
+            let min_cur = cur_temps.iter().copied().min().unwrap_or(0);
+            let all_low = cur_temps.iter().all(|&t| t > 0 && t <= val01);
+            if all_low
+                && batt_temp01 < crate::control::SHELL_DELTA_GUARD_BATT_01C
+                && batt_temp01.saturating_sub(min_cur) < crate::control::SHELL_MAX_SAFE_DELTA_01C
+            {
+                return ShellInjectSync::YieldedExternalLow;
+            }
+            if min_cur > 0 && min_cur <= val01 - 20 {
+                escort = true;
+            }
+        }
+    }
+
+    let mc_s = (val01 * 100).to_string();
+    let mut written = 0usize;
+    for tz in &tzs {
+        if write_tz_emul_temp(tz, &mc_s) {
+            written += 1;
+        }
+    }
+    if written == 0 || read_trimmed(&tzs[0].join("temp")).as_deref() != Some(mc_s.as_str()) {
+        return ShellInjectSync::Failed;
+    }
+    let marker = env.shell_inject_file();
+    if let Some(p) = marker.parent() {
+        let _ = fs::create_dir_all(p);
+    }
+    let content = if escort {
+        format!("{}\nescort\n", val01)
+    } else {
+        format!("{}\n", val01)
+    };
+    let _ = fs::write(&marker, content);
+    ShellInjectSync::Applied(written)
+}
+
+#[allow(dead_code)]
 pub fn shell_temp_inject_set(env: &SysEnv, val01: i64) -> Option<PathBuf> {
     if env.dry_run {
         return Some(PathBuf::from("dry_run"));
@@ -1786,11 +1996,16 @@ pub fn shell_temp_inject_set(env: &SysEnv, val01: i64) -> Option<PathBuf> {
     if !(350..=450).contains(&val01) {
         return None;
     }
-    let tz = find_shell_back_tz(env)?;
-    let mc = val01 * 100;
-    let mc_s = mc.to_string();
-    write_raw_line(&tz.join("emul_temp"), &mc_s).ok()?;
-    if read_trimmed(&tz.join("temp")).as_deref() != Some(mc_s.as_str()) {
+    let tzs = find_shell_tzs(env);
+    let primary = tzs.first()?.clone();
+    let mc_s = (val01 * 100).to_string();
+    let mut written = 0usize;
+    for tz in &tzs {
+        if write_tz_emul_temp(tz, &mc_s) {
+            written += 1;
+        }
+    }
+    if written == 0 || read_trimmed(&primary.join("temp")).as_deref() != Some(mc_s.as_str()) {
         return None;
     }
     let marker = env.shell_inject_file();
@@ -1798,15 +2013,17 @@ pub fn shell_temp_inject_set(env: &SysEnv, val01: i64) -> Option<PathBuf> {
         let _ = fs::create_dir_all(p);
     }
     let _ = fs::write(&marker, format!("{}\n", val01));
-    Some(tz)
+    Some(primary)
 }
 
+/// 严格归属守卫还原：仅当 `.shell_inject` 归属标记存在时才向全部壳温区写 `emul_temp=0` 并删标记；
+/// 标记不存在时绝不盲写 `emul_temp=0`，避免破坏外部壳温伪造工具。
 pub fn shell_temp_inject_clear(env: &SysEnv) {
-    if env.dry_run {
+    if env.dry_run || !has_shell_inject_marker(env) {
         return;
     }
-    if let Some(tz) = find_shell_back_tz(env) {
-        let _ = write_raw_line(&tz.join("emul_temp"), "0");
+    for tz in find_shell_tzs(env) {
+        let _ = write_tz_emul_temp(&tz, "0");
     }
     let _ = fs::remove_file(env.shell_inject_file());
     let _ = fs::remove_file(env.mod_dir.join("logs/.shell_inject"));
@@ -1823,6 +2040,32 @@ pub fn shell_temp_inject_active(env: &SysEnv) -> bool {
         return read_trimmed(&tz.join("temp")).as_deref() == Some(expect.as_str());
     }
     false
+}
+
+/// 纯函数：解析 `/proc/mounts` 文本，检测 `mmi_charging_enable` 是否被外部只读 bind-mount 遮蔽。
+pub fn parse_mmi_bind_mounted(mounts: &str) -> bool {
+    for line in mounts.lines() {
+        let mut parts = line.split_whitespace();
+        let _src = parts.next();
+        if let Some(target) = parts.next() {
+            if target == "/mmi_charging_enable" || target.ends_with("/mmi_charging_enable") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 进程内零 fork 检测 `mmi_charging_enable` 外部只读遮蔽（测试环境支持 `logs/.mock_mounts` 注入）。
+pub fn is_mmi_bind_mounted(env: &SysEnv) -> bool {
+    let mock = env.mod_dir.join("logs/.mock_mounts");
+    if mock.is_file() {
+        return read_full(&mock).is_some_and(|s| parse_mmi_bind_mounted(&s));
+    }
+    if env.dry_run {
+        return false;
+    }
+    read_full(Path::new("/proc/mounts")).is_some_and(|s| parse_mmi_bind_mounted(&s))
 }
 
 /// Read ColorOS bypass charging (PLC) status ("status=<N>" -> Some("<N>")).

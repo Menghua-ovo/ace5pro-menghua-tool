@@ -612,37 +612,91 @@ pub fn cmd_ota_ack(env: &SysEnv) -> (i32, String) {
 }
 
 
+pub fn cmd_diag_bundle_preview(env: &SysEnv, args: &[String]) -> (i32, String) {
+    let mut include_csv = true;
+    for raw in args {
+        if raw == "--no-csv" {
+            include_csv = false;
+        }
+    }
+    let prev = crate::bundle::preview_diag_bundle(env, include_csv);
+    let mut out = String::with_capacity(512);
+    out.push_str("RESULT=ok\n");
+    out.push_str(&format!("PREVIEW_FILES={}\n", prev.total_files));
+    out.push_str(&format!("PREVIEW_EST_BYTES={}\n", prev.est_bytes));
+    out.push_str(&format!("PREVIEW_CSV_COUNT={}\n", prev.csv_count));
+    out.push_str(&format!(
+        "PREVIEW_REDACT_RULES={}\n",
+        crate::bundle::PREVIEW_REDACT_RULES
+    ));
+    for (i, it) in prev.items.iter().take(24).enumerate() {
+        out.push_str(&format!(
+            "PREVIEW_ITEM_{}={}|{}|{}\n",
+            i + 1,
+            super::timeline::sanitize_tl_field(&it.rel_path),
+            it.est_bytes,
+            it.category
+        ));
+    }
+    (0, out)
+}
+
 pub fn cmd_diag_bundle(env: &SysEnv, args: &[String]) -> (i32, String) {
     let mut selected_csv: Option<&str> = None;
     let mut include_dmesg = true;
-    for raw in args {
-        if let Some(v) = raw.strip_prefix("dmesg=") {
+    let mut include_csv = true;
+    let mut repro_note: Option<String> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        let raw = args[i].as_str();
+        if raw == "--no-csv" {
+            include_csv = false;
+        } else if raw == "--repro-b64" {
+            let Some(val) = args.get(i + 1) else {
+                return (1, err_out("invalid_repro_note", None));
+            };
+            match crate::bundle::decode_repro_note_b64(val) {
+                Ok(decoded) => repro_note = Some(decoded),
+                Err(code) => return (1, err_out(code, None)),
+            }
+            i += 1;
+        } else if let Some(val) = raw.strip_prefix("--repro-b64=") {
+            match crate::bundle::decode_repro_note_b64(val) {
+                Ok(decoded) => repro_note = Some(decoded),
+                Err(code) => return (1, err_out(code, None)),
+            }
+        } else if let Some(v) = raw.strip_prefix("dmesg=") {
             include_dmesg = v != "0" && !v.eq_ignore_ascii_case("false");
         } else if let Some(v) = raw.strip_prefix("csv=") {
             if !v.is_empty() {
                 selected_csv = Some(v);
             }
         } else if validate_csv_name(raw) {
-            selected_csv = Some(raw.as_str());
+            selected_csv = Some(raw);
         }
+        i += 1;
     }
-    match crate::bundle::export_diag_bundle(env, selected_csv, include_dmesg) {
+    let opts = crate::bundle::BundleExportOpts {
+        selected_csv,
+        include_dmesg,
+        include_csv,
+        repro_note: repro_note.as_deref(),
+    };
+    match crate::bundle::export_diag_bundle_with_opts(env, &opts) {
         Ok(rep) => (
             0,
             format!(
-                "RESULT=ok\nCODE=ok\nPATH={}\nSIZE={}\nBYTES={}\nFILES={}\nCSV_COUNT={}\nDMESG_LINES={}\n",
+                "RESULT=ok\nCODE=ok\nPATH={}\nSIZE={}\nBYTES={}\nFILES={}\nCSV_COUNT={}\nDMESG_LINES={}\nHAS_REPRO_NOTE={}\n",
                 rep.path.display(),
                 rep.bytes,
                 rep.bytes,
                 rep.files,
                 rep.csv_count,
-                rep.dmesg_lines
+                rep.dmesg_lines,
+                u8::from(rep.has_repro_note)
             ),
         ),
-        Err(code) => (
-            1,
-            format!("RESULT=error\nCODE={}\nERR={}\n", code, code),
-        ),
+        Err(code) => (1, err_out(code, None)),
     }
 }
 

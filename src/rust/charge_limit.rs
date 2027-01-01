@@ -74,6 +74,31 @@ impl ChargeLimitDecision {
     }
 }
 
+/// V3.6.0 F13：合并全天停充（`CHARGE_LIMIT_ENABLE/SOC`）与夜间暂缓停充（`NIGHT_HOLD_SOC`），
+/// 返回当前有效停充 `(limit_soc, source)`（双开取更保守 `min`，`n <= d` 归属 `"night_hold"`）。
+pub fn resolve_effective_charge_limit(
+    cfg: &crate::config::Config,
+    night_active: bool,
+) -> Option<(i64, &'static str)> {
+    let day = (cfg.charge_limit_enable == 1).then_some(cfg.charge_limit_soc);
+    let night = (cfg.night_mode_enable == 1
+        && night_active
+        && (70..=95).contains(&cfg.night_hold_soc))
+    .then_some(cfg.night_hold_soc);
+    match (day, night) {
+        (Some(d), Some(n)) => {
+            if n <= d {
+                Some((n, "night_hold"))
+            } else {
+                Some((d, "charge_limit"))
+            }
+        }
+        (Some(d), None) => Some((d, "charge_limit")),
+        (None, Some(n)) => Some((n, "night_hold")),
+        (None, None) => None,
+    }
+}
+
 /// 纯函数回差滞环决策器。
 pub fn evaluate_charge_limit(input: ChargeLimitInput) -> ChargeLimitDecision {
     if !input.enable {
@@ -113,6 +138,11 @@ pub fn temp_full_set(env: &SysEnv, enable: bool) -> bool {
             Err(e) => e.kind() == std::io::ErrorKind::NotFound,
         }
     }
+}
+
+/// V3.6.0 F08 契约别名，等价于 `temp_full_set`。
+pub fn set_temp_full(env: &SysEnv, enable: bool) -> bool {
+    temp_full_set(env, enable)
 }
 
 pub fn temp_full_active(env: &SysEnv) -> bool {

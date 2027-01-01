@@ -224,13 +224,13 @@ export function summarizeSetConfOutcome(kv, stateStatus, opts) {
       return "内置 lz4kds 已由 preinit 托管，重启后按新参数生效";
     }
     if (deferSrc === "sddc") {
-      return "检测到当前 ZRAM 已激活 SDDC 压缩，已安全跳过工具箱重建";
+      return "检测到当前 ZRAM 已激活 SDDC 压缩，已安全跳过本模块重建";
     }
     if (deferSrc === "external" || deferSrc === "both") {
-      return "检测到独立 lz4kds 模块活跃，已安全跳过工具箱重建";
+      return "检测到独立 lz4kds 模块活跃，已安全跳过本模块重建";
     }
     if (kv.ZRAM_LZ4KDS_CONFLICT_KIND === "sddc" || st.ZRAM_LZ4KDS_CONFLICT_KIND === "sddc") {
-      return "检测到当前 ZRAM 已激活 SDDC 压缩，已安全跳过工具箱重建";
+      return "检测到当前 ZRAM 已激活 SDDC 压缩，已安全跳过本模块重建";
     }
     var builtinOwned = kv.ZRAM_LZ4KDS_BUILTIN_OWNED === "1" ||
       st.ZRAM_LZ4KDS_BUILTIN_OWNED === "1" ||
@@ -238,7 +238,7 @@ export function summarizeSetConfOutcome(kv, stateStatus, opts) {
     if (builtinOwned) {
       return "内置 lz4kds 已由 preinit 托管，重启后按新参数生效";
     }
-    return "检测到独立 lz4kds 模块活跃，已安全跳过工具箱重建";
+    return "检测到独立 lz4kds 模块活跃，已安全跳过本模块重建";
   };
 
   var zramMsg = "";
@@ -393,10 +393,81 @@ export function computeEffectiveFontScale(mode, hostScale) {
   return Math.round(clamped * 100) / 100;
 }
 
+/* V3.6.0 Wave 3：夜间暂缓停充 / 停充防呆纯函数 */
+export function nightHoldSocError(value, hyst) {
+  var v = Number(value);
+  if (!isFinite(v) || Math.floor(v) !== v) {
+    return "夜间暂缓停充上限 NIGHT_HOLD_SOC 仅允许 0（关闭）或 70–95 的整数";
+  }
+  if (v === 0) return "";
+  if (v < 70 || v > 95) {
+    return "夜间暂缓停充上限 NIGHT_HOLD_SOC 仅允许 0（关闭）或 70–95%";
+  }
+  var h = Number(hyst);
+  if (!isFinite(h) || h < 0) h = 3;
+  if (v - h < 60) {
+    return "夜间暂缓停充上限需满足 NIGHT_HOLD_SOC - CHARGE_LIMIT_HYST ≥ 60（当前回差 " + Math.round(h) + "%，上限至少 " + Math.ceil(h + 60) + "%）";
+  }
+  return "";
+}
+
+export function effectiveChargeLimitInfo(d) {
+  d = d || {};
+  var src = String(d.EFF_CHARGE_LIMIT_SOURCE || "").trim();
+  var nightHold = d.NIGHT_HOLD_ACTIVE === "1" || src === "night_hold";
+  var effRaw = Number(d.EFF_CHARGE_LIMIT_SOC);
+  var soc = 0;
+  if (isFinite(effRaw) && effRaw > 0) soc = Math.round(effRaw);
+  if (soc <= 0 && nightHold) {
+    var nh = Number(d.CFG_NIGHT_HOLD_SOC);
+    if (isFinite(nh) && nh >= 70 && nh <= 95) soc = Math.round(nh);
+  }
+  if (soc <= 0) {
+    var cfgLim = Number(d.CFG_CHARGE_LIMIT_SOC);
+    if (isFinite(cfgLim) && cfgLim > 0) soc = Math.round(cfgLim);
+  }
+  return {
+    nightHold: nightHold,
+    soc: soc,
+    source: src || (nightHold ? "night_hold" : (soc > 0 ? "charge_limit" : "none"))
+  };
+}
+
+export function nightHoldEndHm(d) {
+  d = d || {};
+  var end = String(d.CFG_NIGHT_END_HM || "07:00").trim();
+  return end || "07:00";
+}
+
+export function nightHoldLimitText(d) {
+  d = d || {};
+  var info = effectiveChargeLimitInfo(d);
+  var soc = info.soc > 0 ? info.soc : (Number(d.CFG_NIGHT_HOLD_SOC) >= 70 ? Math.round(Number(d.CFG_NIGHT_HOLD_SOC)) : 80);
+  return "夜间暂缓停充：已达 " + soc + "% 保护线（至 " + nightHoldEndHm(d) + " 自动放开充满 · 非故障）";
+}
+
+export function chargeLimitGuardText(d) {
+  d = d || {};
+  var info = effectiveChargeLimitInfo(d);
+  var soc = info.soc > 0 ? info.soc : 85;
+  return "已达您设定的 " + soc + "% 停充保护线（非故障）";
+}
+
+export function shellInjectNodeText(d) {
+  d = d || {};
+  if (d.SHELL_INJECT_NODE_OK !== "1") return "节点不可用";
+  var tz = Math.round(Number(d.SHELL_INJECT_TZ_COUNT));
+  if (isFinite(tz) && tz > 0) return "可用（" + tz + " 路温区）";
+  return "节点可用";
+}
+
 /* V3.4.0 5A 样板页 ①：首页限流条与策略条二合一单一最高优先级主因裁决（纯函数） */
 export function resolveHeroPrimaryReason(d) {
   d = d || {};
-  var online = d.WIRED_ONLINE === "1";
+  var phaseCheck = String(d.CTL_PHASE || "").trim();
+  var mmiHeldOnline = (phaseCheck === "charge_limit" || phaseCheck === "app_bypass" || d.CHARGE_LIMIT_ACTIVE === "1" || d.NIGHT_HOLD_ACTIVE === "1") &&
+    phaseCheck !== "stopped" && phaseCheck !== "waiting_plug";
+  var online = d.WIRED_ONLINE === "1" || mmiHeldOnline;
   var code = String(d.LIMIT_CODE || "").trim();
   var text = String(d.LIMIT_TEXT || "").trim();
   var lvl = d.LIMIT_LEVEL === "danger" ? "danger"
@@ -405,20 +476,35 @@ export function resolveHeroPrimaryReason(d) {
   var voter = String(d.LIMIT_VOTER || "").trim();
   var valMa = Number(d.LIMIT_VAL_MA) || 0;
   var voterText = voter ? (voter + (valMa > 0 ? (" · " + Math.round(valMa) + "mA") : "")) : "";
+  var effLim = effectiveChargeLimitInfo(d);
+  var modeRaw = String(d.CHARGE_LIMIT_ACT_MODE || "off");
+  var phaseRaw = String(d.CTL_PHASE || "").trim();
+  var nightHoldHit = effLim.nightHold || d.NIGHT_HOLD_ACTIVE === "1";
+  var nightHoldContext = nightHoldHit && (code === "night_hold" || code === "charge_limit" || phaseRaw === "charge_limit" || modeRaw === "plc_passthrough" || modeRaw === "suspend_mmi" || !code);
 
   var reasons = buildReasonItems(d);
   // 1) 保护 / 中断（danger / high_temp / failsafe / bypass / charge_limit）最高优先级
   var isProtCode = code === "failsafe" || code === "failsafe_breaker" || code === "high_temp" ||
-    code === "low_temp" || code === "plc_bypass" || code === "charge_limit" || code === "app_bypass" ||
+    code === "low_temp" || code === "plc_bypass" || code === "charge_limit" || code === "night_hold" || code === "app_bypass" ||
     lvl === "danger";
   if (online && code && code !== "unplugged" && isProtCode) {
+    var protText = text || "当前处于安全保护或停充状态";
+    var protTarget = code;
+    if (nightHoldContext) {
+      protText = nightHoldLimitText(d);
+      protTarget = "night_hold";
+      if (code === "charge_limit" && modeRaw === "plc_passthrough") protText += " · PLC 旁路供电";
+    } else if (code === "charge_limit") {
+      protText = chargeLimitGuardText(d) + " · 跌至恢复阈值自动续充，或可在充电页点「本次临时充满 100%」";
+      protTarget = "charge_limit";
+    }
     return {
       visible: true,
       level: lvl,
       tag: lvl === "danger" ? "保护" : "策略",
-      text: text || "当前处于安全保护或停充状态",
+      text: protText,
       voterText: voterText,
-      targetKey: code,
+      targetKey: protTarget,
       extraCount: Math.max(0, reasons.length - 1),
       showVotersBtn: true
     };
@@ -428,16 +514,21 @@ export function resolveHeroPrimaryReason(d) {
   if (reasons.length > 0) {
     var top = reasons[0];
     var topLvl = top.tone === "warn" ? "warn" : (top.tone === "ok" ? "ok" : "info");
+    var topTarget = top.key;
     var mergedText = (top.key === "pd_boost" && online && text && (code === "pd_boost" || code === "pd_boost_active" || code === "pd_boost_cap"))
       ? text
       : (top.label + (top.detail ? (" · " + top.detail) : ""));
+    if (top.key === "night_hold") {
+      mergedText = nightHoldLimitText(d) + (modeRaw === "plc_passthrough" ? " · PLC 旁路供电" : "");
+      topTarget = "night_hold";
+    }
     return {
       visible: true,
       level: topLvl,
       tag: top.key === "pd_boost" ? "提速" : "策略",
       text: mergedText,
       voterText: online ? voterText : "",
-      targetKey: top.key,
+      targetKey: topTarget,
       extraCount: Math.max(0, reasons.length - 1),
       showVotersBtn: online
     };
@@ -445,13 +536,19 @@ export function resolveHeroPrimaryReason(d) {
 
   // 3) 常规在线限流归因
   if (online && code && code !== "unplugged") {
+    var regText = text || "—";
+    var regTarget = code;
+    if (code === "charge_limit") {
+      regText = nightHoldContext ? nightHoldLimitText(d) : (chargeLimitGuardText(d) + " · 跌至恢复阈值自动续充，或可在充电页点「本次临时充满 100%」");
+      regTarget = nightHoldContext ? "night_hold" : "charge_limit";
+    }
     return {
       visible: true,
       level: lvl,
       tag: "限流",
-      text: text || "—",
+      text: regText,
       voterText: voterText,
-      targetKey: code,
+      targetKey: regTarget,
       extraCount: 0,
       showVotersBtn: true
     };
@@ -491,6 +588,9 @@ export function formatNightWindowSummary(d) {
       hint: "已关闭 · 开启后仅在 " + windowText + " 期间收紧温控与电流，时段外自动恢复常规策略；时间支持直接输 4 位数字（如 0300）自动补冒号。"
     };
   }
+  var holdRaw = Number(d.CFG_NIGHT_HOLD_SOC);
+  var holdSoc = (isFinite(holdRaw) && holdRaw >= 70 && holdRaw <= 95) ? Math.round(holdRaw) : 0;
+  var holdTail = holdSoc > 0 ? ("夜间停充 " + holdSoc + "%（" + end + " 放开充满）。") : "";
   if (active) {
     var th = (Number(d.NIGHT_EFF_THERMAL_TARGET) || Number(d.CFG_NIGHT_THERMAL_TARGET) || 380) / 10;
     var cap = Number(d.NIGHT_EFF_CAP_MAX);
@@ -501,7 +601,7 @@ export function formatNightWindowSummary(d) {
       tone: "ok",
       pillText: "执行中",
       windowText: windowText,
-      hint: "执行中（至 " + endLabel + " 结束）：温控目标 " + th.toFixed(1) + "°C，" + capTxt + "。"
+      hint: "执行中（至 " + endLabel + " 结束）：温控目标 " + th.toFixed(1) + "°C，" + capTxt + "。" + holdTail
     };
   }
   return {
@@ -509,7 +609,7 @@ export function formatNightWindowSummary(d) {
     tone: "info",
     pillText: "已启用 · 未到时",
     windowText: windowText,
-    hint: "已启用，尚未到时 · 下次 " + start + " 开始（" + windowText + "），时段外保持常规策略。"
+    hint: "已启用，尚未到时 · 下次 " + start + " 开始（" + windowText + "），时段外保持常规策略。" + holdTail
   };
 }
 
@@ -750,6 +850,7 @@ export function pdWiredBoostViewState(d) {
 export function buildReasonItems(d) {
   d = d || {};
   var out = [];
+  var effLim = effectiveChargeLimitInfo(d);
   if (d.PD_WIRED_BOOST_ACTIVE === "1" && d.CFG_CHARGE_ENABLE !== "0") {
     var pdIcl = Math.round(Number(d.PD_WIRED_EFF_ICL_MA) || Number(d.CFG_PD_WIRED_ICL_MA) || 2200);
     var pdFcc = Math.round(Number(d.PD_WIRED_EFF_FCC_MA) || Number(d.CFG_PD_WIRED_FCC_MA) || 2200);
@@ -764,23 +865,35 @@ export function buildReasonItems(d) {
     out.push({ key: "temp_full", tone: "ok", label: "本次临时充满 100%", detail: "拔线还原" });
   }
   var mode = String(d.CHARGE_LIMIT_ACT_MODE || "off");
-  var limitSoc = Math.round(Number(d.CFG_CHARGE_LIMIT_SOC));
+  var limitSoc = effLim.soc > 0 ? effLim.soc : Math.round(Number(d.CFG_CHARGE_LIMIT_SOC));
   if (!isFinite(limitSoc) || limitSoc <= 0) limitSoc = 85;
-  if (mode === "suspend_mmi") {
-    out.push({ key: "charge_limit", tone: "warn", label: "停充中", detail: "阈值 " + limitSoc + "%" });
+  var phaseNow = String(d.CTL_PHASE || "").trim();
+  var nightHoldShow = d.NIGHT_HOLD_ACTIVE === "1" ||
+    (String(d.EFF_CHARGE_LIMIT_SOURCE || "").trim() === "night_hold" && (phaseNow === "charge_limit" || mode === "plc_passthrough" || mode === "suspend_mmi"));
+  if (nightHoldShow) {
+    out.push({
+      key: "night_hold",
+      tone: "warn",
+      label: "夜间暂缓停充",
+      detail: "已达 " + limitSoc + "% 保护线（至 " + nightHoldEndHm(d) + " 自动放开充满 · 非故障）"
+    });
+  } else if (mode === "suspend_mmi") {
+    out.push({ key: "charge_limit", tone: "warn", label: "停充中", detail: "已达您设定的 " + limitSoc + "% 停充保护线（非故障）" });
   } else if (mode === "plc_passthrough") {
-    out.push({ key: "charge_limit", tone: "info", label: "PLC 旁路让渡", detail: "阈值 " + limitSoc + "%" });
+    out.push({ key: "charge_limit", tone: "info", label: "PLC 旁路让渡", detail: "已达您设定的 " + limitSoc + "% 停充保护线（非故障）" });
   }
   if (d.NIGHT_MODE_ACTIVE === "1") {
     var th = Number(d.NIGHT_EFF_THERMAL_TARGET);
     if (!isFinite(th) || th <= 0) th = 380;
     var cap = Number(d.NIGHT_EFF_CAP_MAX);
     if (!isFinite(cap) || cap < 0) cap = 0;
+    var nhCfg = Number(d.CFG_NIGHT_HOLD_SOC);
+    var nhTxt = (isFinite(nhCfg) && nhCfg >= 70 && nhCfg <= 95) ? (" · 夜间停充 " + Math.round(nhCfg) + "%（" + nightHoldEndHm(d) + " 放开充满）") : "";
     out.push({
       key: "night",
       tone: "info",
       label: "夜间慢充",
-      detail: "温控目标 " + (th / 10).toFixed(1) + "°C · " + (cap > 0 ? ("限流 " + Math.round(cap) + " mA") : "不限流")
+      detail: "温控目标 " + (th / 10).toFixed(1) + "°C · " + (cap > 0 ? ("限流 " + Math.round(cap) + " mA") : "不限流") + nhTxt
     });
   }
   if (d.APP_CHARGE_ACTIVE === "1") {
@@ -1030,7 +1143,7 @@ export var VOTABLE_QUICK_NODES = [
 ];
 
 export var OPLUS_VOTER_DICT = {
-  DEBUG_FORCE_CLIENT:      "强制覆盖（工具箱/调试强控）",
+  DEBUG_FORCE_CLIENT:      "强制覆盖（梦华萤律/调试强控）",
   BATT_TEMP_VOTER:         "电池温控保护",
   SHELL_TEMP_VOTER:        "机身壳温温控",
   THERMAL_VOTER:           "系统温控策略",
@@ -1330,14 +1443,16 @@ export function resolveOverviewScenario(d, ctx) {
     };
   }
 
-  var online = d.WIRED_ONLINE === "1";
+  var phase = String(d.CTL_PHASE || "").trim();
+  var mmiHeldOnline = (phase === "charge_limit" || phase === "app_bypass" || d.CHARGE_LIMIT_ACTIVE === "1" || d.NIGHT_HOLD_ACTIVE === "1") &&
+    phase !== "stopped" && phase !== "waiting_plug";
+  var online = d.WIRED_ONLINE === "1" || mmiHeldOnline;
   var chargeOn = d.CFG_CHARGE_ENABLE !== "0";
   var rawIbat = Number(d.IBAT_MA);
   var packMw = Number(d.PACK_MW);
   if (!isFinite(rawIbat)) rawIbat = 0;
   if (!isFinite(packMw) || packMw < 0) packMw = 0;
   var netDischarging = online && rawIbat > 0 && packMw >= 50;
-  var phase = String(d.CTL_PHASE || "").trim();
   var isFailsafe = phase === "failsafe" || phase === "failsafe_latched" || d.FAILSAFE_LATCHED === "1";
   var isHt = phase === "high_temp" || d.HT_HOLD === "1";
   var isBypass = phase === "bypass" || d.PLC_BYPASS === "1";
@@ -1401,19 +1516,39 @@ export function resolveOverviewScenario(d, ctx) {
       detail: "充电接管总开关已关闭，仅运行独立功能。"
     };
   }
-  if (limAct === "suspend_mmi" || limAct === "plc_passthrough" || phase === "charge_limit") {
+  if (limAct === "suspend_mmi" || limAct === "plc_passthrough" || phase === "charge_limit" || d.NIGHT_HOLD_ACTIVE === "1") {
     var isPlc = limAct === "plc_passthrough";
+    var effInfo = effectiveChargeLimitInfo(d);
+    var effLimSoc = effInfo.soc > 0 ? effInfo.soc : limSoc;
+    var effResume = Math.max(1, effLimSoc - limHyst);
+    var nightHoldHit = effInfo.nightHold || d.NIGHT_HOLD_ACTIVE === "1" ||
+      (phase === "charge_limit" && String(d.EFF_CHARGE_LIMIT_SOURCE || "").trim() === "night_hold") ||
+      (limAct === "plc_passthrough" && String(d.EFF_CHARGE_LIMIT_SOURCE || "").trim() === "night_hold");
+    if (nightHoldHit) {
+      var nhBase = "夜间暂缓停充：已达 " + effLimSoc + "% 保护线（至 " + nightHoldEndHm(d) + " 自动放开充满 · 非故障）";
+      return {
+        scenario: "charge_limit",
+        pillText: "夜间暂缓停充",
+        pillCls: "warn",
+        kicker: isPlc ? (nhBase + " · PLC 旁路供电") : nhBase,
+        powerText: packMw < 50 ? "0.0" : absW,
+        isProtection: false,
+        blockBoostActions: false,
+        detail: isPlc ? (nhBase + "；旁路让渡态下由系统 PLC 直接供电。") : nhBase
+      };
+    }
+    var guardBase = "已达您设定的 " + effLimSoc + "% 停充保护线（非故障）";
     return {
       scenario: "charge_limit",
       pillText: isPlc ? "旁路供电中" : "到量暂停充电",
       pillCls: "warn",
       kicker: isPlc
-        ? ("已达 " + limSoc + "% · PLC 旁路供电（降至 " + resumeSoc + "% 后恢复）")
-        : ("已达 " + limSoc + "% 暂停 · 降至 " + resumeSoc + "% 后恢复"),
+        ? (guardBase + " · PLC 旁路供电（降至 " + effResume + "% 后恢复）")
+        : (guardBase + " · 降至 " + effResume + "% 后恢复"),
       powerText: packMw < 50 ? "0.0" : absW,
       isProtection: false,
       blockBoostActions: false,
-      detail: isPlc ? "系统 PLC 旁路直接供电给主板，减少电芯循环。" : ("已按阈值 " + limSoc + "% 暂停，降至 " + resumeSoc + "% 后自动恢复。")
+      detail: isPlc ? ("系统 PLC 旁路直接供电给主板，减少电芯循环；" + guardBase + "。") : (guardBase + "，降至 " + effResume + "% 后自动续充，或可在充电页点「本次临时充满 100%」。")
     };
   }
   if (isBypass) {

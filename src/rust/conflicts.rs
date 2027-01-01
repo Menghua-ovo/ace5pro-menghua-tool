@@ -408,7 +408,7 @@ fn inspect_module_dir(
     if shell_temp_script || action_bind || elf.contains(&"shell_temp") {
         domains.push("shell_temp");
         reasons.push(
-            "常驻伪造 /proc/shell-temp 壳温（建议关闭工具箱『门控壳温注入』以免拔线清零其伪造）；若手动开启其管理器锁频开关会遮蔽 mmi_charging_enable 影响自定义停充"
+            "常驻伪造 /proc/shell-temp 壳温（梦华萤律『门控壳温注入』已支持外部低温自动让渡与高温差托底协同，无需关闭）；若手动开启其管理器锁频开关会只读遮蔽 mmi_charging_enable 影响自定义停充"
                 .to_string(),
         );
     }

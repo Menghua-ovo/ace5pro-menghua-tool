@@ -9,6 +9,108 @@ Format rules / 格式要求：
 
 ---
 
+## V3.5.3
+
+`versionCode=30503` (Companion **Tempo** APK upgraded to **`V2.5.5` / `versionCode=20505`** · 伴侣「萤律」APK 同步升级 **`V2.5.5` / `20505`**)
+
+### English
+
+#### Added — Observability, Battery Health Poster & Session Workbench (`F02 / F03 / F05 / F08`)
+
+- **Event-driven Power Causal Timeline (`F02`)**:
+  - Recorded transition-only charging events (`boot`, `connect`, `change` on `(phase, limit_code, proto)` transitions, and `disconnect`) into a 64-entry atomic ring buffer (`logs/.reason_timeline`) with zero steady-state polling or idle disk writes;
+  - Mounted a collapsible **Power Change Trail** card below the Home live power chart showing timestamps, event badges, plain-language throttling reasons, protocol, signed 2S-aligned pack power (`W`), temperature, and SOC.
+- **Battery Health Credibility Grading & Native Shareable Health Poster (`F03` + Tempo APK `V2.5.5`)**:
+  - Added **A / B / C** credibility grading with explicit basis and limitation pills on *Battery Details* (factoring DT `deep_spec,term_coeff` match tier, active termination-voltage source, `100%` cap status, chemical `Qmax`, and valid CSV sample count);
+  - Built an off-screen 720px Canvas **Menghua Tempo · Battery Health Report** poster (displayed vs uncompensated SOH/FCC, dual-cell voltages & `FV_DEC`, `Qmax`, coulomb-integrated sessions, mini capacity trend, and read-only watermark) paired with `KsuBridge.shareImageBase64()` and explicit `.png` MIME support in **Tempo APK `V2.5.5` (`20505`)** for one-tap Android system sharing (with automatic download fallback in root-manager WebViews).
+- **Charging Session Event Bookmarks, User Notes & Multi-Session SOC Overlay Comparison (`F05`)**:
+  - Single-pass `csv_read` extraction automatically tags up to 12 key session bookmarks (thermal handoff/recovery, protocol changes, CV entry, and stop-charge/PLC bypass), alongside persistent 80-char per-session user notes (`logs/session_notes.conf`);
+  - Added 2–3 session overlay comparison aligned strictly over the overlapping SOC window `[max(start_soc), min(end_soc)]` (power / temperature / voltage toggleable, rejecting zero-overlap pairs cleanly without misleading extrapolation).
+- **Centralized One-Time Charging Session Policy Card (`F08`)**:
+  - Exposed monotonic `CHARGE_SESSION_ID`, `TEMP_SESSION_ACTIVE`, and `TEMP_SESSION_ITEMS` (`temp_full`, non-auto `proto_*`, `charge_limit_hold`, `app_charge_bypass`), rendering an active banner on the Charging tab with one-tap `temp_session_clear` to restore normal session state without altering persistent rules.
+
+#### Added — Configuration Governance, Unified App Workbench & Storage Budget (`F01 / F04 / F06 / F09 / F12 / N06`)
+
+- **Pre-Save `old → new` Diff Preview & Conflict-Safe Single-Step Undo (`F01`)**:
+  - Tapping **Save** on draft tuning changes opens a compact `#confDiffSheet` modal listing localized field names and `old → new` values (with a session-scoped skip toggle);
+  - `cmd_set_conf` and `cmd_reset_conf` atomically record actual post-sync config deltas to `logs/.last_conf_txn` under a unified `DirLock`; `cmd_conf_undo` verifies every key against current disk values before rolling back and refuses blind overwrites (`CODE=undo_conflict` listing `CONFLICT_KEYS`) if any key was modified externally.
+- **8-Subsystem Ownership & Takeover Matrix (`F04`)**:
+  - Added read-only `ownership` backend aggregation and `#ownershipCard` at the top of *Diagnostics → Processes, Kernel Hooks & Nodes*, summarizing `requested / applied / observed / cleanup_pending / restore_unconfirmed / owner` across `charging`, `pps55w` (including 9th-column `restore_unconfirmed`), `zram`, `touch`, `jierong`, `low_batt`, `volume`, and `display_oc`, with one-tap jump to each feature page.
+- **Pre-Upgrade Asset Preflight Checklist (`F06`)**:
+  - Added read-only `preflight_audit` and collapsible `#preflightCard` under *Settings → Check for Updates*, verifying 7 user-asset domains (main config, app rules, CSV sessions & notes, custom wallpapers & UI prefs, `LZ4KDS` `preinit` integrity, `devicepolicy.orig.xml` backup, and conflict decisions) prior to flashing updates.
+- **Unified Per-App Rules Workbench — 21st Subpage (`F09`)**:
+  - Added `features:app_workbench` merging per-app **Touch Sampling Rate** (`touch_rules.conf`) and **Foreground Charging Policy** (`app_charge_rules.conf`) by package name with real app icons and a combined `mx-sheet` editor, 100% backward-compatible with both existing rule files and zero new daemon overhead.
+- **Diagnostic Bundle Manifest Preview, Scope Toggle & Dual-Redacted Repro Template (`F12`)**:
+  - Added read-only `diag_bundle_preview` and extended `diag_bundle` with `--no-csv` and `--repro-b64` (`<= 2048 B` UTF-8 Base64); users can preview file counts, estimated size, and active redaction rules, toggle CSV attachment, and fill optional symptom / charger / DTBO notes that pass through both free-text package anonymization and `redact_text()` into `00_repro_note.txt`.
+- **Local Storage Retention Budget & Auto-Pruning (`N06`)**:
+  - Added `CSV_MAX_FILES` (default `60`, `10..=500`) and `LOG_BUDGET_MB` (default `20`, `5..=200`) plus `#storageCard` 4-tile usage breakdown and manual/post-session pruning, strictly scoped to Tempo-owned CSVs and `menghua-tempo-diag-*` archives so unrelated user files in `/sdcard/Download` are never counted or touched.
+- **Nighttime Hold & Scheduled Full Charge Before Wake-Up (`F13` · `NIGHT_HOLD_SOC`)**:
+  - Added `NIGHT_HOLD_SOC` (default `0` disabled, valid `70..=95` with `NIGHT_HOLD_SOC - CHARGE_LIMIT_HYST >= 60` validation) and quick preset chips (`Off / 75% / 80% / 85% / 90% / Custom`) under *Charging → Scheduled / Overnight Slow Charge*;
+  - Pauses charging at e.g. `80%` during `[NIGHT_START_HM, NIGHT_END_HM)` and evaluates `obs.local_hhmm` live across `mmi_charging_enable=0` offline states (`wired_online=0, usb/online=1`) so reaching `NIGHT_END_HM` automatically unlocks `mmi=1` to top up to `100%` before wake-up (taking `min` when combined with all-day `CHARGE_LIMIT_ENABLE=1`, respecting one-time `100%` temp full, and adding zero unplugged wakeups).
+
+#### Improved — Zero-Fork Steady-State Overhead, 3-Zone Shell-Temp Synergy & Stop-Charge UX (`PERF-V360-01 / OPT-V360-02 / UX-V360-03 / U01 / U02`)
+
+- **98.5% Background `getprop` Fork Elimination (`PERF-V360-01`, OLED AOD-Safe)**:
+  - Short-circuited `sys::screen_is_on()` and `display_oc.rs` in-process via sysfs `backlight/*/brightness <= 0` (`0 fork`), while strictly verifying `debug.tracing.screen_state == "2"` whenever `brightness > 0` so OLED Always-On Display Doze (`screen_state == 3/4`) is never misclassified as screen-on;
+  - Switched `display_oc.rs` unlocked true-screen-on steady state from `150ms` dual `getprop` (`13.3 fork/s`) to `1000ms` sysfs backlight keepalive (`0.2 fork/s`, re-checking `screen_state` every 5th tick or on `>=75%` dim drop to `<=30`), and put `touch --loop` into `5s` `0-fork` idle sleep when `TOUCH_ENABLE=0 && APP_CHARGE_ENABLE=0`.
+- **3-Zone Smart Gated Shell-Temp Escort & `Extreme GT AB` Seamless Synergy (`OPT-V360-02`, Genuine Battery Temp Preserved)**:
+  - Kept cell temperature (`batt_temp`) 100% genuine and unmodified, while expanding `SHELL_TEMP_INJECT` across `shell_back / shell_front / shell_frame` `emul_temp` zones with dual triggers (`batt_temp >= on_t` **or** uninjected `shell_temp >= 40.0°C` with a `180s` anti-1Hz-oscillation hold, fixing cold-cell + hot-shell `44.5°C` 33W PPS locked at 5V `7.6W`);
+  - Automatically yields (`SHELL_INJECT_STATE=ext_low_yield`) when external modules (such as `Extreme GT AB` `/proc/shell-temp` `29.5°C`) already hold shell zones `<= target` while `batt_temp < 43.5°C` and `batt_temp - shell_temp < 13.5°C`, temporarily escorts at `max(target, batt_temp - 13.5°C)` when `batt_temp >= 43.5°C` to prevent hitting the OEM `|ΔT| >= 15.0°C` sensor-fault cutoff (releasing back to `29.5°C` at `<= 42.0°C` or unplug), guards `shell_temp_inject_clear()` strictly behind `.shell_inject` ownership, and detects read-only `/proc/mounts` `mmi_charging_enable` bind-mounts (`MMI_BIND_MOUNTED=1`) without blind write loops.
+- **Foolproof Stop-Charge UX, `mmi=0` Online Continuity, FAQ & Automated Gates (`UX-V360-03 / U01 / U02`)**:
+  - Preserved `WIRED_ONLINE=1` when `mmi_charging_enable=0` / `PLC` zeroes `battery_log.wired_online` while `usb/online == 1` (preventing false "Waiting for Charger" screens or premature unplug notifications at `85%`), surfaced explicit `"non-fault"` stop-charge / night-hold attribution on the Home card and limit bar, cleared all remaining user-facing legacy `"工具箱"` self-references, and added FAQ guidance on ColorOS *Smart Charging Protection* and Game Assistant *PLC Bypass*;
+  - Centered and compacted the Home throttling attribution bar (`U01`, `28px` visual pill with `40px` invisible touch target, zero line-drop on `320px × 130%`), and replaced raw 3-column `TFG_STAT` / 18-column `SVOOC_STAT` diagnostic sublines with human-readable summaries (`U02`);
+  - Expanded automated test coverage to **`445` Rust unit tests** (`aarch64-musl` static binary `1.66 MiB`, zero kernel `.ko` changes) and **`1,980+` WebUI `selftest.mjs` checks**.
+
+### 简体中文
+
+#### 新增 — 可观测体验、电池体检长图与充电会话工作台（`F02 / F03 / F05 / F08`）
+
+- **功率因果跳变时间线（`F02`）**：
+  - 主控仅在 `boot` 重启断点、`connect` 插线、`(phase, limit_code, proto)` 状态跳变及 `disconnect` 拔线时原子写入 64 行环形缓冲 `logs/.reason_timeline`（平稳充电期与未插电待机期零写盘、零新增轮询）；
+  - 首页实时功率曲线下方挂载可折叠「功率变化轨迹」卡片，直观串联时间点、事件徽章、白话限流归因、协议、2S 口径带符号整机功率（`W`）、温度与电量。
+- **硅碳电池体检 A/B/C 可信分级与原生体检长图分享（`F03` + 伴侣「萤律」APK `V2.5.5`）**：
+  - 「电池全部数据」页新增 **A / B / C** 三档反推可信度评级及依据/限制条件胶囊（综合设备树 `deep_spec,term_coeff` 匹配层级、截止电压来源、表显 `100%` 封顶状态、化学容量 `Qmax` 与有效满充 CSV 样本数）；
+  - 内置离屏 720px Canvas 一键绘制「梦华萤律 · 电池体检」长图（含表显 vs 未补偿原始健康度/容量、双电芯压差与 `FV_DEC`、`Qmax`、近期库仑积分、容量迷你趋势与只读水印），配套 **「萤律」APK `V2.5.5`（`20505`）** 新增 `KsuBridge.shareImageBase64()`（4 MiB 护栏 + PNG 魔数校验 + 私有缓存 `0600` 清理 + `.png` 显式 MIME）一键调起 Android 系统分享面板（管理器 WebView 自动降级为保存 PNG）。
+- **单会话自动事件书签、80 字用户备注与多会话重叠电量叠加对比（`F05`）**：
+  - `csv_read` 单遍扫描自动提取最多 12 个关键事件书签（高温退回/恢复、协议切换、进入恒压段、触发停充/PLC 旁路），并支持为任意会话保存持久化备注（`logs/session_notes.conf`，如标注充电头/室温/游戏场景）；
+  - 支持勾选 2–3 份有效充电记录（`rows >= 20`），严格截取真实重叠 SOC 区间 `[max(起点), min(终点)]` 同图叠加对比功率 / 温度 / 电压曲线（无重叠区间直接温和提示，拒绝失真外推）。
+- **本次充电临时策略集中管理卡（`F08`）**：
+  - 状态输出新增单调 `CHARGE_SESSION_ID`、`TEMP_SESSION_ACTIVE` 与 `TEMP_SESSION_ITEMS`（覆盖本次临时充满 100%、本次协议互斥预设、停充保持与前台应用旁路），充电页顶部动态展示活跃临时项并支持一键 `temp_session_clear` 恢复常规策略（绝不误改持久配置）。
+
+#### 新增 — 配置治理、统一应用规则工作台与本地空间预算（`F01 / F04 / F06 / F09 / F12 / N06`）
+
+- **跨入口保存前 `old → new` Diff 预览与冲突安全单步撤销（`F01`）**：
+  - 点击底部「保存」提交草稿参数前弹出紧凑 Diff 预览弹层，逐项列出中文名称与 `旧值 → 新值`（支持勾选「本次会话跳过确认」）；
+  - `cmd_set_conf` 与 `cmd_reset_conf` 在统一 `DirLock` 内按子系统同步及回退后的真实磁盘终态原子记录 `logs/.last_conf_txn`；维护卡支持一键「撤销上次保存」，回滚前逐键核验当前磁盘值，若检测到外部手改冲突（`CODE=undo_conflict`）立即明确列出 `CONFLICT_KEYS` 并拒绝盲覆。
+- **全端 8 大子系统统一接管归属总表（`F04`）**：
+  - 「诊断 → 进程、内核钩子与控制节点」顶部新增 `#ownershipCard` 只读矩阵，一屏汇总 `charging / pps55w（直解第 9 列 restore_unconfirmed）/ zram / touch / jierong / low_batt / volume / display_oc` 的请求态、生效态、观测态、接管归属（本模块 / 内置 / 外部模块 / 原厂）与待清理/还原未确认警示，点击任意行直达对应设置页。
+- **升级前 7 项资产盘点与迁移核对清单（`F06`）**：
+  - 「设置 → 检查更新」页新增折叠卡「升级前资产自检」，只读盘点主配置、应用规则、历史充电会话与备注、自定义壁纸与外观镜像、ZRAM `preinit` 完整性、防省电 `devicepolicy.orig.xml` 原始备份及冲突裁决状态。
+- **统一应用规则工作台 —— 第 21 个二级页（`F09`）**：
+  - 「功能」页新增「统一应用规则工作台」（`features:app_workbench`，并与触控页、前台联动充电页双向互跳），按包名并集展示应用彩标、触控采样率与前台充电策略，一次点击即可在同一抽屉内同时设定/清空两侧规则，100% 复用既有两份 `.conf` 文件且零新增后台开销。
+- **诊断包导出前清单预览、范围开关与双重脱敏复现模板（`F12`）**：
+  - 诊断包卡片新增可折叠导出面板：支持勾选是否附带最近 3 份 CSV、一键只读预览拟打包文件数/预估体积/6 类脱敏规则胶囊与文件清单，以及选填问题现象、充电器线材型号与是否修改 DTBO（UTF-8 双重限长 Base64 传入 `--repro-b64`，经第三方包名匿名化与 `redact_text()` 双重脱敏后写入 `00_repro_note.txt`）。
+- **本地空间留存预算与自动清理（`N06`）**：
+  - 新增配置键 `CSV_MAX_FILES`（默认 `60`，`10..=500`）与 `LOG_BUDGET_MB`（默认 `20`，`5..=200`）及诊断页 `#storageCard` 四格空间统计、超预算红条提醒与二次确认清理；充电会话结束自动静默修剪最旧归档，且严格限定本模块托管前缀，绝不误计或误删 `/sdcard/Download` 下的用户个人文件。
+- **夜间暂缓停充与起床前定时充满（`F13` · `NIGHT_HOLD_SOC`）**：
+  - 「充电 → 分时段 / 夜间慢充」页新增 `NIGHT_HOLD_SOC`（默认 `0` 关闭，支持 `75% / 80%（推荐）/ 85% / 90%` 快捷档与 `70–95%` 自定义，联动校验 `NIGHT_HOLD_SOC - CHARGE_LIMIT_HYST >= 60`）；
+  - 夜间时段内充至设定电量（如 `80%`）自动暂停养电池，并在 `mmi_charging_enable=0` 离线保持态（`wired_online=0, usb/online=1`）每拍实时重评本地时间，到达结束时间（建议早于起床闹钟 30–45 分钟）瞬间自动解锁 `mmi=1` 在起床前充满 `100%`（与全天停充双开时夜间取 `min`，兼容「本次临时充满 100%」跳过，未插电 `0` 唤醒）。
+
+#### 优化 — 后台零 `fork` 减负、三路壳温智能护航与停充防呆体验（`PERF-V360-01 / OPT-V360-02 / UX-V360-03 / U01 / U02`）
+
+- **后台稳态 `getprop` 派生开销砍除 98.5%（`PERF-V360-01`，严守 OLED AOD 息屏常亮边界）**：
+  - `sys::screen_is_on()` 与 `display_oc.rs` 优先进程内直读 sysfs `backlight/*/brightness`（`<= 0` 直接 `0 fork` 短路判息屏；`> 0` 仍核验 `debug.tracing.screen_state == "2"`，杜绝将 OLED AOD Doze `3/4` 态误判为亮屏）；
+  - `display_oc.rs` 在「真亮屏 + 已解锁 + 无待踢任务」稳态下由 `150ms` 双 `getprop`（`13.3 fork/s`）切换为 `1000ms` 纯 sysfs 背光保活（仅每 5 拍或背光骤降 `>=75%` 低频复核 1 次 `screen_state`，压至 `0.2 fork/s`）；`touch --loop` 在触控与前台联动双关空载时直接跳过亮屏探测进入 `5s` 零 `fork` 静默休眠。
+- **三路门控壳温智能护航与 `Extreme GT AB` 黄金无感互补（`OPT-V360-02`，电芯温度 100% 保真）**：
+  - 严守安全红线绝不伪造电芯温度（`batt_temp`），将 `SHELL_TEMP_INJECT` 扩展覆盖 `shell_back / shell_front / shell_frame` 三路 `emul_temp`，升级为「电芯升温达门限 **或** 未注入实测壳温 `≥40.0°C`」双触发 + `180s` 防 `1Hz` 震荡锁存（根治电芯凉、外壳 `44.5°C` 烫手导致亮屏 33W PPS 被原厂锁在 5V `7.6W`）；
+  - 检测到外部模块（如 `Extreme GT AB` `/proc/shell-temp` `29.5°C`）已将壳温压至目标值以下且电芯 `<43.5°C`、温差 `<13.5°C` 时自动静默让渡（`ext_low_yield`）；当快充使电芯升至 `≥43.5°C`（逼近原厂 `|ΔT| ≥ 15.0°C` 温差故障断充墙）时自动以 `max(target, batt_temp - 13.5°C)` 临时托底护航，降温 `≤42.0°C` 或拔线写 `0` 无缝回读 `29.5°C`；`shell_temp_inject_clear()` 严格受 `.shell_inject` 归属标记保护绝不盲写清零；新增进程内零 `fork` `/proc/mounts` 检测 `mmi_charging_enable` 外部只读挂载遮蔽（`MMI_BIND_MOUNTED=1`）并温和降级提示。
+- **停充防呆展示、`mmi=0` 在线态连续性、FAQ 补强与自动化门禁扩容（`UX-V360-03 / U01 / U02`）**：
+  - 修复欧加内核在 `mmi_charging_enable=0` / `PLC` 停充时将 `battery_log.wired_online` 置 `0`（物理 `usb/online` 仍为 `1`）导致状态页误显「等待插电」或伴侣 App 提前误发拔线小结的问题；主卡与限流条直白标明「已达您设定的 X% 停充保护线（非故障）」/「夜间暂缓停充（至 HH:MM 自动放开充满 · 非故障）」，清零全部界面可见旧自称「工具箱」，并补充关闭系统智能充电保护与游戏助手 PLC 旁路协同说明；
+  - 首页限流归因条改为全行垂直居中紧致布局（`U01`），诊断页「保护板温度」与「SVOOC 温控加速」副行由 18 列裸数字串精简为可读摘要（`U02`）；
+  - 全栈零内核 `.ko` 改动（沿用 `V3.5.2` 已验通驱动），自动化测试扩容至 **`445` 项 Rust 单元测试**（`aarch64-musl` 静态主控仅 `1.66 MiB`）与 **`1,980+` 项前端 `selftest.mjs` 回归门禁**。
+
+---
+
 ## V3.5.2
 
 `versionCode=30502` (Companion **Tempo** APK upgraded to **`V2.5.4` / `versionCode=20504`** · 伴侣「萤律」APK 同步升级 **`V2.5.4` / `20504`** · Standalone `ace5pro-lz4kds-zram` synced to **`v1.1.2`**)

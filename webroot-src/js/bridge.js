@@ -299,6 +299,7 @@ function shellFallbackFeatures() {
     clipboardRead: false,
     consoleLogcat: false,
     shareFile: false,
+    shareImage: false,
     appIcons: false,
     shortcuts: false,
     widget: false,
@@ -326,6 +327,7 @@ export function getShellFeatures() {
         f.clipboardRead = !!obj.clipboardRead;
         f.consoleLogcat = !!obj.consoleLogcat;
         f.shareFile = !!obj.shareFile;
+        f.shareImage = !!obj.shareImage;
         f.appIcons = !!obj.appIcons;
         f.shortcuts = !!obj.shortcuts;
         f.widget = !!obj.widget;
@@ -397,6 +399,27 @@ export function shareShellLocalFile(absPath, mimeType, title) {
         String(absPath == null ? "" : absPath),
         String(mimeType == null ? "application/gzip" : mimeType),
         String(title == null ? "分享诊断文件" : title)
+      );
+      return String(r == null ? "" : r);
+    }
+  } catch (e) {}
+  return "error:unsupported";
+}
+
+/* V3.6.0 F03：调用 APK 壳原生系统分享面板直传本地 Canvas PNG（纯基名白名单 + 长度预校验） */
+export function shareShellImageBase64(b64, filename, title) {
+  var name = String(filename == null ? "" : filename);
+  var data = String(b64 == null ? "" : b64);
+  if (!/^menghua-tempo-[A-Za-z0-9._-]+\.png$/.test(name)) return "error:bad_name";
+  if (data.indexOf("data:image/png;base64,") === 0) data = data.slice("data:image/png;base64,".length);
+  if (!data) return "error:bad_data";
+  if (data.length > 5600000) return "error:too_large";
+  try {
+    if (window.ksu && typeof window.ksu.shareImageBase64 === "function") {
+      var r = window.ksu.shareImageBase64(
+        data,
+        name,
+        String(title == null ? "梦华萤律 · 电池体检" : title)
       );
       return String(r == null ? "" : r);
     }
