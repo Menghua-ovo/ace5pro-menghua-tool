@@ -1,2 +1,2 @@
-16a8f73988cffd369b0dcfaf313e7c6010d4afcb37af5f701aaab163f56cf7b0  menghua-tempo-V3.5.1.zip
-12e784c7ce93eb40409bf9d94be2887acb4da6bdc617d79a1fe6aa04875905f4  menghua-tempo-V3.5.1.apk
+60cf9dcb6d41b0ba12f2d8e2792d0edb542c9ce3b32eb938a8ee3fda03faf309  menghua-tempo-V3.5.2.zip
+7f9b6316d9dd8ef31b6e09053d034b1cba306366d254abd27b2c17f5e3c223b6  menghua-tempo-V3.5.2.apk
