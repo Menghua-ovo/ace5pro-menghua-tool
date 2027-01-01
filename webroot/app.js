@@ -11418,7 +11418,7 @@
     var unit = metric === "temp" ? "°C" : metric === "vbat" ? "V" : "mAh";
     var metricLabel = metric === "temp" ? "峰值温度" : metric === "vbat" ? "峰值电压" : "估算容量";
     if (!pts.length) {
-      svg.hidden = true;
+      svg.setAttribute("hidden", "");
       if (emptyEl) {
         emptyEl.hidden = false;
         emptyEl.textContent = "暂无可比较的记录（" + rangeLabel + " · " + metricLabel + "）";
@@ -11427,7 +11427,7 @@
         metaEl.textContent = "完成有效完整充电会话后，将自动沉淀可对比的历史样本。";
       return;
     }
-    svg.hidden = false;
+    svg.removeAttribute("hidden");
     if (emptyEl)
       emptyEl.hidden = true;
     var W = 320, H = 112, padL = 38, padR = 12, padT = 14, padB = 22;

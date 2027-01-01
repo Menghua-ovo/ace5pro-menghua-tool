@@ -551,7 +551,9 @@ pub(crate) fn align_est_fcc(raw: f64, series: CellSeries, ref_cap: Option<i64>) 
     let mut est = raw;
     let mut aligned = false;
     if series == CellSeries::S2 {
-        if let Some(rc) = ref_cap.filter(|&v| v >= 4500) {
+        // 2S 老化电池的整机 battery_fcc 可能跌破 4500 mAh（如 4386 mAh）；
+        // 下限取 3600 仍高于常规单芯上报，且结合下方距离比较可避免单芯口径误翻倍。
+        if let Some(rc) = ref_cap.filter(|&v| v >= 3600) {
             let dbl = raw * 2.0;
             if (dbl - rc as f64).abs() < (raw - rc as f64).abs() {
                 est = dbl;

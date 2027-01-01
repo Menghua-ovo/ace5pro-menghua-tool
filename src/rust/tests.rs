@@ -16629,6 +16629,10 @@ fn test_430_4a_2s_csv_align() {
     use crate::batt_health::align_est_fcc;
     // 2S + 系统按等效 1S 双倍容量（6100）上报：单芯 3000 → 6000
     assert_eq!(align_est_fcc(3000.0, CellSeries::S2, Some(6100)), Some(6000.0));
+    // 2S 老化后 battery_fcc 跌破 4500（实机 4386）：单芯 2332 → 4664
+    assert_eq!(align_est_fcc(2332.0, CellSeries::S2, Some(4386)), Some(4664.0));
+    // 2S 临界参考 3600 且 raw=3000 更接近 3600 而非 6000：不误翻倍
+    assert_eq!(align_est_fcc(3000.0, CellSeries::S2, Some(3600)), Some(3000.0));
     // 系统按单芯口径（3050）上报：保持原值
     assert_eq!(align_est_fcc(3000.0, CellSeries::S2, Some(3050)), Some(3000.0));
     // 1S 机：不做 ×2

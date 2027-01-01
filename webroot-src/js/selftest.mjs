@@ -1977,6 +1977,12 @@ check("N04 G5e unified AMOLED entry and shell quoting helpers",
   n04Wp.indexOf('classList.toggle("amoled-dark"') < 0 &&
   n04Bridge.indexOf("export function shArgs") >= 0);
 
+var n04BdJs = readFileSync(join(jsDir, "battery-detail.js"), "utf8");
+check("N04 G5f SVGElement hidden toggles use attribute APIs (not .hidden)",
+  n04BdJs.indexOf('svg.removeAttribute("hidden")') >= 0 &&
+  n04BdJs.indexOf('svg.setAttribute("hidden"') >= 0 &&
+  !/\bsvg\.hidden\s*=/.test(n04BdJs));
+
 if (failed > 0) {
   console.error("selftest: " + passed + " passed, " + failed + " failed");
   process.exit(1);
