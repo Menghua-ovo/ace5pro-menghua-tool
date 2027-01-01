@@ -11,7 +11,7 @@ name = "menghua_core"
 path = "src/rust/main.rs"
 
 [profile.release]
-opt-level = 3
+opt-level = "s"
 codegen-units = 1
 lto = true
 panic = "unwind"
