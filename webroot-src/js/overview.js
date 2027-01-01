@@ -614,24 +614,23 @@ function renderNotices(d) {
   }
 }
 
-// ---- 实时功率曲线 ----
-// 数据完全来自已有轮询结果，不新增后端请求：
-// 仅在插电（WIRED_ONLINE=1）时采样写入环形缓冲；拔线后冻结最后一段充电走势（不混入放电功率），
-// 下次重新插电时自动开启新段；插电净放电（IBAT_MA > 0）保留负号，按最近 10 分钟时间戳窗口裁切。
+// ---- 实时功率曲线（常驻前台实时采样：完全复用首页已有轮询，不新增后端请求、后台仍 0.00% CPU）----
+// 插电与未插电均实时采样写入环形缓冲；插电 ↔ 拔线状态切换时自动开启新段（避免大功率充电与小功率放电混轴压缩）；
+// 放电与插电净放电（IBAT_MA > 0）保留负号，按最近 10 分钟时间戳窗口裁切。
 function livePush(d) {
   var online = d.WIRED_ONLINE === "1";
-  if (!online) {
-    state.liveWasOnline = false;
-    return;
-  }
-  if (!state.liveWasOnline) {
+  if (typeof state.liveWasOnline === "boolean" && state.liveWasOnline !== online) {
     state.liveBuf.length = 0;
-    state.liveWasOnline = true;
   }
+  state.liveWasOnline = online;
   var now = Date.now();
   var mw = num(d.PACK_MW, 0);
   var ibatRaw = num(d.IBAT_MA, 0);
-  var isDisch = ibatRaw > 0 && mw > 0;
+  if (mw === 0 && ibatRaw !== 0) {
+    var vbatMv = num(d.VBAT_MV, 0);
+    if (vbatMv > 0) mw = Math.abs((vbatMv * ibatRaw) / 1000);
+  }
+  var isDisch = (!online && mw > 0) || (ibatRaw > 0 && mw > 0);
   var signedW = isDisch ? -(mw / 1000) : (mw / 1000);
   var pt = {
     ts: now,
@@ -640,7 +639,7 @@ function livePush(d) {
     ibat: ibatRaw,
     temp: num(d.BATT_TEMP, 0) / 10,
     soc: num(d.UI_SOC, 0),
-    online: true
+    online: online
   };
   var buf = state.liveBuf;
   buf.push(pt);
@@ -662,11 +661,11 @@ function liveRender() {
   while (svg.firstChild) svg.removeChild(svg.firstChild);
 
   var wrap = $("liveChartWrap");
-  if (buf.length < 2) {
-    if (wrap) wrap.classList.add("is-empty");
+  if (buf.length < 1) {
+    if (wrap) wrap.classList.remove("is-empty");
     if (nowEl) nowEl.textContent = "— W";
-    if (rangeEl) rangeEl.textContent = curOnline ? "等待首个样本" : "未插电 · 等待采样";
-    if (hintEl) hintEl.textContent = curOnline ? "实时 · 最近 10 分钟" : "未插电 · 可点击查看历史会话";
+    if (rangeEl) rangeEl.textContent = curOnline ? "等待首个样本" : "实时放电 · 采集中";
+    if (hintEl) hintEl.textContent = curOnline ? "实时充电 · 最近 10 分钟" : "实时放电 · 最近 10 分钟";
     return;
   }
   if (wrap) wrap.classList.remove("is-empty");
@@ -676,18 +675,31 @@ function liveRender() {
   for (var i = 0; i < buf.length; i++) vals.push(buf[i].power);
   var hi = Math.max.apply(null, vals);
   var lo = Math.min.apply(null, vals);
-  // 纵轴留 10% 余量并避免 0 跨度；出现净放电负功率时允许纵轴低于 0
+  // 纵轴留余量并避免 0 跨度；纯放电段聚焦负功率实际区间避免被 0W 压扁在底部，正负混段保留 0W 虚线参考
   var span = hi - lo;
   if (span < 1) { span = 1; }
-  var top = Math.max(hi + span * 0.1, lo < 0 ? 0.5 : hi + span * 0.1);
-  var bot = lo < 0 ? (lo - span * 0.1) : Math.max(0, lo - span * 0.1);
+  var top, bot;
+  if (hi <= 0 && lo < 0) {
+    top = Math.min(0, hi + span * 0.2);
+    bot = lo - span * 0.2;
+    if (top - bot < 0.2) { top = hi + 0.5; bot = lo - 0.5; }
+  } else {
+    top = Math.max(hi + span * 0.1, (lo < 0 && hi >= 0) ? 0.5 : hi + span * 0.1);
+    bot = lo < 0 ? (lo - span * 0.1) : Math.max(0, lo - span * 0.1);
+  }
   var rng = top - bot || 1;
 
   var pts = [];
-  for (var j = 0; j < buf.length; j++) {
-    var x = buf.length === 1 ? 0 : (j / (buf.length - 1)) * W;
-    var y = padT + (1 - (buf[j].power - bot) / rng) * (H - padT - padB);
-    pts.push([x, y]);
+  if (buf.length === 1) {
+    var y0 = padT + (1 - (buf[0].power - bot) / rng) * (H - padT - padB);
+    pts.push([0, y0]);
+    pts.push([W, y0]);
+  } else {
+    for (var j = 0; j < buf.length; j++) {
+      var x = (j / (buf.length - 1)) * W;
+      var y = padT + (1 - (buf[j].power - bot) / rng) * (H - padT - padB);
+      pts.push([x, y]);
+    }
   }
 
   var NS = "http://www.w3.org/2000/svg";
@@ -736,15 +748,22 @@ function liveRender() {
 
   var lastPt = buf[buf.length - 1];
   var lastDisch = !!(lastPt.discharging || lastPt.power < -0.05);
-  if (nowEl) nowEl.textContent = lastPt.power.toFixed(1) + (lastDisch ? " W（净放电）" : " W");
+  var dischSuffix = curOnline ? " W（净放电）" : " W（放电）";
+  if (nowEl) nowEl.textContent = lastPt.power.toFixed(1) + (lastDisch ? dischSuffix : " W");
   if (rangeEl) {
     var spanMin = Math.max(1, Math.round((lastPt.ts - buf[0].ts) / 60000));
-    rangeEl.textContent = lo < 0
-      ? ("峰值 " + hi.toFixed(1) + " W · 最低 " + lo.toFixed(1) + " W · 跨度 " + spanMin + " 分钟")
-      : ("峰值 " + hi.toFixed(1) + " W · 跨度 " + spanMin + " 分钟");
+    if (buf.length === 1) {
+      rangeEl.textContent = curOnline ? "已采首点 · 2.5s 实时更新" : "实时放电 · 2.5s 动态更新";
+    } else if (!curOnline && hi <= 0) {
+      rangeEl.textContent = "放电 " + Math.abs(hi).toFixed(1) + "–" + Math.abs(lo).toFixed(1) + " W · 跨度 " + spanMin + " 分钟";
+    } else {
+      rangeEl.textContent = lo < 0
+        ? ("峰值 " + hi.toFixed(1) + " W · 最低 " + lo.toFixed(1) + " W · 跨度 " + spanMin + " 分钟")
+        : ("峰值 " + hi.toFixed(1) + " W · 跨度 " + spanMin + " 分钟");
+    }
   }
   if (hintEl) {
-    hintEl.textContent = curOnline ? "实时 · 最近 10 分钟" : "未插电 · 上次充电走势";
+    hintEl.textContent = curOnline ? "实时充电 · 最近 10 分钟" : "实时放电 · 最近 10 分钟";
   }
 }
 

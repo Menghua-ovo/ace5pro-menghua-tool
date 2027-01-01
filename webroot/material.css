@@ -805,8 +805,19 @@ html[data-ui-style="material"] .style-segmented {
 html[data-ui-style="material"] .style-seg-btn {
   border-radius: 0;
   border-right: 1px solid var(--md-outline);
-  padding: 10px 12px;
+  padding: 10px 10px;
   font-weight: 500;
+  white-space: nowrap;
+}
+html[data-ui-style="material"][data-compact-390="1"] .style-seg-btn {
+  padding: 8px 6px;
+  font-size: 12px;
+}
+@media (max-width: 390px) {
+  html[data-ui-style="material"] .style-seg-btn {
+    padding: 8px 6px;
+    font-size: 12px;
+  }
 }
 
 html[data-ui-style="material"] .style-seg-btn:last-child {
@@ -995,16 +1006,30 @@ html[data-ui-style="material"] .close-pill.danger-pill {
 }
 
 html[data-ui-style="material"] .mx-sheet-layer {
-  padding: 0;
+  box-sizing: border-box;
+  padding: calc(12px + var(--top-inset, 0px)) 0 var(--eff-kb-inset, 0px);
 }
 
 html[data-ui-style="material"] .mx-sheet {
   width: 100%;
   max-width: 560px;
-  max-height: calc(100dvh - 24px);
+  max-height: calc(100 * var(--vh-unit) - 16px - var(--top-inset, 0px) - max(var(--bottom-inset, 0px), var(--eff-kb-inset, 0px)));
   border-radius: 28px 28px 0 0;
   padding-bottom: calc(20px + var(--bottom-inset, 0px));
   background: var(--md-surface-container-low);
+}
+
+html[data-ui-style="material"] #searchSheet,
+html[data-ui-style="material"] #appPickerSheet,
+html[data-ui-style="material"] .mx-sheet-layer:has(input:not([type="range"]):not([type="checkbox"]):not([type="radio"]):not([type="color"]):focus, textarea:focus) {
+  padding: calc(12px + var(--top-inset, 0px)) 12px 12px;
+}
+html[data-ui-style="material"] #searchSheet .mx-sheet,
+html[data-ui-style="material"] #appPickerSheet .mx-sheet,
+html[data-ui-style="material"] .mx-sheet-layer:has(input:not([type="range"]):not([type="checkbox"]):not([type="radio"]):not([type="color"]):focus, textarea:focus) .mx-sheet {
+  border-radius: 28px;
+  padding-bottom: 20px;
+  max-height: min(calc(60 * var(--vh-unit)), calc(100 * var(--vh-unit) - 28px - var(--top-inset, 0px) - max(var(--bottom-inset, 0px), var(--eff-kb-inset, 0px))));
 }
 
 html[data-ui-style="material"] .mx-sheet__title {
@@ -1827,6 +1852,12 @@ html[data-ui-style="material"] .field-draft-diff {
 }
 html[data-ui-style="material"][data-font-scale-large="1"] .hero-num {
   font-size: clamp(1.85rem, 11vw, 2.5rem);
+}
+html[data-ui-style="material"][data-compact-360="1"] .hero-num {
+  font-size: clamp(1.85rem, 11vw, 2.35rem);
+}
+html[data-ui-style="material"][data-compact-360="1"][data-font-scale-large="1"] .hero-num {
+  font-size: 1.75rem;
 }
 @media (max-width: 360px) {
   html[data-ui-style="material"] .hero-num {

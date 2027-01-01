@@ -11431,6 +11431,7 @@ fn zram_lz4kds_gate_ok() -> crate::zram_lz4kds::PreinitGateContext {
         page_size: 4096,
         kernel_release: "6.6.118-android15-8-g9bc34d5b0c79-abogki537459655-4k".to_string(),
         vendor_zsmalloc_exists: true,
+        vendor_zsmalloc_exports_ok: true,
         ko_variant: Some(crate::zram_lz4kds::KoVariant::C17),
         ko_asset_exists: true,
         metadata_avail_kb: Some(10240),
@@ -11488,6 +11489,13 @@ fn test_2e1_preinit_gate_all_branches() {
     assert_eq!(
         check_preinit_gate(&c),
         Err("vendor_zsmalloc_missing".to_string())
+    );
+
+    let mut c = ok.clone();
+    c.vendor_zsmalloc_exports_ok = false;
+    assert_eq!(
+        check_preinit_gate(&c),
+        Err("export_crc_mismatch".to_string())
     );
 
     let mut c = ok.clone();
@@ -14451,6 +14459,7 @@ fn test_v320_3b_algo_driven_preinit_quadrants() {
         page_size: 4096,
         kernel_release: "6.6.118-android15-8-g123456".into(),
         vendor_zsmalloc_exists: true,
+        vendor_zsmalloc_exports_ok: true,
         ko_variant: Some(crate::zram_lz4kds::KoVariant::C17),
         ko_asset_exists: true,
         metadata_avail_kb: Some(65536),
@@ -15028,7 +15037,7 @@ fn test_v320_blocked_algo_not_persisted() {
 fn test_v320_resolve_install_ko_rel() {
     use crate::zram_lz4kds::{
         resolve_install_ko_rel_at, CRC_FREE_ZRAM_IS_OK, KO_ASSET_C16_REL, KO_ASSET_C17_REL,
-        KO_ASSET_REL,
+        KO_ASSET_REL, ZSMALLOC_REQUIRED_EXPORT_CRCS,
     };
     let (base, env) = make_temp_env("v320_install_ko");
     let vendor_c15 = base.join("vendor_c15");
@@ -15036,6 +15045,16 @@ fn test_v320_resolve_install_ko_rel() {
     fs::write(
         vendor_c15.join("oplus_bsp_zram_opt.ko"),
         fake_ko_elf(&[("free_zram_is_ok", CRC_FREE_ZRAM_IS_OK)], &[]),
+    )
+    .unwrap();
+    // 缺少上游 zsmalloc → vendor_zsmalloc_missing
+    assert_eq!(
+        resolve_install_ko_rel_at(&env, &vendor_c15),
+        Err("vendor_zsmalloc_missing".to_string())
+    );
+    fs::write(
+        vendor_c15.join("oplus_bsp_zsmalloc.ko"),
+        fake_ko_elf(&[], &ZSMALLOC_REQUIRED_EXPORT_CRCS),
     )
     .unwrap();
     // 只有旧单文件时 C16 必须拒绝（不猜测）
@@ -15056,6 +15075,11 @@ fn test_v320_resolve_install_ko_rel() {
     // C17：仅旧单文件 → 回退 legacy；有 c17 文件时优先 c17
     let vendor_c17 = base.join("vendor_c17");
     fs::create_dir_all(&vendor_c17).unwrap();
+    fs::write(
+        vendor_c17.join("oplus_bsp_zsmalloc.ko"),
+        fake_ko_elf(&[], &ZSMALLOC_REQUIRED_EXPORT_CRCS),
+    )
+    .unwrap();
     fs::write(
         vendor_c17.join("oplus_bsp_fg_protect.ko"),
         fake_ko_elf(&v320_memcg_versions(true), &[]),
@@ -21433,6 +21457,7 @@ fn make_v350_preinit_gate(variant: Option<crate::zram_lz4kds::KoVariant>) -> cra
         page_size: 4096,
         kernel_release: "6.6.118-android15-8-g123456-ab123-4k".to_string(),
         vendor_zsmalloc_exists: true,
+        vendor_zsmalloc_exports_ok: true,
         ko_variant: variant,
         ko_asset_exists: true,
         metadata_avail_kb: Some(65536),
@@ -21926,6 +21951,80 @@ fn test_v350_bundle_compat_probe_and_summary_rebrand() {
     assert!(!ov_txt.contains("869988776655443") && ov_txt.contains("[REDACTED]"), "{}", ov_txt);
     let cd_txt = fs::read_to_string(ex.join("02_state/conflict_decisions.conf")).unwrap();
     assert!(!cd_txt.contains("aa:bb:cc:dd:ee:ff") && cd_txt.contains("[REDACTED]"), "{}", cd_txt);
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v351_zsmalloc_exports_verify_and_hybrid_abi() {
+    use crate::zram_lz4kds::{
+        resolve_install_ko_rel_at, select_ko_variant_at, verify_zsmalloc_exports_at, KoVariant,
+        KO_ASSET_C16_REL, ZSMALLOC_REQUIRED_EXPORT_CRCS,
+    };
+    let (base, env) = make_temp_env("v351_hybrid_abi");
+    let vendor = base.join("vendor_16_0_10_500");
+    fs::create_dir_all(&vendor).unwrap();
+    let c16_asset = env.mod_dir.join(KO_ASSET_C16_REL);
+    fs::create_dir_all(c16_asset.parent().unwrap()).unwrap();
+    fs::write(&c16_asset, b"UNIVERSAL_C16_KO").unwrap();
+
+    // 模拟 ColorOS 16.0.10.500 混合 ABI：
+    // 上游 oplus_bsp_zsmalloc.ko 仅导出 6.6.118 的 *_oplus（无无后缀 zs_lookup_class_index），
+    // 下游 oplus_exit_mm_optimize.ko 仍要求 C16 memcg CRC。
+    let mut zsmalloc_c17_exports = ZSMALLOC_REQUIRED_EXPORT_CRCS.to_vec();
+    zsmalloc_c17_exports.push(("zs_lookup_class_index_oplus", 0x3fdd_185c));
+    let zs_path = vendor.join("oplus_bsp_zsmalloc.ko");
+    fs::write(&zs_path, fake_ko_elf(&[], &zsmalloc_c17_exports)).unwrap();
+    fs::write(
+        vendor.join("oplus_exit_mm_optimize.ko"),
+        fake_ko_elf(&v320_memcg_versions(false), &[]),
+    )
+    .unwrap();
+
+    assert_eq!(verify_zsmalloc_exports_at(&zs_path), Ok(()));
+    assert_eq!(select_ko_variant_at(&vendor), Ok(KoVariant::C16));
+    assert_eq!(
+        resolve_install_ko_rel_at(&env, &vendor),
+        Ok(KO_ASSET_C16_REL)
+    );
+
+    // 6.6.89 老版 zsmalloc（导出无后缀 zs_lookup_class_index + 相同 4 个核心 _oplus）同样通过
+    let mut zsmalloc_c16_exports = ZSMALLOC_REQUIRED_EXPORT_CRCS.to_vec();
+    zsmalloc_c16_exports.push(("zs_lookup_class_index", 0x5957_cddb));
+    fs::write(&zs_path, fake_ko_elf(&[], &zsmalloc_c16_exports)).unwrap();
+    assert_eq!(verify_zsmalloc_exports_at(&zs_path), Ok(()));
+    assert_eq!(
+        resolve_install_ko_rel_at(&env, &vendor),
+        Ok(KO_ASSET_C16_REL)
+    );
+
+    // 核心 _oplus CRC 漂移时必须 Fail-Closed 拒绝
+    let bad_exports = [
+        ("zs_create_pool_oplus", 0xdead_beef),
+        ("zs_malloc_oplus", 0x236f_a0ce),
+        ("zs_free_oplus", 0xbb05_eff9),
+        ("zs_map_object_oplus", 0xa216_982b),
+    ];
+    fs::write(&zs_path, fake_ko_elf(&[], &bad_exports)).unwrap();
+    assert_eq!(
+        verify_zsmalloc_exports_at(&zs_path),
+        Err("export_crc_mismatch")
+    );
+    assert_eq!(
+        resolve_install_ko_rel_at(&env, &vendor),
+        Err("export_crc_mismatch".to_string())
+    );
+
+    // 缺少 zsmalloc 文件 → vendor_zsmalloc_missing
+    fs::remove_file(&zs_path).unwrap();
+    assert_eq!(
+        verify_zsmalloc_exports_at(&zs_path),
+        Err("vendor_zsmalloc_missing")
+    );
+    assert_eq!(
+        resolve_install_ko_rel_at(&env, &vendor),
+        Err("vendor_zsmalloc_missing".to_string())
+    );
 
     let _ = fs::remove_dir_all(&base);
 }

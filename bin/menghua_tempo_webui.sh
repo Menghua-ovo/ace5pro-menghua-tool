@@ -5,8 +5,18 @@ case "$0" in
     */*) BINDIR=${0%/*} ;;
     *)   BINDIR=. ;;
 esac
-if [ ! -x "$BINDIR/menghua_core" ]; then
-    echo "menghua_tempo: missing $BINDIR/menghua_core" >&2
+CORE="$BINDIR/menghua_core"
+if [ ! -f "$CORE" ]; then
+    printf 'RESULT=err\nCODE=core_missing\nDETAIL=%s\n' "$CORE"
+    echo "menghua_tempo: missing $CORE" >&2
     exit 1
 fi
-exec "$BINDIR/menghua_core" webui "$@"
+if [ ! -x "$CORE" ]; then
+    chmod 0755 "$CORE" 2>/dev/null || true
+fi
+if [ ! -x "$CORE" ]; then
+    printf 'RESULT=err\nCODE=core_not_executable\nDETAIL=%s\n' "$CORE"
+    echo "menghua_tempo: not executable $CORE" >&2
+    exit 1
+fi
+exec "$CORE" webui "$@"

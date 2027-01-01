@@ -53,6 +53,13 @@ pub const DOWNSTREAM_MODULES: &[&str] = &[
 ];
 /// 三代一致的下游公共导出 CRC（`EXPORT_SYMBOL_GPL`）。
 pub const CRC_FREE_ZRAM_IS_OK: u64 = 0x6707_077b;
+/// 三代一致的上游 `oplus_bsp_zsmalloc.ko` 核心导出符号 CRC（ColorOS 15/16/16.0.10.500/17 通用）。
+pub const ZSMALLOC_REQUIRED_EXPORT_CRCS: [(&str, u32); 4] = [
+    ("zs_create_pool_oplus", 0x080b_16e8),
+    ("zs_malloc_oplus", 0x236f_a0ce),
+    ("zs_free_oplus", 0xbb05_eff9),
+    ("zs_map_object_oplus", 0xa216_982b),
+];
 /// (符号, C17/6.6.118 CRC, C16/6.6.89 CRC)
 pub const MEMCG_EXPORT_CRCS: [(&str, u32, u32); 4] = [
     ("get_mem_cgroup_app_name", 0x624f_07cb, 0x1d4a_9ccd),
@@ -206,6 +213,26 @@ pub fn resolve_ko_asset(mod_dir: &Path, variant: KoVariant) -> Option<PathBuf> {
     None
 }
 
+/// 只读校验上游 `/vendor_dlkm/lib/modules/oplus_bsp_zsmalloc.ko` 的稳定核心 `_oplus` 导出符号 CRC。
+/// 解耦 `zs_lookup_class_index*` 后，只需确保共用核心 `_oplus` 符号与基线一致，即可通吃 6.6.89 与 6.6.118。
+pub fn verify_zsmalloc_exports_at(zsmalloc_ko: &Path) -> Result<(), &'static str> {
+    if !zsmalloc_ko.is_file() {
+        return Err("vendor_zsmalloc_missing");
+    }
+    let data = fs::read(zsmalloc_ko).map_err(|_| "export_crc_mismatch")?;
+    let elf = crate::ko_elf::Elf64::parse(&data).map_err(|_| "export_crc_mismatch")?;
+    let exports = elf.export_crcs();
+    for (sym, expected_crc) in ZSMALLOC_REQUIRED_EXPORT_CRCS {
+        let matched = exports
+            .iter()
+            .any(|(s, crc)| *s == sym && *crc == expected_crc);
+        if !matched {
+            return Err("export_crc_mismatch");
+        }
+    }
+    Ok(())
+}
+
 /// `menghua_core zram-ko-asset`：安装脚本用只读选包接口。
 pub fn resolve_install_ko_rel(env: &SysEnv) -> Result<&'static str, String> {
     resolve_install_ko_rel_at(env, Path::new(VENDOR_MODULES_DIR))
@@ -219,6 +246,8 @@ pub fn resolve_install_ko_rel_at(
     if !kmi_supported(&release) {
         return Err("kmi_mismatch".to_string());
     }
+    verify_zsmalloc_exports_at(&vendor_modules_dir.join("oplus_bsp_zsmalloc.ko"))
+        .map_err(|e| e.to_string())?;
     let variant = select_ko_variant_at(vendor_modules_dir)?;
     let primary = variant.asset_rel();
     if env.mod_dir.join(primary).is_file() {
@@ -341,6 +370,8 @@ pub struct PreinitGateContext {
     pub page_size: u64,
     pub kernel_release: String,
     pub vendor_zsmalloc_exists: bool,
+    /// 上游 `oplus_bsp_zsmalloc.ko` 核心 `_oplus` 导出符号 CRC 与基线一致（Fail-Closed）。
+    pub vendor_zsmalloc_exports_ok: bool,
     /// 本机下游导出 CRC 选定的 KO 变体；None = 无法确认（Fail-Closed）。
     pub ko_variant: Option<KoVariant>,
     pub ko_asset_exists: bool,
@@ -371,6 +402,9 @@ pub fn check_preinit_gate(ctx: &PreinitGateContext) -> Result<(), String> {
     }
     if !ctx.vendor_zsmalloc_exists {
         return Err("vendor_zsmalloc_missing".to_string());
+    }
+    if !ctx.vendor_zsmalloc_exports_ok {
+        return Err("export_crc_mismatch".to_string());
     }
     if ctx.ko_variant.is_none() {
         return Err("export_crc_mismatch".to_string());
@@ -494,6 +528,7 @@ pub fn collect_gate_context(env: &SysEnv, status: &Lz4kdsStatus) -> PreinitGateC
         page_size: detect_page_size(),
         kernel_release: read_trimmed(&env.osrelease_file).unwrap_or_default(),
         vendor_zsmalloc_exists: Path::new(STOCK_ZSMALLOC).is_file(),
+        vendor_zsmalloc_exports_ok: verify_zsmalloc_exports_at(Path::new(STOCK_ZSMALLOC)).is_ok(),
         ko_variant,
         ko_asset_exists,
         metadata_avail_kb,

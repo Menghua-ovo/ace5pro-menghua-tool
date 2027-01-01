@@ -9,6 +9,58 @@ Format rules / 格式要求：
 
 ---
 
+## V3.5.1
+
+`versionCode=30501` (Companion **Tempo** APK remains **`V2.5.3` / `versionCode=20503`** · 伴侣「萤律」APK 维持 **`V2.5.3` / `20503`**)
+
+### English
+
+#### Fixed
+
+- **Built-in `LZ4KDS` ZRAM hybrid ABI compatibility on ColorOS `16.0.10.500` (`PKR110`)**:
+  - Decoupled `src/zram_lz4kds/zram_drv.c` from version-drifting `zs_lookup_class_index` / `zs_lookup_class_index_oplus` external imports via an inline helper matching `crystal_sddc_compat.h`, switching CI to single compilation + dual `mem_cgroup` export CRC alignment with a strict zero-`zs_lookup_class_index*`-import assertion;
+  - Added `verify_zsmalloc_exports_at()` in `src/rust/zram_lz4kds.rs` to verify the 4 stable upstream `oplus_bsp_zsmalloc.ko` `_oplus` exports (`zs_create_pool_oplus` / `zs_malloc_oplus` / `zs_free_oplus` / `zs_map_object_oplus`) inside both preinit soft-gating and install-time selection, letting `c16.ko` work seamlessly across ColorOS 15, ColorOS 16 (`6.6.89`), and ColorOS `16.0.10.500` hybrid ABI (`6.6.118`).
+- **Full-site typography, narrow-column wrapping, and modal clipping under `100% / 125%` UI zoom**:
+  - Added `syncViewportZoomFlags()` to drive `data-compact-390` / `data-compact-360` from effective scaled width (`innerWidth / uiZoom`), removed the broken `52%` `.dir-val` width cap so directory rows wrap adaptively without vertical CJK title crushing or short-word line breaks, and fixed horizontal overflow on `.bd-ref-item` and `.log-filters`;
+  - Defined `--vh-unit: calc(1dvh / var(--ui-zoom, 1))` across all 12 modals, sheets, wizards, and scroll containers in `style.css` and `material.css` so sheets such as `#voterSheet` never clip past the top edge at `125%` zoom.
+- **Soft-keyboard occlusion on search & text-input bottom sheets**:
+  - Wired `--eff-kb-inset` into `.mx-sheet-layer` / `.mx-sheet` and docked `#searchSheet`, `#appPickerSheet`, and text-input-focused sheets to the top safe area so search inputs and top matches remain visible across both Tempo APK and root-manager WebViews.
+- **AMOLED dark theme gradient border seam**:
+  - Added explicit `background-origin: border-box; background-clip: border-box; background-repeat: no-repeat;` to active Tempo Mint gradient pills and buttons, eliminating the 1px cyan wrap-around line on the left border in AMOLED dark mode.
+- **WebUI wrapper self-healing for sporadic first-flash `exit=1` errors**:
+  - Updated `bin/menghua_tempo_webui.sh` and `bin/menghua_ace5pro_webui.sh` to auto-heal executable bits (`chmod 0755`) on `bin/menghua_core` and emit structured `CODE=core_missing` / `CODE=core_not_executable` diagnostics mapped in WebUI `ERR_MAP`.
+
+#### Improved
+
+- **Always-on foreground live power chart**:
+  - Kept the overview live power chart active while unplugged in the foreground (reusing the existing `2.5s` foreground poll with zero background wakeups), dynamically scaling pure discharge curves and splitting chart segments cleanly on plug/unplug transitions.
+- **Bilingual GitHub Release notes**:
+  - Upgraded `.github/workflows/release.yml` release body headers, KMI matrix title, and compatibility/rollback footnotes to English-first bilingual format.
+
+### 简体中文
+
+#### 修复
+
+- **修复 ColorOS `16.0.10.500` 混合 ABI 导致内置 `LZ4KDS` 重启回退原厂 `lz4`（`PKR110`）**：
+  - `src/zram_lz4kds/zram_drv.c` 取消对随系统改名的 `zs_lookup_class_index` / `zs_lookup_class_index_oplus` 外部导入依赖，改为与 `crystal_sddc_compat.h` 同口径纯内联实现；CI 升级为单次编译 + 双份 `mem_cgroup` 导出 CRC 对齐 + 零 `zs_lookup_class_index*` 外部导入硬断言；
+  - `src/rust/zram_lz4kds.rs` 新增 `verify_zsmalloc_exports_at()` 核验上游 `oplus_bsp_zsmalloc.ko` 4 个稳定核心 `_oplus` 导出符号 CRC 并接入软门禁与安装期选包，使 `c16.ko` 原生通吃 ColorOS 15、ColorOS 16（`6.6.89`）与 ColorOS `16.0.10.500` 混合 ABI（`6.6.118`）。
+- **根治 `100% / 125%` 界面缩放下全站排版挤压与弹窗顶出屏幕问题**：
+  - 新增 `syncViewportZoomFlags()` 按等效布局宽度（`innerWidth / uiZoom`）实时同步紧凑断点，废除 `.dir-val` 错误 `52%` 宽度限制消除目录标题竖排挤压与短词断行，并修复电池详情 `.bd-ref-item` 横向穿框与 `.log-filters` 折行；
+  - 引入 `--vh-unit: calc(1dvh / var(--ui-zoom, 1))` 统一覆写 `style.css` 与 `material.css` 全部 12 处弹窗/抽屉/向导/滚动容器并补齐顶部安全区，彻底解决 `125%` 缩放下选票抽屉（`#voterSheet`）等弹层突出屏幕顶部的问题。
+- **修复搜索框与文本输入抽屉被软键盘遮挡**：
+  - 为 `.mx-sheet-layer` / `.mx-sheet` 接入 `--eff-kb-inset`，并对 `#searchSheet`、`#appPickerSheet` 与聚焦文本输入抽屉启用顶部安全区停靠，跨「萤律」APK 与全 Root 管理器 WebView 零遮挡。
+- **修复 AMOLED 深色主题分类卡左侧亮青色缝**：
+  - 为萤律青渐变激活分类卡与按钮统一补齐 `background-origin: border-box; background-clip: border-box; background-repeat: no-repeat;`，彻底消除透明边框下右侧高光回绕至左缘的细缝。
+- **薄包装脚本权限自愈与明确诊断提示**：
+  - `bin/menghua_tempo_webui.sh` 与 `bin/menghua_ace5pro_webui.sh` 增加 `bin/menghua_core` 缺失时的结构化 `CODE=core_missing`、非可执行时的自动 `chmod 0755` 自愈与 `CODE=core_not_executable`，并在前端 `ERR_MAP` 映射明确中文提示。
+
+#### 优化
+
+- **实时功率曲线前台常驻显示**：复用首页已有 `2.5s` 前台轮询，未插电停留在首页时亦可实时绘制放电功率曲线（纯放电段聚焦负功率区间不压扁，插拔线自动分新段不混轴，退后台仍严守 `0.00% CPU` 零唤醒）。
+- **双语 GitHub Release 发行说明**：升级 `.github/workflows/release.yml` 自动生成的 Release 标题、KMI 矩阵标题与兼容/回退脚注为英文优先双语格式。
+
+---
+
 ## V3.5.0
 
 `versionCode=30500`（联动「萤律」APK 外壳 **`V2.5.3` / `versionCode=20503`**）

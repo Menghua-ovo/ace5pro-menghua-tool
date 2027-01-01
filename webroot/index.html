@@ -37,8 +37,10 @@
         if (sc === "immersive") root.setAttribute("data-subcard-style", "immersive");
         else root.removeAttribute("data-subcard-style");
         var uz = parseInt(localStorage.getItem("mht_ui_zoom") || "100", 10);
+        var zFactor = 1;
         if (uz >= 75 && uz <= 125) {
-          var zv = String(uz / 100);
+          zFactor = uz / 100;
+          var zv = String(zFactor);
           root.style.setProperty("--ui-zoom", zv);
           root.style.zoom = uz === 100 ? "" : zv;
         }
@@ -46,18 +48,25 @@
           root.setAttribute("data-ignore-home-warn", "1");
         }
         var fs = localStorage.getItem("mht_font_scale");
+        var fsFactor = 1;
         if (fs === "100" || fs === "115" || fs === "130") {
-          var v = Number(fs) / 100;
+          fsFactor = Number(fs) / 100;
           root.setAttribute("data-font-scale-mode", fs);
-          root.setAttribute("data-font-scale-large", v >= 1.15 ? "1" : "0");
-          root.style.setProperty("--ui-font-scale", String(v));
+          root.style.setProperty("--ui-font-scale", String(fsFactor));
         }
+        var vw = window.innerWidth || root.clientWidth || 393;
+        var effW = vw / zFactor;
+        if (effW <= 390) root.setAttribute("data-compact-390", "1");
+        else root.removeAttribute("data-compact-390");
+        if (effW <= 360) root.setAttribute("data-compact-360", "1");
+        else root.removeAttribute("data-compact-360");
+        root.setAttribute("data-font-scale-large", fsFactor >= 1.15 ? "1" : "0");
       } catch (e) {}
     })();
   </script>
   <link rel="stylesheet" href="https://mui.kernelsu.org/internal/insets.css">
-  <link rel="stylesheet" href="style.css?v=32009">
-  <link rel="stylesheet" href="material.css?v=32009">
+  <link rel="stylesheet" href="style.css?v=30501">
+  <link rel="stylesheet" href="material.css?v=30501">
 </head>
 <body>
   <div class="wp-layer" id="wpLayer" aria-hidden="true" hidden>
@@ -3542,6 +3551,6 @@
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="app.js?v=32008"></script>
+  <script src="app.js?v=30501"></script>
 </body>
 </html>

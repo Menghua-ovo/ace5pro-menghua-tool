@@ -53,16 +53,20 @@
 #include "../mm_osvelte/common.h"
 #endif
 
-#ifdef OPLUS_C16_VARIANT
-/* ColorOS 15/16 (6.6.89) stock oplus_bsp_zsmalloc.ko exports zs_lookup_class_index without _oplus suffix */
-extern unsigned int zs_lookup_class_index(struct zs_pool *pool,
-					  unsigned int size);
-#define oplus_zs_lookup_class_index(pool, size) \
-	zs_lookup_class_index((pool), (size))
-#else
-#define oplus_zs_lookup_class_index(pool, size) \
-	zs_lookup_class_index_oplus((pool), (size))
-#endif
+/*
+ * Decouple from zsmalloc's version-drifting zs_lookup_class_index[_oplus]
+ * export (plain on ColorOS 15/16 6.6.89 vs _oplus on ColorOS 16.0.10.500+
+ * and ColorOS 17 6.6.118). Only zram_recompress() uses this helper to check
+ * whether a secondary compressor strictly shrinks an object; matching the
+ * raw-size fallback already used by crystal_sddc_compat.h lets a single
+ * import ABI work across all ColorOS 15/16/17 zsmalloc builds.
+ */
+static inline unsigned int oplus_zs_lookup_class_index(struct zs_pool *pool,
+						       unsigned int size)
+{
+	(void)pool;
+	return size;
+}
 
 static DEFINE_IDR(zram_index_idr);
 /* idr index must be protected */

@@ -100,6 +100,8 @@ export var ERR_MAP = {
   invalid_arg: "命令参数无效",
   unknown_cmd: "未知后端命令",
   missing_common_sh: "缺少核心组件 bin/menghua_core，模块文件可能不完整",
+  core_missing: "主控程序 bin/menghua_core 缺失或模块尚未重启生效，请重启手机或重刷模块",
+  core_not_executable: "主控程序 bin/menghua_core 缺少执行权限（自动补权失败），请重刷模块修复权限",
   timeout: "命令执行超时，请稍后重试",
   all_protocols_disabled: "至少保留一种快充协议，不能同时关闭 UFCS / VOOC / PPS",
   use_set_conf: "请通过配置开关修改内核钩子，禁止直接启用内核节点",

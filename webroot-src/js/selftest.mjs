@@ -902,21 +902,27 @@ var thZeroOff = formatTrueHealthSummary({
 });
 check("4E zero-offset marks no offset and explains 2800 mV", thZeroOff.rawSohText.indexOf("当前无补偿偏移") >= 0 && thZeroOff.explainText.indexOf("2800 mV") >= 0 && thZeroOff.explainText.indexOf("低于设备树补偿起算档") >= 0);
 
-// V3.3.0 / V3.5.0 元数据与更新日志对齐门禁
+// V3.3.0 / V3.5.0 / V3.5.1 元数据与更新日志对齐门禁
 var modProp330 = readFileSync(join(rootDir, "module.prop"), "utf8");
 var cargoToml330 = readFileSync(join(rootDir, "Cargo.toml"), "utf8");
 var sysRs330 = readFileSync(join(rootDir, "src", "rust", "sys.rs"), "utf8");
 var cl330 = readFileSync(join(rootDir, "changelog", "V3.3.0.md"), "utf8");
 var cl350 = readFileSync(join(rootDir, "changelog", "V3.5.0.md"), "utf8");
+var cl351 = readFileSync(join(rootDir, "changelog", "V3.5.1.md"), "utf8");
 var fullCl330 = readFileSync(join(rootDir, "CHANGELOG.md"), "utf8");
-check("module.prop version aligned (V3.5.0 / 30500)",
-  modProp330.indexOf("version=V3.5.0") >= 0 && modProp330.indexOf("versionCode=30500") >= 0);
-check("Cargo.toml version aligned (3.5.0)",
-  cargoToml330.indexOf('version = "3.5.0"') >= 0);
-check("sys.rs MODULE_VERSION aligned (v3.5.0)",
-  sysRs330.indexOf('pub const MODULE_VERSION: &str = "v3.5.0";') >= 0);
+check("module.prop version aligned (V3.5.1 / 30501)",
+  modProp330.indexOf("version=V3.5.1") >= 0 && modProp330.indexOf("versionCode=30501") >= 0);
+check("Cargo.toml version aligned (3.5.1)",
+  cargoToml330.indexOf('version = "3.5.1"') >= 0);
+check("sys.rs MODULE_VERSION aligned (v3.5.1)",
+  sysRs330.indexOf('pub const MODULE_VERSION: &str = "v3.5.1";') >= 0);
 check("V3.3.0 changelog exists and covers highlights", cl330.indexOf("V3.3.0（30300）") >= 0 && cl330.indexOf("V2.5.2（20502）") >= 0 && fullCl330.indexOf("## V3.3.0") >= 0);
 check("V3.5.0 changelog exists and covers highlights", cl350.indexOf("V3.5.0（30500）") >= 0 && cl350.indexOf("V2.5.3（20503）") >= 0 && fullCl330.indexOf("## V3.5.0") >= 0);
+check("V3.5.1 changelog exists (CN manager + EN/CN CHANGELOG)",
+  cl351.indexOf("V3.5.1（30501）") >= 0 &&
+  fullCl330.indexOf("## V3.5.1") >= 0 &&
+  fullCl330.indexOf("### English") >= 0 &&
+  fullCl330.indexOf("### 简体中文") >= 0);
 
 check("4C VOTABLE_ALLOWLIST >= 15 nodes", VOTABLE_ALLOWLIST.length >= 15);
 check("4C VOTABLE_ALLOWLIST covers *_NOT_ALLOW", ["VOOC_NOT_ALLOW", "PPS_NOT_ALLOW", "UFCS_NOT_ALLOW"].every(function (n) { return isVotableNodeName(n); }));
@@ -1731,6 +1737,52 @@ check("searchRegistry indexes new gesture, zoom (80%), and ignore home warning e
   searchRegistry("跨轴拦截").length > 0 &&
   searchRegistry("80%").length > 0 &&
   searchRegistry("无视警告").length > 0);
+
+// 13.10) BUG-V350-01（搜索/输入抽屉顶部停靠与软键盘留白）& BUG-V350-02（100%/125% 缩放全站排版根治）回归门禁
+check("BUG-V350-01 wires --eff-kb-inset & top-docked #searchSheet/#appPickerSheet across style.css & material.css",
+  styleCss.indexOf("--eff-kb-inset:") >= 0 &&
+  styleCss.indexOf("align-items: flex-start;") >= 0 &&
+  styleCss.indexOf("#searchSheet .mx-sheet") >= 0 &&
+  materialCss.indexOf('html[data-ui-style="material"] #searchSheet') >= 0);
+check("BUG-V350-02 syncs data-compact-390/360 with uiZoom, removes 52% .dir-val trap, and enables adaptive .bd-ref-item/.log-filters wrap",
+  htmlText.indexOf("data-compact-390") >= 0 &&
+  htmlText.indexOf("data-compact-360") >= 0 &&
+  uiCoreText.indexOf("export function syncViewportZoomFlags()") >= 0 &&
+  styleCss.indexOf(".dir-val {\n  max-width: 100%;") >= 0 &&
+  styleCss.indexOf(".dir-val { max-width: 48%;") < 0 &&
+  styleCss.indexOf(".bd-ref-item > div") >= 0 &&
+  styleCss.indexOf(".log-filters .chip-btn") >= 0 &&
+  styleCss.indexOf(".topbar-subpage .subpage-title {\n  white-space: normal;\n  overflow: hidden;") >= 0 &&
+  styleCss.indexOf('html[data-compact-360="1"] .ov-tile-main') >= 0 &&
+  styleCss.indexOf('html[data-compact-390="1"] .csv-select-row') >= 0);
+
+// 13.11) V3.5.0 补强回归：实时功率曲线未插电前台常驻、125% 缩放全站弹窗 --vh-unit 防溢屏、AMOLED 分类卡去缝、webui 薄包装自愈
+var tempoWrapperSh = readFileSync(join(rootDir, "bin", "menghua_tempo_webui.sh"), "utf8");
+var legacyWrapperSh = readFileSync(join(rootDir, "bin", "menghua_ace5pro_webui.sh"), "utf8");
+var unscaledVhStyle = styleCss.replace("--vh-unit: calc(1dvh / var(--ui-zoom, 1));", "");
+var unscaledVhMat = materialCss;
+check("V3.5.0 live power chart samples offline foreground & splits segments cleanly",
+  ovText.indexOf("实时放电 · 最近 10 分钟") >= 0 &&
+  ovText.indexOf(" W（放电）") >= 0 &&
+  ovText.indexOf("if (buf.length < 1)") >= 0 &&
+  ovText.indexOf("state.liveWasOnline !== online") >= 0);
+check("V3.5.0 all modals/sheets/scroll containers scale via --vh-unit with zero unscaled vh/dvh",
+  styleCss.indexOf("--vh-unit: calc(1dvh / var(--ui-zoom, 1));") >= 0 &&
+  !/\b\d+(?:\.\d+)?d?vh\b/.test(unscaledVhStyle) &&
+  !/\b\d+(?:\.\d+)?d?vh\b/.test(unscaledVhMat) &&
+  styleCss.indexOf("padding-top: calc(12px + var(--top-inset, 0px));") >= 0 &&
+  materialCss.indexOf("calc(100 * var(--vh-unit)") >= 0);
+check("V3.5.0 tempo_mint gradient pills/buttons enforce border-box origin/clip and no-repeat",
+  styleCss.indexOf("html[data-ui-style=\"miuix\"][data-theme-preset=\"tempo_mint\"] .theme-sec-pill.active,") >= 0 &&
+  styleCss.indexOf("background: var(--tempo-grad);\n  background-origin: border-box;\n  background-clip: border-box;\n  background-repeat: no-repeat;") >= 0);
+check("V3.5.0 webui wrapper scripts self-heal chmod 0755 & emit structured core_missing/core_not_executable",
+  [tempoWrapperSh, legacyWrapperSh].every(function (shTxt) {
+    return shTxt.indexOf("chmod 0755") >= 0 &&
+      shTxt.indexOf("CODE=core_missing") >= 0 &&
+      shTxt.indexOf("CODE=core_not_executable") >= 0;
+  }) &&
+  constText.indexOf("core_missing:") >= 0 &&
+  constText.indexOf("core_not_executable:") >= 0);
 
 if (failed > 0) {
   console.error("selftest: " + passed + " passed, " + failed + " failed");

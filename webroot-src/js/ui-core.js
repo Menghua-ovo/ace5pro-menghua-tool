@@ -775,6 +775,7 @@ export function switchTab(tab) {
 }
 
 function recalcBase() {
+  syncViewportZoomFlags();
   var track = $("mxTrack");
   if (!track) return;
   baseX = trackBasePct(curIdx);
@@ -1325,6 +1326,22 @@ export function initAccent() {
   }
 }
 
+export function syncViewportZoomFlags() {
+  var root = typeof document !== "undefined" ? document.documentElement : null;
+  if (!root || typeof root.setAttribute !== "function") return;
+  var z = (state.uiZoom && isFinite(state.uiZoom) && state.uiZoom > 0) ? state.uiZoom : 1;
+  var effFont = computeEffectiveFontScale(state.fontScaleMode || "system", state.hostFontScale);
+  var rawW = (typeof window !== "undefined" && window.innerWidth > 0)
+    ? window.innerWidth
+    : (root.clientWidth > 0 ? root.clientWidth : 393);
+  var effW = rawW / z;
+  if (effW <= 390) root.setAttribute("data-compact-390", "1");
+  else if (typeof root.removeAttribute === "function") root.removeAttribute("data-compact-390");
+  if (effW <= 360) root.setAttribute("data-compact-360", "1");
+  else if (typeof root.removeAttribute === "function") root.removeAttribute("data-compact-360");
+  root.setAttribute("data-font-scale-large", effFont >= 1.15 ? "1" : "0");
+}
+
 /* ================= V3.4.0 F11：四档字号缩放与双密度控制 ================= */
 export function applyFontScaleMode(mode, notify, skipSync) {
   var next = (mode === "100" || mode === "115" || mode === "130") ? mode : "system";
@@ -1334,11 +1351,11 @@ export function applyFontScaleMode(mode, notify, skipSync) {
   var root = document.documentElement;
   if (root) {
     root.setAttribute("data-font-scale-mode", next);
-    root.setAttribute("data-font-scale-large", eff >= 1.15 ? "1" : "0");
     if (root.style && typeof root.style.setProperty === "function") {
       root.style.setProperty("--ui-font-scale", String(eff));
     }
   }
+  syncViewportZoomFlags();
   var btns = document.querySelectorAll(".font-scale-btn[data-font-scale]");
   for (var i = 0; i < btns.length; i++) {
     var on = btns[i].getAttribute("data-font-scale") === next;
@@ -1706,7 +1723,8 @@ export function syncBottomSafePad() {
     if (typeof window !== "undefined" && window.visualViewport) {
       var vv = window.visualViewport;
       var diff = Math.round((window.innerHeight || 0) - (vv.height || 0) - (vv.offsetTop || 0));
-      if (diff > 60) kbInset = diff;
+      var z = (state.uiZoom && isFinite(state.uiZoom) && state.uiZoom > 0) ? state.uiZoom : 1;
+      if (diff > 60) kbInset = Math.round(diff / z);
     }
   } catch (e) {}
   root.style.setProperty("--kb-inset", kbInset + "px");

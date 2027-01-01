@@ -99,6 +99,8 @@
     invalid_arg: "命令参数无效",
     unknown_cmd: "未知后端命令",
     missing_common_sh: "缺少核心组件 bin/menghua_core，模块文件可能不完整",
+    core_missing: "主控程序 bin/menghua_core 缺失或模块尚未重启生效，请重启手机或重刷模块",
+    core_not_executable: "主控程序 bin/menghua_core 缺少执行权限（自动补权失败），请重刷模块修复权限",
     timeout: "命令执行超时，请稍后重试",
     all_protocols_disabled: "至少保留一种快充协议，不能同时关闭 UFCS / VOOC / PPS",
     use_set_conf: "请通过配置开关修改内核钩子，禁止直接启用内核节点",
@@ -1523,7 +1525,7 @@
     zramAlgoSig: "",
     appChargeProfile: "gentle",
     liveBuf: [],
-    liveWasOnline: false,
+    liveWasOnline: null,
     healthOpen: false,
     busy: false,
     statusLoadedOnce: false,
@@ -4053,6 +4055,7 @@
     applyTab(TAB_ORDER[tab]);
   }
   function recalcBase() {
+    syncViewportZoomFlags();
     var track = $("mxTrack");
     if (!track)
       return;
@@ -4671,6 +4674,24 @@
       applyAccent(getAccent(), false, true);
     }
   }
+  function syncViewportZoomFlags() {
+    var root = typeof document !== "undefined" ? document.documentElement : null;
+    if (!root || typeof root.setAttribute !== "function")
+      return;
+    var z = state.uiZoom && isFinite(state.uiZoom) && state.uiZoom > 0 ? state.uiZoom : 1;
+    var effFont = computeEffectiveFontScale(state.fontScaleMode || "system", state.hostFontScale);
+    var rawW = typeof window !== "undefined" && window.innerWidth > 0 ? window.innerWidth : root.clientWidth > 0 ? root.clientWidth : 393;
+    var effW = rawW / z;
+    if (effW <= 390)
+      root.setAttribute("data-compact-390", "1");
+    else if (typeof root.removeAttribute === "function")
+      root.removeAttribute("data-compact-390");
+    if (effW <= 360)
+      root.setAttribute("data-compact-360", "1");
+    else if (typeof root.removeAttribute === "function")
+      root.removeAttribute("data-compact-360");
+    root.setAttribute("data-font-scale-large", effFont >= 1.15 ? "1" : "0");
+  }
   function applyFontScaleMode(mode, notify, skipSync) {
     var next = mode === "100" || mode === "115" || mode === "130" ? mode : "system";
     state.fontScaleMode = next;
@@ -4679,11 +4700,11 @@
     var root = document.documentElement;
     if (root) {
       root.setAttribute("data-font-scale-mode", next);
-      root.setAttribute("data-font-scale-large", eff >= 1.15 ? "1" : "0");
       if (root.style && typeof root.style.setProperty === "function") {
         root.style.setProperty("--ui-font-scale", String(eff));
       }
     }
+    syncViewportZoomFlags();
     var btns = document.querySelectorAll(".font-scale-btn[data-font-scale]");
     for (var i = 0;i < btns.length; i++) {
       var on = btns[i].getAttribute("data-font-scale") === next;
@@ -5070,8 +5091,9 @@
       if (typeof window !== "undefined" && window.visualViewport) {
         var vv = window.visualViewport;
         var diff = Math.round((window.innerHeight || 0) - (vv.height || 0) - (vv.offsetTop || 0));
+        var z = state.uiZoom && isFinite(state.uiZoom) && state.uiZoom > 0 ? state.uiZoom : 1;
         if (diff > 60)
-          kbInset = diff;
+          kbInset = Math.round(diff / z);
       }
     } catch (e) {}
     root.style.setProperty("--kb-inset", kbInset + "px");
@@ -9992,18 +10014,19 @@
   }
   function livePush(d) {
     var online = d.WIRED_ONLINE === "1";
-    if (!online) {
-      state.liveWasOnline = false;
-      return;
-    }
-    if (!state.liveWasOnline) {
+    if (typeof state.liveWasOnline === "boolean" && state.liveWasOnline !== online) {
       state.liveBuf.length = 0;
-      state.liveWasOnline = true;
     }
+    state.liveWasOnline = online;
     var now = Date.now();
     var mw = num(d.PACK_MW, 0);
     var ibatRaw = num(d.IBAT_MA, 0);
-    var isDisch = ibatRaw > 0 && mw > 0;
+    if (mw === 0 && ibatRaw !== 0) {
+      var vbatMv = num(d.VBAT_MV, 0);
+      if (vbatMv > 0)
+        mw = Math.abs(vbatMv * ibatRaw / 1000);
+    }
+    var isDisch = !online && mw > 0 || ibatRaw > 0 && mw > 0;
     var signedW = isDisch ? -(mw / 1000) : mw / 1000;
     var pt = {
       ts: now,
@@ -10012,7 +10035,7 @@
       ibat: ibatRaw,
       temp: num(d.BATT_TEMP, 0) / 10,
       soc: num(d.UI_SOC, 0),
-      online: true
+      online
     };
     var buf = state.liveBuf;
     buf.push(pt);
@@ -10034,15 +10057,15 @@
     while (svg.firstChild)
       svg.removeChild(svg.firstChild);
     var wrap = $("liveChartWrap");
-    if (buf.length < 2) {
+    if (buf.length < 1) {
       if (wrap)
-        wrap.classList.add("is-empty");
+        wrap.classList.remove("is-empty");
       if (nowEl)
         nowEl.textContent = "— W";
       if (rangeEl)
-        rangeEl.textContent = curOnline ? "等待首个样本" : "未插电 · 等待采样";
+        rangeEl.textContent = curOnline ? "等待首个样本" : "实时放电 · 采集中";
       if (hintEl)
-        hintEl.textContent = curOnline ? "实时 · 最近 10 分钟" : "未插电 · 可点击查看历史会话";
+        hintEl.textContent = curOnline ? "实时充电 · 最近 10 分钟" : "实时放电 · 最近 10 分钟";
       return;
     }
     if (wrap)
@@ -10057,14 +10080,30 @@
     if (span < 1) {
       span = 1;
     }
-    var top = Math.max(hi + span * 0.1, lo < 0 ? 0.5 : hi + span * 0.1);
-    var bot = lo < 0 ? lo - span * 0.1 : Math.max(0, lo - span * 0.1);
+    var top, bot;
+    if (hi <= 0 && lo < 0) {
+      top = Math.min(0, hi + span * 0.2);
+      bot = lo - span * 0.2;
+      if (top - bot < 0.2) {
+        top = hi + 0.5;
+        bot = lo - 0.5;
+      }
+    } else {
+      top = Math.max(hi + span * 0.1, lo < 0 && hi >= 0 ? 0.5 : hi + span * 0.1);
+      bot = lo < 0 ? lo - span * 0.1 : Math.max(0, lo - span * 0.1);
+    }
     var rng = top - bot || 1;
     var pts = [];
-    for (var j = 0;j < buf.length; j++) {
-      var x = buf.length === 1 ? 0 : j / (buf.length - 1) * W;
-      var y = padT + (1 - (buf[j].power - bot) / rng) * (H - padT - padB);
-      pts.push([x, y]);
+    if (buf.length === 1) {
+      var y0 = padT + (1 - (buf[0].power - bot) / rng) * (H - padT - padB);
+      pts.push([0, y0]);
+      pts.push([W, y0]);
+    } else {
+      for (var j = 0;j < buf.length; j++) {
+        var x = j / (buf.length - 1) * W;
+        var y = padT + (1 - (buf[j].power - bot) / rng) * (H - padT - padB);
+        pts.push([x, y]);
+      }
     }
     var NS = "http://www.w3.org/2000/svg";
     function el(name, attrs) {
@@ -10116,14 +10155,21 @@
     svg.appendChild(el("circle", { cx: last[0].toFixed(1), cy: last[1].toFixed(1), r: "2.6", fill: "currentColor" }));
     var lastPt = buf[buf.length - 1];
     var lastDisch = !!(lastPt.discharging || lastPt.power < -0.05);
+    var dischSuffix = curOnline ? " W（净放电）" : " W（放电）";
     if (nowEl)
-      nowEl.textContent = lastPt.power.toFixed(1) + (lastDisch ? " W（净放电）" : " W");
+      nowEl.textContent = lastPt.power.toFixed(1) + (lastDisch ? dischSuffix : " W");
     if (rangeEl) {
       var spanMin = Math.max(1, Math.round((lastPt.ts - buf[0].ts) / 60000));
-      rangeEl.textContent = lo < 0 ? "峰值 " + hi.toFixed(1) + " W · 最低 " + lo.toFixed(1) + " W · 跨度 " + spanMin + " 分钟" : "峰值 " + hi.toFixed(1) + " W · 跨度 " + spanMin + " 分钟";
+      if (buf.length === 1) {
+        rangeEl.textContent = curOnline ? "已采首点 · 2.5s 实时更新" : "实时放电 · 2.5s 动态更新";
+      } else if (!curOnline && hi <= 0) {
+        rangeEl.textContent = "放电 " + Math.abs(hi).toFixed(1) + "–" + Math.abs(lo).toFixed(1) + " W · 跨度 " + spanMin + " 分钟";
+      } else {
+        rangeEl.textContent = lo < 0 ? "峰值 " + hi.toFixed(1) + " W · 最低 " + lo.toFixed(1) + " W · 跨度 " + spanMin + " 分钟" : "峰值 " + hi.toFixed(1) + " W · 跨度 " + spanMin + " 分钟";
+      }
     }
     if (hintEl) {
-      hintEl.textContent = curOnline ? "实时 · 最近 10 分钟" : "未插电 · 上次充电走势";
+      hintEl.textContent = curOnline ? "实时充电 · 最近 10 分钟" : "实时放电 · 最近 10 分钟";
     }
   }
   function renderHealth(d) {

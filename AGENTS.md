@@ -132,16 +132,17 @@ python3 -m json.tool update.json >/dev/null
 | `apk/README.md` | 「萤律」APK 外壳六大原生能力、架构、构建与已知边界 |
 | `dtbo/README.md` | 早期 5A PPS DTBO 脚本说明与「萤律 DTBO」协同/AVB 风险指引 |
 | `CHANGELOG.md` | 完整版本发行历史（Release 说明自动提取源；后续新版本在同一个 `## V<版本>` 下按 `### English` / `### 简体中文` 双语编写） |
-| `changelog/<版本>.md` | 管理器与 WebUI 更新弹窗可读的精简双语更新日志（打 Tag 前必须存在，CI 强校验） |
+| `changelog/<版本>.md` | SukiSU / KSU / Magisk 管理器与 WebUI 更新弹窗可读的简体中文精简更新日志（打 Tag 前必须存在，CI 强校验） |
 
 ## 修改约定
 
 - 默认简体中文；先结论再理由；不确定就直说不确定，绝不编造节点、符号或未执行的验证结果。
 - 改文件前先读；保持所有源码与脚本纯 LF（无 CRLF、无 UTF-8 BOM）；改完说明改了哪些并跑本地语法/构建/单测校验。
 - 不主动提交、不主动推送、不主动打 Tag——除非用户明确下令。
-- **双语文档与双语更新日志规范**：
+- **双语文档与双语更新日志规范（除管理器展示外，全面英文优先 + 简体中文在后）**：
   - 根 `README.md` 为默认英文版、`README_CN.md` 为完整简体中文版，两份顶部互链且保持内容同步；徽章 `<a><img></a>` 不得内部换行（防 GitHub 蓝色下划线尾）；`README_CN.md` 严禁加入 `release.yml` ZIP 白名单，`module.yaml` 保持 `description: README.md` 与 `schemaVersion: 1` 不变。
-  - 从 `V3.5.0` 之后的每个新版本起，`CHANGELOG.md` 采用「英文在前 + 简体中文在后」双语编写，且**必须放在同一个 `## V<版本号>` 段落内，用 `### English` / `### 简体中文`（内用 `####` 分节，严禁出现第二个 `## ` 导致 `release.yml` `awk` 截断）**；`changelog/<版本>.md` 同步写精简双语，确保管理器更新弹窗首屏清晰易读。
+  - 从 `V3.5.0` 之后的每个新版本起，所有对外日志与文本文档均采用 **英文在前 + 简体中文在后** 双语格式；`CHANGELOG.md` 须将英文与中文放在**同一个 `## V<版本号>` 段落内，用 `### English` / `### 简体中文`（内用 `####` 分节，严禁出现第二个 `## ` 导致 `release.yml` `awk` 截断）**。
+  - **唯一默认中文例外（SukiSU / KSU / Magisk 管理器模块显示）**：`module.prop` 与 `changelog/<版本>.md`（供管理器模块卡片与更新弹窗直接渲染）保持**简体中文默认**，确保国内 Root 管理器首屏清晰易读。
 - **发版后群文件同步习惯**：每次正式打 Tag 且 GitHub Actions 完成 Release 后，从 GitHub Releases 下载正式版 `menghua-tempo-<版本>.zip`（及如有更新的 `menghua-tempo-<版本>.apk`）各存一份到 `D:\桌面\` 方便上传 QQ 群文件（不传 `SHA256SUMS.txt`）。
 - 更新日志只记功能与修复变化，酷安首发正文采用纯文本分段排版、不放图片链接。
 - 新功能要同时考虑 **管理器 WebUI 和「萤律」APK**（注意顶栏 insets、返回栈、`data-subcard-style="immersive"` 沉浸融合模式与全局壁纸玻璃态兼容）。
