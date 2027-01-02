@@ -68,11 +68,32 @@
 
 ## Which File Should I Download?
 
-| Release Asset | Purpose & Installation |
-| :--- | :--- |
-| **`menghua-tempo-<version>.zip`** | **Main module — Menghua Tempo (Required)**. Download from [Releases](https://github.com/Menghua-ovo/menghua-tempo/releases/latest), flash via KernelSU / APatch / Magisk, and reboot. The companion APK is bundled inside the ZIP and can be installed, updated, or uninstalled anytime in one click via the first-run wizard or WebUI *Settings → Tempo App Launcher*. |
-| **`menghua-tempo-<version>.apk`** | **Companion app — Tempo (Optional)**. Adds a zero-polling `2×2` home-screen widget, long-press app icon shortcuts, Quick Settings tile, dual-button charging progress notification, silent unplug summary, native system share sheet for diagnostic bundles, and real app icons. **Installing the APK alone cannot replace the main module.** |
-| `Source code (zip / tar.gz)` | Auto-generated GitHub source archive — **not a flashable module ZIP**. Do not flash it. |
+<table>
+  <thead>
+    <tr>
+      <th align="left">Release Asset</th>
+      <th align="left">Purpose &amp; Installation</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong><code>menghua-tempo-&lt;version&gt;.zip</code></strong></td>
+      <td><strong>Main module — Menghua Tempo (Required)</strong>. Download from <a href="https://github.com/Menghua-ovo/menghua-tempo/releases/latest">Releases</a>, flash via KernelSU / APatch / Magisk, and reboot. The companion APK is bundled inside the ZIP and can be installed, updated, or uninstalled anytime in one click via the first-run wizard or WebUI <em>Settings → Tempo App Launcher</em>.</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><strong><code>menghua-tempo-&lt;version&gt;.apk</code></strong></td>
+      <td><strong>Companion app — Tempo (Optional)</strong>. Adds a zero-polling <code>2×2</code> home-screen widget, long-press app icon shortcuts, Quick Settings tile, dual-button charging progress notification, silent unplug summary, native system share sheet for diagnostic bundles, and real app icons. <strong>Installing the APK alone cannot replace the main module.</strong></td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>Source code (zip / tar.gz)</code></td>
+      <td>Auto-generated GitHub source archive — <strong>not a flashable module ZIP</strong>. Do not flash it.</td>
+    </tr>
+  </tbody>
+</table>
 
 > [!WARNING]
 > **Conflict & Bootloader Safety Rules**:
@@ -113,18 +134,69 @@
 
 Menghua Tempo uses a **two-tier architecture — flagship deep tuning for OnePlus Ace 5 Pro (`PKR110`) plus universal zero-table runtime calibration for OPLUS `oplus_chg` devices** — with strict hardware/CRC hard locks on device-bound drivers:
 
-| Tier | Supported Devices | Charging Control & Kernel Hooks | System Enhancements & Independent Features |
-| :--- | :--- | :--- | :--- |
-| **🎯 Flagship Deep-Tuned** | **OnePlus Ace 5 Pro (`PKR110`)**<br />ColorOS 15–17 | Full flagship tuning: closed-loop CV & thermal control for UFCS / PPS / SuperVOOC, DTBO-free 55W PPS (Hook G measured at 44.4 W), **Tempo DTBO** 7A UFCS / 5A PPS step synergy, fixed 9V PD boost, uncompensated silicon-carbon health analysis, and 20-node Votable inspection | **Full suite unlocked**: **exclusive built-in dual-variant `LZ4KDS + SDDC` ZRAM sideload** (CRC-routed across C15 / C16 / `16.0.10.500` hybrid ABI / C17 + cross-major-OTA boot self-healing), `24811` anti-touch-drop TP XML mount, touch sampling rate, screen-on refresh-rate restore (external daemon yield + optical fingerprint LHBM avoidance), media volume steps, battery capacity unlock, and 1% anti-super-power-saving |
-| **🌐 OPLUS Universal** | **OnePlus / OPPO / Realme `oplus_chg` devices**<br />ColorOS / RealmeUI (Android 14–17, covering 54+ models such as OnePlus 12/13/13T/15, Ace 3/3 Pro/5/6, Find X7/X8/X9, GT5 Pro/GT6/GT7 Pro/Neo7, etc.) | Zero-static-table runtime calibration from local `sysfs + Device Tree` (1S/2S cell topology, full-charge voltage, current ceiling, thermal zones); automatically loads the 7-hook `cvchg.ko` when matching the 5-KMI matrix (including dynamic DTBO-free 5A PPS probing) | **Universal features unlocked out of the box**: `touchHidlTest` global/per-app touch sampling rate, media volume steps, dynamic `SurfaceFlinger` refresh-rate restore, 1% anti-super-power-saving, stock-kernel ZRAM size & algorithm, and DT-probed battery unlock / true health / 9V PD boost.<br />🔒 *Hard safety lock: built-in `LZ4KDS` `.ko` sideload and `24811` static TP XML are physically locked to `PKR110` and automatically hidden/skipped on other devices* |
+<table>
+  <thead>
+    <tr>
+      <th align="left">Tier</th>
+      <th align="left">Supported Devices</th>
+      <th align="left">Charging Control &amp; Kernel Hooks</th>
+      <th align="left">System Enhancements &amp; Independent Features</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>🎯 Flagship Deep-Tuned</strong></td>
+      <td><strong>OnePlus Ace 5 Pro (<code>PKR110</code>)</strong><br />ColorOS 15–17</td>
+      <td>Full flagship tuning: closed-loop CV &amp; thermal control for UFCS / PPS / SuperVOOC, DTBO-free 55W PPS (Hook G measured at 44.4 W), <strong>Tempo DTBO</strong> 7A UFCS / 5A PPS step synergy, fixed 9V PD boost, uncompensated silicon-carbon health analysis, and 20-node Votable inspection</td>
+      <td><strong>Full suite unlocked</strong>: <strong>exclusive built-in dual-variant <code>LZ4KDS + SDDC</code> ZRAM sideload</strong> (CRC-routed across C15 / C16 / <code>16.0.10.500</code> hybrid ABI / C17 + cross-major-OTA boot self-healing), <code>24811</code> anti-touch-drop TP XML mount, touch sampling rate, screen-on refresh-rate restore (external daemon yield + optical fingerprint LHBM avoidance), media volume steps, battery capacity unlock, and 1% anti-super-power-saving</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><strong>🌐 OPLUS Universal</strong></td>
+      <td><strong>OnePlus / OPPO / Realme <code>oplus_chg</code> devices</strong><br />ColorOS / RealmeUI (Android 14–17, covering 54+ models such as OnePlus 12/13/13T/15, Ace 3/3 Pro/5/6, Find X7/X8/X9, GT5 Pro/GT6/GT7 Pro/Neo7, etc.)</td>
+      <td>Zero-static-table runtime calibration from local <code>sysfs + Device Tree</code> (1S/2S cell topology, full-charge voltage, current ceiling, thermal zones); automatically loads the 7-hook <code>cvchg.ko</code> when matching the 5-KMI matrix (including dynamic DTBO-free 5A PPS probing)</td>
+      <td><strong>Universal features unlocked out of the box</strong>: <code>touchHidlTest</code> global/per-app touch sampling rate, media volume steps, dynamic <code>SurfaceFlinger</code> refresh-rate restore, 1% anti-super-power-saving, stock-kernel ZRAM size &amp; algorithm, and DT-probed battery unlock / true health / 9V PD boost.<br />🔒 <em>Hard safety lock: built-in <code>LZ4KDS</code> <code>.ko</code> sideload and <code>24811</code> static TP XML are physically locked to <code>PKR110</code> and automatically hidden/skipped on other devices</em></td>
+    </tr>
+  </tbody>
+</table>
 
 ### Built-in 5-KMI Kernel Module (`cvchg.ko` · `ko_abi=10`) Matrix
 
-| Support Level | GKI KMI Key | Typical Android / Kernel Generation | Runtime Behavior |
-| :--- | :--- | :--- | :--- |
-| **Production** | `6.6-android15-8-4k`<br />`6.12-android16-6-4k`<br />`6.12-android16-5-4k` | Android 15–17 (Linux 6.6 / 6.12) | Auto-loads matching `bin/ko/<kmi>.ko`, enabling full-charge voter suppression, step-tail override, 49.5°C WARM relaxation, PDO self-heal, SVOOC coordination, protection-IC temp probe, and Hook G DTBO-free 5A PPS |
-| **Experimental** | `6.1-android14-11-4k`<br />`6.18-android17-5-4k` | Android 14 (Linux 6.1) / Android 17 (Linux 6.18) | Activated after dual `uname -r` + `/proc/version` verification and dual-canary checks; automatically falls back to userspace if probes fail |
-| **Other / Custom Kernels** | Non-matching KMI or `CHARGE_ENABLE=0` | Any arm64 4K environment | **Fail-Closed fallback to pure userspace** (or stock handoff); charging proceeds normally with clear diagnostics and zero false-alarm spam |
+<table>
+  <thead>
+    <tr>
+      <th align="left">Support Level</th>
+      <th align="left">GKI KMI Key</th>
+      <th align="left">Typical Android / Kernel Generation</th>
+      <th align="left">Runtime Behavior</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>Production</strong></td>
+      <td><code>6.6-android15-8-4k</code><br /><code>6.12-android16-6-4k</code><br /><code>6.12-android16-5-4k</code></td>
+      <td>Android 15–17 (Linux 6.6 / 6.12)</td>
+      <td>Auto-loads matching <code>bin/ko/&lt;kmi&gt;.ko</code>, enabling full-charge voter suppression, step-tail override, 49.5°C WARM relaxation, PDO self-heal, SVOOC coordination, protection-IC temp probe, and Hook G DTBO-free 5A PPS</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><strong>Experimental</strong></td>
+      <td><code>6.1-android14-11-4k</code><br /><code>6.18-android17-5-4k</code></td>
+      <td>Android 14 (Linux 6.1) / Android 17 (Linux 6.18)</td>
+      <td>Activated after dual <code>uname -r</code> + <code>/proc/version</code> verification and dual-canary checks; automatically falls back to userspace if probes fail</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><strong>Other / Custom Kernels</strong></td>
+      <td>Non-matching KMI or <code>CHARGE_ENABLE=0</code></td>
+      <td>Any arm64 4K environment</td>
+      <td><strong>Fail-Closed fallback to pure userspace</strong> (or stock handoff); charging proceeds normally with clear diagnostics and zero false-alarm spam</td>
+    </tr>
+  </tbody>
+</table>
 
 ## Installation and First-Time Setup
 
@@ -137,13 +209,50 @@ Menghua Tempo uses a **two-tier architecture — flagship deep tuning for OnePlu
 
 Below are the source factory defaults for a clean install. Upgrade flashes, install-time conflict yields, and first-run wizard selections preserve or adjust your active values—always check WebUI live readback as the source of truth:
 
-| Feature Domain | Clean-Install Default | Notes |
-| :--- | :--- | :--- |
-| **Charging Control & Screen-On Fast Charge** | **Enabled** | Screen-on cap defaults to `8000 mA`; DTBO-free 5A PPS (Hook G) adapts automatically. Actual wattage depends on phone, cable, and charger |
-| **Fixed 9V PD Boost / Stop-Charge / Night Slow Charge** | **Disabled** | Opt-in on the Charging tab; does not alter daily plug/unplug behavior by default |
-| **Battery Capacity Unlock** | **Enabled (software shutdown `2800 mV` only)** | Includes `50 mV` low-voltage drop guard and `uvctl` yield; modifying gauge `TERM` voltage defaults to off |
-| **Touch Sampling Rate & Media Volume Steps** | **Touch `360 Hz` / Volume `30 steps`** | Automatically yields and disables the corresponding feature during install if another touch or volume module is detected |
-| **ZRAM Compression / Refresh-Rate Restore / Anti-Super-Power-Save** | **Disabled (not taken over)** | Opt-in on the Features tab; selecting `lz4kds` on Ace 5 Pro automatically stages KSU `preinit` sideloading |
+<table>
+  <thead>
+    <tr>
+      <th align="left">Feature Domain</th>
+      <th align="left">Clean-Install Default</th>
+      <th align="left">Notes</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>Charging Control &amp; Screen-On Fast Charge</strong></td>
+      <td><strong>Enabled</strong></td>
+      <td>Screen-on cap defaults to <code>8000 mA</code>; DTBO-free 5A PPS (Hook G) adapts automatically. Actual wattage depends on phone, cable, and charger</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><strong>Fixed 9V PD Boost / Stop-Charge / Night Slow Charge</strong></td>
+      <td><strong>Disabled</strong></td>
+      <td>Opt-in on the Charging tab; does not alter daily plug/unplug behavior by default</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><strong>Battery Capacity Unlock</strong></td>
+      <td><strong>Enabled (software shutdown <code>2800 mV</code> only)</strong></td>
+      <td>Includes <code>50 mV</code> low-voltage drop guard and <code>uvctl</code> yield; modifying gauge <code>TERM</code> voltage defaults to off</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><strong>Touch Sampling Rate &amp; Media Volume Steps</strong></td>
+      <td><strong>Touch <code>360 Hz</code> / Volume <code>30 steps</code></strong></td>
+      <td>Automatically yields and disables the corresponding feature during install if another touch or volume module is detected</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><strong>ZRAM Compression / Refresh-Rate Restore / Anti-Super-Power-Save</strong></td>
+      <td><strong>Disabled (not taken over)</strong></td>
+      <td>Opt-in on the Features tab; selecting <code>lz4kds</code> on Ace 5 Pro automatically stages KSU <code>preinit</code> sideloading</td>
+    </tr>
+  </tbody>
+</table>
 
 ## Do I Need Any Other Projects?
 
@@ -161,35 +270,184 @@ Below are the source factory defaults for a clean install. Upgrade flashes, inst
 
 ## Core Features
 
-| Category | Feature | Details | Default / Scope |
-| :--- | :--- | :--- | :--- |
-| 🦀 Core | Static Rust Daemon + 5-KMI Kernel | `menghua_core` pure-`std` static binary (`aarch64-musl`, zero external crates, single-`epoll` zero-periodic-wakeup standby) paired with 5-KMI `cvchg.ko` (`ko_abi=10`) and runtime OPLUS Device Tree calibration | Built-in · All OPLUS |
-| ⚡ Charging | Closed-Loop CV & SuperVOOC Coordination | Closed-loop CV and velocity-form PI thermal control across UFCS / PPS / SuperVOOC (target 30.0–49.5°C, unified 49.5°C stock handoff / ≤48.0°C hysteresis resume, preserves 51.0°C+ hardware over-temp cutoff) plus triple-latched over-voltage failsafe | Enabled · All OPLUS |
-| | DTBO-Free 5A PPS (Hook G) | Runtime cell-OCP alignment on stock 3A DTBO with atomic revert on unload/release; measured **44.40 W / `ibat=5042 mA`** peak on Ace 5 Pro | Enabled · Auto-skips on 5A DTBO |
-| | Fixed 9V PD Wired Boost | Controlled `WIRED_ICL` / `WIRED_FCC` boost only on `PD(6)` with `VBUS ≥ 8000 mV` (3-class stock safety voter gate, zero `.ko` hooks, never triggers on 5V USB ports) | Disabled · Opt-in |
-| | Screen-On Cap / Stop-Charge / Night Mode / Per-App | Independent screen-on (`8A` default) & screen-off caps; 70–95% stop-charge (PLC bypass preferred) + one-time 100% temp full; cross-midnight night slow charge; foreground app profiles; one-shot exclusive protocol preset | Screen-on enabled; others opt-in |
-| 🔋 Battery | Silicon-Carbon True Health & Voter Inspector | Dedicated *Battery Details* subpage: parses DT `deep_spec,term_coeff` and active termination voltage to estimate **uncompensated raw SOH / FCC** with **A/B/C credibility grading** and one-tap **720px shareable Battery Health Poster**, alongside dual-cell voltage delta, chemical `Qmax`, cycle `FV_DEC`, and CSV coulomb-integration trends; live 20-node Votable inspector sheet with plain-language conclusions | Read-only zero polling · Auto-probed |
-| | Capacity Unlock & Anti-Super-Power-Save | Software shutdown voltage (`2800 mV` default with `50 mV` brownout guard & DDRC sync) + optional gauge `TERM` voltage; 1% anti-super-power-save (`native` / `dumpsys`) | Unlock enabled · Hold disabled |
-| 🖥️ Display | Screen-On / Unlock OC Refresh-Rate Restore | Dynamically parses live `SurfaceFlinger` modes and restores overclocked refresh rates via stepped springboard after configurable wake delay (`800 ms` default); includes external OC daemon auto-yield (`skip:external_oc_daemon`) and bounded optical-fingerprint LHBM avoidance + re-kick | Disabled · Universal OPLUS |
-| 👆 Touch | Global & Per-App Touch Sampling Rate | Live 60–1000 Hz `touchHidlTest` dispatch + foreground per-app overrides; Ace 5 Pro additionally supports Fail-Closed `24811` anti-drop TP XML mount | `360 Hz` default · Universal OPLUS |
-| 🔊 Audio | Fine-Grained Media Volume Steps | Stock / 30 steps / 50 steps / custom 5–100 steps (via `system.prop`, takes effect on reboot) | `30 steps` default · Universal |
-| 🧠 Memory | Universal ZRAM & Built-in `LZ4KDS` | Stock-kernel ZRAM sizing & algorithm switching across devices; **Ace 5 Pro (`PKR110`) exclusive single-toggle dual-variant `LZ4KDS + SDDC` KSU `preinit` sideload** (CRC auto-routed across C15 / C16 / `16.0.10.500` hybrid ABI / C17 + **boot-time stale-variant self-healing across major ColorOS OTAs**, live `sddc_stat` deduplication savings, and `rc=7` yield when standalone module is active) | Disabled · `LZ4KDS` hard-locked to `PKR110` |
-| 🎨 UI | 5-Tab + 21-Subpage WebUI & 6-Category Theme Center | Schema-registry-driven navigation with 21 push-in subpages (including the **Unified App Rules Workbench**, pre-save `old → new` Diff preview + single-step conflict-safe undo, and Home event-driven **Power Causal Timeline**); ships with the **Tempo Mint** dual-mode gradient theme and 4-state animated SOC ring; 6-category Appearance Center covering **Color** (pearl vs immersive subcards), **Background** (dual global/hero wallpaper cropper + system wallpaper import), **Home Cards**, **Gestures** (Android 14+ predictive back, edge swipe back, cross-axis paging, `75%–125%` global UI zoom), **Interface Details** (simple/expert density, system font-scale sync, ignore home warnings), and **Theme Combos**, plus instant global search, Pending Center, and Home Customizer | Built-in |
-| 📱 App | Companion **Tempo** APK (`V2.6.0`) — 6 Native Powers | One-click install/uninstall from WebUI Settings; zero-polling `2×2` home-screen widget (`updatePeriodMillis=0`); long-press `App Shortcuts`; debounce-guarded Quick Settings tile; dual-action charging progress notification (compact/detailed live toggle); silent one-line unplug charging summary; pure-SDK `TempoShareProvider` bundle & Battery Health Poster PNG sharing (`shareImageBase64`) and real color app icons | Optional · Bundled in ZIP |
-| 🩺 Diagnostics | Governance / Session Compare / Sanitized Bundle | 8-subsystem **Ownership & Takeover Matrix**, 7-item **Pre-Upgrade Asset Preflight**, local storage retention budget & auto-pruning; multi-axis session curves with auto bookmarks, user notes & **2–3 session overlapping-SOC comparison**; `adv_info` impedance & 6-domain conflict scanner; one-click redacted `.tar.gz` diagnostic bundle with manifest preview, optional `--no-csv`, and dual-redacted repro template (`00_repro_note.txt`) | Built-in |
+<table>
+  <thead>
+    <tr>
+      <th align="left">Category</th>
+      <th align="left">Feature</th>
+      <th align="left">Details</th>
+      <th align="left">Default / Scope</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>🦀 Core</td>
+      <td>Static Rust Daemon + 5-KMI Kernel</td>
+      <td><code>menghua_core</code> pure-<code>std</code> static binary (<code>aarch64-musl</code>, zero external crates, single-<code>epoll</code> zero-periodic-wakeup standby) paired with 5-KMI <code>cvchg.ko</code> (<code>ko_abi=10</code>) and runtime OPLUS Device Tree calibration</td>
+      <td>Built-in · All OPLUS</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>⚡ Charging</td>
+      <td>Closed-Loop CV &amp; SuperVOOC Coordination</td>
+      <td>Closed-loop CV and velocity-form PI thermal control across UFCS / PPS / SuperVOOC (target 30.0–49.5°C, unified 49.5°C stock handoff / ≤48.0°C hysteresis resume, preserves 51.0°C+ hardware over-temp cutoff) plus triple-latched over-voltage failsafe</td>
+      <td>Enabled · All OPLUS</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td></td>
+      <td>DTBO-Free 5A PPS (Hook G)</td>
+      <td>Runtime cell-OCP alignment on stock 3A DTBO with atomic revert on unload/release; measured <strong>44.40 W / <code>ibat=5042 mA</code></strong> peak on Ace 5 Pro</td>
+      <td>Enabled · Auto-skips on 5A DTBO</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td></td>
+      <td>Fixed 9V PD Wired Boost</td>
+      <td>Controlled <code>WIRED_ICL</code> / <code>WIRED_FCC</code> boost only on <code>PD(6)</code> with <code>VBUS ≥ 8000 mV</code> (3-class stock safety voter gate, zero <code>.ko</code> hooks, never triggers on 5V USB ports)</td>
+      <td>Disabled · Opt-in</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td></td>
+      <td>Screen-On Cap / Stop-Charge / Night Mode / Per-App</td>
+      <td>Independent screen-on (<code>8A</code> default) &amp; screen-off caps; 70–95% stop-charge (PLC bypass preferred) + one-time 100% temp full; cross-midnight night slow charge; foreground app profiles; one-shot exclusive protocol preset</td>
+      <td>Screen-on enabled; others opt-in</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>🔋 Battery</td>
+      <td>Silicon-Carbon True Health &amp; Voter Inspector</td>
+      <td>Dedicated <em>Battery Details</em> subpage: parses DT <code>deep_spec,term_coeff</code> and active termination voltage to estimate <strong>uncompensated raw SOH / FCC</strong> with <strong>A/B/C credibility grading</strong> and one-tap <strong>720px shareable Battery Health Poster</strong>, alongside dual-cell voltage delta, chemical <code>Qmax</code>, cycle <code>FV_DEC</code>, and CSV coulomb-integration trends; live 20-node Votable inspector sheet with plain-language conclusions</td>
+      <td>Read-only zero polling · Auto-probed</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td></td>
+      <td>Capacity Unlock &amp; Anti-Super-Power-Save</td>
+      <td>Software shutdown voltage (<code>2800 mV</code> default with <code>50 mV</code> brownout guard &amp; DDRC sync) + optional gauge <code>TERM</code> voltage; 1% anti-super-power-save (<code>native</code> / <code>dumpsys</code>)</td>
+      <td>Unlock enabled · Hold disabled</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>🖥️ Display</td>
+      <td>Screen-On / Unlock OC Refresh-Rate Restore</td>
+      <td>Dynamically parses live <code>SurfaceFlinger</code> modes and restores overclocked refresh rates via stepped springboard after configurable wake delay (<code>800 ms</code> default); includes external OC daemon auto-yield (<code>skip:external_oc_daemon</code>) and bounded optical-fingerprint LHBM avoidance + re-kick</td>
+      <td>Disabled · Universal OPLUS</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>👆 Touch</td>
+      <td>Global &amp; Per-App Touch Sampling Rate</td>
+      <td>Live 60–1000 Hz <code>touchHidlTest</code> dispatch + foreground per-app overrides; Ace 5 Pro additionally supports Fail-Closed <code>24811</code> anti-drop TP XML mount</td>
+      <td><code>360 Hz</code> default · Universal OPLUS</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>🔊 Audio</td>
+      <td>Fine-Grained Media Volume Steps</td>
+      <td>Stock / 30 steps / 50 steps / custom 5–100 steps (via <code>system.prop</code>, takes effect on reboot)</td>
+      <td><code>30 steps</code> default · Universal</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>🧠 Memory</td>
+      <td>Universal ZRAM &amp; Built-in <code>LZ4KDS</code></td>
+      <td>Stock-kernel ZRAM sizing &amp; algorithm switching across devices; <strong>Ace 5 Pro (<code>PKR110</code>) exclusive single-toggle dual-variant <code>LZ4KDS + SDDC</code> KSU <code>preinit</code> sideload</strong> (CRC auto-routed across C15 / C16 / <code>16.0.10.500</code> hybrid ABI / C17 + <strong>boot-time stale-variant self-healing across major ColorOS OTAs</strong>, live <code>sddc_stat</code> deduplication savings, and <code>rc=7</code> yield when standalone module is active)</td>
+      <td>Disabled · <code>LZ4KDS</code> hard-locked to <code>PKR110</code></td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>🎨 UI</td>
+      <td>5-Tab + 21-Subpage WebUI &amp; 6-Category Theme Center</td>
+      <td>Schema-registry-driven navigation with 21 push-in subpages (including the <strong>Unified App Rules Workbench</strong>, pre-save <code>old → new</code> Diff preview + single-step conflict-safe undo, and Home event-driven <strong>Power Causal Timeline</strong>); ships with the <strong>Tempo Mint</strong> dual-mode gradient theme and 4-state animated SOC ring; 6-category Appearance Center covering <strong>Color</strong> (pearl vs immersive subcards), <strong>Background</strong> (dual global/hero wallpaper cropper + system wallpaper import), <strong>Home Cards</strong>, <strong>Gestures</strong> (Android 14+ predictive back, edge swipe back, cross-axis paging, <code>75%–125%</code> global UI zoom), <strong>Interface Details</strong> (simple/expert density, system font-scale sync, ignore home warnings), and <strong>Theme Combos</strong>, plus instant global search, Pending Center, and Home Customizer</td>
+      <td>Built-in</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>📱 App</td>
+      <td>Companion <strong>Tempo</strong> APK (<code>V2.6.0</code>) — 6 Native Powers</td>
+      <td>One-click install/uninstall from WebUI Settings; zero-polling <code>2×2</code> home-screen widget (<code>updatePeriodMillis=0</code>); long-press <code>App Shortcuts</code>; debounce-guarded Quick Settings tile; dual-action charging progress notification (compact/detailed live toggle); silent one-line unplug charging summary; pure-SDK <code>TempoShareProvider</code> bundle &amp; Battery Health Poster PNG sharing (<code>shareImageBase64</code>) and real color app icons</td>
+      <td>Optional · Bundled in ZIP</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>🩺 Diagnostics</td>
+      <td>Governance / Session Compare / Sanitized Bundle</td>
+      <td>8-subsystem <strong>Ownership &amp; Takeover Matrix</strong>, 7-item <strong>Pre-Upgrade Asset Preflight</strong>, local storage retention budget &amp; auto-pruning; multi-axis session curves with auto bookmarks, user notes &amp; <strong>2–3 session overlapping-SOC comparison</strong>; <code>adv_info</code> impedance &amp; 6-domain conflict scanner; one-click redacted <code>.tar.gz</code> diagnostic bundle with manifest preview, optional <code>--no-csv</code>, and dual-redacted repro template (<code>00_repro_note.txt</code>)</td>
+      <td>Built-in</td>
+    </tr>
+  </tbody>
+</table>
 
 ## 5A PPS Route Comparison (Ace 5 Pro Only)
 
 Not sure whether to use the built-in DTBO-free Hook G patch or flash a modified 5A DTBO with **Tempo DTBO** on OnePlus Ace 5 Pro (`PKR110`)?
 
-| Dimension | Stock 3A DTBO + Built-in Hook G (`PPS_55W_KO_ENABLE=1`) | Companion [**Tempo DTBO** (`ace5pro-dtbo-tweaker`)](https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker) Patched 5A DTBO |
-| :--- | :--- | :--- |
-| **Partition Modification** | ❌ **Zero partition edits** (pure runtime kernel hook; reverts atomically on unload/disable) | ⚠️ Flashes `dtbo` partition (unlocked BL without disabling AVB; **never relock BL**) |
-| **Measured PKR110 Output** | Peak **44.40 W / `ibat=5042 mA`**, reverts cleanly to `4400 mA` on release | Full hardware 5A / ~55 W ceiling, ~+3 W extra headroom on step curves |
-| **Generic 7A UFCS / Display OC** | ❌ Not included (keeps stock DTBO tables) | ✅ **Also unlocks** generic 7A UFCS, SuperVOOC steps, and dual-mode refresh-rate OC (standard ≤144 Hz / AD296 true physical 218 Hz) |
-| **Post-OTA Maintenance** | ✅ Zero re-flashing needed within the same KMI | ⚠️ Regenerate & re-flash via Tempo DTBO after system OTAs overwrite `dtbo` (one-tap cross-app jump supported) |
-| **Auto-Yield Behavior** | Automatically detects patched 5A DTBO, skips hook with **zero double-writes** | Seamless bidirectional synergy with Tempo thermal control, OV failsafe, and refresh-rate restore |
-| **Best For** | **Most users**: zero partition risk, plug-and-play 5A PPS | Enthusiasts who also want generic 7A UFCS or display refresh-rate overclocking |
+<table>
+  <thead>
+    <tr>
+      <th align="left">Dimension</th>
+      <th align="left">Stock 3A DTBO + Built-in Hook G (<code>PPS_55W_KO_ENABLE=1</code>)</th>
+      <th align="left">Companion <a href="https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker"><strong>Tempo DTBO</strong> (<code>ace5pro-dtbo-tweaker</code>)</a> Patched 5A DTBO</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>Partition Modification</strong></td>
+      <td>❌ <strong>Zero partition edits</strong> (pure runtime kernel hook; reverts atomically on unload/disable)</td>
+      <td>⚠️ Flashes <code>dtbo</code> partition (unlocked BL without disabling AVB; <strong>never relock BL</strong>)</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><strong>Measured PKR110 Output</strong></td>
+      <td>Peak <strong>44.40 W / <code>ibat=5042 mA</code></strong>, reverts cleanly to <code>4400 mA</code> on release</td>
+      <td>Full hardware 5A / ~55 W ceiling, ~+3 W extra headroom on step curves</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><strong>Generic 7A UFCS / Display OC</strong></td>
+      <td>❌ Not included (keeps stock DTBO tables)</td>
+      <td>✅ <strong>Also unlocks</strong> generic 7A UFCS, SuperVOOC steps, and dual-mode refresh-rate OC (standard ≤144 Hz / AD296 true physical 218 Hz)</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><strong>Post-OTA Maintenance</strong></td>
+      <td>✅ Zero re-flashing needed within the same KMI</td>
+      <td>⚠️ Regenerate &amp; re-flash via Tempo DTBO after system OTAs overwrite <code>dtbo</code> (one-tap cross-app jump supported)</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><strong>Auto-Yield Behavior</strong></td>
+      <td>Automatically detects patched 5A DTBO, skips hook with <strong>zero double-writes</strong></td>
+      <td>Seamless bidirectional synergy with Tempo thermal control, OV failsafe, and refresh-rate restore</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><strong>Best For</strong></td>
+      <td><strong>Most users</strong>: zero partition risk, plug-and-play 5A PPS</td>
+      <td>Enthusiasts who also want generic 7A UFCS or display refresh-rate overclocking</td>
+    </tr>
+  </tbody>
+</table>
 
 ## System Architecture
 
@@ -211,18 +469,74 @@ flowchart LR
 <details>
 <summary><b>Click to expand: Frequently Asked Questions</b></summary>
 
-| Question | Answer |
-| :--- | :--- |
-| Does this work on OnePlus / OPPO / Realme phones other than Ace 5 Pro? | Yes. Starting with `V3.5.0`, Tempo ships a **5-KMI `cvchg.ko` matrix (GKI 6.1 / 6.6 / 6.12 / 6.18)** and runtime Device Tree calibration across 54+ OPLUS models. Charging control, DTBO-free 5A PPS (where driver-compatible), touch sampling rate, volume steps, dynamic refresh-rate restore, 1% hold, generic ZRAM, and DT-probed battery unlock / true health work universally. Only **built-in `LZ4KDS` sideload** and **`24811` TP XML** are physically locked to Ace 5 Pro (`PKR110`) and skipped safely on other models. |
-| Do I need to uninstall the old *Menghua Ace 5 Pro Toolbox* before upgrading? | **No.** Flash `menghua-tempo-<version>.zip` directly and reboot. `customize.sh` automatically migrates configs, touch/charging rules, logs, and custom wallpapers from `menghua_ace5pro` to `menghua_tempo`, and uninstalls the legacy companion package `com.menghua.ace5pro` (while Tempo inherits its notification/tile prefs). |
-| Does it conflict with upstream `op13-cvchg` or byby's charging modules? | Yes. Both this module and `op13-cvchg` load kernel module `cvchg` and operate on `oplus-votable`. Enable strictly one charging controller at a time. |
-| Should I turn off ColorOS *Smart Charging Protection* and *Charging Limit* when using Tempo's Stop-Charge? What does *Prefer PLC Bypass* mean? | **Yes—turning off both stock switches is recommended.** Leaving them on together is safe (unlike running two root charging modules), but the lower ceiling always wins: e.g., if Tempo is set to `90%` while ColorOS *Smart Charging Protection* activates overnight, the OS will still pause charging early at `80%` and block Tempo's *One-Time 100% Full Charge*. Also, *Prefer PLC Bypass (`plc_or_suspend`)* means **if ColorOS Game Assistant hardware PLC bypass is already active at the target SOC, Tempo preserves it without cutting power; during normal standby without PLC, Tempo pauses charging safely via `mmi_charging_enable=0`** (it does not force hardware PLC on the home screen). |
-| ColorOS Game Assistant already has built-in *Bypass Charging*—should I also enable Tempo's *Per-App Foreground Charging*? | **Pick based on your apps—even if both are enabled, they never fight.** Game Assistant triggers **native hardware-level PLC direct power** (near-zero battery current), and Tempo automatically yields (`PLC_BYPASS_HOLD`) whenever `plc_on` is detected, resuming smoothly after you exit the game. If you **only want bypass in supported games**, stock Game Assistant PLC gives the best direct-power experience; if you want **automatic foreground/background switching across non-game apps** (short videos, livestreams, navigation, video calls) via gentle thermal targets, current caps, or `mmi` pause-charge (with auto-recharge below your minimum SOC floor), enable Tempo's Per-App Charging. |
-| If I turn off the Master Charging Switch (`CHARGE_ENABLE=0`), do ZRAM, touch, and refresh-rate restore still work? | Yes. Disabling `CHARGE_ENABLE` unloads `cvchg.ko`, releases all charging nodes, and silences 100% of charging/KO alerts on the Home tab; all independent system features continue running according to their own switches. |
-| Will built-in `lz4kds` conflict with standalone `ace5pro-lz4kds-zram`? What happens after a major ColorOS OTA? | No conflict. The ZIP root never contains `preinit/` and ZRAM defaults to off; `preinit` is staged only on `PKR110` when opted in and all gates pass, yielding automatically (`rc=7`) if the standalone module is active. After a major ColorOS 16 → 17 OTA, `V3.5.0` boot reconciliation automatically detects stale `c16.ko`, atomically replaces it with `c17.ko`, and refreshes `ksud initrc` so one reboot restores it. |
-| Why is "Uncompensated Raw Health" in Battery Details lower than System Settings? | Some OPLUS silicon-carbon devices define `deep_spec,term_coeff` in Device Tree, adding a positive offset to displayed SOH and capping at `100%`. Tempo reverses that integer formula read-only to show the uncompensated baseline; if battery unlock lowers termination voltage below the table's minimum threshold (e.g., `2800 mV < 3000 mV`), Tempo applies zero offset so it never under-reports. |
-| Is slower charging above 80% or in cold temperatures caused by module throttling? | That is normal lithium-ion electrochemistry: current tapers naturally in the Constant Voltage (CV) phase (above 85% the module only steps down, never up), and cold cells have higher internal resistance causing voltage to hit CV earlier. Tap **Voters ›** on the Home limit bar anytime to verify whether the limiter is Tempo thermal control or a stock gauge voter. |
-| Where are logs and diagnostic bundles, and what should I attach to bug reports? | Tap **Export Sanitized Diagnostic Bundle** under *Diagnostics → Logs & Maintenance* (saves to `/sdcard/Download/` with one-tap Android share via Tempo App; serial numbers, IMEI, MACs, and private third-party app lists are redacted), or attach model, build number, `uname -r`, repro steps, and `/data/adb/modules/menghua_tempo/logs/menghua_tempo.log`. |
+<table>
+  <thead>
+    <tr>
+      <th align="left">Question</th>
+      <th align="left">Answer</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Does this work on OnePlus / OPPO / Realme phones other than Ace 5 Pro?</td>
+      <td>Yes. Starting with <code>V3.5.0</code>, Tempo ships a <strong>5-KMI <code>cvchg.ko</code> matrix (GKI 6.1 / 6.6 / 6.12 / 6.18)</strong> and runtime Device Tree calibration across 54+ OPLUS models. Charging control, DTBO-free 5A PPS (where driver-compatible), touch sampling rate, volume steps, dynamic refresh-rate restore, 1% hold, generic ZRAM, and DT-probed battery unlock / true health work universally. Only <strong>built-in <code>LZ4KDS</code> sideload</strong> and <strong><code>24811</code> TP XML</strong> are physically locked to Ace 5 Pro (<code>PKR110</code>) and skipped safely on other models.</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>Do I need to uninstall the old <em>Menghua Ace 5 Pro Toolbox</em> before upgrading?</td>
+      <td><strong>No.</strong> Flash <code>menghua-tempo-&lt;version&gt;.zip</code> directly and reboot. <code>customize.sh</code> automatically migrates configs, touch/charging rules, logs, and custom wallpapers from <code>menghua_ace5pro</code> to <code>menghua_tempo</code>, and uninstalls the legacy companion package <code>com.menghua.ace5pro</code> (while Tempo inherits its notification/tile prefs).</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>Does it conflict with upstream <code>op13-cvchg</code> or byby's charging modules?</td>
+      <td>Yes. Both this module and <code>op13-cvchg</code> load kernel module <code>cvchg</code> and operate on <code>oplus-votable</code>. Enable strictly one charging controller at a time.</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>Should I turn off ColorOS <em>Smart Charging Protection</em> and <em>Charging Limit</em> when using Tempo's Stop-Charge? What does <em>Prefer PLC Bypass</em> mean?</td>
+      <td><strong>Yes—turning off both stock switches is recommended.</strong> Leaving them on together is safe (unlike running two root charging modules), but the lower ceiling always wins: e.g., if Tempo is set to <code>90%</code> while ColorOS <em>Smart Charging Protection</em> activates overnight, the OS will still pause charging early at <code>80%</code> and block Tempo's <em>One-Time 100% Full Charge</em>. Also, <em>Prefer PLC Bypass (<code>plc_or_suspend</code>)</em> means <strong>if ColorOS Game Assistant hardware PLC bypass is already active at the target SOC, Tempo preserves it without cutting power; during normal standby without PLC, Tempo pauses charging safely via <code>mmi_charging_enable=0</code></strong> (it does not force hardware PLC on the home screen).</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>ColorOS Game Assistant already has built-in <em>Bypass Charging</em>—should I also enable Tempo's <em>Per-App Foreground Charging</em>?</td>
+      <td><strong>Pick based on your apps—even if both are enabled, they never fight.</strong> Game Assistant triggers <strong>native hardware-level PLC direct power</strong> (near-zero battery current), and Tempo automatically yields (<code>PLC_BYPASS_HOLD</code>) whenever <code>plc_on</code> is detected, resuming smoothly after you exit the game. If you <strong>only want bypass in supported games</strong>, stock Game Assistant PLC gives the best direct-power experience; if you want <strong>automatic foreground/background switching across non-game apps</strong> (short videos, livestreams, navigation, video calls) via gentle thermal targets, current caps, or <code>mmi</code> pause-charge (with auto-recharge below your minimum SOC floor), enable Tempo's Per-App Charging.</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>If I turn off the Master Charging Switch (<code>CHARGE_ENABLE=0</code>), do ZRAM, touch, and refresh-rate restore still work?</td>
+      <td>Yes. Disabling <code>CHARGE_ENABLE</code> unloads <code>cvchg.ko</code>, releases all charging nodes, and silences 100% of charging/KO alerts on the Home tab; all independent system features continue running according to their own switches.</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>Will built-in <code>lz4kds</code> conflict with standalone <code>ace5pro-lz4kds-zram</code>? What happens after a major ColorOS OTA?</td>
+      <td>No conflict. The ZIP root never contains <code>preinit/</code> and ZRAM defaults to off; <code>preinit</code> is staged only on <code>PKR110</code> when opted in and all gates pass, yielding automatically (<code>rc=7</code>) if the standalone module is active. After a major ColorOS 16 → 17 OTA, <code>V3.5.0</code> boot reconciliation automatically detects stale <code>c16.ko</code>, atomically replaces it with <code>c17.ko</code>, and refreshes <code>ksud initrc</code> so one reboot restores it.</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>Why is "Uncompensated Raw Health" in Battery Details lower than System Settings?</td>
+      <td>Some OPLUS silicon-carbon devices define <code>deep_spec,term_coeff</code> in Device Tree, adding a positive offset to displayed SOH and capping at <code>100%</code>. Tempo reverses that integer formula read-only to show the uncompensated baseline; if battery unlock lowers termination voltage below the table's minimum threshold (e.g., <code>2800 mV &lt; 3000 mV</code>), Tempo applies zero offset so it never under-reports.</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>Is slower charging above 80% or in cold temperatures caused by module throttling?</td>
+      <td>That is normal lithium-ion electrochemistry: current tapers naturally in the Constant Voltage (CV) phase (above 85% the module only steps down, never up), and cold cells have higher internal resistance causing voltage to hit CV earlier. Tap <strong>Voters ›</strong> on the Home limit bar anytime to verify whether the limiter is Tempo thermal control or a stock gauge voter.</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>Where are logs and diagnostic bundles, and what should I attach to bug reports?</td>
+      <td>Tap <strong>Export Sanitized Diagnostic Bundle</strong> under <em>Diagnostics → Logs &amp; Maintenance</em> (saves to <code>/sdcard/Download/</code> with one-tap Android share via Tempo App; serial numbers, IMEI, MACs, and private third-party app lists are redacted), or attach model, build number, <code>uname -r</code>, repro steps, and <code>/data/adb/modules/menghua_tempo/logs/menghua_tempo.log</code>.</td>
+    </tr>
+  </tbody>
+</table>
 
 </details>
 
@@ -231,31 +545,176 @@ flowchart LR
 
 Edits made via WebUI hot-reload within 1–2 seconds via `inotify`; protocol toggle changes require unplugging and replugging the charger.
 
-| Key | Default | Description |
-| :--- | :--- | :--- |
-| `CHARGE_ENABLE` | `1` | Master charging takeover toggle (`0` releases all charging nodes, unloads `cvchg.ko`, and mutes charging alerts while keeping independent features) |
-| `PPS_5A_ENABLE` | `1` | Allow 5A PPS ceiling; `0` caps at `3000 mA` |
-| `PPS_55W_KO_ENABLE` | `1` | DTBO-free 5A PPS kernel Hook G toggle (auto-skips on patched 5A DTBO) |
-| `PD_WIRED_BOOST_ENABLE` | `0` | Fixed 9V PD wired boost toggle (off by default; activates only on `PD(6)` ≥ `8000 mV`, zero `.ko` hooks) |
-| `PD_WIRED_ICL_MA` / `PD_WIRED_FCC_MA` | `2200` / `2200` | Fixed PD boost input limit (`1000–3000 mA`) / battery current limit (`1000–4500 mA`) |
-| `PPS_CAP_MAX` / `UFCS_CAP_MAX` / `SVOOC_CAP_MAX` | `5000` / `13700` / `9100` | Per-protocol current ceilings in mA (auto-clamped to runtime DT safety bounds on non-PKR110 models) |
-| `SETPOINT` / `PPS_SETPOINT` | `4560` / `4550` | CV target in single-cell equivalent mV (auto-aligned with DT `vbat_full_mv` on other OPLUS devices) |
-| `THERMAL_TARGET` | `500` | Thermal target (`0.1°C`, valid `30.0–49.5°C`, clamped at `49.5°C` at runtime) |
-| `ENGAGE_MAX_TEMP` / `ENGAGE_RESUME_TEMP` | `495` / `480` | Unified stock thermal handoff (`49.5°C`) / hysteresis resume (`48.0°C`) |
-| `BRIGHT_SCREEN_CAP_ENABLE` | `1` | Screen-on fast-charge limit toggle (enabled by default) |
-| `BRIGHT_SCREEN_CAP_MAX` / `SCREEN_OFF_CAP_MAX` | `8000` / `13700` | Screen-on / screen-off current caps (mA) |
-| `CHARGE_LIMIT_ENABLE` / `_SOC` / `_HYST` / `_MODE` | `0` / `85` / `3` / `plc_or_suspend` | Stop-charge toggle / target SOC (`70–95%`) / hysteresis (`1–10%`) / PLC bypass-preferred mode |
-| `NIGHT_MODE_ENABLE` / `_START_HM` / `_END_HM` / `NIGHT_HOLD_SOC` | `0` / `23:00` / `07:00` / `0` | Scheduled / overnight slow-charging window + optional nighttime hold SOC (`0` = off, `70–95%` pauses overnight and auto-releases at `NIGHT_END_HM` to hit `100%` before wake-up) |
-| `SHELL_TEMP_INJECT` / `SHELL_TEMP_INJECT_VAL` | `1` / `360` | 3-zone (`shell_back/front/frame`) smart gated shell-temp escort (`36.0°C`; triggers on cell warmup or shell `≥40.0°C`, auto-yields to external low-temp modules like `Extreme GT AB` and guards `|ΔT| < 15.0°C`) |
-| `APP_CHARGE_ENABLE` | `0` | Per-app foreground charging policy toggle (`default` / `gentle` / `cap` / `bypass`) |
-| `SHUTDOWN_ENABLE` / `GAUGE_SHUTDOWN_VOLTAGE` | `1` / `2800` | Battery unlock toggle and software shutdown voltage (`2600–3100 mV`, with `50 mV` brownout guard) |
-| `SHUTDOWN_TERM_ENABLE` / `GAUGE_TERM_VOLTAGE` | `0` / `2800` | Advanced: also adjust gauge `TERM` voltage (disabled by default) |
-| `LOW_BATT_HOLD_ENABLE` / `_MODE` | `0` / `native` | 1% anti-super-power-saving toggle and mode (`native` / `dumpsys`) |
-| `DISPLAY_OC_RESTORE_ENABLE` / `_TARGET_HZ` / `_DELAY_MS` | `0` / `0` / `800` | Screen-on/unlock OC refresh-rate springboard toggle / target Hz (`0` = highest available) / fingerprint-avoidance delay |
-| `TOUCH_ENABLE` / `TOUCH_RATE` | `1` / `360` | Touch sampling rate toggle and global baseline (`60–1000 Hz`) |
-| `MEDIA_VOLUME_STEPS` | `30` | Media volume steps (`0` = stock 15 steps, `5–100` configurable) |
-| `ZRAM_ENABLE` / `ZRAM_ALGO` | `0` / `zstd` | ZRAM toggle and compression algorithm (selecting `lz4kds`/`lz4kd` on Ace 5 Pro stages KSU `preinit` sideload) |
-| `CSV_MAX_FILES` / `LOG_BUDGET_MB` | `60` / `20` | Max retained charging CSV count (`10–500`) and local logs + CSV + diagnostic export storage budget (`5–200 MiB`, Tempo-owned files only) |
+<table>
+  <thead>
+    <tr>
+      <th align="left">Key</th>
+      <th align="left">Default</th>
+      <th align="left">Description</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>CHARGE_ENABLE</code></td>
+      <td><code>1</code></td>
+      <td>Master charging takeover toggle (<code>0</code> releases all charging nodes, unloads <code>cvchg.ko</code>, and mutes charging alerts while keeping independent features)</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>PPS_5A_ENABLE</code></td>
+      <td><code>1</code></td>
+      <td>Allow 5A PPS ceiling; <code>0</code> caps at <code>3000 mA</code></td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>PPS_55W_KO_ENABLE</code></td>
+      <td><code>1</code></td>
+      <td>DTBO-free 5A PPS kernel Hook G toggle (auto-skips on patched 5A DTBO)</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>PD_WIRED_BOOST_ENABLE</code></td>
+      <td><code>0</code></td>
+      <td>Fixed 9V PD wired boost toggle (off by default; activates only on <code>PD(6)</code> ≥ <code>8000 mV</code>, zero <code>.ko</code> hooks)</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>PD_WIRED_ICL_MA</code> / <code>PD_WIRED_FCC_MA</code></td>
+      <td><code>2200</code> / <code>2200</code></td>
+      <td>Fixed PD boost input limit (<code>1000–3000 mA</code>) / battery current limit (<code>1000–4500 mA</code>)</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>PPS_CAP_MAX</code> / <code>UFCS_CAP_MAX</code> / <code>SVOOC_CAP_MAX</code></td>
+      <td><code>5000</code> / <code>13700</code> / <code>9100</code></td>
+      <td>Per-protocol current ceilings in mA (auto-clamped to runtime DT safety bounds on non-PKR110 models)</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>SETPOINT</code> / <code>PPS_SETPOINT</code></td>
+      <td><code>4560</code> / <code>4550</code></td>
+      <td>CV target in single-cell equivalent mV (auto-aligned with DT <code>vbat_full_mv</code> on other OPLUS devices)</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>THERMAL_TARGET</code></td>
+      <td><code>500</code></td>
+      <td>Thermal target (<code>0.1°C</code>, valid <code>30.0–49.5°C</code>, clamped at <code>49.5°C</code> at runtime)</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>ENGAGE_MAX_TEMP</code> / <code>ENGAGE_RESUME_TEMP</code></td>
+      <td><code>495</code> / <code>480</code></td>
+      <td>Unified stock thermal handoff (<code>49.5°C</code>) / hysteresis resume (<code>48.0°C</code>)</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>BRIGHT_SCREEN_CAP_ENABLE</code></td>
+      <td><code>1</code></td>
+      <td>Screen-on fast-charge limit toggle (enabled by default)</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>BRIGHT_SCREEN_CAP_MAX</code> / <code>SCREEN_OFF_CAP_MAX</code></td>
+      <td><code>8000</code> / <code>13700</code></td>
+      <td>Screen-on / screen-off current caps (mA)</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>CHARGE_LIMIT_ENABLE</code> / <code>_SOC</code> / <code>_HYST</code> / <code>_MODE</code></td>
+      <td><code>0</code> / <code>85</code> / <code>3</code> / <code>plc_or_suspend</code></td>
+      <td>Stop-charge toggle / target SOC (<code>70–95%</code>) / hysteresis (<code>1–10%</code>) / PLC bypass-preferred mode</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>NIGHT_MODE_ENABLE</code> / <code>_START_HM</code> / <code>_END_HM</code> / <code>NIGHT_HOLD_SOC</code></td>
+      <td><code>0</code> / <code>23:00</code> / <code>07:00</code> / <code>0</code></td>
+      <td>Scheduled / overnight slow-charging window + optional nighttime hold SOC (<code>0</code> = off, <code>70–95%</code> pauses overnight and auto-releases at <code>NIGHT_END_HM</code> to hit <code>100%</code> before wake-up)</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>SHELL_TEMP_INJECT</code> / <code>SHELL_TEMP_INJECT_VAL</code></td>
+      <td><code>1</code> / <code>360</code></td>
+      <td>3-zone (<code>shell_back/front/frame</code>) smart gated shell-temp escort (<code>36.0°C</code>; triggers on cell warmup or shell <code>≥40.0°C</code>, auto-yields to external low-temp modules like <code>Extreme GT AB</code> and guards <code>|ΔT| &lt; 15.0°C</code>)</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>APP_CHARGE_ENABLE</code></td>
+      <td><code>0</code></td>
+      <td>Per-app foreground charging policy toggle (<code>default</code> / <code>gentle</code> / <code>cap</code> / <code>bypass</code>)</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>SHUTDOWN_ENABLE</code> / <code>GAUGE_SHUTDOWN_VOLTAGE</code></td>
+      <td><code>1</code> / <code>2800</code></td>
+      <td>Battery unlock toggle and software shutdown voltage (<code>2600–3100 mV</code>, with <code>50 mV</code> brownout guard)</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>SHUTDOWN_TERM_ENABLE</code> / <code>GAUGE_TERM_VOLTAGE</code></td>
+      <td><code>0</code> / <code>2800</code></td>
+      <td>Advanced: also adjust gauge <code>TERM</code> voltage (disabled by default)</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>LOW_BATT_HOLD_ENABLE</code> / <code>_MODE</code></td>
+      <td><code>0</code> / <code>native</code></td>
+      <td>1% anti-super-power-saving toggle and mode (<code>native</code> / <code>dumpsys</code>)</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>DISPLAY_OC_RESTORE_ENABLE</code> / <code>_TARGET_HZ</code> / <code>_DELAY_MS</code></td>
+      <td><code>0</code> / <code>0</code> / <code>800</code></td>
+      <td>Screen-on/unlock OC refresh-rate springboard toggle / target Hz (<code>0</code> = highest available) / fingerprint-avoidance delay</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>TOUCH_ENABLE</code> / <code>TOUCH_RATE</code></td>
+      <td><code>1</code> / <code>360</code></td>
+      <td>Touch sampling rate toggle and global baseline (<code>60–1000 Hz</code>)</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>MEDIA_VOLUME_STEPS</code></td>
+      <td><code>30</code></td>
+      <td>Media volume steps (<code>0</code> = stock 15 steps, <code>5–100</code> configurable)</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>ZRAM_ENABLE</code> / <code>ZRAM_ALGO</code></td>
+      <td><code>0</code> / <code>zstd</code></td>
+      <td>ZRAM toggle and compression algorithm (selecting <code>lz4kds</code>/<code>lz4kd</code> on Ace 5 Pro stages KSU <code>preinit</code> sideload)</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>CSV_MAX_FILES</code> / <code>LOG_BUDGET_MB</code></td>
+      <td><code>60</code> / <code>20</code></td>
+      <td>Max retained charging CSV count (<code>10–500</code>) and local logs + CSV + diagnostic export storage budget (<code>5–200 MiB</code>, Tempo-owned files only)</td>
+    </tr>
+  </tbody>
+</table>
 
 </details>
 
@@ -295,14 +754,57 @@ Edits made via WebUI hot-reload within 1–2 seconds via `inotify`; protocol tog
 
 Overview of the Menghua Tempo open-source ecosystem (pick only what you need):
 
-| Repository | Role & Target Devices | Description / Synergy & Exclusivity |
-| :--- | :--- | :--- |
-| [**`menghua-tempo`**](https://github.com/Menghua-ovo/menghua-tempo) (this repo) | **Main All-in-One Entry**<br />Universal OPLUS · Deep-Tuned for Ace 5 Pro | **Menghua Tempo** (formerly *Menghua Ace 5 Pro Toolbox*): static Rust daemon + 5-KMI `cvchg.ko` + `5+20`-page WebUI & **Tempo** APK; one-stop hub for charging control, true battery health, refresh-rate restore, touch/volume/unlock, and built-in Ace 5 Pro `LZ4KDS` |
-| [**`ace5pro-dtbo-tweaker`**](https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker) | **Advanced Offline Partition Tool — Tempo DTBO**<br />OnePlus Ace 5 Pro (`PKR110`) only | **Tempo DTBO**: patches `dtbo` at hardware level for full 5A PPS steps, generic 7A UFCS, SuperVOOC steps, and dual-mode refresh-rate OC (standard ≤144 Hz / AD296 true physical 218 Hz), without disabling AVB and with OTA extraction. **Optional for daily use**; bidirectional synergy with Tempo; **never relock BL after flashing** |
-| [**`ace5pro-lz4kds-zram`**](https://github.com/Menghua-ovo/ace5pro-lz4kds-zram) | **Standalone ZRAM Sideload (`v1.1.2`)**<br />OnePlus Ace 5 Pro (`PKR110`) only | Pure-source CI-built GPL-2.0 `LZ4KDS + SDDC` KSU `preinit` module (CRC-routed across ColorOS 15 / 16 / `16.0.10.500` hybrid ABI / 17); for Ace 5 Pro users who **only want standalone ZRAM compression without the full toolbox**. **Mutually exclusive with built-in `lz4kds` (`rc=7` auto-yield)** |
-| [**`ace5pro-pps5a-ko`**](https://github.com/Menghua-ovo/ace5pro-pps5a-ko) | **Research Archive** (Frozen)<br />OnePlus Ace 5 Pro only | Early 25-entry reversible PoC for DTBO-free 5A PPS on stock 3A DTBO (use Tempo's built-in Hook G for daily use); **never load alongside this module** |
-| [`Ace5Pro-Touch-Module`](https://github.com/Menghua-ovo/Ace5Pro-Touch-Module) | **Archived** (Frozen) | Early standalone touch sampling rate module; fully merged into Menghua Tempo |
-| [`ace5pro-dtbo-charging-tweaker`](https://github.com/Menghua-ovo/ace5pro-dtbo-charging-tweaker) | **Archived** (Frozen) | Early charging-only DTBO tool; superseded by **Tempo DTBO** (`ace5pro-dtbo-tweaker`) |
+<table>
+  <thead>
+    <tr>
+      <th align="left">Repository</th>
+      <th align="left">Role &amp; Target Devices</th>
+      <th align="left">Description / Synergy &amp; Exclusivity</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><a href="https://github.com/Menghua-ovo/menghua-tempo"><strong><code>menghua-tempo</code></strong></a> (this repo)</td>
+      <td><strong>Main All-in-One Entry</strong><br />Universal OPLUS · Deep-Tuned for Ace 5 Pro</td>
+      <td><strong>Menghua Tempo</strong> (formerly <em>Menghua Ace 5 Pro Toolbox</em>): static Rust daemon + 5-KMI <code>cvchg.ko</code> + <code>5+20</code>-page WebUI &amp; <strong>Tempo</strong> APK; one-stop hub for charging control, true battery health, refresh-rate restore, touch/volume/unlock, and built-in Ace 5 Pro <code>LZ4KDS</code></td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><a href="https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker"><strong><code>ace5pro-dtbo-tweaker</code></strong></a></td>
+      <td><strong>Advanced Offline Partition Tool — Tempo DTBO</strong><br />OnePlus Ace 5 Pro (<code>PKR110</code>) only</td>
+      <td><strong>Tempo DTBO</strong>: patches <code>dtbo</code> at hardware level for full 5A PPS steps, generic 7A UFCS, SuperVOOC steps, and dual-mode refresh-rate OC (standard ≤144 Hz / AD296 true physical 218 Hz), without disabling AVB and with OTA extraction. <strong>Optional for daily use</strong>; bidirectional synergy with Tempo; <strong>never relock BL after flashing</strong></td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><a href="https://github.com/Menghua-ovo/ace5pro-lz4kds-zram"><strong><code>ace5pro-lz4kds-zram</code></strong></a></td>
+      <td><strong>Standalone ZRAM Sideload (<code>v1.1.2</code>)</strong><br />OnePlus Ace 5 Pro (<code>PKR110</code>) only</td>
+      <td>Pure-source CI-built GPL-2.0 <code>LZ4KDS + SDDC</code> KSU <code>preinit</code> module (CRC-routed across ColorOS 15 / 16 / <code>16.0.10.500</code> hybrid ABI / 17); for Ace 5 Pro users who <strong>only want standalone ZRAM compression without the full toolbox</strong>. <strong>Mutually exclusive with built-in <code>lz4kds</code> (<code>rc=7</code> auto-yield)</strong></td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><a href="https://github.com/Menghua-ovo/ace5pro-pps5a-ko"><strong><code>ace5pro-pps5a-ko</code></strong></a></td>
+      <td><strong>Research Archive</strong> (Frozen)<br />OnePlus Ace 5 Pro only</td>
+      <td>Early 25-entry reversible PoC for DTBO-free 5A PPS on stock 3A DTBO (use Tempo's built-in Hook G for daily use); <strong>never load alongside this module</strong></td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><a href="https://github.com/Menghua-ovo/Ace5Pro-Touch-Module"><code>Ace5Pro-Touch-Module</code></a></td>
+      <td><strong>Archived</strong> (Frozen)</td>
+      <td>Early standalone touch sampling rate module; fully merged into Menghua Tempo</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><a href="https://github.com/Menghua-ovo/ace5pro-dtbo-charging-tweaker"><code>ace5pro-dtbo-charging-tweaker</code></a></td>
+      <td><strong>Archived</strong> (Frozen)</td>
+      <td>Early charging-only DTBO tool; superseded by <strong>Tempo DTBO</strong> (<code>ace5pro-dtbo-tweaker</code>)</td>
+    </tr>
+  </tbody>
+</table>
 
 More docs: [apk/README.md](apk/README.md) (Tempo APK architecture & build) · [dtbo/README.md](dtbo/README.md) (DTBO synergy & AVB risks) · [CHANGELOG.md](CHANGELOG.md) · [AGENTS.md](AGENTS.md) (engineering conventions & CI gates)
 

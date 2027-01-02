@@ -68,11 +68,32 @@
 
 ## 第一次使用，下载哪个？
 
-| 发布附件 | 用途与安装方式 |
-| :--- | :--- |
-| **`menghua-tempo-<版本>.zip`** | **主模块「梦华萤律」（必装）**。在 [Releases](https://github.com/Menghua-ovo/menghua-tempo/releases/latest) 附件中下载，交由 KernelSU / APatch / Magisk 安装并重启（压缩包内已内置配套 APK，可在首次向导或 WebUI「设置 → 『萤律』App 桌面入口」中随时一键安装、升级或卸载）。 |
-| **`menghua-tempo-<版本>.apk`** | **桌面应用「萤律」（可选）**。提供桌面 `2×2` 零耗电状态小组件、长按图标快捷切档、「萤律充电」下拉磁贴、插电双按钮进度通知、拔线快充小结、诊断包系统直传与应用彩色图标。**单装 APK 无法代替主模块**。 |
-| `Source code (zip / tar.gz)` | GitHub 自动生成的开发者源码包，**不是模块刷机包**，请勿刷入。 |
+<table>
+  <thead>
+    <tr>
+      <th align="left">发布附件</th>
+      <th align="left">用途与安装方式</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong><code>menghua-tempo-&lt;版本&gt;.zip</code></strong></td>
+      <td><strong>主模块「梦华萤律」（必装）</strong>。在 <a href="https://github.com/Menghua-ovo/menghua-tempo/releases/latest">Releases</a> 附件中下载，交由 KernelSU / APatch / Magisk 安装并重启（压缩包内已内置配套 APK，可在首次向导或 WebUI「设置 → 『萤律』App 桌面入口」中随时一键安装、升级或卸载）。</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><strong><code>menghua-tempo-&lt;版本&gt;.apk</code></strong></td>
+      <td><strong>桌面应用「萤律」（可选）</strong>。提供桌面 <code>2×2</code> 零耗电状态小组件、长按图标快捷切档、「萤律充电」下拉磁贴、插电双按钮进度通知、拔线快充小结、诊断包系统直传与应用彩色图标。<strong>单装 APK 无法代替主模块</strong>。</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>Source code (zip / tar.gz)</code></td>
+      <td>GitHub 自动生成的开发者源码包，<strong>不是模块刷机包</strong>，请勿刷入。</td>
+    </tr>
+  </tbody>
+</table>
 
 > [!WARNING]
 > **互斥与刷机安全红线**：
@@ -113,18 +134,69 @@
 
 梦华萤律采用 **「一加 Ace 5 Pro 旗舰深度定制 + 欧加系 `oplus_chg` 通用自动标定」** 双层架构，并对硬件绑定型驱动实施严格的设备与内核 CRC 硬门禁：
 
-| 支持层级 | 覆盖设备范围 | 充电控流与内核钩子 | 系统增强与独立功能 |
-| :--- | :--- | :--- | :--- |
-| **🎯 旗舰深度定制** | **一加 Ace 5 Pro（`PKR110`）**<br />ColorOS 15–17 | 满血深度调校：UFCS / PPS / SuperVOOC 闭环恒压与温控、免改 DTBO 55W PPS（Hook G 实测 44.4W）、**萤律 DTBO** 7A UFCS / 5A PPS 阶梯协同、固定 9V PD 提速、硅碳真健康反推与 20 节点选票透视 | **全功能解锁**：**专属内置双变体 `LZ4KDS + SDDC` ZRAM 驱动侧载**（C15 / C16 / `16.0.10.500` 混合 ABI / C17 按 CRC 自动路由 + 跨大版本 OTA 开机自愈）、专属 `24811` 防断触 TP XML 挂载、触控采样率、亮屏高刷恢复（含外部守护让渡与指纹 LHBM 避让）、媒体音量、电池解容、1% 防超级省电 |
-| **🌐 欧加通用适配** | **一加 / OPPO / 真我 `oplus_chg` 机型**<br />ColorOS / RealmeUI（Android 14–17，含一加 12/13/13T/15、Ace 3/3 Pro/5/6、Find X7/X8/X9、GT5 Pro/GT6/GT7 Pro/Neo7 等 54+ 机型） | 运行时基于本机 `sysfs + Device Tree` 零静态表自动标定单/双电芯拓扑、满充电压、最大电流与温控节点；匹配 5-KMI 即自动启用 `cvchg.ko` 七钩子（含免改 DTBO 5A PPS 动态探测） | **通用功能直接放开**：`touchHidlTest` 全局/按应用触控采样率、媒体音量阶数、`SurfaceFlinger` 动态高刷恢复、1% 防超级省电、原厂内核 ZRAM 容量与算法、设备树探测型电池解容 / 真健康透视 / 9V PD 提速。<br />🔒 *安全硬锁：内置 `LZ4KDS` `.ko` 侧载与 `24811` 静态 TP XML 物理锁定 `PKR110`，外机自动隐藏/跳过，零跨机风险* |
+<table>
+  <thead>
+    <tr>
+      <th align="left">支持层级</th>
+      <th align="left">覆盖设备范围</th>
+      <th align="left">充电控流与内核钩子</th>
+      <th align="left">系统增强与独立功能</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>🎯 旗舰深度定制</strong></td>
+      <td><strong>一加 Ace 5 Pro（<code>PKR110</code>）</strong><br />ColorOS 15–17</td>
+      <td>满血深度调校：UFCS / PPS / SuperVOOC 闭环恒压与温控、免改 DTBO 55W PPS（Hook G 实测 44.4W）、<strong>萤律 DTBO</strong> 7A UFCS / 5A PPS 阶梯协同、固定 9V PD 提速、硅碳真健康反推与 20 节点选票透视</td>
+      <td><strong>全功能解锁</strong>：<strong>专属内置双变体 <code>LZ4KDS + SDDC</code> ZRAM 驱动侧载</strong>（C15 / C16 / <code>16.0.10.500</code> 混合 ABI / C17 按 CRC 自动路由 + 跨大版本 OTA 开机自愈）、专属 <code>24811</code> 防断触 TP XML 挂载、触控采样率、亮屏高刷恢复（含外部守护让渡与指纹 LHBM 避让）、媒体音量、电池解容、1% 防超级省电</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><strong>🌐 欧加通用适配</strong></td>
+      <td><strong>一加 / OPPO / 真我 <code>oplus_chg</code> 机型</strong><br />ColorOS / RealmeUI（Android 14–17，含一加 12/13/13T/15、Ace 3/3 Pro/5/6、Find X7/X8/X9、GT5 Pro/GT6/GT7 Pro/Neo7 等 54+ 机型）</td>
+      <td>运行时基于本机 <code>sysfs + Device Tree</code> 零静态表自动标定单/双电芯拓扑、满充电压、最大电流与温控节点；匹配 5-KMI 即自动启用 <code>cvchg.ko</code> 七钩子（含免改 DTBO 5A PPS 动态探测）</td>
+      <td><strong>通用功能直接放开</strong>：<code>touchHidlTest</code> 全局/按应用触控采样率、媒体音量阶数、<code>SurfaceFlinger</code> 动态高刷恢复、1% 防超级省电、原厂内核 ZRAM 容量与算法、设备树探测型电池解容 / 真健康透视 / 9V PD 提速。<br />🔒 <em>安全硬锁：内置 <code>LZ4KDS</code> <code>.ko</code> 侧载与 <code>24811</code> 静态 TP XML 物理锁定 <code>PKR110</code>，外机自动隐藏/跳过，零跨机风险</em></td>
+    </tr>
+  </tbody>
+</table>
 
 ### 内置 5-KMI 内核模块（`cvchg.ko` · `ko_abi=10`）矩阵
 
-| 支持级别 | GKI KMI 标识 | 典型 Android / 内核代数 | 运行表现 |
-| :--- | :--- | :--- | :--- |
-| **Production（主力稳定）** | `6.6-android15-8-4k`<br />`6.12-android16-6-4k`<br />`6.12-android16-5-4k` | Android 15–17（Linux 6.6 / 6.12） | 自动匹配加载 `bin/ko/<kmi>.ko`，启用满充票抑制、阶梯末档改写、49.5°C WARM 放宽、PDO 自愈、SVOOC 协同、保护板温探针与 Hook G 免改 DTBO 5A PPS |
-| **Experimental（实验兼容）** | `6.1-android14-11-4k`<br />`6.18-android17-5-4k` | Android 14（Linux 6.1）/ Android 17（Linux 6.18） | 通过 KMI 与 `/proc/version` 双重核验及双金丝雀巡检后启用；探针不匹配时自动回退用户态 |
-| **其他 / 非标自编内核** | 其他 KMI 或关闭 `CHARGE_ENABLE` | 任意 arm64 4K 环境 | **自动 Fail-Closed 降级纯用户态**（或交还原厂），充电照常进行，WebUI 诊断页明确展示原因且不刷误报警告 |
+<table>
+  <thead>
+    <tr>
+      <th align="left">支持级别</th>
+      <th align="left">GKI KMI 标识</th>
+      <th align="left">典型 Android / 内核代数</th>
+      <th align="left">运行表现</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>Production（主力稳定）</strong></td>
+      <td><code>6.6-android15-8-4k</code><br /><code>6.12-android16-6-4k</code><br /><code>6.12-android16-5-4k</code></td>
+      <td>Android 15–17（Linux 6.6 / 6.12）</td>
+      <td>自动匹配加载 <code>bin/ko/&lt;kmi&gt;.ko</code>，启用满充票抑制、阶梯末档改写、49.5°C WARM 放宽、PDO 自愈、SVOOC 协同、保护板温探针与 Hook G 免改 DTBO 5A PPS</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><strong>Experimental（实验兼容）</strong></td>
+      <td><code>6.1-android14-11-4k</code><br /><code>6.18-android17-5-4k</code></td>
+      <td>Android 14（Linux 6.1）/ Android 17（Linux 6.18）</td>
+      <td>通过 KMI 与 <code>/proc/version</code> 双重核验及双金丝雀巡检后启用；探针不匹配时自动回退用户态</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><strong>其他 / 非标自编内核</strong></td>
+      <td>其他 KMI 或关闭 <code>CHARGE_ENABLE</code></td>
+      <td>任意 arm64 4K 环境</td>
+      <td><strong>自动 Fail-Closed 降级纯用户态</strong>（或交还原厂），充电照常进行，WebUI 诊断页明确展示原因且不刷误报警告</td>
+    </tr>
+  </tbody>
+</table>
 
 ## 安装与首次设置
 
@@ -137,13 +209,50 @@
 
 以下为首次全新安装的源码默认配置。旧版覆盖升级、安装期外部冲突自动避让以及首次向导选择均会保留或调整实际值，请以 WebUI 本机回读为准：
 
-| 功能域 | 首次默认状态 | 说明 |
-| :--- | :--- | :--- |
-| **充电接管与亮屏快充** | **默认开启** | 亮屏上限默认 `8000 mA`，免改 DTBO 5A PPS（Hook G）默认自动适配；实际功率由手机、线材与充电器共同决定 |
-| **固定 9V PD 提速 / 停充 / 夜间慢充** | **默认关闭** | 按需在「充电」页开启，不改变日常默认拔插习惯 |
-| **电池解容** | **默认开启（仅软件关机电压 `2800 mV`）** | 含 `50 mV` 低压防掉电保护与 `uvctl` 自动让渡；单独修改电量计截止电压（TERM）默认关闭 |
-| **触控采样率与媒体音量** | **触控 `360 Hz` / 音量 `30 阶`** | 检测到系统存在其他触控或音量模块时，安装期自动避让关闭本模块对应项 |
-| **ZRAM 内存压缩 / 高刷恢复 / 防超级省电** | **默认关闭（不接管）** | 按需在「功能」页开启；Ace 5 Pro 开启 ZRAM 并选 `lz4kds` 时自动完成 KSU `preinit` 侧载 |
+<table>
+  <thead>
+    <tr>
+      <th align="left">功能域</th>
+      <th align="left">首次默认状态</th>
+      <th align="left">说明</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>充电接管与亮屏快充</strong></td>
+      <td><strong>默认开启</strong></td>
+      <td>亮屏上限默认 <code>8000 mA</code>，免改 DTBO 5A PPS（Hook G）默认自动适配；实际功率由手机、线材与充电器共同决定</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><strong>固定 9V PD 提速 / 停充 / 夜间慢充</strong></td>
+      <td><strong>默认关闭</strong></td>
+      <td>按需在「充电」页开启，不改变日常默认拔插习惯</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><strong>电池解容</strong></td>
+      <td><strong>默认开启（仅软件关机电压 <code>2800 mV</code>）</strong></td>
+      <td>含 <code>50 mV</code> 低压防掉电保护与 <code>uvctl</code> 自动让渡；单独修改电量计截止电压（TERM）默认关闭</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><strong>触控采样率与媒体音量</strong></td>
+      <td><strong>触控 <code>360 Hz</code> / 音量 <code>30 阶</code></strong></td>
+      <td>检测到系统存在其他触控或音量模块时，安装期自动避让关闭本模块对应项</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><strong>ZRAM 内存压缩 / 高刷恢复 / 防超级省电</strong></td>
+      <td><strong>默认关闭（不接管）</strong></td>
+      <td>按需在「功能」页开启；Ace 5 Pro 开启 ZRAM 并选 <code>lz4kds</code> 时自动完成 KSU <code>preinit</code> 侧载</td>
+    </tr>
+  </tbody>
+</table>
 
 ## 我还需要其他项目吗？
 
@@ -161,35 +270,184 @@
 
 ## 核心功能
 
-| 分类 | 功能 | 说明 | 默认 / 适用范围 |
-| :--- | :--- | :--- | :--- |
-| 🦀 核心 | Rust 静态主控 + 5-KMI 内核 | `menghua_core` 纯 `std` 静态二进制（`aarch64-musl`，零外部 crate，`epoll` 待机零周期唤醒）搭配 5-KMI `cvchg.ko`（`ko_abi=10`）与欧加运行时设备树自动标定 | 内置 · 全系欧加 |
-| ⚡ 充电 | 闭环恒压与 SuperVOOC 协同 | UFCS / PPS / SuperVOOC 三协议闭环恒压与速度型 PI 温控（目标 30.0–49.5°C，统一 49.5°C 高温交还原厂、≤48.0°C 滞回恢复，保留 51.0°C+ 硬件过温硬杀）与过压三重锁存保护 | 默认开启 · 全系欧加 |
-| | 免改 DTBO 5A PPS（Hook G） | 原厂 3A DTBO 下运行期动态反解对齐电芯 OCP，卸载/释放即原子归位；Ace 5 Pro 实测峰值 **44.40 W / `ibat=5042 mA`** | 默认开启 · 已刷 5A DTBO 自动跳过 |
-| | 固定档 PD (9V) 有线提速 | 仅握手 `PD(6)` 且 `VBUS ≥ 8000 mV` 时受控介入 `WIRED_ICL` / `WIRED_FCC`（含三分类原厂安全选票门控，零 `.ko` 钩子，5V 电脑口绝不误介入） | 默认关闭 · 按需开启 |
-| | 亮屏快充 / 停充 / 夜间慢充 / 前台联动 | 亮屏（默认 8A）/ 息屏独立上限；70–95% 停充（PLC 旁路优先）+ 本次临时充满 100%；跨午夜夜间慢充；前台应用自动切档；本次协议互斥单选预设 | 亮屏快充默认开，其余按需 |
-| 🔋 电池 | 硅碳电池真健康体检 & 选票透视 | 独立二级页「电池全部数据」：按需解析设备树 `deep_spec,term_coeff` 与生效截止电压反推**未补偿原始健康度 / 满充容量**（新增 **A/B/C 可信分级**与 **720px 电池体检长图一键原生分享**），并列展示双电芯压差、化学容量 `Qmax`、循环扣压 `FV_DEC` 与 CSV 积分趋势；支持 20 个 Votable 节点实时选票抽屉白话结论透视 | 纯只读零后台轮询 · 探测可用即展示 |
-| | 电池解容与防超级省电 | 软件关机电压（默认 `2800 mV`，含 `50 mV` 低压防掉电事务守卫与 DDRC 联动）+ 可选电量计截止电压；1% 防超级省电双模式（`native` / `dumpsys`） | 解容默认开 · 防省电默认关 |
-| 🖥️ 显示 | 亮屏/解锁恢复超频刷新率 | 动态解析 `SurfaceFlinger` 真实模式表，息屏重亮/解锁后按可配延迟（默认 `800 ms`）多级跳板恢复超频高刷；内置外部超频守护自动让渡（`skip:external_oc_daemon`）与屏下光学指纹 LHBM 激发窗口有界避让及补踢 | 默认关闭 · 全系欧加通用 |
-| 👆 触控 | 全局与按应用触控采样率 | `touchHidlTest` 60–1000 Hz 采样率实时下发 + 按前台应用自动切换规则；Ace 5 Pro 额外支持 `24811` 防断触 XML Fail-Closed 挂载 | 默认 `360 Hz` · 全系欧加通用 |
-| 🔊 音频 | 媒体音量精细阶数 | 原厂 / 适中（30 阶）/ 均衡（50 阶）/ 自定义 5–100 阶（写 `system.prop`，重启生效） | 默认 `30 阶` · 全系通用 |
-| 🧠 内存 | 通用 ZRAM 与专属内置 `LZ4KDS` | 全系支持原厂内核 ZRAM 容量与算法切换；**一加 Ace 5 Pro（`PKR110`）专享单开关内置双变体 `LZ4KDS + SDDC` KSU `preinit` 驱动侧载**（C15 / C16 / `16.0.10.500` 混合 ABI / C17 按机内 CRC 自动选包 + **跨 ColorOS 大版本 OTA 陈旧变体开机自愈**，`sddc_stat` 去重省内存实时透视，外部独立模块活跃时 `rc=7` 自动让渡） | 默认关闭 · `LZ4KDS` 侧载锁死 `PKR110` |
-| 🎨 界面 | 五页 + 21 二级页 WebUI 与六宫格主题中心 | Schema 注册表驱动五页分级导航 + 21 个推入式二级页（新增**统一应用规则工作台**、保存前 `旧值 → 新值` Diff 预览与冲突安全单步撤销、首页事件驱动**功率变化轨迹**时间线）；默认启用 **「萤律青」** 全站渐变主题与四态动态流光电量环；「外观与主题」六宫格整合 **颜色**、**背景**、**首页卡片**、**交互手势**（Android 14+ 预测性返回、边缘横移返回、跨轴翻页、`75%–125%` 全局界面缩放）、**界面细节**与 **主题方案**；配备全站秒搜、待处理中心与自定义首页 | 内置 |
-| 📱 桌面 | 「萤律」APK（`V2.6.0`）六大原生能力 | WebUI 设置页一键装卸桌面入口；桌面 `2×2` `updatePeriodMillis=0` 零耗电状态小组件；桌面长按图标 `App Shortcuts`；下拉「萤律充电」防连点快捷磁贴；插电双动态按钮 + 停充进度条 + 简洁/详细双态常驻通知；拔线一行静音快充小战报；纯原生 `TempoShareProvider` 诊断包与电池体检长图 PNG 系统分享（`shareImageBase64`）及本机应用真实彩色图标 | 可选安装 · 模块包已内置 |
-| 🩺 诊断 | 全端归属 / 多会话对比 / 预览式脱敏采证 | 8 大子系统**全端接管归属总表**、7 项**升级前资产自检**、本地存储留存预算与自动清理；充电曲线自动事件书签、80 字用户备注与 **2–3 份会话重叠电量叠加对比**；`adv_info` 握手阻抗与六大冲突域扫描；一键脱敏 `.tar.gz` 诊断包支持导出前清单预览、可选 `--no-csv` 与双重脱敏问题复现模板（`00_repro_note.txt`） | 内置 |
+<table>
+  <thead>
+    <tr>
+      <th align="left">分类</th>
+      <th align="left">功能</th>
+      <th align="left">说明</th>
+      <th align="left">默认 / 适用范围</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>🦀 核心</td>
+      <td>Rust 静态主控 + 5-KMI 内核</td>
+      <td><code>menghua_core</code> 纯 <code>std</code> 静态二进制（<code>aarch64-musl</code>，零外部 crate，<code>epoll</code> 待机零周期唤醒）搭配 5-KMI <code>cvchg.ko</code>（<code>ko_abi=10</code>）与欧加运行时设备树自动标定</td>
+      <td>内置 · 全系欧加</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>⚡ 充电</td>
+      <td>闭环恒压与 SuperVOOC 协同</td>
+      <td>UFCS / PPS / SuperVOOC 三协议闭环恒压与速度型 PI 温控（目标 30.0–49.5°C，统一 49.5°C 高温交还原厂、≤48.0°C 滞回恢复，保留 51.0°C+ 硬件过温硬杀）与过压三重锁存保护</td>
+      <td>默认开启 · 全系欧加</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td></td>
+      <td>免改 DTBO 5A PPS（Hook G）</td>
+      <td>原厂 3A DTBO 下运行期动态反解对齐电芯 OCP，卸载/释放即原子归位；Ace 5 Pro 实测峰值 <strong>44.40 W / <code>ibat=5042 mA</code></strong></td>
+      <td>默认开启 · 已刷 5A DTBO 自动跳过</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td></td>
+      <td>固定档 PD (9V) 有线提速</td>
+      <td>仅握手 <code>PD(6)</code> 且 <code>VBUS ≥ 8000 mV</code> 时受控介入 <code>WIRED_ICL</code> / <code>WIRED_FCC</code>（含三分类原厂安全选票门控，零 <code>.ko</code> 钩子，5V 电脑口绝不误介入）</td>
+      <td>默认关闭 · 按需开启</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td></td>
+      <td>亮屏快充 / 停充 / 夜间慢充 / 前台联动</td>
+      <td>亮屏（默认 8A）/ 息屏独立上限；70–95% 停充（PLC 旁路优先）+ 本次临时充满 100%；跨午夜夜间慢充；前台应用自动切档；本次协议互斥单选预设</td>
+      <td>亮屏快充默认开，其余按需</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>🔋 电池</td>
+      <td>硅碳电池真健康体检 &amp; 选票透视</td>
+      <td>独立二级页「电池全部数据」：按需解析设备树 <code>deep_spec,term_coeff</code> 与生效截止电压反推<strong>未补偿原始健康度 / 满充容量</strong>（新增 <strong>A/B/C 可信分级</strong>与 <strong>720px 电池体检长图一键原生分享</strong>），并列展示双电芯压差、化学容量 <code>Qmax</code>、循环扣压 <code>FV_DEC</code> 与 CSV 积分趋势；支持 20 个 Votable 节点实时选票抽屉白话结论透视</td>
+      <td>纯只读零后台轮询 · 探测可用即展示</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td></td>
+      <td>电池解容与防超级省电</td>
+      <td>软件关机电压（默认 <code>2800 mV</code>，含 <code>50 mV</code> 低压防掉电事务守卫与 DDRC 联动）+ 可选电量计截止电压；1% 防超级省电双模式（<code>native</code> / <code>dumpsys</code>）</td>
+      <td>解容默认开 · 防省电默认关</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>🖥️ 显示</td>
+      <td>亮屏/解锁恢复超频刷新率</td>
+      <td>动态解析 <code>SurfaceFlinger</code> 真实模式表，息屏重亮/解锁后按可配延迟（默认 <code>800 ms</code>）多级跳板恢复超频高刷；内置外部超频守护自动让渡（<code>skip:external_oc_daemon</code>）与屏下光学指纹 LHBM 激发窗口有界避让及补踢</td>
+      <td>默认关闭 · 全系欧加通用</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>👆 触控</td>
+      <td>全局与按应用触控采样率</td>
+      <td><code>touchHidlTest</code> 60–1000 Hz 采样率实时下发 + 按前台应用自动切换规则；Ace 5 Pro 额外支持 <code>24811</code> 防断触 XML Fail-Closed 挂载</td>
+      <td>默认 <code>360 Hz</code> · 全系欧加通用</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>🔊 音频</td>
+      <td>媒体音量精细阶数</td>
+      <td>原厂 / 适中（30 阶）/ 均衡（50 阶）/ 自定义 5–100 阶（写 <code>system.prop</code>，重启生效）</td>
+      <td>默认 <code>30 阶</code> · 全系通用</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>🧠 内存</td>
+      <td>通用 ZRAM 与专属内置 <code>LZ4KDS</code></td>
+      <td>全系支持原厂内核 ZRAM 容量与算法切换；<strong>一加 Ace 5 Pro（<code>PKR110</code>）专享单开关内置双变体 <code>LZ4KDS + SDDC</code> KSU <code>preinit</code> 驱动侧载</strong>（C15 / C16 / <code>16.0.10.500</code> 混合 ABI / C17 按机内 CRC 自动选包 + <strong>跨 ColorOS 大版本 OTA 陈旧变体开机自愈</strong>，<code>sddc_stat</code> 去重省内存实时透视，外部独立模块活跃时 <code>rc=7</code> 自动让渡）</td>
+      <td>默认关闭 · <code>LZ4KDS</code> 侧载锁死 <code>PKR110</code></td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>🎨 界面</td>
+      <td>五页 + 21 二级页 WebUI 与六宫格主题中心</td>
+      <td>Schema 注册表驱动五页分级导航 + 21 个推入式二级页（新增<strong>统一应用规则工作台</strong>、保存前 <code>旧值 → 新值</code> Diff 预览与冲突安全单步撤销、首页事件驱动<strong>功率变化轨迹</strong>时间线）；默认启用 <strong>「萤律青」</strong> 全站渐变主题与四态动态流光电量环；「外观与主题」六宫格整合 <strong>颜色</strong>、<strong>背景</strong>、<strong>首页卡片</strong>、<strong>交互手势</strong>（Android 14+ 预测性返回、边缘横移返回、跨轴翻页、<code>75%–125%</code> 全局界面缩放）、<strong>界面细节</strong>与 <strong>主题方案</strong>；配备全站秒搜、待处理中心与自定义首页</td>
+      <td>内置</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>📱 桌面</td>
+      <td>「萤律」APK（<code>V2.6.0</code>）六大原生能力</td>
+      <td>WebUI 设置页一键装卸桌面入口；桌面 <code>2×2</code> <code>updatePeriodMillis=0</code> 零耗电状态小组件；桌面长按图标 <code>App Shortcuts</code>；下拉「萤律充电」防连点快捷磁贴；插电双动态按钮 + 停充进度条 + 简洁/详细双态常驻通知；拔线一行静音快充小战报；纯原生 <code>TempoShareProvider</code> 诊断包与电池体检长图 PNG 系统分享（<code>shareImageBase64</code>）及本机应用真实彩色图标</td>
+      <td>可选安装 · 模块包已内置</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>🩺 诊断</td>
+      <td>全端归属 / 多会话对比 / 预览式脱敏采证</td>
+      <td>8 大子系统<strong>全端接管归属总表</strong>、7 项<strong>升级前资产自检</strong>、本地存储留存预算与自动清理；充电曲线自动事件书签、80 字用户备注与 <strong>2–3 份会话重叠电量叠加对比</strong>；<code>adv_info</code> 握手阻抗与六大冲突域扫描；一键脱敏 <code>.tar.gz</code> 诊断包支持导出前清单预览、可选 <code>--no-csv</code> 与双重脱敏问题复现模板（<code>00_repro_note.txt</code>）</td>
+      <td>内置</td>
+    </tr>
+  </tbody>
+</table>
 
 ## 5A PPS 路线对比（仅 Ace 5 Pro）
 
 一加 Ace 5 Pro（`PKR110`）用户不确定该直接用内置免改 DTBO 补丁，还是搭配 **萤律 DTBO** 刷配套修改版 DTBO？按需对照：
 
-| 对比维度 | 原厂 3A DTBO + 内置 Hook G（`PPS_55W_KO_ENABLE=1`） | 配套 [**萤律 DTBO**（`ace5pro-dtbo-tweaker`）](https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker) 修改版 5A DTBO |
-| :--- | :--- | :--- |
-| **是否修改系统分区** | ❌ **免改分区**（纯运行期内核钩子，卸载/关闭即原子归位） | ⚠️ 需刷写 `dtbo` 分区（解锁态免禁 AVB，**刷后严禁回锁 BL**） |
-| **PKR110 实测表现** | 峰值 **44.40 W / `ibat=5042 mA`**，释放归位 `4400 mA` | 5A / 约 55W 硬件满血上限，阶梯叠加约 +3W 额外增益 |
-| **公版 UFCS 7A / 刷新率超频** | ❌ 不包含（维持原厂 DTBO 档位） | ✅ **一并解锁**公版 UFCS 7A、SuperVOOC 阶梯与双模式刷新率超频（标准 ≤144Hz / 超限 AD296 真物理 218Hz） |
-| **系统 OTA 后维护成本** | ✅ 同 KMI 下无需补刷任何镜像 | ⚠️ 系统 OTA 覆盖 `dtbo` 后需用萤律 DTBO 重新生成刷入（主模块开机自检支持一键互跳） |
-| **自动避让机制** | 检测到已刷 5A DTBO 时 WebUI 自动标注跳过、内核**零重复写入** | 与梦华萤律闭环温控、过压保护及高刷跳板恢复无缝双向协同 |
-| **推荐人群** | **绝大多数用户首选**：不动分区、零刷机风险直接用 5A PPS | 同时需要公版 UFCS 7A 或屏幕刷新率超频的 Ace 5 Pro 进阶玩家 |
+<table>
+  <thead>
+    <tr>
+      <th align="left">对比维度</th>
+      <th align="left">原厂 3A DTBO + 内置 Hook G（<code>PPS_55W_KO_ENABLE=1</code>）</th>
+      <th align="left">配套 <a href="https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker"><strong>萤律 DTBO</strong>（<code>ace5pro-dtbo-tweaker</code>）</a> 修改版 5A DTBO</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>是否修改系统分区</strong></td>
+      <td>❌ <strong>免改分区</strong>（纯运行期内核钩子，卸载/关闭即原子归位）</td>
+      <td>⚠️ 需刷写 <code>dtbo</code> 分区（解锁态免禁 AVB，<strong>刷后严禁回锁 BL</strong>）</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><strong>PKR110 实测表现</strong></td>
+      <td>峰值 <strong>44.40 W / <code>ibat=5042 mA</code></strong>，释放归位 <code>4400 mA</code></td>
+      <td>5A / 约 55W 硬件满血上限，阶梯叠加约 +3W 额外增益</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><strong>公版 UFCS 7A / 刷新率超频</strong></td>
+      <td>❌ 不包含（维持原厂 DTBO 档位）</td>
+      <td>✅ <strong>一并解锁</strong>公版 UFCS 7A、SuperVOOC 阶梯与双模式刷新率超频（标准 ≤144Hz / 超限 AD296 真物理 218Hz）</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><strong>系统 OTA 后维护成本</strong></td>
+      <td>✅ 同 KMI 下无需补刷任何镜像</td>
+      <td>⚠️ 系统 OTA 覆盖 <code>dtbo</code> 后需用萤律 DTBO 重新生成刷入（主模块开机自检支持一键互跳）</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><strong>自动避让机制</strong></td>
+      <td>检测到已刷 5A DTBO 时 WebUI 自动标注跳过、内核<strong>零重复写入</strong></td>
+      <td>与梦华萤律闭环温控、过压保护及高刷跳板恢复无缝双向协同</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><strong>推荐人群</strong></td>
+      <td><strong>绝大多数用户首选</strong>：不动分区、零刷机风险直接用 5A PPS</td>
+      <td>同时需要公版 UFCS 7A 或屏幕刷新率超频的 Ace 5 Pro 进阶玩家</td>
+    </tr>
+  </tbody>
+</table>
 
 ## 系统架构
 
@@ -211,18 +469,74 @@ flowchart LR
 <details>
 <summary><b>点击展开：常见问题排查（FAQ）</b></summary>
 
-| 问题 | 简答 |
-| :--- | :--- |
-| 除一加 Ace 5 Pro 外的其他一加 / OPPO / 真我机型能用吗？ | 可以。`V3.5.0` 起已内置 **5-KMI `cvchg.ko`（GKI 6.1 / 6.6 / 6.12 / 6.18）** 与欧加 54+ 机型运行时设备树自动标定，充电控流、免改 DTBO 5A PPS（兼容驱动下）、触控采样率、音量阶数、动态高刷恢复、1% 防超级省电、通用 ZRAM、探测型解容与真健康透视均可通用；唯独**内置 `LZ4KDS` 驱动侧载**与 **`24811` TP XML** 物理锁定 Ace 5 Pro（`PKR110`），外机自动隐藏跳过，确保安全。 |
-| 从旧版「梦华 Ace 5 Pro 工具箱」升级需要卸载旧版吗？ | **不需要**。直接刷入新版 `menghua-tempo-<版本>.zip` 重启，安装脚本会自动把旧目录 `menghua_ace5pro` 的配置、触控/充电规则、日志和自定义壁纸无损搬迁到 `menghua_tempo`，并自动卸载旧包名桌面壳 `com.menghua.ace5pro`（新「萤律」App 也会自动继承旧壳通知/磁贴偏好）。 |
-| 会和上游 `op13-cvchg` 或 byby 的电池模块冲突吗？ | 会。本模块与 `op13-cvchg` 内核模块名均为 `cvchg`，与各类充电/温控模块同样操作 `oplus-votable`，请严格二选一，切勿同时启用。 |
-| 开启模块的「自定义停充」后，需要关闭系统自带的「智能充电保护」和「自定义充电上限」吗？「优先旁路」是什么意思？ | **建议把系统这两个开关都关掉，统一交给模块管理**。虽然同时开不会引发危险故障（不同于双开充电 Root 模块），但底层限制取交集（谁阈值低谁先停）——例如模块设 `90%` 停充而系统开了「智能充电保护」，夜间系统仍会在 `80%` 提前截停，甚至拦住模块的「本次临时充满 100%」。另外，停充模式中的「优先旁路（`plc_or_suspend`）」指**到达阈值时若系统恰好在跑游戏 PLC 旁路直供则保留旁路不断供，日常待机未激活 PLC 时则走 `mmi_charging_enable=0` 安全暂停充电**（并非在普通待机时强开硬件 PLC）。 |
-| 玩游戏时 ColorOS 游戏助手自带「旁路供电」，还需要同时开模块的「前台应用联动充电」吗？ | **按使用场景选即可，即使同时开启也不会打架**。游戏助手触发的是欧加**原生硬件级 PLC 旁路直供**（电源按主板功耗直供、电池接近零充放），模块每拍检测到系统 PLC 激活会自动进入 `PLC_BYPASS_HOLD` 100% 让位，退游戏后平滑恢复快充。若你**只在主流游戏里用旁路**，直接用游戏助手自带旁路体验最佳；若想给**刷视频、看直播、导航、视频通话等非游戏应用**也按前后台全自动切档控温、限流或暂停充电（低于底线电量自动回充），再开启模块的前台应用联动。 |
-| 关掉「充电接管总开关」后，ZRAM、触控、高刷还会生效吗？ | 会正常生效。关闭 `CHARGE_ENABLE` 仅卸载 `cvchg.ko`、释放全部充电节点并将主页充电/KO 告警 100% 静默免打扰；其余独立系统功能按各自开关独立运行。 |
-| 内置 `lz4kds` ZRAM 会和独立 `ace5pro-lz4kds-zram` 模块打架吗？跨 ColorOS 大版本升级怎么办？ | 不会打架。安装包根目录绝不含 `preinit/` 且默认关闭；仅在 Ace 5 Pro（`PKR110`）开启 ZRAM 选 `lz4kds`/`lz4kd` 且通过门禁时写入 KSU `preinit`，检测到外部独立 `lz4kds` 模块活跃会自动让渡（`ZRAM_APPLY_RC=7`）。若从 ColorOS 16 跨版本 OTA 升级到 ColorOS 17，`V3.5.0` 开机服务会自动检测陈旧 `c16.ko` 并原子替换为 `c17.ko` 刷新 `ksud initrc`，再重启一次即可恢复生效。 |
-| 电池详情里的「未补偿原始健康度」为什么比系统设置里低？ | 欧加部分硅碳电池机型在设备树配了 `deep_spec,term_coeff` 截止电压补偿系数，会在底层把表显 SOH 往上补偿并封顶 `100%`。本模块按内核整数规则只读反推未补偿前的真实容量与健康度；若你开启了解容且截止电压低于起算档（如 `2800 mV < 3000 mV`），会自动按零偏移展示，绝不误扣。 |
-| 80% 以后充电变慢，或者低温下电流回落是模块限流吗？ | 正常电化学保护现象。进入恒压（CV）阶段后电流会自然收窄，85% 后模块只降不升；低温下电芯内阻升高、端压提前触达恒压点也会自然降流。你可随时点击首页限流条右侧「查看选票」确认当前究竟是模块控温还是原厂电量计投票限流。 |
-| 日志和诊断包在哪里，反馈问题需要附什么？ | 可直接在 WebUI「诊断 → 日志与维护」点击 **「导出脱敏诊断包」**（自动打包至 `/sdcard/Download/` 并支持「萤律」App 一键系统分享，已对序列号/账号/第三方隐私应用包名做全量脱敏），或在议题中附上机型、系统版本、`uname -r`、操作步骤与 `/data/adb/modules/menghua_tempo/logs/menghua_tempo.log`。 |
+<table>
+  <thead>
+    <tr>
+      <th align="left">问题</th>
+      <th align="left">简答</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>除一加 Ace 5 Pro 外的其他一加 / OPPO / 真我机型能用吗？</td>
+      <td>可以。<code>V3.5.0</code> 起已内置 <strong>5-KMI <code>cvchg.ko</code>（GKI 6.1 / 6.6 / 6.12 / 6.18）</strong> 与欧加 54+ 机型运行时设备树自动标定，充电控流、免改 DTBO 5A PPS（兼容驱动下）、触控采样率、音量阶数、动态高刷恢复、1% 防超级省电、通用 ZRAM、探测型解容与真健康透视均可通用；唯独<strong>内置 <code>LZ4KDS</code> 驱动侧载</strong>与 <strong><code>24811</code> TP XML</strong> 物理锁定 Ace 5 Pro（<code>PKR110</code>），外机自动隐藏跳过，确保安全。</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>从旧版「梦华 Ace 5 Pro 工具箱」升级需要卸载旧版吗？</td>
+      <td><strong>不需要</strong>。直接刷入新版 <code>menghua-tempo-&lt;版本&gt;.zip</code> 重启，安装脚本会自动把旧目录 <code>menghua_ace5pro</code> 的配置、触控/充电规则、日志和自定义壁纸无损搬迁到 <code>menghua_tempo</code>，并自动卸载旧包名桌面壳 <code>com.menghua.ace5pro</code>（新「萤律」App 也会自动继承旧壳通知/磁贴偏好）。</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>会和上游 <code>op13-cvchg</code> 或 byby 的电池模块冲突吗？</td>
+      <td>会。本模块与 <code>op13-cvchg</code> 内核模块名均为 <code>cvchg</code>，与各类充电/温控模块同样操作 <code>oplus-votable</code>，请严格二选一，切勿同时启用。</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>开启模块的「自定义停充」后，需要关闭系统自带的「智能充电保护」和「自定义充电上限」吗？「优先旁路」是什么意思？</td>
+      <td><strong>建议把系统这两个开关都关掉，统一交给模块管理</strong>。虽然同时开不会引发危险故障（不同于双开充电 Root 模块），但底层限制取交集（谁阈值低谁先停）——例如模块设 <code>90%</code> 停充而系统开了「智能充电保护」，夜间系统仍会在 <code>80%</code> 提前截停，甚至拦住模块的「本次临时充满 100%」。另外，停充模式中的「优先旁路（<code>plc_or_suspend</code>）」指<strong>到达阈值时若系统恰好在跑游戏 PLC 旁路直供则保留旁路不断供，日常待机未激活 PLC 时则走 <code>mmi_charging_enable=0</code> 安全暂停充电</strong>（并非在普通待机时强开硬件 PLC）。</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>玩游戏时 ColorOS 游戏助手自带「旁路供电」，还需要同时开模块的「前台应用联动充电」吗？</td>
+      <td><strong>按使用场景选即可，即使同时开启也不会打架</strong>。游戏助手触发的是欧加<strong>原生硬件级 PLC 旁路直供</strong>（电源按主板功耗直供、电池接近零充放），模块每拍检测到系统 PLC 激活会自动进入 <code>PLC_BYPASS_HOLD</code> 100% 让位，退游戏后平滑恢复快充。若你<strong>只在主流游戏里用旁路</strong>，直接用游戏助手自带旁路体验最佳；若想给<strong>刷视频、看直播、导航、视频通话等非游戏应用</strong>也按前后台全自动切档控温、限流或暂停充电（低于底线电量自动回充），再开启模块的前台应用联动。</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>关掉「充电接管总开关」后，ZRAM、触控、高刷还会生效吗？</td>
+      <td>会正常生效。关闭 <code>CHARGE_ENABLE</code> 仅卸载 <code>cvchg.ko</code>、释放全部充电节点并将主页充电/KO 告警 100% 静默免打扰；其余独立系统功能按各自开关独立运行。</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>内置 <code>lz4kds</code> ZRAM 会和独立 <code>ace5pro-lz4kds-zram</code> 模块打架吗？跨 ColorOS 大版本升级怎么办？</td>
+      <td>不会打架。安装包根目录绝不含 <code>preinit/</code> 且默认关闭；仅在 Ace 5 Pro（<code>PKR110</code>）开启 ZRAM 选 <code>lz4kds</code>/<code>lz4kd</code> 且通过门禁时写入 KSU <code>preinit</code>，检测到外部独立 <code>lz4kds</code> 模块活跃会自动让渡（<code>ZRAM_APPLY_RC=7</code>）。若从 ColorOS 16 跨版本 OTA 升级到 ColorOS 17，<code>V3.5.0</code> 开机服务会自动检测陈旧 <code>c16.ko</code> 并原子替换为 <code>c17.ko</code> 刷新 <code>ksud initrc</code>，再重启一次即可恢复生效。</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>电池详情里的「未补偿原始健康度」为什么比系统设置里低？</td>
+      <td>欧加部分硅碳电池机型在设备树配了 <code>deep_spec,term_coeff</code> 截止电压补偿系数，会在底层把表显 SOH 往上补偿并封顶 <code>100%</code>。本模块按内核整数规则只读反推未补偿前的真实容量与健康度；若你开启了解容且截止电压低于起算档（如 <code>2800 mV &lt; 3000 mV</code>），会自动按零偏移展示，绝不误扣。</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>80% 以后充电变慢，或者低温下电流回落是模块限流吗？</td>
+      <td>正常电化学保护现象。进入恒压（CV）阶段后电流会自然收窄，85% 后模块只降不升；低温下电芯内阻升高、端压提前触达恒压点也会自然降流。你可随时点击首页限流条右侧「查看选票」确认当前究竟是模块控温还是原厂电量计投票限流。</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td>日志和诊断包在哪里，反馈问题需要附什么？</td>
+      <td>可直接在 WebUI「诊断 → 日志与维护」点击 <strong>「导出脱敏诊断包」</strong>（自动打包至 <code>/sdcard/Download/</code> 并支持「萤律」App 一键系统分享，已对序列号/账号/第三方隐私应用包名做全量脱敏），或在议题中附上机型、系统版本、<code>uname -r</code>、操作步骤与 <code>/data/adb/modules/menghua_tempo/logs/menghua_tempo.log</code>。</td>
+    </tr>
+  </tbody>
+</table>
 
 </details>
 
@@ -231,31 +545,176 @@ flowchart LR
 
 WebUI 修改后 1–2 秒内由 `inotify` 事件驱动即时热重载；协议开关变更需重新拔插充电器生效。
 
-| 键名 | 默认 | 说明 |
-| :--- | :--- | :--- |
-| `CHARGE_ENABLE` | `1` | 充电接管总开关（`0` 时热释放全部充电节点、卸载 `cvchg.ko` 并静默充电告警，独立功能保留） |
-| `PPS_5A_ENABLE` | `1` | 允许 5A PPS 上限；`0` 封顶 `3000 mA` |
-| `PPS_55W_KO_ENABLE` | `1` | 免改 DTBO 5A PPS 内核 Hook G 开关（已刷 5A DTBO 自动跳过） |
-| `PD_WIRED_BOOST_ENABLE` | `0` | 固定档 PD (9V) 有线提速开关（默认关闭；仅握手 `PD(6)` 且 `≥8000 mV` 介入，零 `.ko` 钩子） |
-| `PD_WIRED_ICL_MA` / `PD_WIRED_FCC_MA` | `2200` / `2200` | 固定档 PD 提速输入端上限（`1000–3000 mA`）/ 电池端上限（`1000–4500 mA`） |
-| `PPS_CAP_MAX` / `UFCS_CAP_MAX` / `SVOOC_CAP_MAX` | `5000` / `13700` / `9100` | 各协议请求电流上限（mA；外机自动按运行时设备树标定边界安全钳制） |
-| `SETPOINT` / `PPS_SETPOINT` | `4560` / `4550` | 恒压目标（单芯等效 mV，外机自动按设备树 `vbat_full_mv` 对齐） |
-| `THERMAL_TARGET` | `500` | 温控目标（`0.1°C`，有效范围 `30.0–49.5°C`，运行期上限钳制 `49.5°C`） |
-| `ENGAGE_MAX_TEMP` / `ENGAGE_RESUME_TEMP` | `495` / `480` | 统一高温交还原厂（`49.5°C`）/ 滞回恢复门限（`48.0°C`） |
-| `BRIGHT_SCREEN_CAP_ENABLE` | `1` | 亮屏快充开关（默认开启） |
-| `BRIGHT_SCREEN_CAP_MAX` / `SCREEN_OFF_CAP_MAX` | `8000` / `13700` | 亮屏 / 息屏电流上限（mA） |
-| `CHARGE_LIMIT_ENABLE` / `_SOC` / `_HYST` / `_MODE` | `0` / `85` / `3` / `plc_or_suspend` | 自定义停充开关 / 目标电量（`70–95%`）/ 回差（`1–10%`）/ PLC 旁路优先模式 |
-| `NIGHT_MODE_ENABLE` / `_START_HM` / `_END_HM` / `NIGHT_HOLD_SOC` | `0` / `23:00` / `07:00` / `0` | 分时段 / 夜间慢充时间窗与夜间暂缓停充上限（`0`=关闭，`70–95%` 时段内达标暂停、到结束时间自动放开起床前充满） |
-| `SHELL_TEMP_INJECT` / `SHELL_TEMP_INJECT_VAL` | `1` / `360` | 三路（`shell_back/front/frame`）门控壳温智能护航（`36.0°C`；电芯升温或外壳 `≥40.0°C` 触发，自动对 `Extreme GT AB` 低温让渡并在高电芯温度托底防 `15°C` 温差断充） |
-| `APP_CHARGE_ENABLE` | `0` | 前台应用联动充电策略开关（按应用配置 `default` / `gentle` / `cap` / `bypass`） |
-| `SHUTDOWN_ENABLE` / `GAUGE_SHUTDOWN_VOLTAGE` | `1` / `2800` | 电池解容开关与软件关机电压（`2600–3100 mV`，含 `50 mV` 低压保护） |
-| `SHUTDOWN_TERM_ENABLE` / `GAUGE_TERM_VOLTAGE` | `0` / `2800` | 高级：同时修改电量计截止电压（默认关闭） |
-| `LOW_BATT_HOLD_ENABLE` / `_MODE` | `0` / `native` | 1% 防超级省电开关与模式（`native` / `dumpsys`） |
-| `DISPLAY_OC_RESTORE_ENABLE` / `_TARGET_HZ` / `_DELAY_MS` | `0` / `0` / `800` | 亮屏/解锁自动跳板恢复超频高刷开关 / 目标频率（`0`=自动取最高档）/ 避指纹延迟 |
-| `TOUCH_ENABLE` / `TOUCH_RATE` | `1` / `360` | 触控采样率开关与全局基准档位（`60–1000 Hz`） |
-| `MEDIA_VOLUME_STEPS` | `30` | 媒体音量阶数（`0`=原厂默认 15 阶，`5–100` 可调） |
-| `ZRAM_ENABLE` / `ZRAM_ALGO` | `0` / `zstd` | ZRAM 开关与压缩算法（Ace 5 Pro 选 `lz4kds`/`lz4kd` 自动联动 KSU `preinit` 侧载） |
-| `CSV_MAX_FILES` / `LOG_BUDGET_MB` | `60` / `20` | 历史充电 CSV 最多保留份数（`10–500`）与本地日志+CSV+导出包空间总预算（`5–200 MiB`，仅统计托管文件） |
+<table>
+  <thead>
+    <tr>
+      <th align="left">键名</th>
+      <th align="left">默认</th>
+      <th align="left">说明</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>CHARGE_ENABLE</code></td>
+      <td><code>1</code></td>
+      <td>充电接管总开关（<code>0</code> 时热释放全部充电节点、卸载 <code>cvchg.ko</code> 并静默充电告警，独立功能保留）</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>PPS_5A_ENABLE</code></td>
+      <td><code>1</code></td>
+      <td>允许 5A PPS 上限；<code>0</code> 封顶 <code>3000 mA</code></td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>PPS_55W_KO_ENABLE</code></td>
+      <td><code>1</code></td>
+      <td>免改 DTBO 5A PPS 内核 Hook G 开关（已刷 5A DTBO 自动跳过）</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>PD_WIRED_BOOST_ENABLE</code></td>
+      <td><code>0</code></td>
+      <td>固定档 PD (9V) 有线提速开关（默认关闭；仅握手 <code>PD(6)</code> 且 <code>≥8000 mV</code> 介入，零 <code>.ko</code> 钩子）</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>PD_WIRED_ICL_MA</code> / <code>PD_WIRED_FCC_MA</code></td>
+      <td><code>2200</code> / <code>2200</code></td>
+      <td>固定档 PD 提速输入端上限（<code>1000–3000 mA</code>）/ 电池端上限（<code>1000–4500 mA</code>）</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>PPS_CAP_MAX</code> / <code>UFCS_CAP_MAX</code> / <code>SVOOC_CAP_MAX</code></td>
+      <td><code>5000</code> / <code>13700</code> / <code>9100</code></td>
+      <td>各协议请求电流上限（mA；外机自动按运行时设备树标定边界安全钳制）</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>SETPOINT</code> / <code>PPS_SETPOINT</code></td>
+      <td><code>4560</code> / <code>4550</code></td>
+      <td>恒压目标（单芯等效 mV，外机自动按设备树 <code>vbat_full_mv</code> 对齐）</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>THERMAL_TARGET</code></td>
+      <td><code>500</code></td>
+      <td>温控目标（<code>0.1°C</code>，有效范围 <code>30.0–49.5°C</code>，运行期上限钳制 <code>49.5°C</code>）</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>ENGAGE_MAX_TEMP</code> / <code>ENGAGE_RESUME_TEMP</code></td>
+      <td><code>495</code> / <code>480</code></td>
+      <td>统一高温交还原厂（<code>49.5°C</code>）/ 滞回恢复门限（<code>48.0°C</code>）</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>BRIGHT_SCREEN_CAP_ENABLE</code></td>
+      <td><code>1</code></td>
+      <td>亮屏快充开关（默认开启）</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>BRIGHT_SCREEN_CAP_MAX</code> / <code>SCREEN_OFF_CAP_MAX</code></td>
+      <td><code>8000</code> / <code>13700</code></td>
+      <td>亮屏 / 息屏电流上限（mA）</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>CHARGE_LIMIT_ENABLE</code> / <code>_SOC</code> / <code>_HYST</code> / <code>_MODE</code></td>
+      <td><code>0</code> / <code>85</code> / <code>3</code> / <code>plc_or_suspend</code></td>
+      <td>自定义停充开关 / 目标电量（<code>70–95%</code>）/ 回差（<code>1–10%</code>）/ PLC 旁路优先模式</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>NIGHT_MODE_ENABLE</code> / <code>_START_HM</code> / <code>_END_HM</code> / <code>NIGHT_HOLD_SOC</code></td>
+      <td><code>0</code> / <code>23:00</code> / <code>07:00</code> / <code>0</code></td>
+      <td>分时段 / 夜间慢充时间窗与夜间暂缓停充上限（<code>0</code>=关闭，<code>70–95%</code> 时段内达标暂停、到结束时间自动放开起床前充满）</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>SHELL_TEMP_INJECT</code> / <code>SHELL_TEMP_INJECT_VAL</code></td>
+      <td><code>1</code> / <code>360</code></td>
+      <td>三路（<code>shell_back/front/frame</code>）门控壳温智能护航（<code>36.0°C</code>；电芯升温或外壳 <code>≥40.0°C</code> 触发，自动对 <code>Extreme GT AB</code> 低温让渡并在高电芯温度托底防 <code>15°C</code> 温差断充）</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>APP_CHARGE_ENABLE</code></td>
+      <td><code>0</code></td>
+      <td>前台应用联动充电策略开关（按应用配置 <code>default</code> / <code>gentle</code> / <code>cap</code> / <code>bypass</code>）</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>SHUTDOWN_ENABLE</code> / <code>GAUGE_SHUTDOWN_VOLTAGE</code></td>
+      <td><code>1</code> / <code>2800</code></td>
+      <td>电池解容开关与软件关机电压（<code>2600–3100 mV</code>，含 <code>50 mV</code> 低压保护）</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>SHUTDOWN_TERM_ENABLE</code> / <code>GAUGE_TERM_VOLTAGE</code></td>
+      <td><code>0</code> / <code>2800</code></td>
+      <td>高级：同时修改电量计截止电压（默认关闭）</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>LOW_BATT_HOLD_ENABLE</code> / <code>_MODE</code></td>
+      <td><code>0</code> / <code>native</code></td>
+      <td>1% 防超级省电开关与模式（<code>native</code> / <code>dumpsys</code>）</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>DISPLAY_OC_RESTORE_ENABLE</code> / <code>_TARGET_HZ</code> / <code>_DELAY_MS</code></td>
+      <td><code>0</code> / <code>0</code> / <code>800</code></td>
+      <td>亮屏/解锁自动跳板恢复超频高刷开关 / 目标频率（<code>0</code>=自动取最高档）/ 避指纹延迟</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>TOUCH_ENABLE</code> / <code>TOUCH_RATE</code></td>
+      <td><code>1</code> / <code>360</code></td>
+      <td>触控采样率开关与全局基准档位（<code>60–1000 Hz</code>）</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>MEDIA_VOLUME_STEPS</code></td>
+      <td><code>30</code></td>
+      <td>媒体音量阶数（<code>0</code>=原厂默认 15 阶，<code>5–100</code> 可调）</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>ZRAM_ENABLE</code> / <code>ZRAM_ALGO</code></td>
+      <td><code>0</code> / <code>zstd</code></td>
+      <td>ZRAM 开关与压缩算法（Ace 5 Pro 选 <code>lz4kds</code>/<code>lz4kd</code> 自动联动 KSU <code>preinit</code> 侧载）</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><code>CSV_MAX_FILES</code> / <code>LOG_BUDGET_MB</code></td>
+      <td><code>60</code> / <code>20</code></td>
+      <td>历史充电 CSV 最多保留份数（<code>10–500</code>）与本地日志+CSV+导出包空间总预算（<code>5–200 MiB</code>，仅统计托管文件）</td>
+    </tr>
+  </tbody>
+</table>
 
 </details>
 
@@ -295,14 +754,57 @@ WebUI 修改后 1–2 秒内由 `inotify` 事件驱动即时热重载；协议�
 
 生态开源仓库分工一览（按需选择不踩坑）：
 
-| 仓库 | 定位与适用机型 | 说明 / 协作与互斥规则 |
-| :--- | :--- | :--- |
-| [**`menghua-tempo`**](https://github.com/Menghua-ovo/menghua-tempo)（本仓） | **主力综合入口**<br />欧加系通用 · Ace 5 Pro 深度定制 | **梦华萤律**（原梦华 Ace 5 Pro 工具箱）：Rust 静态主控 + 5-KMI `cvchg.ko` + `5+20` 页 WebUI 与「萤律」APK；日常控充、真健康透视、高刷恢复、触控/音量/解容与 Ace 5 Pro 内置单开关 `LZ4KDS` 一站式入口 |
-| [**`ace5pro-dtbo-tweaker`**](https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker) | **进阶离线分区工具 · 萤律 DTBO**<br />仅一加 Ace 5 Pro（`PKR110`） | **萤律 DTBO**：硬件级修改 DTBO 解锁满血 5A PPS 阶梯、公版 UFCS 7A、SuperVOOC 阶梯与双模式刷新率超频（标准 ≤144Hz 免守护 / 超限 AD296 真物理 218Hz），免禁 AVB、支持 OTA 提取。**日常非必装**，与本仓双向协同；**刷后严禁回锁 BL** |
-| [**`ace5pro-lz4kds-zram`**](https://github.com/Menghua-ovo/ace5pro-lz4kds-zram) | **独立 ZRAM 侧载仓（`v1.1.2`）**<br />仅一加 Ace 5 Pro（`PKR110`） | 纯源码 CI 编译 GPL-2.0 `LZ4KDS + SDDC` KSU `preinit` 模块（通吃 ColorOS 15 / 16 / `16.0.10.500` 混合 ABI / 17 双变体 CRC 自动选包）；面向**不装整套工具箱、仅需独立 ZRAM 压缩**的 Ace 5 Pro 用户，**与本仓内置方案二选一（`rc=7` 自动让渡）** |
-| [**`ace5pro-pps5a-ko`**](https://github.com/Menghua-ovo/ace5pro-pps5a-ko) | **研究归档**（停更）<br />仅一加 Ace 5 Pro | 原厂 3A DTBO 免改分区 5A PPS 早期 25 项可逆写入 PoC 研究留档（日常请直接用本仓 Hook G）；**严禁与本仓同时加载** |
-| [`Ace5Pro-Touch-Module`](https://github.com/Menghua-ovo/Ace5Pro-Touch-Module) | **历史归档**（停更） | 早期独立触控采样率模块，功能已完整并入本仓 |
-| [`ace5pro-dtbo-charging-tweaker`](https://github.com/Menghua-ovo/ace5pro-dtbo-charging-tweaker) | **历史归档**（停更） | 早期仅充电 DTBO 工具，已由 **萤律 DTBO**（`ace5pro-dtbo-tweaker`）取代 |
+<table>
+  <thead>
+    <tr>
+      <th align="left">仓库</th>
+      <th align="left">定位与适用机型</th>
+      <th align="left">说明 / 协作与互斥规则</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><a href="https://github.com/Menghua-ovo/menghua-tempo"><strong><code>menghua-tempo</code></strong></a>（本仓）</td>
+      <td><strong>主力综合入口</strong><br />欧加系通用 · Ace 5 Pro 深度定制</td>
+      <td><strong>梦华萤律</strong>（原梦华 Ace 5 Pro 工具箱）：Rust 静态主控 + 5-KMI <code>cvchg.ko</code> + <code>5+20</code> 页 WebUI 与「萤律」APK；日常控充、真健康透视、高刷恢复、触控/音量/解容与 Ace 5 Pro 内置单开关 <code>LZ4KDS</code> 一站式入口</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><a href="https://github.com/Menghua-ovo/ace5pro-dtbo-tweaker"><strong><code>ace5pro-dtbo-tweaker</code></strong></a></td>
+      <td><strong>进阶离线分区工具 · 萤律 DTBO</strong><br />仅一加 Ace 5 Pro（<code>PKR110</code>）</td>
+      <td><strong>萤律 DTBO</strong>：硬件级修改 DTBO 解锁满血 5A PPS 阶梯、公版 UFCS 7A、SuperVOOC 阶梯与双模式刷新率超频（标准 ≤144Hz 免守护 / 超限 AD296 真物理 218Hz），免禁 AVB、支持 OTA 提取。<strong>日常非必装</strong>，与本仓双向协同；<strong>刷后严禁回锁 BL</strong></td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><a href="https://github.com/Menghua-ovo/ace5pro-lz4kds-zram"><strong><code>ace5pro-lz4kds-zram</code></strong></a></td>
+      <td><strong>独立 ZRAM 侧载仓（<code>v1.1.2</code>）</strong><br />仅一加 Ace 5 Pro（<code>PKR110</code>）</td>
+      <td>纯源码 CI 编译 GPL-2.0 <code>LZ4KDS + SDDC</code> KSU <code>preinit</code> 模块（通吃 ColorOS 15 / 16 / <code>16.0.10.500</code> 混合 ABI / 17 双变体 CRC 自动选包）；面向<strong>不装整套工具箱、仅需独立 ZRAM 压缩</strong>的 Ace 5 Pro 用户，<strong>与本仓内置方案二选一（<code>rc=7</code> 自动让渡）</strong></td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><a href="https://github.com/Menghua-ovo/ace5pro-pps5a-ko"><strong><code>ace5pro-pps5a-ko</code></strong></a></td>
+      <td><strong>研究归档</strong>（停更）<br />仅一加 Ace 5 Pro</td>
+      <td>原厂 3A DTBO 免改分区 5A PPS 早期 25 项可逆写入 PoC 研究留档（日常请直接用本仓 Hook G）；<strong>严禁与本仓同时加载</strong></td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><a href="https://github.com/Menghua-ovo/Ace5Pro-Touch-Module"><code>Ace5Pro-Touch-Module</code></a></td>
+      <td><strong>历史归档</strong>（停更）</td>
+      <td>早期独立触控采样率模块，功能已完整并入本仓</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <td><a href="https://github.com/Menghua-ovo/ace5pro-dtbo-charging-tweaker"><code>ace5pro-dtbo-charging-tweaker</code></a></td>
+      <td><strong>历史归档</strong>（停更）</td>
+      <td>早期仅充电 DTBO 工具，已由 <strong>萤律 DTBO</strong>（<code>ace5pro-dtbo-tweaker</code>）取代</td>
+    </tr>
+  </tbody>
+</table>
 
 更多文档：[apk/README.md](apk/README.md)（「萤律」APK 架构与构建）· [dtbo/README.md](dtbo/README.md)（DTBO 协同与 AVB 风险）· [CHANGELOG.md](CHANGELOG.md) · [AGENTS.md](AGENTS.md)（开发约定与门禁红线）
 
