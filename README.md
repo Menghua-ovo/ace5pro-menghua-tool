@@ -31,7 +31,7 @@
 
 <!-- Row 3: Community -->
 <p>
-  <a href="https://qm.qq.com/q/8QIkbbEARG"><img height="20" src="https://img.shields.io/badge/Project%20MHT%20QQ%20Group-1139289736-12B7F5?style=flat-square&logo=qq&logoColor=white" alt="QQ Group: Project MHT (1139289736)" /></a>
+  <a href="https://qm.qq.com/q/8QIkbbEARG"><img height="20" src="https://img.shields.io/badge/Project%20MHT%20QQ%20Community-1139289736-12B7F5?style=flat-square&logo=qq&logoColor=white" alt="QQ Community: Project MHT (1139289736)" /></a>
 </p>
 
 <!-- In-page Quick Navigation -->
@@ -811,4 +811,4 @@ More docs: [apk/README.md](apk/README.md) (Tempo APK architecture & build) · [d
 - **License**: Free and open-source under [GNU GPL-2.0](./LICENSE), provided **AS-IS** without warranty. Do not pay any third party for this project.
 - **Maintainer**: GitHub [**@Menghua-ovo**](https://github.com/Menghua-ovo) / CoolApk [**@使一颗心免于哀伤_**](https://www.coolapk.com/u/2890594).
 - **Bug Reports (Issues Preferred)**: When opening a [GitHub Issue](https://github.com/Menghua-ovo/menghua-tempo/issues), please include your device model, OS build number, `uname -r`, module & APK versions, reproduction steps, expected vs. actual behavior, and a sanitized diagnostic bundle exported from the Diagnostics tab (for charging issues, also note charger model and active voter; for UI issues, include theme, font scale, and screenshots).
-- **Community Group**: QQ Group [**Project MHT**](https://qm.qq.com/q/8QIkbbEARG) (`1139289736`) — feedback and discussions welcome.
+- **Community Group**: QQ Group [**Project MHT · Menghua Modding Community**](https://qm.qq.com/q/8QIkbbEARG) (`1139289736`) — multi-project open-source & Android modding group (dedicated folders for Menghua Tempo / Oplus, TB710FU, and more); feedback and discussions welcome.
