@@ -10,7 +10,7 @@ import { RULE_EDIT, clearTouchRuleDeleteError, closeAppPicker, closeRuleEdit, do
 import { bindCsvFilterBar, closeCsvModal, closeCsvSheet, loadCsvData, openCsvModal, openCsvSheet, renderCsvChart, renderCsvDetailChart, requestDeleteCsv, saveCsvNote, scrubCsvAtClientX, syncSeriesChipsUi, updateCsvScrubVisual } from "./sessions.js";
 import { bindCsvCompare, closeCompareModal, closeCompareSheet } from "./csv-compare.js";
 import { bindStorage } from "./storage.js";
-import { bindGovernance, closeConfDiffSheet, refreshCompatDiff, refreshConfTxn, refreshOwnership, refreshRuntimeStats, requestConfSave, runPreflightAudit } from "./governance.js";
+import { bindGovernance, closeConfDiffSheet, refreshCompatDiff, refreshConfTxn, refreshOwnership, refreshRuntimeStats, renderCapabilityTierCard, requestConfSave, runPreflightAudit } from "./governance.js";
 import { bindAppWorkbench, closeWorkbenchSheet, refreshAppWorkbench, renderAppWorkbench } from "./app-workbench.js";
 import { bindBundlePreview } from "./bundle-preview.js";
 import { ackOta, closeHealthSheet, loadStatus, openDtboToolbox, openHealthSheet, renderStatus } from "./overview.js";
@@ -2158,6 +2158,10 @@ document.addEventListener("pointerdown", function once() {
 }, { passive: true });
 
 // 跨模块回调接线：hooks 供 tuning/diag/subpages/personalize 触发状态刷新与联动
+function syncCapabilityTierCard() {
+  try { renderCapabilityTierCard(state.statusFailed ? null : state.status); } catch (e) {}
+}
+
 hooks.loadStatus = loadStatus;
 hooks.loadDiag = loadDiag;
 hooks.refreshPending = refreshPendingBadge;
@@ -2196,6 +2200,7 @@ hooks.onSubpageOpen = function (key) {
   } else if (key === "settings:update") {
     runPreflightAudit();
     refreshCompatDiff();
+    syncCapabilityTierCard();
   } else if (key === "features:app_workbench") {
     refreshAppWorkbench().catch(function () {});
   } else if (key === "settings:shell") {
@@ -2283,6 +2288,14 @@ bindLayerBack({
 });
 bindWizard();
 bindShellIntegration();
+// overview.renderStatus 末尾固定调用 __menghuaShellSync：链式挂上能力台账零 su 重绘
+var prevShellSyncHook = window.__menghuaShellSync;
+window.__menghuaShellSync = function () {
+  try {
+    if (typeof prevShellSyncHook === "function") prevShellSyncHook();
+  } catch (e) {}
+  syncCapabilityTierCard();
+};
 syncUiPrefsFromModule().then(function (migrated) {
   if (migrated) applyHomeLayout(state.status || {});
 }).catch(function () {});

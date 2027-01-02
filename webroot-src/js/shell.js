@@ -19,17 +19,10 @@ import {
 } from "./bridge.js";
 import { state } from "./state.js";
 import { openModal, openOptionSheet, setSwitch, syncNativeSystemBars, toast } from "./ui-core.js";
+import { resolveAvailableTileBindings, tileBindingLabel } from "./v353-w5-pure.js";
 
 // APK 壳系统状态栏/导航栏实时同步（ui-core 实现，供主题切换调用方复用）
 export { syncNativeSystemBars };
-
-var TILE_BINDINGS = {
-  "bright_cap": "亮屏快充开关",
-  "preset:daily": "日常均衡",
-  "preset:turbo": "极速快充",
-  "preset:gentle": "低温护电池",
-  "preset:gaming": "边玩边充"
-};
 
 var shellState = {
   features: null,
@@ -44,8 +37,36 @@ var shellState = {
   pendingPermTarget: "",
   permPending: false,
   pendingLiveIntent: false,
-  userLiveBeforePerm: false
+  userLiveBeforePerm: false,
+  tileChargeLimit: false
 };
+
+/* 新版 APK 在原始能力 JSON 中新增 tileChargeLimit；bridge.js 的规范属性表不透传未知字段，
+ * 故此处只读原始桥接 JSON 取布尔能力（纯读、零 su），失败/旧壳一律按 false 收敛。 */
+function detectTileChargeLimit() {
+  try {
+    if (typeof window !== "undefined" && window.ksu && typeof window.ksu.getShellFeaturesJson === "function") {
+      var raw = window.ksu.getShellFeaturesJson();
+      var obj = typeof raw === "string" ? JSON.parse(raw) : raw;
+      return !!(obj && obj.tileChargeLimit === true);
+    }
+  } catch (e) {}
+  return false;
+}
+
+function tileFeatureFlags(f) {
+  var limit = shellState.tileChargeLimit === true;
+  if (f && typeof f.tileChargeLimit === "boolean") limit = f.tileChargeLimit;
+  return { tileChargeLimit: limit === true };
+}
+
+function availableTileBindings(f) {
+  return resolveAvailableTileBindings(tileFeatureFlags(f || shellState.features));
+}
+
+function fallbackTileBinding(mode) {
+  return tileBindingLabel(mode) ? mode : "bright_cap";
+}
 
 function updateDirSummary(f, p) {
   var dirShell = $("dirSettingsShellVal");
@@ -53,9 +74,9 @@ function updateDirSummary(f, p) {
   var supported = !!(f && (f.tile || f.liveNotify));
   dirShell.classList.remove("is-ok", "is-warn", "is-muted");
   if (supported) {
-    var want = TILE_BINDINGS[f.tileBinding] ? f.tileBinding : "bright_cap";
+    var want = fallbackTileBinding(f.tileBinding);
     var modeTxt = f.liveNotifyMode === "compact" ? "简洁" : "详细";
-    dirShell.textContent = TILE_BINDINGS[want] + (f.liveNotifyEnabled ? (" · 通知(" + modeTxt + ")") : "");
+    dirShell.textContent = tileBindingLabel(want) + (f.liveNotifyEnabled ? (" · 通知(" + modeTxt + ")") : "");
     dirShell.classList.add("is-ok");
     return;
   }
@@ -227,8 +248,8 @@ export function renderShellIntegration(features) {
     return f;
   }
 
-  var want = TILE_BINDINGS[f.tileBinding] ? f.tileBinding : "bright_cap";
-  if ($("tileBindingValue")) $("tileBindingValue").textContent = TILE_BINDINGS[want];
+  var want = fallbackTileBinding(f.tileBinding);
+  if ($("tileBindingValue")) $("tileBindingValue").textContent = tileBindingLabel(want);
   var trig = $("tileBindingTrigger");
   if (trig) trig.disabled = !f.tile;
   var sw = $("liveNotifySwitch");
@@ -322,7 +343,7 @@ function bindDesktopEntryActions() {
 
 function currentBinding() {
   var f = shellState.features;
-  return (f && TILE_BINDINGS[f.tileBinding]) ? f.tileBinding : "bright_cap";
+  return fallbackTileBinding(f && f.tileBinding);
 }
 
 function bindTileSelect() {
@@ -332,11 +353,7 @@ function bindTileSelect() {
     if (shellState.tileBusy) return;
     var f = shellState.features;
     if (!f || !f.tile) { toast("当前壳不支持快捷磁贴绑定"); return; }
-    var keys = Object.keys(TILE_BINDINGS);
-    var options = [];
-    for (var i = 0; i < keys.length; i++) {
-      options.push({ value: keys[i], label: TILE_BINDINGS[keys[i]] });
-    }
+    var options = availableTileBindings(f);
     openOptionSheet({
       title: "快捷磁贴绑定",
       subtitle: "下拉通知栏快捷磁贴短按执行的动作",
@@ -350,19 +367,25 @@ function bindTileSelect() {
 
 function applyTileBinding(mode) {
   if (shellState.tileBusy) return;
+  var want = String(mode == null ? "" : mode);
   var prev = currentBinding();
-  if (!TILE_BINDINGS[mode]) {
+  var allowed = availableTileBindings(shellState.features);
+  var allowedOk = false;
+  for (var i = 0; i < allowed.length; i++) {
+    if (allowed[i].value === want) { allowedOk = true; break; }
+  }
+  if (!allowedOk) {
     toast("无效的磁贴绑定");
     return;
   }
-  if (mode === prev) return;
+  if (want === prev) return;
   shellState.tileBusy = true;
   var r = "";
-  try { r = setShellTileBinding(mode); } catch (e) { r = "error:exception"; }
+  try { r = setShellTileBinding(want); } catch (e) { r = "error:exception"; }
   shellState.tileBusy = false;
   if (r === "ok") {
-    if (shellState.features) shellState.features.tileBinding = mode;
-    if ($("tileBindingValue")) $("tileBindingValue").textContent = TILE_BINDINGS[mode];
+    if (shellState.features) shellState.features.tileBinding = want;
+    if ($("tileBindingValue")) $("tileBindingValue").textContent = tileBindingLabel(want);
     renderShellIntegration(shellState.features);
     toast("磁贴绑定已更新");
   } else {
@@ -549,6 +572,7 @@ function bindLiveNotifyMode() {
 }
 
 export function bindShellIntegration() {
+  shellState.tileChargeLimit = detectTileChargeLimit();
   renderShellIntegration();
   bindDesktopEntryActions();
   bindTileSelect();

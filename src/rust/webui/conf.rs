@@ -1127,8 +1127,11 @@ pub(super) fn cmd_temp_session_clear(env: &SysEnv) -> (i32, String) {
     let (cfg, policy) = load_config_and_policy(env);
     let pids = find_module_pids_fast(env);
     let batt_opt = read_battery_log(env);
-    let online_flag = read_trimmed(&env.usb_online_file).as_deref() == Some("1")
-        || batt_opt.as_ref().is_some_and(|b| b.wired_online == 1);
+    let online_flag = match read_trimmed(&env.usb_online_file).as_deref() {
+        Some("1") => true,
+        Some("0") => false,
+        _ => batt_opt.as_ref().is_some_and(|b| b.wired_online == 1),
+    };
 
     // 2) 若运行态协议预设 != auto，恢复为 auto 并按既有安全策略同步节点
     let cur_preset = crate::proto_preset::proto_preset_read(env);
@@ -1168,18 +1171,30 @@ pub(super) fn cmd_temp_session_clear(env: &SysEnv) -> (i32, String) {
 
     // 3) 仅只读上报仍由持久配置触发的会话态（绝不篡改 menghua_tempo.conf 或 app_charge_rules.conf）
     let mut state_phase = String::new();
+    let mut state_limit_code = String::new();
+    let mut st_night_active: Option<bool> = None;
     if pids.ctl_pid != 0 && cfg.charge_enable == 1 {
         if let Some(st_text) = read_full(&env.state_file()) {
             for line in st_text.lines() {
                 if let Some((k, v)) = line.split_once('=') {
-                    if k.trim() == "PHASE" {
-                        state_phase = v.trim().to_string();
-                        break;
+                    let v = v.trim();
+                    match k.trim() {
+                        "PHASE" => state_phase = v.to_string(),
+                        "LIMIT_CODE" => state_limit_code = v.to_string(),
+                        "NIGHT_ACTIVE" => st_night_active = Some(v == "1"),
+                        _ => {}
                     }
                 }
             }
         }
     }
+    let night_live =
+        crate::night_mode::evaluate_night_mode(&cfg, crate::sys::local_hhmm_if_locked());
+    let night_active = st_night_active.unwrap_or(night_live.active);
+    let eff_charge_limit = crate::charge_limit::resolve_effective_charge_limit(&cfg, night_active);
+    let (eff_limit_soc, eff_limit_src) = eff_charge_limit.unwrap_or((0, "none"));
+    let mmi_supported = env.mmi_file.exists() && !crate::sys::is_mmi_bind_mounted(env);
+    let was_active = mmi_supported && read_trimmed(&env.mmi_file).as_deref() == Some("0");
     let (plc_active, _) = crate::sys::plc_bypass_status(env);
     let ui_soc = batt_opt.as_ref().map_or(0, |b| b.ui_soc);
     let charge_limit_hold = state_phase == "charge_limit"
@@ -1187,19 +1202,23 @@ pub(super) fn cmd_temp_session_clear(env: &SysEnv) -> (i32, String) {
             && online_flag
             && cfg.charge_enable == 1
             && crate::charge_limit::evaluate_charge_limit(crate::charge_limit::ChargeLimitInput {
-                enable: cfg.charge_limit_enable == 1,
-                limit_soc: cfg.charge_limit_soc,
+                enable: eff_charge_limit.is_some(),
+                limit_soc: eff_limit_soc,
                 hyst: cfg.charge_limit_hyst,
                 mode: crate::charge_limit::ChargeLimitMode::from_conf(&cfg.charge_limit_mode),
                 ui_soc,
-                was_active: false,
+                was_active,
                 temp_full_once: false,
                 plc_on: plc_active,
-                mmi_supported: env.mmi_file.exists(),
+                mmi_supported,
             })
             .is_hold());
     if charge_limit_hold {
-        remaining.push("charge_limit_hold".to_string());
+        if eff_limit_src == "night_hold" || state_limit_code == "night_hold" {
+            remaining.push("night_hold".to_string());
+        } else {
+            remaining.push("charge_limit_hold".to_string());
+        }
     }
     let app_charge_bypass = if state_phase == "app_bypass" {
         true
@@ -1220,7 +1239,7 @@ pub(super) fn cmd_temp_session_clear(env: &SysEnv) -> (i32, String) {
             bypass_min_soc: cfg.app_charge_bypass_min_soc,
             plc_on: plc_active,
             ui_soc,
-            mmi_supported: env.mmi_file.exists(),
+            mmi_supported,
             was_low_soc: false,
         });
         dec.active && dec.tag == "bypass"

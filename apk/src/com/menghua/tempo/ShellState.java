@@ -35,6 +35,7 @@ public final class ShellState {
     public static final String NOTIFY_MODE_COMPACT = "compact";
 
     public static final String BINDING_BRIGHT = "bright_cap";
+    public static final String BINDING_CHARGE_LIMIT = "charge_limit";
     public static final String BINDING_PRESET_PREFIX = "preset:";
 
     /** V3.4.0 新模块 ID 目录（优先）与 V3.3.0 旧模块 ID 目录（免刷模块单装预览回退）。 */
@@ -192,6 +193,9 @@ public final class ShellState {
             return false;
         }
         if (BINDING_BRIGHT.equals(mode)) {
+            return true;
+        }
+        if (BINDING_CHARGE_LIMIT.equals(mode)) {
             return true;
         }
         if (!mode.startsWith(BINDING_PRESET_PREFIX)) {
@@ -596,6 +600,91 @@ public final class ShellState {
         if ("charge_limit".equals(phase)) return "停充保持";
         if ("bypass".equals(phase) || "app_bypass".equals(phase)) return "旁路供电";
         return "控充中";
+    }
+
+    // ==================== V3.6.0 F13 夜间暂缓停充同源口径（N02 单一事实源） ====================
+
+    /** 解析 40..99 的停充百分比；缺失或非法返回 0。 */
+    private static int parseStopSoc(String raw) {
+        if (raw == null) {
+            return 0;
+        }
+        try {
+            int v = Integer.parseInt(raw.trim());
+            if (v >= 40 && v <= 99) {
+                return v;
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0;
+    }
+
+    /** 当前生效停充阈值来源是否为夜间暂缓停充；旧后端回退 NIGHT_HOLD_ACTIVE。 */
+    public static boolean isNightHoldSource(Map<String, String> kv) {
+        if (kv == null) {
+            return false;
+        }
+        String src = kv.get("EFF_CHARGE_LIMIT_SOURCE");
+        if (src != null && src.length() > 0) {
+            return "night_hold".equals(src);
+        }
+        return "1".equals(kv.get("NIGHT_HOLD_ACTIVE"))
+                && !"1".equals(kv.get("CFG_CHARGE_LIMIT_ENABLE"));
+    }
+
+    /** 当前生效停充阈值（0 = 无生效停充）；优先 EFF_CHARGE_LIMIT_SOC，旧后端回退 CFG_*。 */
+    public static int resolveEffectiveStopSoc(Map<String, String> kv) {
+        if (kv == null) {
+            return 0;
+        }
+        int eff = parseStopSoc(kv.get("EFF_CHARGE_LIMIT_SOC"));
+        if (eff > 0) {
+            return eff;
+        }
+        if ("1".equals(kv.get("NIGHT_HOLD_ACTIVE"))) {
+            int night = parseStopSoc(kv.get("CFG_NIGHT_HOLD_SOC"));
+            if ("1".equals(kv.get("CFG_CHARGE_LIMIT_ENABLE"))) {
+                int day = parseStopSoc(kv.get("CFG_CHARGE_LIMIT_SOC"));
+                if (day <= 0) {
+                    day = 85;
+                }
+                if (night <= 0 || day < night) {
+                    night = day;
+                }
+            }
+            return night;
+        }
+        if ("1".equals(kv.get("CFG_CHARGE_LIMIT_ENABLE"))) {
+            int day = parseStopSoc(kv.get("CFG_CHARGE_LIMIT_SOC"));
+            return day > 0 ? day : 85;
+        }
+        return 0;
+    }
+
+    /** 停充摘要：停充 X% / 夜间停充 X% / 夜间停充 X%(待命) / 停充未开。 */
+    public static String formatIdleStopSummary(Map<String, String> kv) {
+        int effSoc = resolveEffectiveStopSoc(kv);
+        if (effSoc > 0) {
+            if (isNightHoldSource(kv)) {
+                return "夜间停充 " + effSoc + "%";
+            }
+            return "停充 " + effSoc + "%";
+        }
+        if (kv != null && "1".equals(kv.get("CFG_NIGHT_MODE_ENABLE"))) {
+            int nightSoc = parseStopSoc(kv.get("CFG_NIGHT_HOLD_SOC"));
+            if (nightSoc >= 70) {
+                return "夜间停充 " + nightSoc + "%(待命)";
+            }
+        }
+        return "停充未开";
+    }
+
+    /** 桌面小组件徽章：charge_limit 且来源为夜间暂缓停充时显示「夜间停充」。 */
+    public static String phaseBadgeForKv(String phase, Map<String, String> kv) {
+        if ("charge_limit".equals(phase) && kv != null && isNightHoldSource(kv)) {
+            return "夜间停充";
+        }
+        return phaseBadge(phase);
     }
 
     /** 解析 webui status 的 KEY=VALUE 输出（首个键生效）。 */

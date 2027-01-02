@@ -2,15 +2,51 @@
 SKIPUNZIP=0
 _ver=$(awk -F= '$1=="version"{print $2; exit}' "$MODPATH/module.prop" 2>/dev/null | tr -d '\r ')
 [ -n "$_ver" ] || _ver="V2.0.0"
-_model=""
-_device=""
+# W5-B4：从只读硬件分区 build.prop 按优先级提取真实属性（抗全局 resetprop 机型伪装）
+_mh_prop_from_files() {
+    local _f _k _v
+    for _f in /my_manifest/build.prop /odm/build.prop /odm/etc/build.prop /my_product/build.prop /vendor/build.prop; do
+        [ -r "$_f" ] || continue
+        for _k in "$@"; do
+            _v=$(awk -F= -v k="$_k" '
+                /^[[:space:]]*#/ { next }
+                $1 == k {
+                    sub(/^[^=]*=/, "")
+                    gsub(/\r/, "")
+                    print
+                    exit
+                }' "$_f" 2>/dev/null)
+            if [ -n "$_v" ] && [ "$_v" != "UNKNOWN" ] && [ "$_v" != "unknown" ]; then
+                printf '%s\n' "$_v"
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+
+_prj=""
+[ -r /proc/oplusVersion/prjName ] && _prj=$(tr -d '[:space:]' < /proc/oplusVersion/prjName 2>/dev/null)
+_model=$(_mh_prop_from_files ro.product.odm.model ro.product.vendor.model ro.product.bootimage.model ro.product.model 2>/dev/null)
+_device=$(_mh_prop_from_files ro.product.odm.device ro.product.vendor.device ro.product.bootimage.device ro.product.device 2>/dev/null)
 if command -v getprop >/dev/null 2>&1; then
-    _model=$(getprop ro.product.model 2>/dev/null)
-    _device=$(getprop ro.product.device 2>/dev/null)
+    [ -n "$_model" ] || _model=$(getprop ro.product.odm.model 2>/dev/null)
+    [ -n "$_model" ] || _model=$(getprop ro.product.vendor.model 2>/dev/null)
+    [ -n "$_model" ] || _model=$(getprop ro.product.model 2>/dev/null)
+    [ -n "$_device" ] || _device=$(getprop ro.product.odm.device 2>/dev/null)
+    [ -n "$_device" ] || _device=$(getprop ro.product.vendor.device 2>/dev/null)
+    [ -n "$_device" ] || _device=$(getprop ro.product.device 2>/dev/null)
+fi
+if [ "$_prj" = "24811" ]; then
+    _model="PKR110"
 fi
 
-# 一加 Ace 5 Pro（PKR110）判定：与 Rust `device::is_pkr110_model` 同语义
+# 一加 Ace 5 Pro（PKR110）判定：与 Rust `device::is_pkr110_model` 同语义（叠加 prjName 双向硬锚防伪装）
 _mh_is_pkr110() {
+    if [ -n "$_prj" ]; then
+        [ "$_prj" = "24811" ] && return 0
+        return 1
+    fi
     case "$1" in
         *PKR110*|*OP60EBL1*|*Ace5Pro*|*Ace\ 5\ Pro*|*ace5pro*|*ACE5PRO*) return 0 ;;
     esac
@@ -305,7 +341,8 @@ if [ "$_cross_id" = "1" ]; then
     mkdir -p "$MODPATH/logs" 2>/dev/null || _mig_ok=0
     for _sf in .ota_baseline .first_run_done .ui_prefs.json .zram_managed .touch_state \
                devicepolicy.orig.xml .devicepolicy.orig .devicepolicy.applied .devicepolicy.ver .devicepolicy.fp .low_batt_faked \
-               conflict_decisions.conf .low_batt_policy_bak.xml .low_batt_applied .csv_rows.cache; do
+               conflict_decisions.conf .low_batt_policy_bak.xml .low_batt_applied .csv_rows.cache \
+               session_notes.conf .last_good_compat .prev_good_compat .reason_timeline .last_conf_txn .csv_meta.cache; do
         [ -f "$_old_mod_dir/logs/$_sf" ] || continue
         if _mh_cp_checked "$_old_mod_dir/logs/$_sf" "$MODPATH/logs/$_sf" "logs/$_sf"; then
             if [ "$(wc -c < "$_old_mod_dir/logs/$_sf" 2>/dev/null | tr -d '[:space:]')" != "$(wc -c < "$MODPATH/logs/$_sf" 2>/dev/null | tr -d '[:space:]')" ]; then
@@ -426,6 +463,8 @@ if [ "$_cross_id" != "1" ] && [ -n "$_upgrade_src" ]; then
         rm -f "$MODPATH/logs/install_yields.conf" 2>/dev/null
     fi
 fi
+# W5-B4：清理旧版机型缓存，确保重启/热刷后主控按 hw1: 硬件真身取证链重新生成
+rm -f "$MODPATH/logs/.device_model" 2>/dev/null
 # ---- 覆盖升级：按本机导出 CRC 选包刷新内置 LZ4KDS preinit（零侵入，默认不创建）----
 _old_mod="$_old_mod_dir"
 _old_preinit_conf=""

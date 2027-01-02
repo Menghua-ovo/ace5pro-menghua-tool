@@ -953,7 +953,7 @@ pub fn detect_external_oc_daemon_at(
     None
 }
 
-fn detect_external_oc_daemon() -> Option<String> {
+pub(crate) fn detect_external_oc_daemon() -> Option<String> {
     detect_external_oc_daemon_at(
         Path::new("/sys/module"),
         Path::new("/proc"),

@@ -32,6 +32,7 @@ import {
   parseRuntimeStatsKv,
   runtimeBadgeText
 } from "./v353-w4-pure.js";
+import { evaluateCapabilityMatrix } from "./v353-w5-pure.js";
 
 var govNav = null;
 var confDiffPending = null;
@@ -255,6 +256,13 @@ function requestConfUndo() {
   );
 }
 
+/* 归属文案：外部守护用通用友好中文，不暴露任何未开源模块内部 ID */
+function ownerLabelText(owner) {
+  var o = String(owner == null ? "" : owner).trim();
+  if (o === "external:oc_daemon") return "外部高刷守护";
+  return ownershipOwnerLabel(owner);
+}
+
 /* ================= F04 全端接管归属总表 ================= */
 
 function ownershipOrder(items) {
@@ -289,7 +297,7 @@ function renderOwnership(data) {
   for (var i = 0; i < rows.length; i++) {
     var rec = rows[i];
     var name = OWNERSHIP_NAMES[rec.id] || rec.id;
-    var ownerText = ownershipOwnerLabel(rec.owner);
+    var ownerText = ownerLabelText(rec.owner);
     var st = ownershipState(rec);
     var warns = ownershipWarnings(rec);
     var btn = el("button", "own-row");
@@ -608,6 +616,54 @@ export async function ackCompatBaseline() {
   }
 }
 
+/* ================= W5-B1 N03：本机适配层级与能力台账 ================= */
+
+var CAPABILITY_LEVEL_SET = {
+  verified: "verified",
+  probed: "probed",
+  experimental: "experimental",
+  unsupported: "unsupported"
+};
+
+function capabilityLevelTone(level) {
+  return CAPABILITY_LEVEL_SET[level] || "unsupported";
+}
+
+function renderCapabilityRow(it) {
+  var row = el("div", "cap-row");
+  row.setAttribute("data-cap-id", it.id);
+  var head = el("div", "cap-head");
+  head.appendChild(el("span", "cap-name", it.label));
+  head.appendChild(el("span", "cap-pill is-" + capabilityLevelTone(it.level), it.levelText));
+  row.appendChild(head);
+  row.appendChild(el("div", "cap-evidence", it.evidence));
+  return row;
+}
+
+/* 纯前端台账：只读既有 state.status 快照，零 su / 零新增后端命令；
+ * 子页打开、卡片展开或状态刷新时由既有渲染钩子调用（未就绪温和显示等待同步）。 */
+export function renderCapabilityTierCard(statusKv) {
+  var card = $("capabilityTierCard");
+  if (!card) return;
+  if (!card.open && state.subpage !== "settings:update") return;
+  var data = evaluateCapabilityMatrix(statusKv);
+  var badge = $("capabilityTierBadge");
+  if (badge) {
+    badge.className = "badge cap-badge" + (data.ready && data.tierBadge ? (" " + data.tierBadge) : "");
+    badge.textContent = data.ready ? data.tierText : "等待状态同步…";
+  }
+  var bar = $("capabilityDeviceBar");
+  if (bar) bar.textContent = data.ready ? data.deviceLine : "等待状态同步…";
+  var host = $("capabilityTierList");
+  if (!host) return;
+  host.textContent = "";
+  if (!data.ready) {
+    host.appendChild(el("div", "empty-tip", "等待状态同步…"));
+    return;
+  }
+  for (var i = 0; i < data.items.length; i++) host.appendChild(renderCapabilityRow(data.items[i]));
+}
+
 /* ================= 绑定 ================= */
 
 export function bindGovernance(opts) {
@@ -659,6 +715,12 @@ export function bindGovernance(opts) {
   if (cdCard) {
     cdCard.addEventListener("toggle", function () {
       if (cdCard.open && !compatDiffLoaded) refreshCompatDiff();
+    });
+  }
+  var capCard = $("capabilityTierCard");
+  if (capCard) {
+    capCard.addEventListener("toggle", function () {
+      if (capCard.open) renderCapabilityTierCard(state.statusFailed ? null : state.status);
     });
   }
 }

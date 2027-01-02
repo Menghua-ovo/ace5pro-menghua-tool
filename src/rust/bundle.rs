@@ -22,10 +22,36 @@ const MAX_RECENT_CSVS: usize = 3;
 const MAX_DMESG_LINES: usize = 400;
 const MAX_DMESG_BOOT_LINES: usize = 200;
 const MAX_TOUCH_DIR_ENTRIES: usize = 64;
+const MAX_TP_SUBDIRS: usize = 8;
+const MAX_TP_SUBDIR_FILES: usize = 12;
 const MAX_SERVICE_LIST_LINES: usize = 30;
 const MAX_DISPLAY_SUMMARY_LINES: usize = 40;
 pub const MAX_REPRO_NOTE_BYTES: usize = 2048;
 pub const PREVIEW_REDACT_RULES: &str = "serialno,battery_sn,imei,mac,ipv4,third_party_pkgs";
+
+const STATE_BUNDLE_FILES: &[&str] = &[
+    ".state",
+    ".thermal",
+    ".dtbo_caps",
+    ".ota_baseline",
+    ".ota_alert",
+    ".kmi_gate",
+    ".watchdog",
+    ".touch_state",
+    ".first_run_done",
+    ".session_adv",
+    ".ui_prefs.json",
+    ".touch_overlay",
+    ".zram_managed",
+    ".lz4kds_refresh_pending",
+    ".ko_last_err",
+    "install_yields.conf",
+    "conflict_decisions.conf",
+    ".reason_timeline",
+    ".last_good_compat",
+    ".prev_good_compat",
+    ".last_conf_txn",
+];
 
 /// 纯 std 严格 Base64 解码器（供 F12 `--repro-b64` 复现说明使用；限 2048 B 且必须合法 UTF-8）。
 pub fn decode_repro_note_b64(input: &str) -> Result<String, &'static str> {
@@ -290,31 +316,17 @@ pub fn preview_diag_bundle(env: &SysEnv, include_csv: bool) -> BundlePreview {
         ("02_state/adv_info.txt", 1536, "probe"),
         ("02_state/conflicts.txt", 1536, "probe"),
         ("02_state/compat_probe.txt", 2048, "probe"),
+        ("02_state/ownership.txt", 1536, "state"),
+        ("02_state/runtime_stats.txt", 1024, "state"),
+        ("02_state/compat_diff.txt", 2048, "probe"),
+        ("02_state/preflight_audit.txt", 1536, "probe"),
         ("03_votable.txt", 4096, "state"),
     ] {
         push_item(rel.to_string(), est, cat);
     }
 
     // 磁盘实际存在的状态与标记文件
-    for name in [
-        ".state",
-        ".thermal",
-        ".dtbo_caps",
-        ".ota_baseline",
-        ".ota_alert",
-        ".kmi_gate",
-        ".watchdog",
-        ".touch_state",
-        ".first_run_done",
-        ".session_adv",
-        ".ui_prefs.json",
-        ".touch_overlay",
-        ".zram_managed",
-        ".lz4kds_refresh_pending",
-        ".ko_last_err",
-        "install_yields.conf",
-        "conflict_decisions.conf",
-    ] {
+    for &name in STATE_BUNDLE_FILES {
         let meta = fs::metadata(env.log_dir.join(name))
             .ok()
             .filter(|m| m.is_file())
@@ -337,6 +349,13 @@ pub fn preview_diag_bundle(env: &SysEnv, include_csv: bool) -> BundlePreview {
                 .and_then(|s| s.to_str())
                 .unwrap_or(crate::sys::CONF_FILE);
             push_item(format!("04_config/{}", actual), m.len(), "config");
+            if actual != crate::sys::CONF_FILE {
+                push_item(
+                    format!("04_config/{}", crate::sys::CONF_FILE),
+                    m.len(),
+                    "config",
+                );
+            }
         }
     }
     for name in ["touch_rules.conf", "app_charge_rules.conf", "app_names.conf"] {
@@ -344,6 +363,11 @@ pub fn preview_diag_bundle(env: &SysEnv, include_csv: bool) -> BundlePreview {
             if m.is_file() {
                 push_item(format!("04_config/{}", name), m.len(), "config");
             }
+        }
+    }
+    if let Ok(m) = fs::metadata(env.session_notes_file()) {
+        if m.is_file() {
+            push_item("04_config/session_notes.conf".to_string(), m.len(), "config");
         }
     }
 
@@ -1255,6 +1279,51 @@ pub struct CompatProbePaths<'a> {
     pub fg_window_raw: Option<&'a str>,
 }
 
+/// IDEA-39：纯只读扫描 `/odm/firmware/tp/*/` 一级子目录与文件名（不跟随 symlink，绝不读取文件内容）。
+fn probe_tp_fw_tree(dir: &Path) -> String {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return "(none)".to_string();
+    };
+    let mut subdirs: Vec<(String, PathBuf)> = rd
+        .flatten()
+        .filter_map(|e| {
+            let ft = e.file_type().ok()?;
+            if !ft.is_dir() {
+                return None;
+            }
+            let name = e.file_name().to_str()?.to_string();
+            Some((name, e.path()))
+        })
+        .collect();
+    if subdirs.is_empty() {
+        return "(none)".to_string();
+    }
+    subdirs.sort_by(|a, b| a.0.cmp(&b.0));
+    subdirs.truncate(MAX_TP_SUBDIRS);
+    let mut parts: Vec<String> = Vec::with_capacity(subdirs.len());
+    for (sub_name, sub_path) in subdirs {
+        let mut files: Vec<String> = fs::read_dir(&sub_path)
+            .ok()
+            .map(|sub_rd| {
+                sub_rd
+                    .flatten()
+                    .filter_map(|e| {
+                        let ft = e.file_type().ok()?;
+                        if !ft.is_file() {
+                            return None;
+                        }
+                        e.file_name().to_str().map(str::to_string)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        files.sort();
+        files.truncate(MAX_TP_SUBDIR_FILES);
+        parts.push(format!("{}:[{}]", sub_name, files.join(",")));
+    }
+    parts.join(";")
+}
+
 fn list_dir_names_capped(dir: &Path, cap: usize) -> String {
     if !dir.is_dir() {
         return "(missing)".to_string();
@@ -1405,6 +1474,10 @@ pub fn build_compat_probe_report_at(env: &SysEnv, paths: &CompatProbePaths<'_>) 
     out.push_str(&format!(
         "odm_firmware_tp={}\n",
         list_dir_names_capped(paths.tp_fw_dir, MAX_TOUCH_DIR_ENTRIES)
+    ));
+    out.push_str(&format!(
+        "odm_firmware_tp_tree={}\n",
+        probe_tp_fw_tree(paths.tp_fw_dir)
     ));
     out.push_str(&format!(
         "proc_touchpanel={}\n",
@@ -1624,7 +1697,8 @@ pub fn export_diag_bundle_with_opts(
     if write_redacted(&tmp, "02_state/nodes.txt", &nodes_txt) {
         files += 1;
     }
-    if write_redacted(&tmp, "02_state/diag.txt", &diag_txt) {
+    let diag_anon = pkg_anon.anonymize_free_text(&diag_txt);
+    if write_redacted(&tmp, "02_state/diag.txt", &diag_anon) {
         files += 1;
     }
     if write_redacted(&tmp, "02_state/recon.txt", &recon_txt) {
@@ -1650,39 +1724,9 @@ pub fn export_diag_bundle_with_opts(
     if write_redacted(&tmp, "02_state/zram_lz4kds.txt", &zram_txt) {
         files += 1;
     }
-    let adv_txt = crate::adv_info::cmd_adv_info(env, false);
-    if write_redacted(&tmp, "02_state/adv_info.txt", &adv_txt) {
-        files += 1;
-    }
-    let conflict_rep = crate::conflicts::scan_conflicts(env);
-    let conflict_txt = crate::conflicts::format_text_report(&conflict_rep);
-    if write_redacted(&tmp, "02_state/conflicts.txt", &conflict_txt) {
-        files += 1;
-    }
-    let compat_txt = build_compat_probe_report(env);
-    if write_redacted(&tmp, "02_state/compat_probe.txt", &compat_txt) {
-        files += 1;
-    }
-
-    for name in [
-        ".state",
-        ".thermal",
-        ".dtbo_caps",
-        ".ota_baseline",
-        ".ota_alert",
-        ".kmi_gate",
-        ".watchdog",
-        ".touch_state",
-        ".first_run_done",
-        ".session_adv",
-        ".ui_prefs.json",
-        ".touch_overlay",
-        ".zram_managed",
-        ".lz4kds_refresh_pending",
-        ".ko_last_err",
-        "install_yields.conf",
-        "conflict_decisions.conf",
-    ] {
+    // 在调用可能惰性回写缓存（如 cmd_adv_info -> .session_adv）的子命令前先采集磁盘既有状态文件，
+    // 确保 preview_diag_bundle 与 export_diag_bundle_with_opts 文件计数 1:1 严格一致。
+    for &name in STATE_BUNDLE_FILES {
         let content = read_full(&env.log_dir.join(name))
             .or_else(|| read_full(&env.mod_dir.join(name)));
         if let Some(txt) = content {
@@ -1696,6 +1740,36 @@ pub fn export_diag_bundle_with_opts(
                 files += 1;
             }
         }
+    }
+
+    let adv_txt = crate::adv_info::cmd_adv_info(env, false);
+    if write_redacted(&tmp, "02_state/adv_info.txt", &adv_txt) {
+        files += 1;
+    }
+    let conflict_rep = crate::conflicts::scan_conflicts(env);
+    let conflict_txt = crate::conflicts::format_text_report(&conflict_rep);
+    if write_redacted(&tmp, "02_state/conflicts.txt", &conflict_txt) {
+        files += 1;
+    }
+    let compat_txt = build_compat_probe_report(env);
+    if write_redacted(&tmp, "02_state/compat_probe.txt", &compat_txt) {
+        files += 1;
+    }
+    let (_, own_txt) = crate::webui::ownership::cmd_ownership(env);
+    if write_redacted(&tmp, "02_state/ownership.txt", &own_txt) {
+        files += 1;
+    }
+    let (_, rs_txt) = crate::webui::runtime_stats::cmd_runtime_stats(env);
+    if write_redacted(&tmp, "02_state/runtime_stats.txt", &rs_txt) {
+        files += 1;
+    }
+    let (_, cd_txt) = crate::webui::compat_diff::cmd_compat_diff(env);
+    if write_redacted(&tmp, "02_state/compat_diff.txt", &cd_txt) {
+        files += 1;
+    }
+    let (_, pf_txt) = crate::webui::preflight::cmd_preflight_audit(env);
+    if write_redacted(&tmp, "02_state/preflight_audit.txt", &pf_txt) {
+        files += 1;
     }
 
     let mut vot = String::new();
@@ -1752,6 +1826,12 @@ pub fn export_diag_bundle_with_opts(
         (anon_app_names.as_deref(), "04_config/app_names.conf"),
     ] {
         if anon_txt.is_some_and(|txt| write_redacted(&tmp, name, txt)) {
+            files += 1;
+        }
+    }
+    if let Some(raw_notes) = read_full(&env.session_notes_file()) {
+        let anon_notes = pkg_anon.anonymize_free_text(&raw_notes);
+        if write_redacted(&tmp, "04_config/session_notes.conf", &anon_notes) {
             files += 1;
         }
     }

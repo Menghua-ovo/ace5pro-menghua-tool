@@ -573,14 +573,16 @@ pub(crate) fn collect_ownership(env: &SysEnv) -> Vec<OwnershipRow> {
         let requested = cfg.display_oc_restore_enable;
         let applied = u8::from(doc_running);
         let cleanup_pending = u8::from(requested == 0 && doc_running);
-        let (observed, owner, note) = if doc_state
+        let ext_oc_active = doc_state
             .last_result
             .starts_with("skip:external_oc_daemon")
-        {
+            || (cfg!(test) && env.log_dir.join(".mock_ext_oc").is_file())
+            || (!cfg!(test) && crate::display_oc::detect_external_oc_daemon().is_some());
+        let (observed, owner, note) = if ext_oc_active {
             (
                 "deferred",
                 "external:oc_daemon".to_string(),
-                "检测到外部屏幕超频守护，自动让渡".to_string(),
+                "检测到外部屏幕超频守护活跃，本模块自动让渡".to_string(),
             )
         } else if requested == 0 {
             ("off", "stock".to_string(), "高刷自动恢复未启用".to_string())

@@ -7600,3 +7600,72 @@ html.has-hero-bg[data-ui-style] .miuix-card.hero-card .status-pill.offline {
   white-space: normal;
   overflow-wrap: anywhere;
 }
+
+/* ================= V3.6.0 Wave 5 W5-B1：N03 本机适配层级与能力台账 ================= */
+.cap-badge {
+  white-space: normal;
+  max-width: 100%;
+  line-height: 1.35;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.cap-device-bar {
+  margin: 2px 0 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--mx-surface-2);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--mx-text-sec);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cap-list { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.cap-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border: 1px solid var(--mx-border);
+  border-radius: 10px;
+  background: var(--mx-surface-2);
+  min-width: 0;
+}
+.cap-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.cap-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--mx-text);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cap-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.6;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.cap-pill.is-verified { background: var(--mx-green-tint); color: var(--mx-green-text); }
+.cap-pill.is-probed { background: var(--mx-primary-tint); color: var(--mx-primary-text); }
+.cap-pill.is-experimental { background: var(--mx-amber-tint); color: var(--mx-warn-text); }
+.cap-pill.is-unsupported { background: var(--mx-surface-3); color: var(--mx-text-muted); }
+.cap-evidence {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--mx-text-sec);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

@@ -230,6 +230,7 @@ public final class KsuBridge {
         try {
             JSONObject o = new JSONObject();
             o.put("tile", true);
+            o.put("tileChargeLimit", true);
             o.put("liveNotify", true);
             o.put("clipboardRead", true);
             o.put("consoleLogcat", true);
@@ -251,7 +252,7 @@ public final class KsuBridge {
             o.put("packageName", activity.getPackageName());
             return o.toString();
         } catch (Throwable t) {
-            return "{\"tile\":false,\"liveNotify\":false,\"clipboardRead\":false,"
+            return "{\"tile\":false,\"tileChargeLimit\":false,\"liveNotify\":false,\"clipboardRead\":false,"
                     + "\"consoleLogcat\":false,\"shareImage\":false,\"tileBinding\":\"bright_cap\","
                     + "\"liveNotifyEnabled\":false,\"liveNotifyMode\":\"detailed\","
                     + "\"notifPermGranted\":false,\"plugged\":false,"

@@ -592,15 +592,17 @@ public final class ChargingNotifyService extends Service {
             }
 
             String rawPhase = kv.get("CTL_PHASE");
-            String phase = chargeDisabled ? "未启用模块控充" : phaseLabel(rawPhase);
+            boolean nightHoldPhase = "charge_limit".equals(rawPhase)
+                    && ShellState.isNightHoldSource(kv);
+            String phase = chargeDisabled ? "未启用模块控充"
+                    : (nightHoldPhase ? "夜间暂缓停充" : phaseLabel(rawPhase));
             String limit = chargeDisabled ? "" : safeStr(kv.get("LIMIT_TEXT"));
 
-            // 计算停充进度条目标
+            // 计算停充进度条目标（V3.6.0 F13：对齐 EFF_CHARGE_LIMIT_SOC，与夜间暂缓停充同源）
             int progressMax = 100;
             int progressCur = (!netDischarging && soc >= 0) ? soc : -1;
-            if ("1".equals(kv.get("CFG_CHARGE_LIMIT_ENABLE"))
-                    && !"1".equals(kv.get("TEMP_FULL_ONCE_ACTIVE"))) {
-                int stopVal = (int) Math.round(parseDouble(kv.get("CFG_CHARGE_LIMIT_SOC")));
+            if (!"1".equals(kv.get("TEMP_FULL_ONCE_ACTIVE"))) {
+                int stopVal = ShellState.resolveEffectiveStopSoc(kv);
                 if (stopVal >= 40 && stopVal <= 100) {
                     progressMax = stopVal;
                 }
@@ -615,7 +617,7 @@ public final class ChargingNotifyService extends Service {
                 } else if (chargeDisabled) {
                     lead = "未启用模块控充";
                 } else {
-                    lead = compactPhaseLead(rawPhase);
+                    lead = nightHoldPhase ? "夜间暂缓停充" : compactPhaseLead(rawPhase);
                 }
                 title = String.format(Locale.US, "%s · %.1f W%s", lead, powerW, socPart);
                 text = "";

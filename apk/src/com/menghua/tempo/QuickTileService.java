@@ -18,6 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * 绑定模式存 SharedPreferences（menghua_shell_prefs / tile_binding）：
  *   - bright_cap（默认）：短按切换亮屏快充开关；
+ *   - charge_limit：短按切换停充保护开关（CHARGE_LIMIT_ENABLE 1 ↔ 0）；
  *   - preset:&lt;id&gt;：短按写入 4 档预设的 10 个安全字段；若当前已完全匹配
  *     非 daily 预设，则短按切回 daily 便于往返。
  *
@@ -147,11 +148,24 @@ public final class QuickTileService extends TileService {
             return;
         }
         String cmd;
+        boolean clearTempFull = false;
         if (ShellState.BINDING_BRIGHT.equals(binding)) {
             String cur = before.get("CFG_BRIGHT_SCREEN_CAP_ENABLE");
             String next = "1".equals(cur) ? "0" : "1";
             cmd = buildSetConf(modDir, new String[] {"BRIGHT_SCREEN_CAP_ENABLE=" + next});
+        } else if (ShellState.BINDING_CHARGE_LIMIT.equals(binding)) {
+            boolean limitOn = "1".equals(before.get("CFG_CHARGE_LIMIT_ENABLE"));
+            if (limitOn) {
+                cmd = buildSetConf(modDir, new String[] {"CHARGE_LIMIT_ENABLE=0"});
+            } else {
+                cmd = buildSetConf(modDir, new String[] {"CHARGE_LIMIT_ENABLE=1"});
+                clearTempFull = "1".equals(before.get("TEMP_FULL_ONCE_ACTIVE"));
+            }
         } else {
+            if (!binding.startsWith(ShellState.BINDING_PRESET_PREFIX)) {
+                postUnavailable();
+                return;
+            }
             int idx = ShellState.presetIndex(
                     binding.substring(ShellState.BINDING_PRESET_PREFIX.length()));
             if (idx < 0) {
@@ -173,6 +187,10 @@ public final class QuickTileService extends TileService {
                 renderFromStatusWithNote(before, "未生效 · 已保留原状");
             }
             return;
+        }
+        if (clearTempFull) {
+            // 开启停充时若仍存在「本次临时充满」一次性覆盖，紧接解除，确保停充立即生效
+            shell.exec(ShellState.buildWebuiCmd(modDir, "charge_limit_temp_full 0") + " 2>&1", 12000L);
         }
         Map<String, String> after = readStatus(modDir);
         if (after == null) {
@@ -242,6 +260,29 @@ public final class QuickTileService extends TileService {
                     ? noteOverride
                     : ("亮屏快充 · " + (on ? "开" : "关"));
             postTile(on, sub);
+            return;
+        }
+        if (ShellState.BINDING_CHARGE_LIMIT.equals(binding)) {
+            boolean allDayOn = "1".equals(kv.get("CFG_CHARGE_LIMIT_ENABLE"));
+            int effSoc = ShellState.resolveEffectiveStopSoc(kv);
+            boolean active = allDayOn || effSoc > 0;
+            String sub;
+            if (noteOverride != null) {
+                sub = noteOverride;
+            } else if ((allDayOn || effSoc > 0) && "1".equals(kv.get("TEMP_FULL_ONCE_ACTIVE"))) {
+                sub = "本次充满 100%";
+            } else if (allDayOn) {
+                sub = "停充保护 · " + (effSoc > 0 ? effSoc : 85) + "%";
+            } else if (effSoc > 0) {
+                sub = "夜间停充 · " + effSoc + "%";
+            } else {
+                sub = "停充保护 · 关";
+            }
+            postTile(active, sub);
+            return;
+        }
+        if (!binding.startsWith(ShellState.BINDING_PRESET_PREFIX)) {
+            postUnavailable();
             return;
         }
         int idx = ShellState.presetIndex(

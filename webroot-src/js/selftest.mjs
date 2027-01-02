@@ -169,6 +169,12 @@ import {
   shortKernelLabel,
   sortCompatDiffItems
 } from "./v353-w4-pure.js";
+import {
+  CAPABILITY_LEVEL_TEXT,
+  evaluateCapabilityMatrix,
+  resolveAvailableTileBindings,
+  tileBindingLabel
+} from "./v353-w5-pure.js";
 
 var passed = 0;
 var failed = 0;
@@ -2903,6 +2909,285 @@ check("V353 W4B style classes & badge wrap",
   }) &&
   styleCss.indexOf(".rt-badge") >= 0 && styleCss.indexOf(".compat-badge") >= 0 &&
   styleCss.indexOf("white-space: normal") >= 0);
+
+/* ================= V3.6.0 Wave 5（W5-B：N03 能力台账 / B2 磁贴绑定） ================= */
+var w5PurePath = join(jsDir, "v353-w5-pure.js");
+var w5PureText = existsSync(w5PurePath) ? readFileSync(w5PurePath, "utf8") : "";
+check("V360 W5B v353-w5-pure.js exists and has zero DOM/unsafe APIs",
+  existsSync(w5PurePath) &&
+  w5PureText.indexOf("inner" + "HTML") < 0 &&
+  w5PureText.indexOf("outer" + "HTML") < 0 &&
+  w5PureText.indexOf("insertAdjacent" + "HTML") < 0 &&
+  w5PureText.indexOf("document.") < 0 &&
+  w5PureText.indexOf("window.") < 0);
+
+/* B2：快捷磁贴绑定新旧壳兼容 */
+function w5TileValues(list) {
+  return (list || []).map(function (x) { return x.value; }).join(",");
+}
+var w5TileBaseOrder = "bright_cap,preset:daily,preset:turbo,preset:gentle,preset:gaming";
+var w5TileSix = resolveAvailableTileBindings({ tileChargeLimit: true });
+check("V360 W5B B2 resolveAvailableTileBindings new APK inserts charge_limit at index 1",
+  w5TileSix.length === 6 &&
+  w5TileValues(w5TileSix) === "bright_cap,charge_limit,preset:daily,preset:turbo,preset:gentle,preset:gaming" &&
+  w5TileSix[0].label === "亮屏快充开关" &&
+  w5TileSix[1].label === "停充保护开关" &&
+  w5TileSix[1].value === "charge_limit" &&
+  w5TileSix[5].label === "边玩边充");
+check("V360 W5B B2 resolveAvailableTileBindings old APK / missing stays 5 items",
+  w5TileValues(resolveAvailableTileBindings({ tileChargeLimit: false })) === w5TileBaseOrder &&
+  w5TileValues(resolveAvailableTileBindings({})) === w5TileBaseOrder &&
+  w5TileValues(resolveAvailableTileBindings(null)) === w5TileBaseOrder &&
+  w5TileValues(resolveAvailableTileBindings(undefined)) === w5TileBaseOrder &&
+  w5TileValues(resolveAvailableTileBindings({ tileChargeLimit: "true" })) === w5TileBaseOrder &&
+  resolveAvailableTileBindings({ tileChargeLimit: false }).every(function (x) { return x.value !== "charge_limit"; }));
+check("V360 W5B B2 resolveAvailableTileBindings returns fresh objects",
+  (function () {
+    var a = resolveAvailableTileBindings({ tileChargeLimit: true });
+    var b = resolveAvailableTileBindings({ tileChargeLimit: true });
+    a[0].label = "mutated";
+    return a !== b && a[0] !== b[0] && b[0].label === "亮屏快充开关" && b[1].label === "停充保护开关";
+  })());
+check("V360 W5B B2 tileBindingLabel covers 6 modes and rejects unknown",
+  tileBindingLabel("bright_cap") === "亮屏快充开关" &&
+  tileBindingLabel("charge_limit") === "停充保护开关" &&
+  tileBindingLabel("preset:daily") === "日常均衡" &&
+  tileBindingLabel("preset:turbo") === "极速快充" &&
+  tileBindingLabel("preset:gentle") === "低温护电池" &&
+  tileBindingLabel("preset:gaming") === "边玩边充" &&
+  tileBindingLabel("bogus") === "" &&
+  tileBindingLabel(null) === "" &&
+  tileBindingLabel(undefined) === "");
+
+/* N03：纯函数台账 */
+var w5NotReady = evaluateCapabilityMatrix(null);
+var w5NotReadyEmpty = evaluateCapabilityMatrix({});
+check("V360 W5B N03 not-ready degrades to waiting state",
+  w5NotReady.ready === false && w5NotReadyEmpty.ready === false &&
+  w5NotReady.tier === "" && w5NotReady.tierBadge === "" &&
+  w5NotReady.tierText === "等待状态同步…" &&
+  w5NotReady.deviceLine === "等待状态同步…" &&
+  w5NotReady.items.length === 0 && w5NotReadyEmpty.items.length === 0 &&
+  evaluateCapabilityMatrix(null).ready === false &&
+  evaluateCapabilityMatrix(undefined).ready === false);
+check("V360 W5B N03 CAPABILITY_LEVEL_TEXT exact four levels",
+  CAPABILITY_LEVEL_TEXT.verified === "真机深度支持" &&
+  CAPABILITY_LEVEL_TEXT.probed === "通用探测可用" &&
+  CAPABILITY_LEVEL_TEXT.experimental === "实验/受限" &&
+  CAPABILITY_LEVEL_TEXT.unsupported === "本机不支持/未启用");
+
+var w5FlagKv = {
+  DEVICE_MODEL: "PKR110", DEVICE_TIER: "flagship_pkr110",
+  KMI_KEY: "6.6-android15-8-4k", CELL_SERIES: "2",
+  HOOK_LOADED: "1", KO_ABI: "10", KO_FALLBACK: "0", CFG_CHARGE_ENABLE: "1",
+  DTBO_PPS_5A: "1", POLICY_PPS_55W_UNLOCKABLE: "1", PPS_UNLOCK_STAT: "1 1 1 13700 5000 5000 0 1",
+  BATT_TERM_COEFF_OK: "1", BATT_TERM_TABLE_MATCH: "exact_model",
+  SHELL_INJECT_NODE_OK: "1", SHELL_INJECT_TZ_COUNT: "3",
+  ZRAM_ALGO_ACTIVE: "lz4kds", TOUCH_AVAILABLE: "1",
+  EFF_SHUTDOWN_VOLTAGE: "2800", EFF_SHUTDOWN_VOLTAGE_SRC: "votable", EFF_SHUTDOWN_ENABLE: "1",
+  CFG_LOW_BATT_HOLD_ENABLE: "1", CFG_LOW_BATT_HOLD_MODE: "native",
+  SUPER_PS_NATIVE_APPLIED: "0", LOW_BATT_PID: ""
+};
+var w5Flag = evaluateCapabilityMatrix(w5FlagKv);
+check("V360 W5B N03 flagship tier & 8 items fixed order",
+  w5Flag.ready === true && w5Flag.tier === "flagship" &&
+  w5Flag.tierBadge === "ok" && w5Flag.tierText === "旗舰深度定制 · PKR110" &&
+  w5Flag.deviceLine.indexOf("一加 Ace 5 Pro（PKR110）") >= 0 &&
+  w5Flag.deviceLine.indexOf("6.6-android15-8-4k") >= 0 &&
+  w5Flag.deviceLine.indexOf("2S 双电芯") >= 0 &&
+  w5Flag.items.length === 8 &&
+  w5Flag.items.map(function (x) { return x.id; }).join(",") ===
+    "cvchg_ko,pps_55w,batt_health,shell_escort,zram_lz4kds,touch_rate,uv_jierong,low_batt" &&
+  w5Flag.items.map(function (x) { return x.label; }).join(",") ===
+    "5-KMI 内核恒压控充钩子,55W PPS 满血解锁,硅碳电池真健康反推,三路门控壳温智能护航,ZRAM 与内置 LZ4KDS + SDDC,触控采样率与 24811 固件覆盖,电池低压解容,1% 防超级省电策略");
+check("V360 W5B N03 flagship item levels",
+  w5Flag.items[0].level === "verified" && w5Flag.items[0].levelText === "真机深度支持" &&
+  w5Flag.items[1].level === "verified" &&
+  w5Flag.items[2].level === "verified" &&
+  w5Flag.items[3].level === "verified" &&
+  w5Flag.items[4].level === "verified" && w5Flag.items[4].evidence.indexOf("lz4kds") >= 0 &&
+  w5Flag.items[5].level === "verified" &&
+  w5Flag.items[6].level === "verified" &&
+  w5Flag.items[7].level === "probed" && w5Flag.items[7].levelText === "通用探测可用");
+
+var w5GenKv = {
+  DEVICE_MODEL: "PJD110", DEVICE_TIER: "oplus_universal",
+  KMI_KEY: "6.6-android15-8-4k", CELL_SERIES: "1",
+  HOOK_LOADED: "1", KO_ABI: "10", KO_FALLBACK: "0", CFG_CHARGE_ENABLE: "1",
+  DTBO_PPS_5A: "0", POLICY_PPS_55W_UNLOCKABLE: "1", PPS_UNLOCK_STAT: "1 1 1 13700 5000 5000 0 1",
+  BATT_TERM_COEFF_OK: "1", BATT_TERM_TABLE_MATCH: "single_fallback",
+  SHELL_INJECT_NODE_OK: "1", SHELL_INJECT_TZ_COUNT: "2",
+  ZRAM_ALGO_ACTIVE: "zstd", TOUCH_AVAILABLE: "1",
+  EFF_SHUTDOWN_VOLTAGE: "3000", EFF_SHUTDOWN_VOLTAGE_SRC: "config_fallback", EFF_SHUTDOWN_ENABLE: "1",
+  CFG_LOW_BATT_HOLD_ENABLE: "0", CFG_LOW_BATT_HOLD_MODE: "native",
+  SUPER_PS_NATIVE_APPLIED: "0", LOW_BATT_PID: ""
+};
+var w5Gen = evaluateCapabilityMatrix(w5GenKv);
+check("V360 W5B N03 generic tier & probed/unsupported levels",
+  w5Gen.ready === true && w5Gen.tier === "generic" &&
+  w5Gen.tierBadge === "info" && w5Gen.tierText === "欧加通用 · DT 自动标定" &&
+  w5Gen.deviceLine.indexOf("PJD110") >= 0 &&
+  w5Gen.items[0].level === "probed" &&
+  w5Gen.items[1].level === "probed" && w5Gen.items[1].evidence.indexOf("scan_ok=1") >= 0 &&
+  w5Gen.items[2].level === "probed" &&
+  w5Gen.items[3].level === "probed" &&
+  w5Gen.items[4].level === "probed" && w5Gen.items[4].evidence.indexOf("zstd") >= 0 &&
+  w5Gen.items[5].level === "probed" &&
+  w5Gen.items[6].level === "probed" &&
+  w5Gen.items[7].level === "unsupported" &&
+  w5Gen.items[7].levelText === "本机不支持/未启用");
+
+function w5With(base, patch) {
+  var o = {};
+  for (var k in base) if (Object.prototype.hasOwnProperty.call(base, k)) o[k] = base[k];
+  for (var p in patch) if (Object.prototype.hasOwnProperty.call(patch, p)) o[p] = patch[p];
+  return o;
+}
+check("V360 W5B N03 tier experimental branches",
+  evaluateCapabilityMatrix({ DEVICE_MODEL: "PJD110", KMI_KEY: "6.1-android14-11-4k", HOOK_LOADED: "1" }).tier === "experimental" &&
+  evaluateCapabilityMatrix({ DEVICE_MODEL: "PJD110", KMI_KEY: "6.18-android17-5-4k", HOOK_LOADED: "1" }).tier === "experimental" &&
+  evaluateCapabilityMatrix({ DEVICE_MODEL: "PJD110", KMI_KEY: "6.6-android15-8-4k", HOOK_LOADED: "1", KO_FALLBACK: "1" }).tier === "experimental" &&
+  evaluateCapabilityMatrix({ DEVICE_MODEL: "PJD110", KMI_KEY: "6.6-android15-8-4k", HOOK_LOADED: "0", CFG_CHARGE_ENABLE: "1" }).tier === "experimental" &&
+  evaluateCapabilityMatrix({ DEVICE_MODEL: "PJD110", KMI_KEY: "6.6-android15-8-4k", HOOK_LOADED: "1", KO_FALLBACK: "0", CFG_CHARGE_ENABLE: "1" }).tier === "generic" &&
+  evaluateCapabilityMatrix({ DEVICE_MODEL: "PJD110", KMI_KEY: "6.6-android15-8-4k", HOOK_LOADED: "0", KO_FALLBACK: "0", CFG_CHARGE_ENABLE: "0" }).tier === "generic" &&
+  evaluateCapabilityMatrix({ DEVICE_MODEL: "PKR110-EN", KMI_KEY: "6.1-android14-11-4k", HOOK_LOADED: "0" }).tier === "flagship" &&
+  evaluateCapabilityMatrix({ DEVICE_MODEL: "PJD110", KMI_KEY: "6.6-android15-8-4k", HOOK_LOADED: "1" }).tierBadge === "info" &&
+  evaluateCapabilityMatrix({ DEVICE_MODEL: "PJD110", KMI_KEY: "6.1-android14-11-4k", HOOK_LOADED: "1" }).tierText === "实验 KMI / 用户态降级" &&
+  evaluateCapabilityMatrix({ DEVICE_MODEL: "PJD110", KMI_KEY: "6.1-android14-11-4k", HOOK_LOADED: "1" }).tierBadge === "warn");
+
+/* 专项：cvchg_ko 分级分支 */
+function w5Item(kv, id) {
+  var m = evaluateCapabilityMatrix(kv);
+  for (var i = 0; i < m.items.length; i++) if (m.items[i].id === id) return m.items[i];
+  return { level: "", evidence: "" };
+}
+check("V360 W5B N03 cvchg_ko classification branches",
+  w5Item(w5FlagKv, "cvchg_ko").level === "verified" &&
+  w5Item(w5GenKv, "cvchg_ko").level === "probed" &&
+  w5Item(w5With(w5GenKv, { KMI_KEY: "6.1-android14-11-4k" }), "cvchg_ko").level === "experimental" &&
+  w5Item(w5With(w5GenKv, { KMI_KEY: "6.18-android17-5-4k" }), "cvchg_ko").level === "experimental" &&
+  w5Item(w5With(w5GenKv, { KMI_KEY: "6.6-android15-8-4k", HOOK_LOADED: "0", CFG_CHARGE_ENABLE: "1" }), "cvchg_ko").level === "experimental" &&
+  w5Item(w5With(w5GenKv, { KMI_KEY: "6.6-android15-8-4k", HOOK_LOADED: "0", CFG_CHARGE_ENABLE: "1", HOOK_FAIL_REASON: "ko_not_available" }), "cvchg_ko").evidence.indexOf("ko_not_available") >= 0 &&
+  w5Item(w5With(w5GenKv, { HOOK_LOADED: "0", CFG_CHARGE_ENABLE: "0" }), "cvchg_ko").level === "unsupported");
+
+/* 专项：pps_55w 分级分支 */
+check("V360 W5B N03 pps_55w classification branches",
+  w5Item(w5FlagKv, "pps_55w").level === "verified" &&
+  w5Item(w5FlagKv, "pps_55w").evidence.indexOf("DTBO_PPS_5A=1") >= 0 &&
+  w5Item(w5With(w5FlagKv, { DTBO_PPS_5A: "0" }), "pps_55w").level === "verified" &&
+  w5Item(w5GenKv, "pps_55w").level === "probed" &&
+  w5Item(w5With(w5GenKv, { PPS_UNLOCK_STAT: "0 1 1 13700 5000 5000 0 1" }), "pps_55w").level === "experimental" &&
+  w5Item(w5With(w5GenKv, { PPS_UNLOCK_STAT: "" }), "pps_55w").level === "experimental" &&
+  w5Item(w5With(w5GenKv, { POLICY_PPS_55W_UNLOCKABLE: "0" }), "pps_55w").level === "unsupported");
+
+/* 专项：batt_health 分级分支 */
+check("V360 W5B N03 batt_health classification branches",
+  w5Item(w5FlagKv, "batt_health").level === "verified" &&
+  w5Item(w5With(w5GenKv, { BATT_TERM_TABLE_MATCH: "consensus_fallback" }), "batt_health").level === "probed" &&
+  w5Item(w5With(w5GenKv, { BATT_TERM_TABLE_MATCH: "none" }), "batt_health").level === "unsupported" &&
+  w5Item(w5With(w5GenKv, { BATT_TERM_COEFF_OK: "0" }), "batt_health").level === "unsupported");
+
+/* 专项：shell_escort / zram / touch / uv 分级分支 */
+check("V360 W5B N03 shell_escort classification branches",
+  w5Item(w5FlagKv, "shell_escort").level === "verified" &&
+  w5Item(w5With(w5GenKv, { SHELL_INJECT_TZ_COUNT: "2" }), "shell_escort").level === "probed" &&
+  w5Item(w5With(w5GenKv, { SHELL_INJECT_TZ_COUNT: "1" }), "shell_escort").level === "probed" &&
+  w5Item(w5With(w5GenKv, { SHELL_INJECT_TZ_COUNT: "0" }), "shell_escort").level === "unsupported" &&
+  w5Item(w5With(w5GenKv, { SHELL_INJECT_TZ_COUNT: "" }), "shell_escort").level === "unsupported");
+check("V360 W5B N03 zram_lz4kds classification branches",
+  w5Item(w5FlagKv, "zram_lz4kds").level === "verified" &&
+  w5Item(w5FlagKv, "zram_lz4kds").evidence.indexOf("c17/c16") >= 0 &&
+  w5Item(w5GenKv, "zram_lz4kds").level === "probed" &&
+  w5Item(w5With(w5GenKv, { ZRAM_ALGO_ACTIVE: "" }), "zram_lz4kds").evidence.indexOf("未启用") >= 0);
+check("V360 W5B N03 touch_rate classification branches",
+  w5Item(w5FlagKv, "touch_rate").level === "verified" &&
+  w5Item(w5FlagKv, "touch_rate").evidence.indexOf("24811") >= 0 &&
+  w5Item(w5GenKv, "touch_rate").level === "probed" &&
+  w5Item(w5With(w5GenKv, { TOUCH_AVAILABLE: "0" }), "touch_rate").level === "unsupported");
+check("V360 W5B N03 uv_jierong classification branches",
+  w5Item(w5FlagKv, "uv_jierong").level === "verified" &&
+  w5Item(w5With(w5FlagKv, { CELL_SERIES: "1" }), "uv_jierong").level === "probed" &&
+  w5Item(w5With(w5GenKv, { CELL_SERIES: "2" }), "uv_jierong").level === "probed" &&
+  w5Item(w5With(w5GenKv, { CELL_SERIES: "" }), "uv_jierong").level === "probed" &&
+  w5Item(w5With(w5FlagKv, { CELL_SERIES: "2", EFF_SHUTDOWN_ENABLE: "0" }), "uv_jierong").evidence.indexOf("EFF_SHUTDOWN_ENABLE=0") >= 0);
+
+/* 专项：low_batt 分级分支（含 status.rs:1399 SUPER_PS_NATIVE_APPLIED=1 → verified） */
+check("V360 W5B N03 low_batt classification branches",
+  w5Item(w5With(w5FlagKv, { SUPER_PS_NATIVE_APPLIED: "1" }), "low_batt").level === "verified" &&
+  w5Item(w5With(w5GenKv, { LOW_BATT_APPLIED: "1" }), "low_batt").level === "verified" &&
+  w5Item(w5With(w5GenKv, { CFG_LOW_BATT_HOLD_ENABLE: "1", CFG_LOW_BATT_HOLD_MODE: "native", SUPER_PS_NATIVE_APPLIED: "0" }), "low_batt").level === "probed" &&
+  w5Item(w5With(w5GenKv, { CFG_LOW_BATT_HOLD_ENABLE: "1", CFG_LOW_BATT_HOLD_MODE: "dumpsys", LOW_BATT_PID: "123" }), "low_batt").level === "probed" &&
+  w5Item(w5With(w5GenKv, { CFG_LOW_BATT_HOLD_ENABLE: "1", CFG_LOW_BATT_HOLD_MODE: "dumpsys", LOW_BATT_PID: "" }), "low_batt").level === "experimental" &&
+  w5Item(w5With(w5GenKv, { CFG_LOW_BATT_HOLD_ENABLE: "0", SUPER_PS_NATIVE_APPLIED: "0", LOW_BATT_APPLIED: "0" }), "low_batt").level === "unsupported");
+check("V360 W5B N03 low_batt evidence carries SUPER_PS_NATIVE_APPLIED",
+  w5Item(w5With(w5FlagKv, { SUPER_PS_NATIVE_APPLIED: "1" }), "low_batt").evidence.indexOf("SUPER_PS_NATIVE_APPLIED=1") >= 0 &&
+  w5Item(w5GenKv, "low_batt").evidence.indexOf("SUPER_PS_NATIVE_APPLIED=0") >= 0);
+
+/* 静态挂载、接线、文案与红线断言 */
+check("V360 W5B index.html capability card ids & mount order",
+  htmlText.indexOf('id="capabilityTierCard"') >= 0 &&
+  htmlText.indexOf('id="capabilityTierBadge"') >= 0 &&
+  htmlText.indexOf('id="capabilityDeviceBar"') >= 0 &&
+  htmlText.indexOf('id="capabilityTierList"') >= 0 &&
+  htmlText.indexOf('id="compatDiffCard"') < htmlText.indexOf('id="capabilityTierCard"') &&
+  htmlText.indexOf('id="capabilityTierCard"') < htmlText.indexOf('id="updateCard"') &&
+  htmlText.indexOf('<details class="miuix-card collapsible" id="capabilityTierCard">') >= 0 &&
+  htmlText.indexOf('id="capabilityTierCard" open') < 0);
+check("V360 W5B index.html keeps ?v=30503 three times",
+  htmlText.indexOf('href="style.css?v=30503"') >= 0 &&
+  htmlText.indexOf('href="material.css?v=30503"') >= 0 &&
+  htmlText.indexOf('src="app.js?v=30503"') >= 0 &&
+  htmlText.split("?v=30503").length - 1 === 3);
+
+var w5GovText = readFileSync(join(jsDir, "governance.js"), "utf8");
+var w5ShellText = readFileSync(join(jsDir, "shell.js"), "utf8");
+var w5MainText = readFileSync(join(jsDir, "main.js"), "utf8");
+check("V360 W5B governance capability card wiring & oc_daemon label",
+  w5GovText.indexOf('from "./v353-w5-pure.js"') >= 0 &&
+  w5GovText.indexOf("export function renderCapabilityTierCard") >= 0 &&
+  w5GovText.indexOf("evaluateCapabilityMatrix(statusKv)") >= 0 &&
+  w5GovText.indexOf("external:oc_daemon") >= 0 &&
+  w5GovText.indexOf("外部高刷守护") >= 0 &&
+  w5GovText.indexOf("ownershipOwnerLabel(rec.owner)") < 0 &&
+  w5GovText.indexOf("inner" + "HTML") < 0);
+check("V360 W5B shell.js tile bindings use pure helpers & raw tileChargeLimit probe",
+  w5ShellText.indexOf('from "./v353-w5-pure.js"') >= 0 &&
+  w5ShellText.indexOf("resolveAvailableTileBindings") >= 0 &&
+  w5ShellText.indexOf("tileBindingLabel") >= 0 &&
+  w5ShellText.indexOf("getShellFeaturesJson") >= 0 &&
+  w5ShellText.indexOf("tileChargeLimit === true") >= 0 &&
+  w5ShellText.indexOf("var TILE_BINDINGS") < 0 &&
+  w5ShellText.indexOf("openOptionSheet") >= 0 &&
+  w5ShellText.indexOf("inner" + "HTML") < 0);
+check("V360 W5B main.js capability card refresh wiring",
+  w5MainText.indexOf("renderCapabilityTierCard") >= 0 &&
+  w5MainText.indexOf("syncCapabilityTierCard();") >= 0 &&
+  w5MainText.indexOf("prevShellSyncHook") >= 0 &&
+  w5MainText.indexOf("__menghuaShellSync") >= 0 &&
+  w5MainText.indexOf("inner" + "HTML") < 0);
+
+var w5ShellMeta = getPageMeta("settings:shell");
+var w5UpdateMeta = getPageMeta("settings:update");
+check("V360 W5B registry keywords & search",
+  !!w5ShellMeta && !!w5UpdateMeta &&
+  ["停充磁贴", "停充快捷开关"].every(function (k) { return w5ShellMeta.keywords.indexOf(k) >= 0; }) &&
+  ["适配等级", "能力台账", "机型支持", "N03"].every(function (k) { return w5UpdateMeta.keywords.indexOf(k) >= 0; }) &&
+  searchRegistry("适配等级").some(function (x) { return x.id === "settings:update"; }) &&
+  searchRegistry("停充快捷开关").some(function (x) { return x.id === "settings:shell"; }));
+
+var w5CssTail = styleCss.slice(styleCss.indexOf("/* ================= V3.6.0 Wave 5 W5-B1"));
+check("V360 W5B style.css capability classes, balanced braces, no bare vh/dvh",
+  w5CssTail.length > 0 &&
+  [".cap-badge", ".cap-device-bar", ".cap-list", ".cap-row", ".cap-head", ".cap-name",
+    ".cap-pill", ".cap-pill.is-verified", ".cap-pill.is-probed", ".cap-pill.is-experimental",
+    ".cap-pill.is-unsupported", ".cap-evidence"].every(function (c) { return styleCss.indexOf(c) >= 0; }) &&
+  (styleCss.split("{").length - 1) === (styleCss.split("}").length - 1) &&
+  !/[0-9](d?vh)\b/.test(w5CssTail));
+check("V360 W5B app.js bundles Wave 5 pure helpers & capability card",
+  appText.indexOf("evaluateCapabilityMatrix") >= 0 &&
+  appText.indexOf("resolveAvailableTileBindings") >= 0 &&
+  appText.indexOf("capabilityTierCard") >= 0 &&
+  appText.indexOf("inner" + "HTML") < 0);
 
 if (failed > 0) {
   console.error("selftest: " + passed + " passed, " + failed + " failed");

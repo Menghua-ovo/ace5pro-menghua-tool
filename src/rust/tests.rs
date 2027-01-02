@@ -356,7 +356,7 @@ pub(crate) fn make_temp_env(name: &str) -> (PathBuf, SysEnv) {
         "Linux version 6.6.118-android15-8-gb1422e39c313-abogki552867473-4k (kleaf@build-host) #1 SMP PREEMPT\n",
     )
     .unwrap();
-    fs::write(log_dir.join(".device_model"), "PJZ110\n").unwrap();
+    fs::write(log_dir.join(".device_model"), "hw1:PJZ110\n").unwrap();
 
     for &v in VOT_NODES
         .iter()
@@ -1118,7 +1118,7 @@ fn test_device_topology_fv_calibration_and_platform_gate() {
 
     // 2. Unknown 2S Oplus device whose power_supply/battery/voltage_max is live single-cell 4466mV,
     //    but Device Tree `oplus,batt_num` is big-endian 2 -> MUST resolve as 2S via DT!
-    fs::write(env.device_model_cache_file(), "UNKNOWN2S\n").unwrap();
+    fs::write(env.device_model_cache_file(), "hw1:UNKNOWN2S\n").unwrap();
     let _ = fs::remove_file(env.ps_batt_dir.join("voltage_max_design"));
     fs::write(env.ps_batt_dir.join("voltage_max"), "4466000\n").unwrap();
     let dt_chg = env
@@ -1169,7 +1169,7 @@ fn test_device_topology_fv_calibration_and_platform_gate() {
 
     // 3. Unknown 1S Si/C device with DT oplus,batt_num=1 and 4480 mV factory FV
     let _ = fs::remove_file(env.batt_num_cache_file());
-    fs::write(env.device_model_cache_file(), "UNKNOWN1S\n").unwrap();
+    fs::write(env.device_model_cache_file(), "hw1:UNKNOWN1S\n").unwrap();
     fs::write(dt_chg.join("oplus,batt_num"), [0u8, 0, 0, 1]).unwrap();
     fs::write(
         &env.content_file,
@@ -1744,7 +1744,7 @@ fn test_device_policy_invariants_and_lookup_boundaries() {
     let mt6993_500 = ["PLG110", "PLG120", "PLJ110", "PME110", "PMB110"];
     for p in crate::device::BUILTIN_PROFILES {
         let (base, env) = make_temp_env(&format!("pol_{}", p.model));
-        fs::write(env.device_model_cache_file(), format!("{}\n", p.model)).unwrap();
+        fs::write(env.device_model_cache_file(), format!("hw1:{}\n", p.model)).unwrap();
         let pol = DevicePolicy::resolve(&env, 0);
         assert!(
             pol.is_valid_voltage_hierarchy(),
@@ -2297,7 +2297,7 @@ fn test_phase1b_seven_virtual_device_simulation_matrix() {
     // --------------------------------------------------------------------
     for model in ["PJD110", "PHZ110"] {
         let (base, env) = make_temp_env(&format!("vdev2_{}", model));
-        fs::write(env.device_model_cache_file(), format!("{}\n", model)).unwrap();
+        fs::write(env.device_model_cache_file(), format!("hw1:{}\n", model)).unwrap();
         let pol = DevicePolicy::resolve(&env, 0);
         assert_eq!(pol.cell_series, CellSeries::S2);
         assert_eq!(pol.fv_default, CellMv(4470));
@@ -2356,7 +2356,7 @@ fn test_phase1b_seven_virtual_device_simulation_matrix() {
     // --------------------------------------------------------------------
     {
         let (base, env) = make_temp_env("vdev3_pkt110");
-        fs::write(env.device_model_cache_file(), "PKT110\n").unwrap();
+        fs::write(env.device_model_cache_file(), "hw1:PKT110\n").unwrap();
         let pol = DevicePolicy::resolve(&env, 0);
         assert_eq!(pol.soc_vendor, SocVendor::Mtk);
         assert_eq!(pol.cell_series, CellSeries::S1);
@@ -2383,7 +2383,7 @@ fn test_phase1b_seven_virtual_device_simulation_matrix() {
     // --------------------------------------------------------------------
     {
         let (base, env) = make_temp_env("vdev4_plg110");
-        fs::write(env.device_model_cache_file(), "PLG110\n").unwrap();
+        fs::write(env.device_model_cache_file(), "hw1:PLG110\n").unwrap();
         let pol = DevicePolicy::resolve(&env, 0);
         assert_eq!(pol.soc_vendor, SocVendor::Mtk);
         assert_eq!(pol.cell_series, CellSeries::S1);
@@ -2420,7 +2420,7 @@ fn test_phase1b_seven_virtual_device_simulation_matrix() {
     // --------------------------------------------------------------------
     {
         let (base, env) = make_temp_env("vdev5_pmb110");
-        fs::write(env.device_model_cache_file(), "PMB110\n").unwrap();
+        fs::write(env.device_model_cache_file(), "hw1:PMB110\n").unwrap();
         let pol = DevicePolicy::resolve(&env, 0);
         assert_eq!(pol.cell_series, CellSeries::S2);
         assert_eq!(pol.over_high_temp, Temp01C(500));
@@ -2459,7 +2459,7 @@ fn test_phase1b_seven_virtual_device_simulation_matrix() {
     // --------------------------------------------------------------------
     {
         let (base, env) = make_temp_env("vdev6_pjx110_trimmed");
-        fs::write(env.device_model_cache_file(), "PJX110\n").unwrap();
+        fs::write(env.device_model_cache_file(), "hw1:PJX110\n").unwrap();
         fs::remove_dir_all(env.vot_dir.join("PPS_CURR")).unwrap();
         fs::remove_dir_all(env.vot_dir.join("PPS_DISABLE")).unwrap();
         fs::remove_dir_all(env.vot_dir.join("PLC_FORCE_BUCK")).unwrap();
@@ -3062,7 +3062,7 @@ fn test_phase3_warm_stat_15col_and_unified_temp_bounds_mt6993() {
 
     // 2. MT6993 (PLG110, OVER_HIGH=500) eliminates 49.5-50.0C conflict band even if raw cfg=500
     let (base, env) = make_temp_env("mt6993_temp");
-    fs::write(env.device_model_cache_file(), "PLG110\n").unwrap();
+    fs::write(env.device_model_cache_file(), "hw1:PLG110\n").unwrap();
     let pol_plg = DevicePolicy::resolve(&env, 0);
     let cfg_high = Config {
         engage_max_temp: 500,
@@ -3082,7 +3082,7 @@ fn test_phase3_warm_stat_15col_and_unified_temp_bounds_mt6993() {
 
     // 3. Unknown device (unified policy default=495) honors kernel-captured warm_stat target=495
     let _ = fs::remove_file(env.device_model_cache_file());
-    fs::write(env.device_model_cache_file(), "UNKNOWN_MTK\n").unwrap();
+    fs::write(env.device_model_cache_file(), "hw1:UNKNOWN_MTK\n").unwrap();
     let pol_unk = DevicePolicy::resolve(&env, 0);
     assert_eq!(pol_unk.default_engage_max_temp_01c(), Temp01C(495));
     let tb_unk_from_ko = effective_temp_bounds(&cfg_high, &pol_unk, Some(&ws15));
@@ -3111,7 +3111,7 @@ fn test_phase3_low_fv_ladder_hook_and_single_proto_caps() {
     let (base, env) = make_temp_env("low_fv_ladder");
 
     // Low-FV 4470mV device (PJD110): PPS setpoint=4460 > clamp=4450 -> MUST enable ladder_hook!
-    fs::write(env.device_model_cache_file(), "PJD110\n").unwrap();
+    fs::write(env.device_model_cache_file(), "hw1:PJD110\n").unwrap();
     let pol_op12 = DevicePolicy::resolve(&env, 0);
     let cfg_op12 = Config::default_for(&pol_op12);
     let eff_pps = compute_eff_thresholds_full(&cfg_op12, 8, true, pol_op12.pps_no_ladder_clamp.0);
@@ -3122,7 +3122,7 @@ fn test_phase3_low_fv_ladder_hook_and_single_proto_caps() {
     assert!(need_ladder_hook(eff_ufcs.setpoint_mv(), &pol_op12, 15));
 
     // High-clamp device (PMB110, pps_clamp=4550): PPS 4550 needs NO ladder_hook, UFCS 4560 DOES.
-    fs::write(env.device_model_cache_file(), "PMB110\n").unwrap();
+    fs::write(env.device_model_cache_file(), "hw1:PMB110\n").unwrap();
     let pol_pmb = DevicePolicy::resolve(&env, 0);
     assert!(!need_ladder_hook(CellMv(4550), &pol_pmb, 8));
     assert!(need_ladder_hook(CellMv(4560), &pol_pmb, 15));
@@ -3560,7 +3560,7 @@ fn test_phase4_status_policy_caps_mt6993_3a_and_trimmed() {
     let (base, env) = make_temp_env("p4_policy_caps");
 
     // 1. MT6993 (PLG110, OVER_HIGH=500, 1S, 4550mV) with 15-col warm_stat
-    fs::write(env.device_model_cache_file(), "PLG110\n").unwrap();
+    fs::write(env.device_model_cache_file(), "hw1:PLG110\n").unwrap();
     fs::write(
         env.cvchg_param_dir.join("warm_stat"),
         "1 1 1 440 1 1 1 440 50 2 0 495 500 495 500\n",
@@ -3587,7 +3587,7 @@ fn test_phase4_status_policy_caps_mt6993_3a_and_trimmed() {
     assert!(st.contains("CFG_ENGAGE_MAX_TEMP=460\n"));
 
     // 2. 3A low-FV device (PJD110: 4470mV, PPS clamp=4450, validate_max=4460, pps_cap=3000)
-    fs::write(env.device_model_cache_file(), "PJD110\n").unwrap();
+    fs::write(env.device_model_cache_file(), "hw1:PJD110\n").unwrap();
     let _ = fs::remove_file(&env.conf_path);
     fs::write(
         env.cvchg_param_dir.join("warm_stat"),
@@ -4307,7 +4307,7 @@ fn test_dtbo_ufcs_cap_calibration_platform_gate_svooc_warn_and_idle_target_clear
     assert!(out_hi.contains("DETAIL=UFCS_CAP_MAX"));
 
     // 3. Low-UFCS device (PJD110: UFCS 33W vs SVOOC 100W) emits POLICY_UFCS_LT_SVOOC=1 in webui status
-    fs::write(env.device_model_cache_file(), "PJD110\n").unwrap();
+    fs::write(env.device_model_cache_file(), "hw1:PJD110\n").unwrap();
     let (rc_st, st_op12) = dispatch_webui(&env, &["status".into()]);
     assert_eq!(rc_st, 0);
     assert!(st_op12.contains("POLICY_UFCS_CAP_MAX=3000\n"), "{}", st_op12);
@@ -4316,7 +4316,7 @@ fn test_dtbo_ufcs_cap_calibration_platform_gate_svooc_warn_and_idle_target_clear
     assert!(st_op12.contains("POLICY_UFCS_LT_SVOOC=1\n"), "{}", st_op12);
 
     // 4. Unknown Oplus device dynamically derives ufcs_cap_max & vooc_max_w from UFCS_CURR:MAX_VOTER + device_power
-    fs::write(env.device_model_cache_file(), "UNKNOWN_OPLUS_X\n").unwrap();
+    fs::write(env.device_model_cache_file(), "hw1:UNKNOWN_OPLUS_X\n").unwrap();
     fs::write(
         env.vot_dir.join("UFCS_CURR/status"),
         "UFCS_CURR: MAX_VOTER:\t\t\ten=1 v=4000\nUFCS_CURR: effective=MAX_VOTER type=Min v=4000\n",
@@ -4336,7 +4336,7 @@ fn test_dtbo_ufcs_cap_calibration_platform_gate_svooc_warn_and_idle_target_clear
     assert!(check_platform_support(&env).is_ok());
 
     // 6. write_state_file clears TARGET_MA=0 when not engaged (Idle phase automatically drops ActiveSession)
-    fs::write(env.device_model_cache_file(), "PJZ110\n").unwrap();
+    fs::write(env.device_model_cache_file(), "hw1:PJZ110\n").unwrap();
     let mut ctl = Controller::new(env.clone());
     ctl.disarm_cleanup_for_test();
     ctl.engine.phase = ChargePhase::Idle;
@@ -5639,7 +5639,7 @@ fn test_svooc_init_cap_lifecycle_startup_protolost_hold_and_status() {
     let vooc_dt = env.dt_root.join("soc/oplus,vooc");
     fs::create_dir_all(&vooc_dt).unwrap();
     fs::write(vooc_dt.join("oplus,voocphy_support"), 3u32.to_be_bytes()).unwrap();
-    fs::write(env.device_model_cache_file(), "PKG110\n").unwrap();
+    fs::write(env.device_model_cache_file(), "hw1:PKG110\n").unwrap();
     fs::write(&env.proc_modules, "cvchg 145808 0 - Live 0x0\n").unwrap();
     fs::write(&env.conf_path, "SVOOC_CV_ENABLE=1\nVOOC_ENABLE=1\nSVOOC_CAP_MAX=7300\n").unwrap();
 
@@ -5916,7 +5916,7 @@ fn test_svooc_p0_p1_p2_audit_fixes() {
     );
 
     // 6. read_effective_temp_bounds honors svooc_stat 49.5C & WebUI status reports HT_HOLD=1 at 495
-    fs::write(env.device_model_cache_file(), "PKB110\n").unwrap();
+    fs::write(env.device_model_cache_file(), "hw1:PKB110\n").unwrap();
     fs::write(&env.conf_path, "SVOOC_CV_ENABLE=1\nVOOC_ENABLE=1\n").unwrap();
     fs::write(
         env.cvchg_param_dir.join("svooc_stat"),
@@ -6634,7 +6634,7 @@ fn test_universal_cp_vbus_headroom_and_hw_trip_protection() {
     let vooc_dt = env.dt_root.join("soc/oplus,vooc");
     fs::create_dir_all(&vooc_dt).unwrap();
     fs::write(vooc_dt.join("oplus,voocphy_support"), 3u32.to_be_bytes()).unwrap();
-    fs::write(env.device_model_cache_file(), "PKG110\n").unwrap();
+    fs::write(env.device_model_cache_file(), "hw1:PKG110\n").unwrap();
     fs::write(&env.proc_modules, "cvchg 145808 0 - Live 0x0\n").unwrap();
     fs::write(&env.conf_path, "SVOOC_CV_ENABLE=1\nVOOC_ENABLE=1\nSVOOC_CAP_MAX=7300\n").unwrap();
 
@@ -6830,7 +6830,7 @@ fn test_high_soc_coarse_lead_guards_and_calm_ocv_failsafe_recover() {
 
     // 4. High-SOC FAILSAFE_HOLD calm-OCV recovery: resting OCV 4235mV (> 4200mV) recovers after 5s zero current
     let (base, env) = make_temp_env("calm_ocv_recover");
-    fs::write(env.device_model_cache_file(), "PKX110\n").unwrap();
+    fs::write(env.device_model_cache_file(), "hw1:PKX110\n").unwrap();
     let _ = fs::remove_file(&env.conf_path);
     let mut ctl = Controller::new(env.clone());
     ctl.disarm_cleanup_for_test();
@@ -6924,7 +6924,7 @@ fn test_svooc_default_on_vooc_toggle_and_reset_conf_init_cap_sync() {
     let vooc_dt = env.dt_root.join("soc/oplus,vooc");
     fs::create_dir_all(&vooc_dt).unwrap();
     fs::write(vooc_dt.join("oplus,voocphy_support"), 3u32.to_be_bytes()).unwrap();
-    fs::write(env.device_model_cache_file(), "PKG110\n").unwrap();
+    fs::write(env.device_model_cache_file(), "hw1:PKG110\n").unwrap();
     let init_param = env.cvchg_param_dir.join("svooc_init_cap_ma");
     fs::write(&init_param, "0\n").unwrap();
 
@@ -6975,7 +6975,7 @@ fn test_hook_gates_zero_leak_on_5v_dcp_pd_and_post_full_trickle() {
     let vooc_dt = env.dt_root.join("soc/oplus,vooc");
     fs::create_dir_all(&vooc_dt).unwrap();
     fs::write(vooc_dt.join("oplus,voocphy_support"), 3u32.to_be_bytes()).unwrap();
-    fs::write(env.device_model_cache_file(), "PKG110\n").unwrap();
+    fs::write(env.device_model_cache_file(), "hw1:PKG110\n").unwrap();
     fs::write(&env.conf_path, "VOOC_ENABLE=1\nSHELL_TEMP_INJECT=1\n").unwrap();
 
     let sv_ok = Some(SvoocStat {
@@ -7226,7 +7226,7 @@ fn test_shell_inject_state_matrix_and_failsafe_high_soc_30s_handover() {
     assert!(s_off.contains("SHELL_INJECT_STATE=off\n"), "{}", s_off);
 
     // 2. High-SOC 30s resting FAILSAFE_HOLD handover (prevents late-CV deadlock when OCV > warn-60mV)
-    fs::write(env.device_model_cache_file(), "PKX110\n").unwrap();
+    fs::write(env.device_model_cache_file(), "hw1:PKX110\n").unwrap();
     let _ = fs::remove_file(&env.conf_path);
     let mut ctl = Controller::new(env.clone());
     ctl.disarm_cleanup_for_test();
@@ -7343,7 +7343,7 @@ fn test_timer_reset_strategy_isolation_fault_guards_and_renego_deadlock_fix() {
     let vooc_dt = env.dt_root.join("soc/oplus,vooc");
     fs::create_dir_all(&vooc_dt).unwrap();
     fs::write(vooc_dt.join("oplus,voocphy_support"), 2u32.to_be_bytes()).unwrap();
-    fs::write(env.device_model_cache_file(), "PKJ110\n").unwrap();
+    fs::write(env.device_model_cache_file(), "hw1:PKJ110\n").unwrap();
     fs::write(&env.proc_modules, "cvchg 145808 0 - Live 0x0\n").unwrap();
     fs::write(&env.conf_path, "UFCS_ENABLE=1\nVOOC_ENABLE=1\nPPS_ENABLE=1\nTIMER_RESET_ENABLE=1\n").unwrap();
 
@@ -7589,7 +7589,7 @@ fn test_svooc_tr_audit_fixes_restore_retry_pre_ap_seen_and_self_limits() {
     let vooc_dt = env.dt_root.join("soc/oplus,vooc");
     fs::create_dir_all(&vooc_dt).unwrap();
     fs::write(vooc_dt.join("oplus,voocphy_support"), 2u32.to_be_bytes()).unwrap();
-    fs::write(env.device_model_cache_file(), "PKJ110\n").unwrap();
+    fs::write(env.device_model_cache_file(), "hw1:PKJ110\n").unwrap();
     fs::write(&env.proc_modules, "cvchg 145808 0 - Live 0x0\n").unwrap();
     fs::write(&env.conf_path, "UFCS_ENABLE=1\nVOOC_ENABLE=1\nPPS_ENABLE=1\nTIMER_RESET_ENABLE=1\n").unwrap();
     fs::write(&env.usb_online_file, "1\n").unwrap();
@@ -8186,7 +8186,7 @@ fn test_pjd110_pps_cv_only_vbus_floor_deadlock_relief_end_to_end() {
 #[test]
 fn test_pkr110_dtbo_5a_dynamic_pps_cap_and_ufcs_13700() {
     let (base, env) = make_temp_env("pkr110_dtbo");
-    fs::write(env.device_model_cache_file(), "PKR110\n").unwrap();
+    fs::write(env.device_model_cache_file(), "hw1:PKR110\n").unwrap();
 
     // 非 5A（无 .dtbo_caps 缓存）→ PPS 默认 3000；UFCS 保持 13700，不被压回 9100
     let pol = DevicePolicy::resolve(&env, 0);
@@ -8223,7 +8223,7 @@ fn test_pkr110_dtbo_5a_dynamic_pps_cap_and_ufcs_13700() {
 #[test]
 fn test_pkr110_cap_max_legacy_alias_and_migration() {
     let (base, env) = make_temp_env("pkr110_capmax");
-    fs::write(env.device_model_cache_file(), "PKR110\n").unwrap();
+    fs::write(env.device_model_cache_file(), "hw1:PKR110\n").unwrap();
     let (_, pol) = load_config_and_policy(&env);
     assert_eq!(pol.ufcs_cap_max, BusMa(13700));
 
@@ -8551,7 +8551,7 @@ fn test_c1_shutdown_dual_voltage_bounds_and_legacy_migration() {
     }
     // 旧键 SHUTDOWN_VOLTAGE 迁移
     let (base2, env2) = make_temp_env("c1_shutdown_cfg");
-    fs::write(env2.device_model_cache_file(), "PKR110\n").unwrap();
+    fs::write(env2.device_model_cache_file(), "hw1:PKR110\n").unwrap();
     let (_, pol) = load_config_and_policy(&env2);
     let cfg = Config::parse_str_for("SHUTDOWN_VOLTAGE=2900\n", &pol);
     assert_eq!(
@@ -8891,7 +8891,7 @@ fn test_c2_probe_snapshot_ota_ack_first_run_touch_rules() {
 #[test]
 fn test_c2_gauge_shutdown_lower_bound_2600() {
     let (base, env) = make_temp_env("c2_gauge");
-    fs::write(env.device_model_cache_file(), "PKR110\n").unwrap();
+    fs::write(env.device_model_cache_file(), "hw1:PKR110\n").unwrap();
     let (_, pol) = load_config_and_policy(&env);
     let cfg_lo = Config::parse_str_for("GAUGE_SHUTDOWN_VOLTAGE=2599\nGAUGE_TERM_VOLTAGE=2599\n", &pol);
     assert_eq!(cfg_lo.gauge_shutdown_voltage, 2800);
@@ -9187,7 +9187,7 @@ fn test_f1_touch_overlay_fail_closed_on_chcon_and_verify() {
     use std::cell::RefCell;
     let (base, env) = make_temp_env("f1_touch_overlay");
     // XML overlay 为 PKR110 专属（24811 面板）；本测试验证 PKR110 上的三门禁
-    fs::write(env.device_model_cache_file(), "PKR110\n").unwrap();
+    fs::write(env.device_model_cache_file(), "hw1:PKR110\n").unwrap();
     let src = env.mod_dir.join("touch/odm/firmware/tp/24811");
     let dst = base.join("odm_tp_24811");
     fs::create_dir_all(&src).unwrap();
@@ -9265,7 +9265,7 @@ fn test_f1_touch_overlay_fail_closed_on_chcon_and_verify() {
     assert!(!crate::touch::context_verified("u:object_r:system_file:s0"));
 
     // 4) 非 PKR110 机型：即便各项门禁全绿也绝不挂载（skipped: non_pkr110）
-    fs::write(env.device_model_cache_file(), "PJZ110\n").unwrap();
+    fs::write(env.device_model_cache_file(), "hw1:PJZ110\n").unwrap();
     let calls4: RefCell<Vec<String>> = RefCell::new(Vec::new());
     let run4 = |bin: &str, args: &[&str]| -> (bool, String) {
         calls4.borrow_mut().push(format!("{} {}", bin, args.join(" ")));
@@ -10152,7 +10152,7 @@ fn v301_1b_pkr110_env(
     dtbo_cache: Option<&str>,
 ) -> (PathBuf, SysEnv) {
     let (base, env) = make_temp_env(name);
-    fs::write(env.device_model_cache_file(), "PKR110\n").unwrap();
+    fs::write(env.device_model_cache_file(), "hw1:PKR110\n").unwrap();
     if let Some(ma) = dt_pps_ma {
         f3_write_be32(
             &env.dt_root.join("soc/oplus,pps_charge/oplus,curr_max_ma"),
@@ -15025,7 +15025,7 @@ fn test_v320_blocked_algo_not_persisted() {
 
     // 端到端：单测环境无 KSU → set_conf 被门禁拒绝后 conf 不保留 lz4kds
     // （设备门禁在 KSU 门禁之前，这里指定 PKR110 以保留 not_ksu 语义）
-    fs::write(env.device_model_cache_file(), "PKR110\n").unwrap();
+    fs::write(env.device_model_cache_file(), "hw1:PKR110\n").unwrap();
     let (rc, out) = dispatch_webui(
         &env,
         &[
@@ -15409,7 +15409,7 @@ fn test_v320_3g_read_live_vbat_2s_disambiguation() {
 #[test]
 fn test_v320_3g_uv_hot_sync_rollback_and_uninstall_release() {
     let (base, env) = make_temp_env("v320_3g_uv_sync");
-    fs::write(env.log_dir.join(".device_model"), "PKR110\n").unwrap();
+    fs::write(env.log_dir.join(".device_model"), "hw1:PKR110\n").unwrap();
     assert!(conf_write_default(&env, true));
     fs::write(env.ps_batt_dir.join("voltage_now"), "4200000\n").unwrap();
     for node in [
@@ -21070,7 +21070,7 @@ fn test_v340_w2_lz4kds_locked_to_pkr110_only() {
 
     // 3) 真机采集路径：collect_gate_context 通过 get_device_model 取机型；status 输出供前端隐藏
     let (base, env) = make_temp_env("w2_gate_ctx");
-    fs::write(env.device_model_cache_file(), "PJZ110\n").unwrap();
+    fs::write(env.device_model_cache_file(), "hw1:PJZ110\n").unwrap();
     let status = crate::zram::detect_lz4kds(&env);
     let ctx = collect_gate_context(&env, &status);
     assert_eq!(ctx.device_model, "PJZ110");
@@ -21099,7 +21099,7 @@ fn test_v340_w2_dt_runtime_policy_non_pkr110_vs_pkr110_deep() {
 
     let (base, env) = make_temp_env("w2_dt_runtime");
     // 夹具外真实欧加机型码（不命中 test_fixtures 的静态档案）
-    fs::write(env.device_model_cache_file(), "PLR110\n").unwrap();
+    fs::write(env.device_model_cache_file(), "hw1:PLR110\n").unwrap();
     // 1S 拓扑（走 qcom,vbatt_num 回退路径）
     f3_write_be32(
         &env.dt_root
@@ -21165,7 +21165,7 @@ fn test_v340_w2_dt_runtime_policy_non_pkr110_vs_pkr110_deep() {
     assert!(st.contains("DEVICE_TIER=oplus_universal\n"), "{}", st);
 
     // 2) 同一 DT 下 PKR110 仍走旗舰深度分支：DTBO_PPS_5A 动态上限 + 13700 UFCS + 白名单兜底
-    fs::write(env.device_model_cache_file(), "PKR110\n").unwrap();
+    fs::write(env.device_model_cache_file(), "hw1:PKR110\n").unwrap();
     fs::write(env.log_dir.join(".dtbo_caps"), "DTBO_PPS_5A=1\nDTBO_PPS_MA=5000\n").unwrap();
     let pkr = DevicePolicy::resolve(&env, 0);
     assert!(is_pkr110_model(&pkr.model));
@@ -22437,7 +22437,7 @@ fn test_v360_p1_06_pd_boost_floor_topology_2s_no_sawtooth_1s_no_lockup_and_keep_
         fs::write(d.join("force_val"), "0\n").unwrap();
         fs::write(d.join("status"), format!("{}: effective=0\n", node)).unwrap();
     }
-    fs::write(env1.log_dir.join(".device_model"), "PKB110\n").unwrap();
+    fs::write(env1.log_dir.join(".device_model"), "hw1:PKB110\n").unwrap();
     fs::write(env1.ps_batt_dir.join("voltage_max_design"), "4500000\n").unwrap();
     assert!(conf_write_default(&env1, true));
 
@@ -22763,7 +22763,7 @@ fn test_v360_p1_14_default_conf_pps_55w_5000ma_and_non_pkr110_safe_defaults() {
     assert_eq!(cfg_pkr_off.pps_cap_max, 3000);
 
     // 2) 非 PKR110 外机（PJZ110）：默认关闭解容与触控；若外机具备 pps_55w_unlockable 同样默认 5000mA
-    fs::write(env.log_dir.join(".device_model"), "PJZ110\n").unwrap();
+    fs::write(env.log_dir.join(".device_model"), "hw1:PJZ110\n").unwrap();
     let mut pol_ext = DevicePolicy::resolve(&env, 0);
     let cfg_ext = Config::default_for(&pol_ext);
     assert_eq!(cfg_ext.shutdown_enable, 0);
@@ -23016,7 +23016,7 @@ fn test_v360_p1_15_webui_receipts_rc7_orphan_preinit_vol_reboot_conflict_dir_and
 
     // 5) uv_unlock 1S 拓扑（PKB110，voltage_now=4200mV）同步解容成功，不被 S2 硬编码误伤
     let (base1s, env1s) = make_temp_env("v360_p1_15_1s");
-    fs::write(env1s.log_dir.join(".device_model"), "PKB110\n").unwrap();
+    fs::write(env1s.log_dir.join(".device_model"), "hw1:PKB110\n").unwrap();
     fs::write(env1s.ps_batt_dir.join("voltage_max_design"), "4500000\n").unwrap();
     fs::write(env1s.ps_batt_dir.join("voltage_now"), "4200000\n").unwrap();
     assert!(conf_write_default(&env1s, true));
@@ -25022,6 +25022,427 @@ epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n\
         "{}",
         diag2
     );
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v353_w5a_temp_session_clear_night_hold_offline_and_active() {
+    let (base, env) = make_temp_env("v353_w5a_night_clr");
+    // 构造围绕当前本地时间的动态 70 分钟夜间窗，防止任何时刻（含 23:59）抖动
+    let now_hhmm = crate::sys::local_hhmm_if_locked().expect("locked local tz in WSL test");
+    let now_min = (now_hhmm / 100) * 60 + (now_hhmm % 100);
+    let start_min = (now_min + 1440 - 10) % 1440;
+    let end_min = (now_min + 60) % 1440;
+    let start_hm = format!("{:02}:{:02}", start_min / 60, start_min % 60);
+    let end_hm = format!("{:02}:{:02}", end_min / 60, end_min % 60);
+
+    fs::write(&env.usb_online_file, "1\n").unwrap();
+    fs::write(&env.mmi_file, "1\n").unwrap();
+    let (rc_c, out_c) = dispatch_webui(
+        &env,
+        &[
+            "set_conf".into(),
+            "CHARGE_ENABLE=1".into(),
+            "CHARGE_LIMIT_ENABLE=0".into(),
+            "CHARGE_LIMIT_HYST=5".into(),
+            "NIGHT_MODE_ENABLE=1".into(),
+            format!("NIGHT_START_HM={}", start_hm),
+            format!("NIGHT_END_HM={}", end_hm),
+            "NIGHT_HOLD_SOC=80".into(),
+        ],
+    );
+    assert_eq!(rc_c, 0, "{}", out_c);
+
+    // 1) 单开 NIGHT_HOLD_SOC=80，离线达线 SOC=82 + temp_full：清除 temp_full 后保留 night_hold
+    fs::write(
+        &env.content_file,
+        ",320,320,4200,4195,-1200,82,82,1,14,0,2200,10800,82,1,4560,6000,3000,1,98,3800,5900\n",
+    )
+    .unwrap();
+    assert!(crate::charge_limit::set_temp_full(&env, true));
+    let (rc1, out1) = dispatch_webui(&env, &["temp_session_clear".into()]);
+    assert_eq!(rc1, 0, "{}", out1);
+    assert!(out1.contains("CLEARED_ITEMS=temp_full\n"), "{}", out1);
+    assert!(out1.contains("REMAINING_ITEMS=night_hold\n"), "{}", out1);
+
+    // 2) 回差区间保持态：SOC=78 在 [80-5, 80) 内且 mmi=0（was_active=true）-> 仍报 night_hold
+    fs::write(&env.mmi_file, "0\n").unwrap();
+    fs::write(
+        &env.content_file,
+        ",310,310,4160,4155,0,78,78,1,14,0,0,5000,78,1,4560,6000,3000,1,98,3800,5900\n",
+    )
+    .unwrap();
+    let (rc2, out2) = dispatch_webui(&env, &["temp_session_clear".into()]);
+    assert_eq!(rc2, 0, "{}", out2);
+    assert!(out2.contains("REMAINING_ITEMS=night_hold\n"), "{}", out2);
+
+    // 3) status 与 temp_session_clear 同口径对齐
+    let (rc_s, st) = dispatch_webui(&env, &["status".into()]);
+    assert_eq!(rc_s, 0, "{}", st);
+    assert!(st.contains("EFF_CHARGE_LIMIT_SOURCE=night_hold\n"), "{}", st);
+    assert!(st.contains("EFF_CHARGE_LIMIT_SOC=80\n"), "{}", st);
+
+    // 4) usb_online=0 三态权威判离线（即便 battery_log 残留 wired_online=1 也不误报保持态）
+    fs::write(&env.usb_online_file, "0\n").unwrap();
+    let (rc3, out3) = dispatch_webui(&env, &["temp_session_clear".into()]);
+    assert_eq!(rc3, 0, "{}", out3);
+    assert!(out3.contains("REMAINING_ITEMS=\n"), "{}", out3);
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v353_w5a_ownership_anonymous_ext_oc_and_haptics_module_no_false_conflict() {
+    let (base, env) = make_temp_env("v353_w5a_own_hap");
+    // 1) 外部屏幕超频守护活跃：即便 requested=0 未试踢，OWN_8 也必须实时匿名让渡为 external:oc_daemon
+    fs::write(env.log_dir.join(".mock_ext_oc"), "1\n").unwrap();
+    let (rc_o, out_o) = dispatch_webui(&env, &["ownership".into()]);
+    assert_eq!(rc_o, 0, "{}", out_o);
+    assert!(
+        out_o.contains(
+            "OWN_8=display_oc|0|0|deferred|0|0|external:oc_daemon|检测到外部屏幕超频守护活跃，本模块自动让渡\n"
+        ),
+        "{}",
+        out_o
+    );
+
+    // 2) 模拟第三方马达震动增强模块（写 /sys/class/qcom-haptics/vmax + liboplusvibratoreffect.so）：100% 零误报
+    let mod_parent = env.mod_dir.parent().unwrap();
+    let hap_dir = mod_parent.join("haptics_enhancer_demo");
+    fs::create_dir_all(hap_dir.join("system/vendor/lib64")).unwrap();
+    fs::write(
+        hap_dir.join("module.prop"),
+        "id=haptics_enhancer_demo\nname=OPlusHapticsEnhancer\nversion=v1.0\ndescription=Tune qcom haptics motor\n",
+    )
+    .unwrap();
+    fs::write(
+        hap_dir.join("service.sh"),
+        "#!/system/bin/sh\necho 2500 > /sys/class/qcom-haptics/vmax\n",
+    )
+    .unwrap();
+    fs::write(
+        hap_dir.join("system/vendor/lib64/liboplusvibratoreffect.so"),
+        b"\x7fELFdummy_haptics_payload",
+    )
+    .unwrap();
+
+    let rep = crate::conflicts::scan_conflicts(&env);
+    assert!(
+        rep.conflicts.is_empty(),
+        "haptics module must not trigger false conflict: {:?}",
+        rep.conflicts
+    );
+    let (rc_cf, out_cf) = dispatch_webui(&env, &["conflicts".into()]);
+    assert_eq!(rc_cf, 0, "{}", out_cf);
+    assert!(out_cf.contains("CONFLICT_COUNT=0\n"), "{}", out_cf);
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v353_w5a_bundle_includes_w1_w4_views_anonymizes_csvmeta_notes_and_tp_tree() {
+    use crate::bundle::{
+        build_compat_probe_report_at, export_diag_bundle_with_opts, preview_diag_bundle,
+        BundleExportOpts, CompatProbePaths,
+    };
+
+    let (base, env) = make_temp_env("v353_w5a_bndl_w5");
+    // 准备有效 CSV + 含第三方包名的会话备注 + Wave 1-4 持久化状态文件
+    let csv_bn = "cvchg-run-1700050000.csv";
+    let mut csv_txt = String::from(
+        "epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n\
+         1700050000.0,init,,,,,,,start series=2S\n",
+    );
+    for i in 1..=4u64 {
+        csv_txt.push_str(&format!(
+            "{}.0,{},4200,4000,350,10800,15,5000,adj=0 err=0\n",
+            1_700_050_000 + i,
+            30 + i
+        ));
+    }
+    fs::write(env.log_dir.join(csv_bn), csv_txt).unwrap();
+    let (rc_n, out_n) = dispatch_webui(
+        &env,
+        &[
+            "csv_note_set".into(),
+            csv_bn.into(),
+            "玩 com.demo.thirdparty.game 掉到5V".into(),
+        ],
+    );
+    assert_eq!(rc_n, 0, "{}", out_n);
+    fs::write(
+        env.log_dir.join(".reason_timeline"),
+        "1700050000|connect|cv|ok|15|45000|350|30\n",
+    )
+    .unwrap();
+    fs::write(env.log_dir.join(".last_good_compat"), "rom_build=16.0.1\n").unwrap();
+    fs::write(env.log_dir.join(".prev_good_compat"), "rom_build=16.0.0\n").unwrap();
+    fs::write(env.log_dir.join(".last_conf_txn"), "TS=1700050000\n").unwrap();
+
+    // 1) 预览与真实打包在 include_dmesg=false & repro_note=None 下计数 1:1 严格一致
+    let preview = preview_diag_bundle(&env, true);
+    let report = export_diag_bundle_with_opts(
+        &env,
+        &BundleExportOpts {
+            selected_csv: None,
+            include_dmesg: false,
+            include_csv: true,
+            repro_note: None,
+        },
+    )
+    .expect("export_diag_bundle_with_opts");
+    assert_eq!(
+        preview.total_files, report.files,
+        "preview.total_files={} != report.files={}",
+        preview.total_files, report.files
+    );
+
+    let bundle_path = report.path.to_str().unwrap();
+    let list_out = std::process::Command::new("tar")
+        .args(["-tzf", bundle_path])
+        .output()
+        .expect("tar -tzf");
+    assert!(list_out.status.success());
+    let tar_list = String::from_utf8_lossy(&list_out.stdout);
+    for expected in [
+        "02_state/ownership.txt",
+        "02_state/runtime_stats.txt",
+        "02_state/compat_diff.txt",
+        "02_state/preflight_audit.txt",
+        "02_state/reason_timeline",
+        "02_state/last_good_compat",
+        "02_state/prev_good_compat",
+        "02_state/last_conf_txn",
+        "04_config/session_notes.conf",
+    ] {
+        assert!(
+            preview.items.iter().any(|it| it.rel_path == expected),
+            "missing in preview: {}",
+            expected
+        );
+        assert!(
+            tar_list.contains(expected),
+            "missing in tarball: {}\n{}",
+            expected,
+            tar_list
+        );
+    }
+
+    // 2) CSVMETA 与 session_notes.conf 中第三方包名均被匿名化为 app_NNN
+    for rel in ["./02_state/diag.txt", "./04_config/session_notes.conf"] {
+        let ex = std::process::Command::new("tar")
+            .args(["-xOf", bundle_path, rel])
+            .output()
+            .expect("tar -xOf");
+        assert!(ex.status.success(), "extract failed for {}", rel);
+        let txt = String::from_utf8_lossy(&ex.stdout);
+        assert!(
+            !txt.contains("com.demo.thirdparty.game"),
+            "third-party pkg leaked in {}: {}",
+            rel,
+            txt
+        );
+        assert!(
+            txt.contains("app_001"),
+            "expected anonymized alias app_001 in {}: {}",
+            rel,
+            txt
+        );
+    }
+
+    // 3) IDEA-39：odm_firmware_tp_tree 只读列出排序截断的子目录与文件，且不跟随 symlink
+    let tp_dir = base.join("odm_tp_mock");
+    fs::create_dir_all(tp_dir.join("24811")).unwrap();
+    fs::create_dir_all(tp_dir.join("24821")).unwrap();
+    fs::write(tp_dir.join("24811/tp_limit.xml"), b"<secret/>").unwrap();
+    fs::write(tp_dir.join("24811/a.bin"), b"bin").unwrap();
+    fs::write(tp_dir.join("24821/b.xml"), b"<x/>").unwrap();
+    #[cfg(unix)]
+    {
+        let _ = std::os::unix::fs::symlink(tp_dir.join("24811"), tp_dir.join("99999_link"));
+        let _ = std::os::unix::fs::symlink(
+            tp_dir.join("24811/a.bin"),
+            tp_dir.join("24811/link.xml"),
+        );
+    }
+    let empty_dirs: [&Path; 0] = [];
+    let cp_txt = build_compat_probe_report_at(
+        &env,
+        &CompatProbePaths {
+            bin_dirs: &empty_dirs,
+            tp_fw_dir: &tp_dir,
+            proc_tp_dir: &base.join("no_proc_tp"),
+            policy_xml: &base.join("no_policy.xml"),
+            media_vol_ro: Some("25"),
+            media_vol_persist: Some("25"),
+            service_list_raw: Some(""),
+            dumpsys_display_raw: Some(""),
+            fg_window_raw: Some(""),
+        },
+    );
+    let tree_line = cp_txt
+        .lines()
+        .find(|l| l.starts_with("odm_firmware_tp_tree="))
+        .expect("odm_firmware_tp_tree line");
+    assert_eq!(
+        tree_line,
+        "odm_firmware_tp_tree=24811:[a.bin,tp_limit.xml];24821:[b.xml]",
+        "{}",
+        cp_txt
+    );
+    assert!(
+        !tree_line.contains("99999_link"),
+        "symlink dir leaked into tp_tree: {}",
+        tree_line
+    );
+    assert!(
+        !tree_line.contains("link.xml"),
+        "symlink file leaked into tp_tree: {}",
+        tree_line
+    );
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v353_w5a_customize_migrates_wave1_to_4_log_assets() {
+    let script_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("customize.sh");
+    let raw = fs::read_to_string(&script_path).expect("read customize.sh");
+    let mig_anchor = raw
+        .find("for _sf in .ota_baseline")
+        .expect("cross-ID _sf loop in customize.sh");
+    let mig_slice = &raw[mig_anchor..(mig_anchor + 600).min(raw.len())];
+    for asset in [
+        "session_notes.conf",
+        ".last_good_compat",
+        ".prev_good_compat",
+        ".reason_timeline",
+        ".last_conf_txn",
+        ".csv_meta.cache",
+    ] {
+        assert!(
+            mig_slice.contains(asset),
+            "customize.sh cross-ID migration missing {}: {}",
+            asset,
+            mig_slice
+        );
+    }
+    let sh_bin = if std::process::Command::new("mksh")
+        .arg("-c")
+        .arg("true")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        "mksh"
+    } else {
+        "sh"
+    };
+    let st = std::process::Command::new(sh_bin)
+        .arg("-n")
+        .arg(&script_path)
+        .status()
+        .expect("syntax check customize.sh");
+    assert!(st.success(), "{} -n customize.sh failed", sh_bin);
+}
+
+#[test]
+fn test_v353_w5b4_oplus_hw_model_anti_spoof_and_cache_upgrade() {
+    use crate::device::is_pkr110_model;
+    use crate::sys::{get_device_model_with_sources, resolve_hw_device_model_with};
+
+    let (base, env) = make_temp_env("v353_w5b4_hw_model");
+    let mm_prop = base.join("my_manifest.build.prop");
+    let odm_prop = base.join("odm.build.prop");
+    let prj_file = base.join("prjName");
+
+    // 1) ColorOS 17 /my_manifest/build.prop 直读抗伪装：getprop 被伪装为 "OnePlus 16"，
+    //    my_manifest/build.prop 含 ro.product.odm.model=PJZ110 且 prjName=23821 -> 精准还原 "PJZ110"
+    fs::write(
+        &mm_prop,
+        "# hardware manifest\nro.product.model=PJZ110\nro.product.odm.model=PJZ110\n",
+    )
+    .unwrap();
+    fs::write(&prj_file, "23821\n").unwrap();
+    let mut fallback_called = false;
+    let m1 = resolve_hw_device_model_with(&[&mm_prop, &odm_prop], &prj_file, || {
+        fallback_called = true;
+        Some("OnePlus 16".to_string())
+    });
+    assert_eq!(m1.as_deref(), Some("PJZ110"));
+    assert!(
+        !fallback_called,
+        "build.prop hit must be 0-fork without calling getprop fallback"
+    );
+    assert!(!is_pkr110_model(m1.as_deref().unwrap()));
+
+    // 2) Ace 5 Pro (prjName=24811) 极端双层伪装恢复：即使 build.prop 与 getprop 全被改写为 "PLK110"，
+    //    只要 prjName=24811 -> 恒还原 "PKR110"
+    fs::write(&mm_prop, "ro.product.odm.model=PLK110\n").unwrap();
+    fs::write(&prj_file, "24811\n").unwrap();
+    let m2 = resolve_hw_device_model_with(&[&mm_prop], &prj_file, || Some("PLK110".to_string()));
+    assert_eq!(m2.as_deref(), Some("PKR110"));
+    assert!(is_pkr110_model(m2.as_deref().unwrap()));
+
+    // 3) 外机 (prjName=23895) 恶意伪装 PKR110 Fail-Closed 拦截：
+    //    build.prop 甚至写成 ro.product.model=PKR110，但 prjName=23895 != 24811 -> "OPLUS_23895"
+    fs::write(&mm_prop, "ro.product.model=PKR110\n").unwrap();
+    fs::write(&prj_file, "23895\n").unwrap();
+    let m3 = resolve_hw_device_model_with(&[&mm_prop], &prj_file, || Some("PKR110".to_string()));
+    assert_eq!(m3.as_deref(), Some("OPLUS_23895"));
+    assert!(!is_pkr110_model(m3.as_deref().unwrap()));
+
+    // 4) 旧版被污染无头 .device_model 自动作废升级；合法 hw1: 缓存 0-fork 直接命中
+    fs::write(&mm_prop, "ro.product.odm.model=PJZ110\n").unwrap();
+    fs::write(&prj_file, "23821\n").unwrap();
+    fs::write(env.device_model_cache_file(), "OnePlus 16\n").unwrap();
+    let m4 = get_device_model_with_sources(&env, &[&mm_prop], &prj_file, || {
+        Some("OnePlus 16".to_string())
+    });
+    assert_eq!(m4, "PJZ110");
+    let upgraded_cache = fs::read_to_string(env.device_model_cache_file()).unwrap();
+    assert_eq!(upgraded_cache, "hw1:PJZ110\n");
+
+    let mut hit_probe = false;
+    let m4_hit = get_device_model_with_sources(
+        &env,
+        &[&base.join("nonexistent.prop")],
+        &base.join("nonexistent.prj"),
+        || {
+            hit_probe = true;
+            Some("SHOULD_NOT_BE_CALLED".to_string())
+        },
+    );
+    assert_eq!(m4_hit, "PJZ110");
+    assert!(!hit_probe, "valid hw1: cache must return 0-fork immediately");
+
+    // 5) customize.sh 语法与防伪装锚点校验
+    let script_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("customize.sh");
+    let raw = fs::read_to_string(&script_path).expect("read customize.sh");
+    for needle in [
+        "/my_manifest/build.prop",
+        "/proc/oplusVersion/prjName",
+        "\"24811\"",
+        "logs/.device_model",
+    ] {
+        assert!(raw.contains(needle), "customize.sh missing {}", needle);
+    }
+    let sh_bin = if std::process::Command::new("mksh")
+        .arg("-c")
+        .arg("true")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        "mksh"
+    } else {
+        "sh"
+    };
+    let st = std::process::Command::new(sh_bin)
+        .arg("-n")
+        .arg(&script_path)
+        .status()
+        .expect("syntax check customize.sh");
+    assert!(st.success(), "{} -n customize.sh failed", sh_bin);
 
     let _ = fs::remove_dir_all(&base);
 }

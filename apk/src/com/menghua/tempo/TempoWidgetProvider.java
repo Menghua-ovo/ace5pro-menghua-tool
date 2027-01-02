@@ -221,11 +221,11 @@ public final class TempoWidgetProvider extends AppWidgetProvider {
             if (!chgEnabled) {
                 badge = "原厂接管";
             } else if (ShellState.isProtectPhase(phase)) {
-                badge = ShellState.phaseBadge(phase);
+                badge = ShellState.phaseBadgeForKv(phase, kv);
             } else if (netDisch) {
                 badge = "净放电";
             } else {
-                badge = ShellState.phaseBadge(phase);
+                badge = ShellState.phaseBadgeForKv(phase, kv);
             }
             rv.setTextViewText(R.id.widgetBadge, badge);
             rv.setTextViewText(R.id.widgetPrimary,
@@ -256,12 +256,7 @@ public final class TempoWidgetProvider extends AppWidgetProvider {
                 sohPart = (sysSoh != null && sysSoh.length() > 0) ? ("健康 " + sysSoh + "%") : "健康就绪";
             }
             String stopPart;
-            if ("1".equals(kv.get("CFG_CHARGE_LIMIT_ENABLE"))) {
-                String stopSoc = kv.get("CFG_CHARGE_LIMIT_SOC");
-                stopPart = "停充 " + ((stopSoc != null && stopSoc.length() > 0) ? stopSoc : "85") + "%";
-            } else {
-                stopPart = "停充未开";
-            }
+            stopPart = ShellState.formatIdleStopSummary(kv);
             rv.setTextViewText(R.id.widgetSub1, sohPart + " · " + stopPart);
 
             String zramAlgo = kv.get("ZRAM_ALGO_ACTIVE");

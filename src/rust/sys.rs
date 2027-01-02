@@ -2464,9 +2464,99 @@ pub fn ht_hold_is_active(env: &SysEnv, temp: Option<i64>, max_t: i64, res_t: i64
     ht_hold_exists(env)
 }
 
-/// Cached device model lookup (avoids forking `getprop` on every 2.5s WebUI poll).
-/// Returns `"UNKNOWN"` on lookup failure and NEVER writes a dirty fallback into `.device_model`.
-pub fn get_device_model(env: &SysEnv) -> String {
+const HW_MODEL_CACHE_PREFIX: &str = "hw1:";
+#[cfg(not(test))]
+const HW_BUILD_PROP_PATHS: [&str; 5] = [
+    "/my_manifest/build.prop",
+    "/odm/build.prop",
+    "/odm/etc/build.prop",
+    "/my_product/build.prop",
+    "/vendor/build.prop",
+];
+const HW_MODEL_PROP_KEYS: [&str; 4] = [
+    "ro.product.odm.model",
+    "ro.product.vendor.model",
+    "ro.product.bootimage.model",
+    "ro.product.model",
+];
+
+fn is_valid_device_model(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && !s.eq_ignore_ascii_case("UNKNOWN")
+}
+
+/// 从单个只读分区 `build.prop` 中按优先级提取硬件型号（忽略 `#` 注释、空值、`UNKNOWN` 与 `>64` B 异常串）。
+fn read_hw_model_from_prop_file(path: &Path) -> Option<String> {
+    let raw = read_full(path)?;
+    let mut found: [Option<String>; 4] = Default::default();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let k = k.trim();
+        let v = v.trim();
+        if !is_valid_device_model(v) {
+            continue;
+        }
+        for (idx, &want) in HW_MODEL_PROP_KEYS.iter().enumerate() {
+            if k == want && found[idx].is_none() {
+                found[idx] = Some(v.to_string());
+                break;
+            }
+        }
+    }
+    found.into_iter().flatten().next()
+}
+
+/// W5-B4：可纯离线单测的欧加硬件真身取证链（只读分区 `build.prop` + `/proc/oplusVersion/prjName` 双向硬锚 + 兜底回调）。
+pub(crate) fn resolve_hw_device_model_with<F>(
+    prop_paths: &[&Path],
+    prj_name_path: &Path,
+    fallback_getprop: F,
+) -> Option<String>
+where
+    F: FnOnce() -> Option<String>,
+{
+    let prop_model = prop_paths
+        .iter()
+        .find_map(|p| read_hw_model_from_prop_file(p));
+    let cand = prop_model
+        .or_else(fallback_getprop)
+        .filter(|s| is_valid_device_model(s));
+    let prj = read_trimmed(prj_name_path)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s.len() <= 32);
+
+    if let Some(ref p) = prj {
+        if p == "24811" {
+            return match cand {
+                Some(m) if crate::device::is_pkr110_model(&m) => Some(m),
+                _ => Some("PKR110".to_string()),
+            };
+        }
+        // 非 24811 外机防伪装 Fail-Closed：若候选型号被伪装为 PKR110，强制改写为 OPLUS_<prj>
+        if let Some(ref m) = cand {
+            if crate::device::is_pkr110_model(m) {
+                return Some(format!("OPLUS_{}", p));
+            }
+        }
+    }
+    cand.or_else(|| prj.map(|p| format!("OPLUS_{}", p)))
+}
+
+/// 带可注入数据源的 `hw1:` 版本化缓存机型查询（供离线单测验证旧无头缓存作废与 `hw1:` 零 fork 命中）。
+pub(crate) fn get_device_model_with_sources<F>(
+    env: &SysEnv,
+    prop_paths: &[&Path],
+    prj_name_path: &Path,
+    fallback_getprop: F,
+) -> String
+where
+    F: FnOnce() -> Option<String>,
+{
     if let Ok(m) = std::env::var("CVCHG_DEVICE_MODEL") {
         let t = m.trim();
         if !t.is_empty() {
@@ -2475,23 +2565,69 @@ pub fn get_device_model(env: &SysEnv) -> String {
     }
     let cache = env.device_model_cache_file();
     if let Some(cached) = read_trimmed(&cache) {
-        if !cached.is_empty() && cached.len() <= 64 && !cached.eq_ignore_ascii_case("UNKNOWN") {
-            return cached;
-        }
-    }
-    if let Ok(out) = Command::new(find_cmd("getprop"))
-        .arg("ro.product.model")
-        .output()
-    {
-        if out.status.success() {
-            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !s.is_empty() && s.len() <= 64 && !s.eq_ignore_ascii_case("UNKNOWN") {
-                let _ = write_atomic(&cache, &format!("{}\n", s), 0o644, false);
-                return s;
+        if let Some(model) = cached.strip_prefix(HW_MODEL_CACHE_PREFIX) {
+            let m = model.trim();
+            if is_valid_device_model(m) {
+                return m.to_string();
             }
         }
     }
+    if let Some(resolved) =
+        resolve_hw_device_model_with(prop_paths, prj_name_path, fallback_getprop)
+    {
+        if is_valid_device_model(&resolved) {
+            let _ = write_atomic(
+                &cache,
+                &format!("{}{}\n", HW_MODEL_CACHE_PREFIX, resolved),
+                0o644,
+                false,
+            );
+            return resolved;
+        }
+    }
     "UNKNOWN".to_string()
+}
+
+/// Cached hardware device model lookup (0-fork read-only `build.prop` + `/proc/oplusVersion/prjName`
+/// anti-spoof chain with `hw1:` versioned cache).
+/// Returns `"UNKNOWN"` on lookup failure and NEVER writes a dirty fallback into `.device_model`.
+pub fn get_device_model(env: &SysEnv) -> String {
+    #[cfg(test)]
+    {
+        get_device_model_with_sources(env, &[], Path::new(""), || None)
+    }
+    #[cfg(not(test))]
+    {
+        let prop_paths: [&Path; 5] = [
+            Path::new(HW_BUILD_PROP_PATHS[0]),
+            Path::new(HW_BUILD_PROP_PATHS[1]),
+            Path::new(HW_BUILD_PROP_PATHS[2]),
+            Path::new(HW_BUILD_PROP_PATHS[3]),
+            Path::new(HW_BUILD_PROP_PATHS[4]),
+        ];
+        get_device_model_with_sources(
+            env,
+            &prop_paths,
+            Path::new("/proc/oplusVersion/prjName"),
+            || {
+                for key in [
+                    "ro.product.odm.model",
+                    "ro.product.vendor.model",
+                    "ro.product.model",
+                ] {
+                    if let Ok(out) = Command::new(find_cmd("getprop")).arg(key).output() {
+                        if out.status.success() {
+                            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                            if is_valid_device_model(&s) {
+                                return Some(s);
+                            }
+                        }
+                    }
+                }
+                None
+            },
+        )
+    }
 }
 
 /// V3.3.0 4D-2：service 进程内联等待时，`.wait.pid` 记录的是 service 自身 pid，

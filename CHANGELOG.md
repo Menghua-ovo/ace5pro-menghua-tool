@@ -50,7 +50,12 @@ Format rules / 格式要求：
   - Added `CSV_MAX_FILES` (default `60`, `10..=500`) and `LOG_BUDGET_MB` (default `20`, `5..=200`) plus `#storageCard` 4-tile usage breakdown and manual/post-session pruning, strictly scoped to Tempo-owned CSVs and `menghua-tempo-diag-*` archives so unrelated user files in `/sdcard/Download` are never counted or touched.
 - **Nighttime Hold & Scheduled Full Charge Before Wake-Up (`F13` · `NIGHT_HOLD_SOC`)**:
   - Added `NIGHT_HOLD_SOC` (default `0` disabled, valid `70..=95` with `NIGHT_HOLD_SOC - CHARGE_LIMIT_HYST >= 60` validation) and quick preset chips (`Off / 75% / 80% / 85% / 90% / Custom`) under *Charging → Scheduled / Overnight Slow Charge*;
-  - Pauses charging at e.g. `80%` during `[NIGHT_START_HM, NIGHT_END_HM)` and evaluates `obs.local_hhmm` live across `mmi_charging_enable=0` offline states (`wired_online=0, usb/online=1`) so reaching `NIGHT_END_HM` automatically unlocks `mmi=1` to top up to `100%` before wake-up (taking `min` when combined with all-day `CHARGE_LIMIT_ENABLE=1`, respecting one-time `100%` temp full, and adding zero unplugged wakeups).
+  - Pauses charging at e.g. `80%` during `[NIGHT_START_HM, NIGHT_END_HM)` and evaluates `obs.local_hhmm` live across `mmi_charging_enable=0` offline states (`wired_online=0, usb/online=1`) so reaching `NIGHT_END_HM` automatically unlocks `mmi=1` to top up to `100%` before wake-up (taking `min` when combined with all-day `CHARGE_LIMIT_ENABLE=1`, respecting one-time `100%` temp full, and adding zero unplugged wakeups); synchronized `F13` effective stop-charge attribution across `temp_session_clear` (`REMAINING_ITEMS=night_hold`), the **Tempo APK `V2.5.5`** `2×2` desktop widget (`夜间停充 X%`), and live charging notification progress bars.
+- **On-Device Capability Support Tier Ledger, Stop-Charge Quick Settings Tile & Anti-Spoof Hardware Truth (`N03 / W5-B1~B4`)**:
+  - Added collapsible **Device Adaptation Tier & Capability Ledger** (`#capabilityTierCard`, `N03`) under *Settings → Check for Updates*, deriving flagship/generic/experimental device tier and 8-capability support evidence purely from live `status` fields with zero extra `su` calls or binary bloat, alongside real-time anonymous detection of external display-overclock daemons (`external:oc_daemon`) in `ownership`;
+  - Added **Stop-Charge Protection Toggle** (`charge_limit`) binding for the **Tempo APK `V2.5.5`** Quick Settings tile (`tileChargeLimit: true`, toggling `CHARGE_LIMIT_ENABLE` and clearing one-time `temp_full_once` when turning on);
+  - Upgraded `sys::get_device_model()` and `customize.sh` with a `0-fork` full-OPLUS hardware truth chain (`/my_manifest/build.prop` → `/odm/build.prop` → `/my_product/build.prop` → `/vendor/build.prop` cross-anchored with `/proc/oplusVersion/prjName` `24811` and `hw1:` versioned cache) so global `resetprop` model-spoofing modules never break device identification or `preinit/` upgrades;
+  - Expanded `diag_bundle` / `diag_bundle_preview` (1:1 file-count parity) with Wave 1–4 snapshots (`ownership.txt`, `runtime_stats.txt`, `compat_diff.txt`, `preflight_audit.txt`, `reason_timeline`, `last_good_compat`, `prev_good_compat`, `last_conf_txn`, dual-anonymized `session_notes.conf` & `CSVMETA=` notes, and read-only `/odm/firmware/tp/` directory tree summary for outer-device touch adaptation) plus cross-ID migration whitelist coverage.
 
 #### Improved — Zero-Fork Steady-State Overhead, 3-Zone Shell-Temp Synergy & Stop-Charge UX (`PERF-V360-01 / OPT-V360-02 / UX-V360-03 / U01 / U02`)
 
@@ -63,7 +68,7 @@ Format rules / 格式要求：
 - **Foolproof Stop-Charge UX, `mmi=0` Online Continuity, FAQ & Automated Gates (`UX-V360-03 / U01 / U02`)**:
   - Preserved `WIRED_ONLINE=1` when `mmi_charging_enable=0` / `PLC` zeroes `battery_log.wired_online` while `usb/online == 1` (preventing false "Waiting for Charger" screens or premature unplug notifications at `85%`), surfaced explicit `"non-fault"` stop-charge / night-hold attribution on the Home card and limit bar, cleared all remaining user-facing legacy `"工具箱"` self-references, and added FAQ guidance on ColorOS *Smart Charging Protection* and Game Assistant *PLC Bypass*;
   - Centered and compacted the Home throttling attribution bar (`U01`, `28px` visual pill with `40px` invisible touch target, zero line-drop on `320px × 130%`), and replaced raw 3-column `TFG_STAT` / 18-column `SVOOC_STAT` diagnostic sublines with human-readable summaries (`U02`);
-  - Expanded automated test coverage to **`448` Rust unit tests** (`aarch64-musl` static binary `1.71 MiB`, zero kernel `.ko` changes) and **`2,075` WebUI `selftest.mjs` checks**.
+  - Expanded automated test coverage to **`453` Rust unit tests** (`aarch64-musl` static binary `1.73 MiB`, zero kernel `.ko` changes) and **`2,128` WebUI `selftest.mjs` checks**.
 
 ### 简体中文
 
@@ -102,7 +107,12 @@ Format rules / 格式要求：
   - 新增配置键 `CSV_MAX_FILES`（默认 `60`，`10..=500`）与 `LOG_BUDGET_MB`（默认 `20`，`5..=200`）及诊断页 `#storageCard` 四格空间统计、超预算红条提醒与二次确认清理；充电会话结束自动静默修剪最旧归档，且严格限定本模块托管前缀，绝不误计或误删 `/sdcard/Download` 下的用户个人文件。
 - **夜间暂缓停充与起床前定时充满（`F13` · `NIGHT_HOLD_SOC`）**：
   - 「充电 → 分时段 / 夜间慢充」页新增 `NIGHT_HOLD_SOC`（默认 `0` 关闭，支持 `75% / 80%（推荐）/ 85% / 90%` 快捷档与 `70–95%` 自定义，联动校验 `NIGHT_HOLD_SOC - CHARGE_LIMIT_HYST >= 60`）；
-  - 夜间时段内充至设定电量（如 `80%`）自动暂停养电池，并在 `mmi_charging_enable=0` 离线保持态（`wired_online=0, usb/online=1`）每拍实时重评本地时间，到达结束时间（建议早于起床闹钟 30–45 分钟）瞬间自动解锁 `mmi=1` 在起床前充满 `100%`（与全天停充双开时夜间取 `min`，兼容「本次临时充满 100%」跳过，未插电 `0` 唤醒）。
+  - 夜间时段内充至设定电量（如 `80%`）自动暂停养电池，并在 `mmi_charging_enable=0` 离线保持态（`wired_online=0, usb/online=1`）每拍实时重评本地时间，到达结束时间（建议早于起床闹钟 30–45 分钟）瞬间自动解锁 `mmi=1` 在起床前充满 `100%`（与全天停充双开时夜间取 `min`，兼容「本次临时充满 100%」跳过，未插电 `0` 唤醒）；同步对齐 `temp_session_clear`（`REMAINING_ITEMS=night_hold`）、伴侣 **「萤律」APK `V2.5.5`** 桌面 `2×2` 小组件与常驻充电通知进度条的独立夜间停充口径。
+- **本机能力分级台账、停充保护下拉磁贴与全欧加抗伪装硬件真身识别（`N03 / W5-B1~B4`）**：
+  - 「设置 → 检查更新」页新增折叠卡「本机适配层级与能力台账」（`#capabilityTierCard`），纯前端零 `su` 零后端膨胀推导机型适配层级与 8 大核心能力支持依据；归属总表 `display_oc` 新增实时匿名识别外部屏幕高刷守护并自动让渡（`external:oc_daemon`）；
+  - 伴侣 **「萤律」APK `V2.5.5`** 下拉快捷磁贴新增「停充保护开关」（`charge_limit` / `tileChargeLimit: true`），支持一键开关停充保护并在开启时自动解除一次性临时充满覆盖；
+  - `sys::get_device_model()` 与 `customize.sh` 升级全量欧加零硬编码硬件真身取证链（`0 fork` 优先直读 `/my_manifest/build.prop` 等只读底包分区 + `/proc/oplusVersion/prjName` `24811` 双向硬锚 + `hw1:` 版本化缓存自动作废旧污染值），彻底免疫全局 `resetprop` 机型伪装导致的识别漂移或刷机误删 `preinit/`；
+  - 脱敏诊断包与预览清单（1:1 严格对齐）完整纳管 Wave 1–4 八类可观测快照与状态资产，对 `CSVMETA=` 备注与 `session_notes.conf` 执行第三方包名双重脱敏，新增欧加外机 `/odm/firmware/tp/` 只读子目录结构探针（零读文件内容），并补齐跨旧 ID 升级迁移白名单。
 
 #### 优化 — 后台零 `fork` 减负、三路壳温智能护航与停充防呆体验（`PERF-V360-01 / OPT-V360-02 / UX-V360-03 / U01 / U02`）
 
@@ -115,7 +125,7 @@ Format rules / 格式要求：
 - **停充防呆展示、`mmi=0` 在线态连续性、FAQ 补强与自动化门禁扩容（`UX-V360-03 / U01 / U02`）**：
   - 修复欧加内核在 `mmi_charging_enable=0` / `PLC` 停充时将 `battery_log.wired_online` 置 `0`（物理 `usb/online` 仍为 `1`）导致状态页误显「等待插电」或伴侣 App 提前误发拔线小结的问题；主卡与限流条直白标明「已达您设定的 X% 停充保护线（非故障）」/「夜间暂缓停充（至 HH:MM 自动放开充满 · 非故障）」，清零全部界面可见旧自称「工具箱」，并补充关闭系统智能充电保护与游戏助手 PLC 旁路协同说明；
   - 首页限流归因条改为全行垂直居中紧致布局（`U01`），诊断页「保护板温度」与「SVOOC 温控加速」副行由 18 列裸数字串精简为可读摘要（`U02`）；
-  - 全栈零内核 `.ko` 改动（沿用 `V3.5.2` 已验通驱动），自动化测试扩容至 **`448` 项 Rust 单元测试**（`aarch64-musl` 静态主控仅 `1.71 MiB`）与 **`2,075` 项前端 `selftest.mjs` 回归门禁**。
+  - 全栈零内核 `.ko` 改动（沿用 `V3.5.2` 已验通驱动），自动化测试扩容至 **`453` 项 Rust 单元测试**（`aarch64-musl` 静态主控仅 `1.73 MiB`）与 **`2,128` 项前端 `selftest.mjs` 回归门禁**。
 
 ---
 
