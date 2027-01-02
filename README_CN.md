@@ -1,8 +1,11 @@
 <div align="center">
 
-<p><img src="docs/images/logo-squircle.png" width="92" alt="梦华萤律图标" /></p>
-
-<h1>梦华萤律 · Menghua Tempo</h1>
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/repo-hero-zh-dark.svg" />
+    <img src="docs/images/repo-hero-zh-light.svg" width="100%" alt="梦华萤律 · Menghua Tempo" />
+  </picture>
+</p>
 
 <p><b><a href="README.md">English</a> · 简体中文</b></p>
 
