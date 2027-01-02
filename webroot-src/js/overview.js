@@ -909,6 +909,19 @@ function renderOtaAlert(d) {
   var on = d.OTA_ALERT === "1";
   card.hidden = !on;
   if (!on) return;
+  var compatLink = $("otaCompatLink");
+  if (compatLink && compatLink.getAttribute("data-bound") !== "1") {
+    compatLink.setAttribute("data-bound", "1");
+    compatLink.addEventListener("click", function () {
+      if (typeof hooks.jumpToCard === "function") {
+        try {
+          hooks.jumpToCard("settings", "settings:update", "compatDiffCard");
+          return;
+        } catch (e) {}
+      }
+      openSubpage("settings:update", { noAnim: true });
+    });
+  }
   var lines = $("otaLines");
   if (lines) {
     lines.textContent = "";

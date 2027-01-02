@@ -20183,7 +20183,7 @@ fn test_4g_a09_n22_low_batt_key_restore_and_reset() {
         );
         fs::write(crate::low_batt::faked_marker(&env), "1\n").unwrap();
         let xml = base.join("policy.xml");
-        let mut rt = HoldRuntime { faked: true };
+        let mut rt = HoldRuntime { faked: true, ..Default::default() };
         let step = crate::low_batt::step_hold_once(&env, &xml, &mut rt, &ok_mock);
         assert_eq!(step, HoldStep::Exit);
         assert!(!crate::low_batt::faked_marker(&env).exists());
@@ -20193,7 +20193,7 @@ fn test_4g_a09_n22_low_batt_key_restore_and_reset() {
         let bad_mock = base.join("dumpsys_bad.sh");
         write_exec_script(&bad_mock, "#!/bin/sh\nexit 1\n");
         fs::write(crate::low_batt::faked_marker(&env), "1\n").unwrap();
-        let mut rt2 = HoldRuntime { faked: true };
+        let mut rt2 = HoldRuntime { faked: true, ..Default::default() };
         let step2 = crate::low_batt::step_hold_once(&env, &xml, &mut rt2, &bad_mock);
         assert!(matches!(step2, HoldStep::Continue(_)));
         assert!(crate::low_batt::faked_marker(&env).is_file());
@@ -22916,7 +22916,7 @@ fn test_v360_p1_11_low_batt_xml_attr_preserve_pid_fail_closed_and_parent_gone_re
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&mock_dumpsys, fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let mut rt = HoldRuntime { faked: true };
+    let mut rt = HoldRuntime { faked: true, ..Default::default() };
     fs::write(env_live.log_dir.join(".low_batt_faked"), "1\n").unwrap();
     assert!(!handle_parent_gone(&env_live, true, &mock_dumpsys, &mut rt));
     assert!(rt.faked);
@@ -24669,6 +24669,348 @@ fn test_v360_w3a_f13_night_hold_soc_and_offline_morning_wakeup() {
         st_phys_unplug.contains("NIGHT_HOLD_ACTIVE=0\n"),
         "{}",
         st_phys_unplug
+    );
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v353_w4a_f07_runtime_stats_five_subsystems_boot_id_and_zero_idle_writes() {
+    let (base, env) = make_temp_env("w4a_f07_runtime_stats");
+    fs::create_dir_all(&env.log_dir).unwrap();
+    fs::write(&env.boot_id_file, "boot-w4a-100\n").unwrap();
+
+    // 1. 冷态纯只读查询：零文件写入（不创建任何统计隐藏文件）且固定 5 行 7 段契约
+    let (rc0, out0) = dispatch_webui(&env, &["runtime_stats".into()]);
+    assert_eq!(rc0, 0, "{}", out0);
+    assert!(out0.contains("RESULT=ok\n"), "{}", out0);
+    assert!(out0.contains("BOOT_ID=boot-w4a-100\n"), "{}", out0);
+    assert!(out0.contains("UPTIME_SEC="), "{}", out0);
+    assert!(out0.contains("RT_COUNT=5\n"), "{}", out0);
+    assert!(!env.svc_stats_file().exists());
+    assert!(!env.ctl_last_stats_file().exists());
+    assert!(!env.display_oc_stats_file().exists());
+    assert!(!env.low_batt_stats_file().exists());
+
+    let expected_ids = ["service", "charging", "touch", "display_oc", "low_batt"];
+    for (i, id) in expected_ids.iter().enumerate() {
+        let line = out0
+            .lines()
+            .find(|l| l.starts_with(&format!("RT_{}=", i + 1)))
+            .expect("missing RT line");
+        let body = line.split_once('=').unwrap().1;
+        let cols: Vec<&str> = body.split('|').collect();
+        assert_eq!(cols.len(), 7, "bad 7-col contract: {}", line);
+        assert_eq!(cols[0], *id);
+    }
+
+    // 2. 写入同 boot_id 的 5 守护计数器并启用 native 防省电策略，验证聚合回读与白话备注
+    assert!(crate::webui::runtime_stats::write_boot_kv_stats(
+        &env.svc_stats_file(),
+        "boot-w4a-100",
+        &[
+            ("epoll_wakes", 7),
+            ("skips", 2),
+            ("ctl_spawns", 3),
+            ("conf_reloads", 4),
+        ],
+        &[],
+    ));
+    assert!(crate::webui::runtime_stats::write_boot_kv_stats(
+        &env.ctl_last_stats_file(),
+        "boot-w4a-100",
+        &[("ticks", 420), ("skips", 315), ("writes", 18)],
+        &[("last_session_id", "1798860000")],
+    ));
+    assert!(crate::touch::write_state_with_stats(
+        &env,
+        1,
+        1,
+        360,
+        1,
+        "applied",
+        Some((120, 118, 2)),
+    ));
+    assert!(crate::webui::runtime_stats::write_boot_kv_stats(
+        &env.display_oc_stats_file(),
+        "boot-w4a-100",
+        &[("polls", 900), ("zero_fork_polls", 892), ("kicks", 5)],
+        &[],
+    ));
+    assert!(crate::webui::runtime_stats::write_boot_kv_stats(
+        &env.low_batt_stats_file(),
+        "boot-w4a-100",
+        &[("checks", 60), ("skips", 59), ("ops", 1)],
+        &[],
+    ));
+    assert!(conf_update_keys(
+        &env,
+        &[
+            "LOW_BATT_HOLD_ENABLE=1".to_string(),
+            "LOW_BATT_HOLD_MODE=native".to_string(),
+        ],
+        false
+    ));
+    fs::write(crate::low_batt::applied_file(&env), "").unwrap();
+
+    let (rc1, out1) = dispatch_webui(&env, &["runtime_stats".into()]);
+    assert_eq!(rc1, 0, "{}", out1);
+    assert!(out1.contains("RT_1=service|0|0|7|2|7|"), "{}", out1);
+    assert!(
+        out1.contains("RT_2=charging|0|0|420|315|18|当前未插电 0.00% 休眠 · 上次会话累计跳过 315 次 / 写节点 18 次"),
+        "{}",
+        out1
+    );
+    assert!(out1.contains("RT_3=touch|0|0|120|118|2|"), "{}", out1);
+    assert!(out1.contains("RT_4=display_oc|0|0|900|892|5|"), "{}", out1);
+    assert!(
+        out1.contains("RT_5=low_batt|0|0|60|59|1|native 静态策略已生效（零常驻进程）"),
+        "{}",
+        out1
+    );
+
+    // 3. 模拟设备重启（boot_id 切换）：全部陈旧计数必须按本轮开机 0 计数展示，绝不跨重启串数
+    fs::write(&env.boot_id_file, "boot-w4a-200\n").unwrap();
+    let (rc2, out2) = dispatch_webui(&env, &["runtime_stats".into()]);
+    assert_eq!(rc2, 0, "{}", out2);
+    assert!(out2.contains("BOOT_ID=boot-w4a-200\n"), "{}", out2);
+    assert!(out2.contains("RT_1=service|0|0|0|0|0|"), "{}", out2);
+    assert!(out2.contains("RT_2=charging|0|0|0|0|0|"), "{}", out2);
+    assert!(out2.contains("RT_3=touch|0|0|0|0|0|"), "{}", out2);
+    assert!(out2.contains("RT_4=display_oc|0|0|0|0|0|"), "{}", out2);
+    assert!(out2.contains("RT_5=low_batt|0|0|0|0|0|"), "{}", out2);
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v353_w4a_f10_compat_diff_ota_rotation_regressed_dtbo_and_ota_ack() {
+    let (base, env) = make_temp_env("w4a_f10_compat_diff");
+    fs::create_dir_all(&env.log_dir).unwrap();
+    fs::create_dir_all(&env.cvchg_param_dir).unwrap();
+    let _ = fs::remove_dir_all(&env.thermal_root);
+    fs::create_dir_all(&env.thermal_root).unwrap();
+
+    // 1. 构造健康开机态（OTA 前：5A/7A/144Hz 修改版 DTBO + 9 选票全齐 + 3 壳温区 + ko_abi=10）
+    fs::write(
+        env.log_dir.join(".mock_compat_env"),
+        "ROM_BUILD=PKR110_16.0.3.200\nKERNEL_RELEASE=6.6.118-android15-8-g1111\n",
+    )
+    .unwrap();
+    fs::write(&env.proc_modules, "cvchg 16384 0 - Live 0x0\n").unwrap();
+    fs::write(env.cvchg_param_dir.join("ko_abi"), "10\n").unwrap();
+    for &node in crate::sys::VOT_NODES {
+        let d = env.vot_dir.join(node);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("force_active"), "0\n").unwrap();
+        fs::write(d.join("force_val"), "0\n").unwrap();
+    }
+    fs::write(&env.mmi_file, "1\n").unwrap();
+    fs::write(&env.plc_file, "status=2\n").unwrap();
+    for (i, tz_name) in ["shell_back", "shell_front", "shell_frame"].iter().enumerate() {
+        let tz = env.thermal_root.join(format!("thermal_zone{}", 60 + i));
+        fs::create_dir_all(&tz).unwrap();
+        fs::write(tz.join("type"), format!("{}\n", tz_name)).unwrap();
+        fs::write(tz.join("emul_temp"), "0\n").unwrap();
+        fs::write(tz.join("temp"), "31000\n").unwrap();
+    }
+    let dtbo_pre = crate::dtbo::DtboCaps {
+        pps_5a: Some(true),
+        pps_ma: 5000,
+        ufcs_7a: Some(true),
+        oc_hz: Some(144),
+        tool_installed: true,
+    };
+    assert!(crate::dtbo::write_dtbo_caps(&env, &dtbo_pre));
+
+    let cur_pre = crate::webui::compat_diff::collect_compat_snapshot(&env);
+    assert_eq!(cur_pre.rom_build, "PKR110_16.0.3.200");
+    assert_eq!(cur_pre.cvchg_ko, "ok:abi10");
+    assert_eq!(cur_pre.pps_55w, "dtbo_5a_native");
+    assert_eq!(cur_pre.votables_core, "9/9:ok");
+    assert_eq!(cur_pre.dtbo_caps, "pps5a=1,ufcs7a=1,oc=144");
+    assert!(crate::webui::compat_diff::sync_boot_compat(&env, &cur_pre));
+    assert!(env.last_good_compat_file().is_file());
+    assert!(!env.prev_good_compat_file().is_file());
+
+    let (rc0, d0) = dispatch_webui(&env, &["compat_diff".into()]);
+    assert_eq!(rc0, 0, "{}", d0);
+    assert!(d0.contains("HAS_BASELINE=1\n"), "{}", d0);
+    assert!(d0.contains("HAS_DIFF=0\n"), "{}", d0);
+    assert!(d0.contains("DIFF_COUNT=12\n"), "{}", d0);
+    assert!(d0.contains("UNCHANGED_COUNT=12\n"), "{}", d0);
+
+    // 2. 模拟 ColorOS 月度 OTA：系统升版 + DTBO 被覆盖回原厂 3A/120Hz + 缺失 1 路壳温温区 + 写 .ota_alert
+    fs::write(
+        env.log_dir.join(".mock_compat_env"),
+        "ROM_BUILD=PKR110_16.0.10.500\nKERNEL_RELEASE=6.6.118-android15-8-g2222\n",
+    )
+    .unwrap();
+    let dtbo_post = crate::dtbo::DtboCaps {
+        pps_5a: Some(false),
+        pps_ma: 3000,
+        ufcs_7a: Some(false),
+        oc_hz: Some(120),
+        tool_installed: true,
+    };
+    assert!(crate::dtbo::write_dtbo_caps(&env, &dtbo_post));
+    let _ = fs::remove_dir_all(env.thermal_root.join("thermal_zone62"));
+    fs::write(env.log_dir.join(".ota_alert"), "OTA_ALERT=1\n").unwrap();
+
+    // 连续模拟 OTA 后 2 次重启：.prev_good_compat 必须锁留 OTA 前快照，.last_good_compat 暂不覆写
+    let cur_post = crate::webui::compat_diff::collect_compat_snapshot(&env);
+    assert!(crate::webui::compat_diff::sync_boot_compat(&env, &cur_post));
+    assert!(crate::webui::compat_diff::sync_boot_compat(&env, &cur_post));
+    let prev_arch = crate::webui::compat_diff::read_compat_snapshot(&env.prev_good_compat_file())
+        .expect("prev_good_compat archived");
+    let last_held = crate::webui::compat_diff::read_compat_snapshot(&env.last_good_compat_file())
+        .expect("last_good_compat kept before ack");
+    assert_eq!(prev_arch.rom_build, "PKR110_16.0.3.200");
+    assert_eq!(last_held.rom_build, "PKR110_16.0.3.200");
+
+    let (rc1, d1) = dispatch_webui(&env, &["compat_diff".into()]);
+    assert_eq!(rc1, 0, "{}", d1);
+    assert!(d1.contains("HAS_BASELINE=1\n"), "{}", d1);
+    assert!(d1.contains("HAS_DIFF=1\n"), "{}", d1);
+    assert!(d1.contains("OTA_PENDING_ACK=1\n"), "{}", d1);
+    assert!(d1.contains("PREV_BUILD=PKR110_16.0.3.200\n"), "{}", d1);
+    assert!(d1.contains("CUR_BUILD=PKR110_16.0.10.500\n"), "{}", d1);
+    assert!(
+        d1.contains("DIFF_1=rom_build|changed|PKR110_16.0.3.200|PKR110_16.0.10.500|"),
+        "{}",
+        d1
+    );
+    assert!(
+        d1.contains("DIFF_7=shell_tzs|regressed|3:shell_back,shell_front,shell_frame|2:shell_back,shell_front|"),
+        "{}",
+        d1
+    );
+    assert!(
+        d1.contains("DIFF_8=dtbo_caps|regressed|pps5a=1,ufcs7a=1,oc=144|pps5a=0,ufcs7a=0,oc=120|OTA 覆盖了修改版 DTBO，可打开萤律 DTBO 重新提取修补"),
+        "{}",
+        d1
+    );
+
+    // 3. 调用 ota_ack：清除 .ota_alert、提升 .last_good_compat 至新版、仍保留 .prev_good_compat 供事后复查
+    let (rc_ack, ack_out) = dispatch_webui(&env, &["ota_ack".into()]);
+    assert_eq!(rc_ack, 0, "{}", ack_out);
+    assert!(!env.log_dir.join(".ota_alert").exists());
+    let last_new = crate::webui::compat_diff::read_compat_snapshot(&env.last_good_compat_file())
+        .expect("last_good_compat promoted");
+    assert_eq!(last_new.rom_build, "PKR110_16.0.10.500");
+
+    let (rc2, d2) = dispatch_webui(&env, &["compat_diff".into()]);
+    assert_eq!(rc2, 0, "{}", d2);
+    assert!(d2.contains("OTA_PENDING_ACK=0\n"), "{}", d2);
+    assert!(d2.contains("HAS_DIFF=1\n"), "{}", d2);
+    assert!(d2.contains("PREV_BUILD=PKR110_16.0.3.200\n"), "{}", d2);
+    assert!(d2.contains("CUR_BUILD=PKR110_16.0.10.500\n"), "{}", d2);
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_v353_w4a_f05p_csvmeta_cache_hit_no_regzip_and_live_note_merge() {
+    use std::os::unix::fs::MetadataExt;
+
+    let (base, env) = make_temp_env("w4a_f05p_csvmeta");
+    fs::create_dir_all(&env.log_dir).unwrap();
+
+    // 1. 纯函数校验：init 行声明 series=2S 时峰值功率按 2S 整机计算（4.4V * 9.0A * 2 = 79.2W，不腰斩）；
+    //    声明 series=1S 时按 1S 计算（39.6W）；缺失 init series 时回退 default_series。
+    let csv_2s = "\
+epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n\
+1798860000.000,init,,,,,,,start series=2S\n\
+1798860001.000,25,4100,8000,340,11000,15,8000,\n\
+1798860005.000,55,4400,9000,395,11000,15,9000,\n\
+1798860010.000,85,4480,3000,380,11000,8,3000,\n";
+    let m_2s = crate::webui::extract_csv_meta(csv_2s, crate::units::CellSeries::S1);
+    assert_eq!(m_2s.proto_code, 15);
+    assert_eq!(m_2s.soc0, 25);
+    assert_eq!(m_2s.soc1, 85);
+    assert_eq!(m_2s.peak_w_x10, 792); // 79.2 W（2S 覆盖 default_series=S1）
+
+    let csv_1s = csv_2s.replace("series=2S", "series=1S");
+    let m_1s = crate::webui::extract_csv_meta(&csv_1s, crate::units::CellSeries::S2);
+    assert_eq!(m_1s.peak_w_x10, 396); // 39.6 W（1S 覆盖 default_series=S2）
+
+    // 2. 冷启动 cmd_diag：验证 #v3 / 5 列 CSV= 零破坏 + 产出 #m1 缓存与 CSVMETA= 行
+    let bn = "cvchg-run-1798860000.csv";
+    let csv_path = env.log_dir.join(bn);
+    fs::write(&csv_path, csv_2s).unwrap();
+
+    let (rc0, diag0) = dispatch_webui(&env, &["diag".into()]);
+    assert_eq!(rc0, 0, "{}", diag0);
+    let v3_cache = fs::read_to_string(env.csv_cache_file()).unwrap();
+    assert!(v3_cache.starts_with("#v3\n"), "{}", v3_cache);
+    let csv_line = diag0
+        .lines()
+        .find(|l| l.starts_with(&format!("CSV={}|", bn)))
+        .expect("missing CSV= line");
+    assert_eq!(csv_line.split('|').count(), 5, "{}", csv_line);
+
+    let m1_cache = fs::read_to_string(env.csv_meta_cache_file()).unwrap();
+    assert!(m1_cache.starts_with("#m1\n"), "{}", m1_cache);
+    assert!(
+        diag0.contains(&format!("CSVMETA={}|15|25|85|79.2|\n", bn)),
+        "{}",
+        diag0
+    );
+
+    // 3. 修改用户备注（含 `|` 需清洗为 `/`）：实时合并到 CSVMETA=，且绝不重建 .csv_meta.cache
+    let meta_before = fs::metadata(env.csv_meta_cache_file()).unwrap();
+    let (rc_note, note_out) = dispatch_webui(
+        &env,
+        &["csv_note_set".into(), bn.into(), "卧室|原装100W".into()],
+    );
+    assert_eq!(rc_note, 0, "{}", note_out);
+
+    let (rc1, diag1) = dispatch_webui(&env, &["diag".into()]);
+    assert_eq!(rc1, 0, "{}", diag1);
+    assert!(
+        diag1.contains(&format!("CSVMETA={}|15|25|85|79.2|卧室/原装100W\n", bn)),
+        "{}",
+        diag1
+    );
+    let meta_after = fs::metadata(env.csv_meta_cache_file()).unwrap();
+    assert_eq!(meta_before.ino(), meta_after.ino());
+
+    // 4. 命中 .csv_rows.cache(#v3) + .csv_meta.cache(#m1) 免重跑 gzip -dc 铁证：
+    //    放一份无法被 gzip 解压的伪 .csv.gz 文件，并将精确 (size, mtime) 预写入双缓存；
+    //    若 cmd_diag 误调 gzip -dc 则必失败归 0；命中缓存直接输出 88.8W + 实时备注！
+    let gz_bn = "cvchg-run-1798869999.csv.gz";
+    let gz_path = env.log_dir.join(gz_bn);
+    fs::write(&gz_path, b"NOT_A_VALID_GZIP_STREAM_PROOF").unwrap();
+    let gz_meta = fs::metadata(&gz_path).unwrap();
+    let (gz_sz, gz_mt) = (gz_meta.len(), gz_meta.mtime());
+    fs::write(
+        env.csv_cache_file(),
+        format!("#v3\n{}|{}|{}|42|0|412|4460|2\n", gz_bn, gz_sz, gz_mt),
+    )
+    .unwrap();
+    fs::write(
+        env.csv_meta_cache_file(),
+        format!("#m1\n{}|{}|{}|14|18|92|888\n", gz_bn, gz_sz, gz_mt),
+    )
+    .unwrap();
+    let _ = fs::remove_file(&csv_path);
+    let (rc_n2, _) = dispatch_webui(
+        &env,
+        &["csv_note_set".into(), gz_bn.into(), "SVOOC满血实测".into()],
+    );
+    assert_eq!(rc_n2, 0);
+
+    let (rc2, diag2) = dispatch_webui(&env, &["diag".into()]);
+    assert_eq!(rc2, 0, "{}", diag2);
+    assert!(
+        diag2.contains(&format!("CSV={}|42|0|41.2|4.46\n", gz_bn)),
+        "{}",
+        diag2
+    );
+    assert!(
+        diag2.contains(&format!("CSVMETA={}|14|18|92|88.8|SVOOC满血实测\n", gz_bn)),
+        "{}",
+        diag2
     );
 
     let _ = fs::remove_dir_all(&base);

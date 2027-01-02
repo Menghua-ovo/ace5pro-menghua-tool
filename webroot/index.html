@@ -177,6 +177,7 @@
         <div class="ota-lines" id="otaLines"></div>
         <div class="ota-actions">
           <button class="miuix-btn primary small" id="otaToolBtn" type="button" hidden>打开萤律 DTBO 补刷</button>
+          <button class="miuix-btn neutral small" id="otaCompatLink" type="button">查看 OTA 兼容差异 ›</button>
           <button class="miuix-btn neutral small" id="otaAckBtn" type="button">已知晓，忽略本次系统版本</button>
         </div>
       </section>
@@ -2274,6 +2275,23 @@
         </div>
       </section>
 
+      <!-- V3.5.3 Wave 4 F07：后台运行与零跑电计数器 -->
+      <section class="miuix-card" id="runtimeStatsCard" hidden>
+        <div class="card-head">
+          <div>
+            <h2>后台运行与零跑电计数器</h2>
+            <p>本次开机以来各守护进程唤醒、零 fork 短路跳过与实际写节点统计（零额外待机写盘）</p>
+          </div>
+          <span class="badge rt-badge" id="runtimeStatsBadge">待读取</span>
+        </div>
+        <div class="card-actions" style="margin-top:0;margin-bottom:10px">
+          <button type="button" class="miuix-btn neutral small" id="runtimeStatsRefreshBtn">刷新统计</button>
+        </div>
+        <div class="rt-list" id="runtimeStatsList">
+          <div class="empty-tip">进入本页后自动读取后台计数器…</div>
+        </div>
+      </section>
+
       <section class="miuix-card" id="diagHookCard">
         <div class="card-head">
           <div>
@@ -2802,6 +2820,26 @@
         </div>
         <div class="pf-list" id="preflightList">
           <div class="empty-tip">展开后自动盘点，点击「重新盘点」可随时刷新</div>
+        </div>
+      </details>
+
+      <!-- V3.5.3 Wave 4 F10：OTA 前后底层兼容差异 -->
+      <details class="miuix-card collapsible" id="compatDiffCard" hidden>
+        <summary class="card-head accordion-head">
+          <div>
+            <h2>OTA 前后底层兼容对比</h2>
+            <p>对比系统升级前后的 12 项底层能力，自动标注退化、改善与实际变化</p>
+          </div>
+          <span class="badge compat-badge" id="compatDiffBadge">待比对</span>
+          <span class="accordion-chev" aria-hidden="true">▾</span>
+        </summary>
+        <div class="compat-ver" id="compatVersionBar">—</div>
+        <div class="compat-toolbar">
+          <button type="button" class="miuix-btn neutral small" id="compatDiffRefreshBtn">重新比对</button>
+          <button type="button" class="miuix-btn neutral small" id="compatDiffAckBtn" hidden>确认新系统基线</button>
+        </div>
+        <div class="compat-list" id="compatDiffList">
+          <div class="empty-tip">展开后自动比对兼容差异…</div>
         </div>
       </details>
 
@@ -3575,6 +3613,12 @@
     <div class="mx-sheet-dim" data-close></div>
     <div class="mx-sheet" role="dialog" aria-modal="true" aria-labelledby="csvSheetTitle">
       <h2 class="mx-sheet__title" id="csvSheetTitle">选择充电会话</h2>
+      <div class="csv-filter-bar" id="csvFilterBar">
+        <input type="search" id="csvFilterSearch" class="csv-filter-search" placeholder="搜索备注 / 日期 / 协议 / 文件名" aria-label="搜索充电会话" autocomplete="off">
+        <div class="csv-filter-chips" id="csvFilterRange" role="group" aria-label="时间范围"></div>
+        <div class="csv-filter-chips" id="csvFilterProto" role="group" aria-label="充电协议"></div>
+        <div class="csv-filter-count" id="csvFilterCount">匹配 0 / 共 0 份</div>
+      </div>
       <div class="mx-sheet__options" id="csvOptions" role="listbox"></div>
       <div class="mx-sheet__actions">
         <button type="button" class="mx-btn" data-close>关闭</button>
@@ -3648,6 +3692,12 @@
     <div class="mx-sheet" role="dialog" aria-modal="true" aria-labelledby="csvCompareSheetTitle">
       <h2 class="mx-sheet__title" id="csvCompareSheetTitle">选择对比会话</h2>
       <p class="mx-sheet__sub">勾选 2–3 份有效历史会话（采样 ≥ 20 条），按公共重叠 SOC 区间同轴对比</p>
+      <div class="csv-filter-bar" id="csvCompareFilterBar">
+        <input type="search" id="csvCompareFilterSearch" class="csv-filter-search" placeholder="搜索备注 / 日期 / 协议 / 文件名" aria-label="搜索对比会话" autocomplete="off">
+        <div class="csv-filter-chips" id="csvCompareFilterRange" role="group" aria-label="时间范围"></div>
+        <div class="csv-filter-chips" id="csvCompareFilterProto" role="group" aria-label="充电协议"></div>
+        <div class="csv-filter-count" id="csvCompareFilterCount">匹配 0 / 共 0 份</div>
+      </div>
       <div class="mx-sheet__options" id="csvCompareOptions" role="group" aria-label="可对比会话列表"></div>
       <div class="mx-sheet__actions">
         <button type="button" class="mx-btn" id="csvCompareRunBtn">开始对比</button>

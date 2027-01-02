@@ -23,9 +23,10 @@ Format rules / 格式要求：
 - **Battery Health Credibility Grading & Native Shareable Health Poster (`F03` + Tempo APK `V2.5.5`)**:
   - Added **A / B / C** credibility grading with explicit basis and limitation pills on *Battery Details* (factoring DT `deep_spec,term_coeff` match tier, active termination-voltage source, `100%` cap status, chemical `Qmax`, and valid CSV sample count);
   - Built an off-screen 720px Canvas **Menghua Tempo · Battery Health Report** poster (displayed vs uncompensated SOH/FCC, dual-cell voltages & `FV_DEC`, `Qmax`, coulomb-integrated sessions, mini capacity trend, and read-only watermark) paired with `KsuBridge.shareImageBase64()` and explicit `.png` MIME support in **Tempo APK `V2.5.5` (`20505`)** for one-tap Android system sharing (with automatic download fallback in root-manager WebViews).
-- **Charging Session Event Bookmarks, User Notes & Multi-Session SOC Overlay Comparison (`F05`)**:
+- **Charging Session Event Bookmarks, User Notes, Multi-Session SOC Overlay & Multi-Dimensional Instant Filtering (`F05 / F05+`)**:
   - Single-pass `csv_read` extraction automatically tags up to 12 key session bookmarks (thermal handoff/recovery, protocol changes, CV entry, and stop-charge/PLC bypass), alongside persistent 80-char per-session user notes (`logs/session_notes.conf`);
-  - Added 2–3 session overlay comparison aligned strictly over the overlapping SOC window `[max(start_soc), min(end_soc)]` (power / temperature / voltage toggleable, rejecting zero-overlap pairs cleanly without misleading extrapolation).
+  - Added 2–3 session overlay comparison aligned strictly over the overlapping SOC window `[max(start_soc), min(end_soc)]` (power / temperature / voltage toggleable, rejecting zero-overlap pairs cleanly without misleading extrapolation);
+  - Added `#m1` lightweight session metadata cache (`logs/.csv_meta.cache` + `CSVMETA=` with 2S-aligned peak wattage, zero re-decompression on cache hit) and instant filtering across `#csvSheet` & `#csvCompareSheet` by time window (`All / 7d / 30d`), auto-extracted active months (`YYYY-MM`), charging protocol (`UFCS / PPS / SVOOC / PD`), and note/date/filename keyword search with `📝` note chips.
 - **Centralized One-Time Charging Session Policy Card (`F08`)**:
   - Exposed monotonic `CHARGE_SESSION_ID`, `TEMP_SESSION_ACTIVE`, and `TEMP_SESSION_ITEMS` (`temp_full`, non-auto `proto_*`, `charge_limit_hold`, `app_charge_bypass`), rendering an active banner on the Charging tab with one-tap `temp_session_clear` to restore normal session state without altering persistent rules.
 
@@ -36,8 +37,11 @@ Format rules / 格式要求：
   - `cmd_set_conf` and `cmd_reset_conf` atomically record actual post-sync config deltas to `logs/.last_conf_txn` under a unified `DirLock`; `cmd_conf_undo` verifies every key against current disk values before rolling back and refuses blind overwrites (`CODE=undo_conflict` listing `CONFLICT_KEYS`) if any key was modified externally.
 - **8-Subsystem Ownership & Takeover Matrix (`F04`)**:
   - Added read-only `ownership` backend aggregation and `#ownershipCard` at the top of *Diagnostics → Processes, Kernel Hooks & Nodes*, summarizing `requested / applied / observed / cleanup_pending / restore_unconfirmed / owner` across `charging`, `pps55w` (including 9th-column `restore_unconfirmed`), `zram`, `touch`, `jierong`, `low_batt`, `volume`, and `display_oc`, with one-tap jump to each feature page.
-- **Pre-Upgrade Asset Preflight Checklist (`F06`)**:
-  - Added read-only `preflight_audit` and collapsible `#preflightCard` under *Settings → Check for Updates*, verifying 7 user-asset domains (main config, app rules, CSV sessions & notes, custom wallpapers & UI prefs, `LZ4KDS` `preinit` integrity, `devicepolicy.orig.xml` backup, and conflict decisions) prior to flashing updates.
+- **Pre-Upgrade Asset Preflight Checklist & Post-OTA 12-Dimension Compatibility Diff Report (`F06 / F10`)**:
+  - Added read-only `preflight_audit` and collapsible `#preflightCard` under *Settings → Check for Updates*, verifying 7 user-asset domains (main config, app rules, CSV sessions & notes, custom wallpapers & UI prefs, `LZ4KDS` `preinit` integrity, `devicepolicy.orig.xml` backup, and conflict decisions) prior to flashing updates;
+  - Added read-only `compat_diff` (`logs/.last_good_compat` & `.prev_good_compat` dual-stage boot/OTA baseline rotation) and `#compatDiffCard` comparing 12 underlying capability dimensions across ColorOS monthly OTAs (`rom_build`, `kernel_kmi`, `cvchg_ko`, `pps_55w`, `votables_core`, `mmi_plc`, `shell_tzs`, `dtbo_caps`, `batt_health_dt`, `zram_lz4kds`, `touch_chan`, `super_ps_xml`), sorting regressions first with actionable recovery guidance and linking directly from the Home OTA alert banner (`ota_ack` sync).
+- **5-Subsystem Zero-Drain Runtime Counter Surface (`F07`)**:
+  - Added `boot_id`-scoped `runtime_stats` (`service` epoll, `charging` controller, `touch` loop, `display_oc` daemon, and `low_batt` guard) and `#runtimeStatsCard` under *Diagnostics → Processes, Kernel Hooks & Nodes*, displaying live wakeups/polls, zero-fork/idempotent skips, and actual node writes with zero extra idle disk I/O.
 - **Unified Per-App Rules Workbench — 21st Subpage (`F09`)**:
   - Added `features:app_workbench` merging per-app **Touch Sampling Rate** (`touch_rules.conf`) and **Foreground Charging Policy** (`app_charge_rules.conf`) by package name with real app icons and a combined `mx-sheet` editor, 100% backward-compatible with both existing rule files and zero new daemon overhead.
 - **Diagnostic Bundle Manifest Preview, Scope Toggle & Dual-Redacted Repro Template (`F12`)**:
@@ -59,7 +63,7 @@ Format rules / 格式要求：
 - **Foolproof Stop-Charge UX, `mmi=0` Online Continuity, FAQ & Automated Gates (`UX-V360-03 / U01 / U02`)**:
   - Preserved `WIRED_ONLINE=1` when `mmi_charging_enable=0` / `PLC` zeroes `battery_log.wired_online` while `usb/online == 1` (preventing false "Waiting for Charger" screens or premature unplug notifications at `85%`), surfaced explicit `"non-fault"` stop-charge / night-hold attribution on the Home card and limit bar, cleared all remaining user-facing legacy `"工具箱"` self-references, and added FAQ guidance on ColorOS *Smart Charging Protection* and Game Assistant *PLC Bypass*;
   - Centered and compacted the Home throttling attribution bar (`U01`, `28px` visual pill with `40px` invisible touch target, zero line-drop on `320px × 130%`), and replaced raw 3-column `TFG_STAT` / 18-column `SVOOC_STAT` diagnostic sublines with human-readable summaries (`U02`);
-  - Expanded automated test coverage to **`445` Rust unit tests** (`aarch64-musl` static binary `1.66 MiB`, zero kernel `.ko` changes) and **`1,980+` WebUI `selftest.mjs` checks**.
+  - Expanded automated test coverage to **`448` Rust unit tests** (`aarch64-musl` static binary `1.71 MiB`, zero kernel `.ko` changes) and **`2,075` WebUI `selftest.mjs` checks**.
 
 ### 简体中文
 
@@ -71,9 +75,10 @@ Format rules / 格式要求：
 - **硅碳电池体检 A/B/C 可信分级与原生体检长图分享（`F03` + 伴侣「萤律」APK `V2.5.5`）**：
   - 「电池全部数据」页新增 **A / B / C** 三档反推可信度评级及依据/限制条件胶囊（综合设备树 `deep_spec,term_coeff` 匹配层级、截止电压来源、表显 `100%` 封顶状态、化学容量 `Qmax` 与有效满充 CSV 样本数）；
   - 内置离屏 720px Canvas 一键绘制「梦华萤律 · 电池体检」长图（含表显 vs 未补偿原始健康度/容量、双电芯压差与 `FV_DEC`、`Qmax`、近期库仑积分、容量迷你趋势与只读水印），配套 **「萤律」APK `V2.5.5`（`20505`）** 新增 `KsuBridge.shareImageBase64()`（4 MiB 护栏 + PNG 魔数校验 + 私有缓存 `0600` 清理 + `.png` 显式 MIME）一键调起 Android 系统分享面板（管理器 WebView 自动降级为保存 PNG）。
-- **单会话自动事件书签、80 字用户备注与多会话重叠电量叠加对比（`F05`）**：
+- **单会话自动事件书签、80 字用户备注、多会话重叠电量叠加对比与多维秒筛（`F05 / F05+`）**：
   - `csv_read` 单遍扫描自动提取最多 12 个关键事件书签（高温退回/恢复、协议切换、进入恒压段、触发停充/PLC 旁路），并支持为任意会话保存持久化备注（`logs/session_notes.conf`，如标注充电头/室温/游戏场景）；
-  - 支持勾选 2–3 份有效充电记录（`rows >= 20`），严格截取真实重叠 SOC 区间 `[max(起点), min(终点)]` 同图叠加对比功率 / 温度 / 电压曲线（无重叠区间直接温和提示，拒绝失真外推）。
+  - 支持勾选 2–3 份有效充电记录（`rows >= 20`），严格截取真实重叠 SOC 区间 `[max(起点), min(终点)]` 同图叠加对比功率 / 温度 / 电压曲线（无重叠区间直接温和提示，拒绝失真外推）；
+  - 新增 `#m1` 轻量会话元数据缓存（`logs/.csv_meta.cache` + `CSVMETA=` 2S 口径整机峰值瓦数，命中缓存 `0` 次重复解压）与 `#csvSheet` / `#csvCompareSheet` 双弹层多维秒筛（支持 `全部 / 近 7 天 / 近 30 天`、自动提取有记录的 `YYYY-MM` 月份芯片、`UFCS / PPS / SVOOC / PD` 协议芯片及备注/日期/文件名关键词即时检索与 `📝` 备注胶囊）。
 - **本次充电临时策略集中管理卡（`F08`）**：
   - 状态输出新增单调 `CHARGE_SESSION_ID`、`TEMP_SESSION_ACTIVE` 与 `TEMP_SESSION_ITEMS`（覆盖本次临时充满 100%、本次协议互斥预设、停充保持与前台应用旁路），充电页顶部动态展示活跃临时项并支持一键 `temp_session_clear` 恢复常规策略（绝不误改持久配置）。
 
@@ -84,8 +89,11 @@ Format rules / 格式要求：
   - `cmd_set_conf` 与 `cmd_reset_conf` 在统一 `DirLock` 内按子系统同步及回退后的真实磁盘终态原子记录 `logs/.last_conf_txn`；维护卡支持一键「撤销上次保存」，回滚前逐键核验当前磁盘值，若检测到外部手改冲突（`CODE=undo_conflict`）立即明确列出 `CONFLICT_KEYS` 并拒绝盲覆。
 - **全端 8 大子系统统一接管归属总表（`F04`）**：
   - 「诊断 → 进程、内核钩子与控制节点」顶部新增 `#ownershipCard` 只读矩阵，一屏汇总 `charging / pps55w（直解第 9 列 restore_unconfirmed）/ zram / touch / jierong / low_batt / volume / display_oc` 的请求态、生效态、观测态、接管归属（本模块 / 内置 / 外部模块 / 原厂）与待清理/还原未确认警示，点击任意行直达对应设置页。
-- **升级前 7 项资产盘点与迁移核对清单（`F06`）**：
-  - 「设置 → 检查更新」页新增折叠卡「升级前资产自检」，只读盘点主配置、应用规则、历史充电会话与备注、自定义壁纸与外观镜像、ZRAM `preinit` 完整性、防省电 `devicepolicy.orig.xml` 原始备份及冲突裁决状态。
+- **升级前 7 项资产自检与 ColorOS OTA 前后 12 维底层兼容差异报告（`F06 / F10`）**：
+  - 「设置 → 检查更新」页新增折叠卡「升级前资产自检」，只读盘点主配置、应用规则、历史充电会话与备注、自定义壁纸与外观镜像、ZRAM `preinit` 完整性、防省电 `devicepolicy.orig.xml` 原始备份及冲突裁决状态；
+  - 新增双阶段基线轮转（`logs/.last_good_compat` + `.prev_good_compat` 防多次重启冲毁）与「OTA 前后底层兼容对比」折叠卡（`compat_diff`），自动对比系统固件、内核 KMI、`cvchg.ko`、55W PPS、核心选票、停充/PLC 节点、三路壳温温区、DTBO 破限、电池设备树表、LZ4KDS、触控通道与防省电策略备份共 12 个维度，退化项自动置顶高亮并给出恢复指引，联动首页 OTA 横幅一键直达与 `ota_ack` 基线确认。
+- **后台运行与零跑电计数器面（`F07`）**：
+  - 「诊断 → 进程、内核钩子与控制节点」新增 `boot_id` 隔离的 5 大子系统轻量运行计数器面（`runtime_stats`：`service` 主守护 `epoll`、`charging` 控充引擎、`touch` 触控与前台循环、`display_oc` 高刷守护、`low_batt` 低电守护），透明展示唤醒/巡检拍数、零 `fork`/幂等跳过拍数与实际写节点次数，自证后台零跑电且待机零额外写盘。
 - **统一应用规则工作台 —— 第 21 个二级页（`F09`）**：
   - 「功能」页新增「统一应用规则工作台」（`features:app_workbench`，并与触控页、前台联动充电页双向互跳），按包名并集展示应用彩标、触控采样率与前台充电策略，一次点击即可在同一抽屉内同时设定/清空两侧规则，100% 复用既有两份 `.conf` 文件且零新增后台开销。
 - **诊断包导出前清单预览、范围开关与双重脱敏复现模板（`F12`）**：
@@ -107,7 +115,7 @@ Format rules / 格式要求：
 - **停充防呆展示、`mmi=0` 在线态连续性、FAQ 补强与自动化门禁扩容（`UX-V360-03 / U01 / U02`）**：
   - 修复欧加内核在 `mmi_charging_enable=0` / `PLC` 停充时将 `battery_log.wired_online` 置 `0`（物理 `usb/online` 仍为 `1`）导致状态页误显「等待插电」或伴侣 App 提前误发拔线小结的问题；主卡与限流条直白标明「已达您设定的 X% 停充保护线（非故障）」/「夜间暂缓停充（至 HH:MM 自动放开充满 · 非故障）」，清零全部界面可见旧自称「工具箱」，并补充关闭系统智能充电保护与游戏助手 PLC 旁路协同说明；
   - 首页限流归因条改为全行垂直居中紧致布局（`U01`），诊断页「保护板温度」与「SVOOC 温控加速」副行由 18 列裸数字串精简为可读摘要（`U02`）；
-  - 全栈零内核 `.ko` 改动（沿用 `V3.5.2` 已验通驱动），自动化测试扩容至 **`445` 项 Rust 单元测试**（`aarch64-musl` 静态主控仅 `1.66 MiB`）与 **`1,980+` 项前端 `selftest.mjs` 回归门禁**。
+  - 全栈零内核 `.ko` 改动（沿用 `V3.5.2` 已验通驱动），自动化测试扩容至 **`448` 项 Rust 单元测试**（`aarch64-musl` 静态主控仅 `1.71 MiB`）与 **`2,075` 项前端 `selftest.mjs` 回归门禁**。
 
 ---
 

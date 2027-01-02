@@ -151,7 +151,19 @@ pub fn write_state(
     applied: u8,
     note: &str,
 ) -> bool {
-    let body = format!(
+    write_state_with_stats(env, available, enabled, rate, applied, note, None)
+}
+
+pub fn write_state_with_stats(
+    env: &SysEnv,
+    available: u8,
+    enabled: u8,
+    rate: i64,
+    applied: u8,
+    note: &str,
+    stats: Option<(u64, u64, u64)>,
+) -> bool {
+    let mut body = format!(
         "available={}\nenabled={}\nrate={}\napplied={}\nnote={}\npid={}\nupdated={}\nboot_id={}\n",
         available,
         enabled,
@@ -162,6 +174,12 @@ pub fn write_state(
         epoch_secs(),
         crate::zram::boot_id(env)
     );
+    if let Some((polls, skips, writes)) = stats {
+        body.push_str(&format!(
+            "stat_polls={}\nstat_skips={}\nstat_writes={}\n",
+            polls, skips, writes
+        ));
+    }
     write_atomic(&env.log_dir.join(".touch_state"), &body, 0o644, false).is_ok()
 }
 
@@ -717,14 +735,22 @@ pub fn run_loop(env: &SysEnv, parent_pid: u32) -> i32 {
     let mut last_avail = 255u8;
     let mut touch_bin: Option<PathBuf> = None;
     let mut last_applied_rate: Option<i64> = None;
+    // V3.5.3 W4 F07：触控循环纯内存计数器（仅状态跳变或真亮屏 >=60s 惰性落盘；息屏/空载 0 写盘）。
+    let mut stat_polls: u64 = 0;
+    let mut stat_skips: u64 = 0;
+    let mut stat_writes: u64 = 0;
+    let mut last_stats_flush_s: i64 = 0;
+    let mut last_flushed_counts: (u64, u64, u64) = (0, 0, 0);
     loop {
         if parent_pid > 1 && !pid_alive(parent_pid) {
             log_touch(env, &format!("touch loop exit: parent {} gone", parent_pid));
             return 0;
         }
+        stat_polls = stat_polls.saturating_add(1);
         let cfg = read_touch_conf(env);
         // PERF-V360-01：触控与前台应用联动双关且无本模块待恢复归属时彻底静默，跳过 screen_is_on (0 fork) 并 5s 休眠。
         if cfg.enable == 0 && cfg.app_charge_enable == 0 && !(last_en == 1 || owned_state(env)) {
+            stat_skips = stat_skips.saturating_add(1);
             last_applied_rate = None;
             clear_fg_cache(env);
             if last_sig != "disabled|idle" {
@@ -743,7 +769,13 @@ pub fn run_loop(env: &SysEnv, parent_pid: u32) -> i32 {
             touch_bin = find_touch_bin();
         }
         // 前台应用联动：复用本循环维护 .touch_fg（零新增进程；绝不写触控寄存器）
-        let on = screen_is_on(env);
+        let bl_zero = crate::sys::read_backlight_brightness().is_some_and(|b| b <= 0);
+        let mut poll_skipped = bl_zero;
+        let on = if bl_zero {
+            false
+        } else {
+            screen_is_on(env)
+        };
         match plan_app_charge_fg(
             cfg.enable,
             cfg.auto_switch,
@@ -758,12 +790,23 @@ pub fn run_loop(env: &SysEnv, parent_pid: u32) -> i32 {
             AppChargeFgAction::None => {}
         }
         let Some(bin) = touch_bin.clone() else {
+            if poll_skipped {
+                stat_skips = stat_skips.saturating_add(1);
+            }
             last_applied_rate = None;
             if last_avail != 0 {
                 log_touch(env, "touchHidlTest not found; waiting");
                 last_avail = 0;
+                write_state_with_stats(
+                    env,
+                    0,
+                    cfg.enable,
+                    cfg.rate,
+                    0,
+                    "bin_missing",
+                    Some((stat_polls, stat_skips, stat_writes)),
+                );
             }
-            write_state(env, 0, cfg.enable, cfg.rate, 0, "bin_missing");
             thread::sleep(Duration::from_secs(2));
             continue;
         };
@@ -771,6 +814,7 @@ pub fn run_loop(env: &SysEnv, parent_pid: u32) -> i32 {
         let (sig, rate, applied, note) = if cfg.enable == 1 {
             let (rate, _fg) = eff_touch_rate(env, &cfg, on);
             if !on {
+                poll_skipped = true;
                 last_applied_rate = None;
                 (
                     format!("1|1|{}|0|screen_off", rate),
@@ -778,19 +822,24 @@ pub fn run_loop(env: &SysEnv, parent_pid: u32) -> i32 {
                     0u8,
                     "screen_off",
                 )
-            } else if should_skip_redundant_touch_apply(on, last_applied_rate, rate)
-                || apply_rate(&bin, rate)
-            {
+            } else if should_skip_redundant_touch_apply(on, last_applied_rate, rate) {
+                poll_skipped = true;
                 last_applied_rate = Some(rate);
                 (format!("1|1|{}|1|applied", rate), rate, 1u8, "applied")
             } else {
-                last_applied_rate = None;
-                (
-                    format!("1|1|{}|0|apply_error", rate),
-                    rate,
-                    0u8,
-                    "apply_error",
-                )
+                stat_writes = stat_writes.saturating_add(1);
+                if apply_rate(&bin, rate) {
+                    last_applied_rate = Some(rate);
+                    (format!("1|1|{}|1|applied", rate), rate, 1u8, "applied")
+                } else {
+                    last_applied_rate = None;
+                    (
+                        format!("1|1|{}|0|apply_error", rate),
+                        rate,
+                        0u8,
+                        "apply_error",
+                    )
+                }
             }
         } else {
             last_applied_rate = None;
@@ -798,6 +847,7 @@ pub fn run_loop(env: &SysEnv, parent_pid: u32) -> i32 {
             // 绝不盲写 120Hz、绝不创建 `.touch_state`。
             let owned = last_en == 1 || owned_state(env);
             if !owned {
+                stat_skips = stat_skips.saturating_add(1);
                 if last_sig != "disabled|idle" {
                     log_touch(
                         env,
@@ -810,6 +860,7 @@ pub fn run_loop(env: &SysEnv, parent_pid: u32) -> i32 {
                 thread::sleep(Duration::from_secs(2));
                 continue;
             }
+            stat_writes = stat_writes.saturating_add(1);
             if restore_rate(&bin) {
                 log_touch(env, "disabled; restore 120Hz");
                 (
@@ -829,21 +880,33 @@ pub fn run_loop(env: &SysEnv, parent_pid: u32) -> i32 {
                 )
             }
         };
-        if sig != last_sig {
-            match note {
-                "screen_off" => {
-                    log_touch(env, &format!("apply paused: screen off (rate={}Hz)", rate));
+        if poll_skipped {
+            stat_skips = stat_skips.saturating_add(1);
+        }
+        let now_s = mono_secs();
+        let counts = (stat_polls, stat_skips, stat_writes);
+        let lazy_flush = on
+            && counts != last_flushed_counts
+            && (last_stats_flush_s <= 0 || now_s.saturating_sub(last_stats_flush_s) >= 60);
+        if sig != last_sig || lazy_flush {
+            if sig != last_sig {
+                match note {
+                    "screen_off" => {
+                        log_touch(env, &format!("apply paused: screen off (rate={}Hz)", rate));
+                    }
+                    "applied" => log_touch(env, &format!("apply rate={}Hz", rate)),
+                    "apply_error" => log_touch(
+                        env,
+                        &format!("apply warning rate={}Hz (some registers failed)", rate),
+                    ),
+                    "restore_failed" => log_touch(env, "disabled; restore failed (retry next tick)"),
+                    _ => {}
                 }
-                "applied" => log_touch(env, &format!("apply rate={}Hz", rate)),
-                "apply_error" => log_touch(
-                    env,
-                    &format!("apply warning rate={}Hz (some registers failed)", rate),
-                ),
-                "restore_failed" => log_touch(env, "disabled; restore failed (retry next tick)"),
-                _ => {}
+                last_sig = sig;
             }
-            write_state(env, 1, cfg.enable, rate, applied, note);
-            last_sig = sig;
+            write_state_with_stats(env, 1, cfg.enable, rate, applied, note, Some(counts));
+            last_stats_flush_s = now_s;
+            last_flushed_counts = counts;
         }
         // restore_failed 时保留 last_en=1 以便下一拍重试恢复。
         last_en = if note == "restore_failed" { 1 } else { cfg.enable };

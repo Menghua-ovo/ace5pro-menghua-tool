@@ -13,7 +13,7 @@ use crate::sys::{
     find_cmd, find_module_pids_fast, parse_i64_strict, parse_u64_strict, read_full, write_atomic,
     SysEnv,
 };
-use crate::units::CellSeries;
+use crate::units::{CellMa, CellMv, CellSeries};
 
 use super::err_out;
 use super::timeline::sanitize_tl_field;
@@ -464,11 +464,184 @@ fn save_csv_row_cache(cache_path: &Path, body: &str) {
     }
 }
 
-pub(super) fn emit_csv_list_body(env: &SysEnv) -> String {
+/// V3.5.3 W4 F05+：历史充电会话轻量元数据缓存（`#m1`，与 `#v3` `.csv_rows.cache` 物理隔离，绝不改 `#v3` 与 5 列 `CSV=`）。
+const CSV_META_CACHE_HEADER: &str = "#m1";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CsvMetaSummary {
+    pub size: u64,
+    pub mtime: i64,
+    /// 出现次数最多的非 0 快充协议号（无则 0）。
+    pub proto_code: i64,
+    /// 首条有效数据行电量（无则 0）。
+    pub soc0: i64,
+    /// 末条有效数据行电量（无则 0）。
+    pub soc1: i64,
+    /// 整包峰值功率 × 10（0.1 W；优先复用 `init` 行 `series=1S/2S`，缺失回退 `default_series`）。
+    pub peak_w_x10: i64,
+}
+
+pub(crate) fn extract_csv_meta(text: &str, default_series: CellSeries) -> CsvMetaSummary {
+    let mut init_series: Option<CellSeries> = None;
+    let mut saw_data = false;
+    let mut soc0: i64 = 0;
+    let mut soc1: i64 = 0;
+    let mut max_mw: i64 = 0;
+    let mut proto_counts: HashMap<i64, usize> = HashMap::new();
+
+    for raw_line in text.lines() {
+        let l = raw_line.trim();
+        if l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        let cols: Vec<&str> = l.split(',').map(str::trim).collect();
+        let c0 = cols.first().copied().unwrap_or("");
+        let c1 = cols.get(1).copied().unwrap_or("");
+        if c0.eq_ignore_ascii_case("epoch")
+            || c0.eq_ignore_ascii_case("timestamp")
+            || c0.eq_ignore_ascii_case("ts")
+            || c0.eq_ignore_ascii_case("time")
+        {
+            continue;
+        }
+        if c0.eq_ignore_ascii_case("init") || c1.eq_ignore_ascii_case("init") {
+            if !saw_data && init_series.is_none() {
+                for cell in cols.iter().skip(2) {
+                    if let Some(s) = parse_csv_init_series(cell) {
+                        init_series = Some(if s == 1 { CellSeries::S1 } else { CellSeries::S2 });
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if cols.len() < 4 {
+            continue;
+        }
+        let Ok(ts) = c0.parse::<f64>() else {
+            continue;
+        };
+        if !ts.is_finite() || ts < 0.0 {
+            continue;
+        }
+        let Some(soc_u) = parse_u64_strict(c1).filter(|&v| v <= 100) else {
+            continue;
+        };
+        let Some(vbat_u) = parse_u64_strict(cols[2]).filter(|&v| v > 0 && v < 10_000) else {
+            continue;
+        };
+        let ibat_ma = cols[3]
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(|v| v.abs().round() as i64)
+            .unwrap_or(0);
+        if !saw_data {
+            saw_data = true;
+            soc0 = soc_u as i64;
+        }
+        soc1 = soc_u as i64;
+
+        let eff_series = init_series.unwrap_or(default_series);
+        if (0..100_000).contains(&ibat_ma) {
+            let mw = eff_series.pack_mw(CellMv(vbat_u as i64), CellMa(ibat_ma));
+            if mw > max_mw {
+                max_mw = mw;
+            }
+        }
+        if let Some(ct) = cols
+            .get(6)
+            .and_then(|s| parse_i64_strict(s))
+            .filter(|&v| v > 0)
+        {
+            *proto_counts.entry(ct).or_insert(0) += 1;
+        }
+    }
+
+    let proto_code = proto_counts
+        .into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)))
+        .map_or(0, |(ct, _)| ct);
+
+    CsvMetaSummary {
+        size: 0,
+        mtime: 0,
+        proto_code,
+        soc0,
+        soc1,
+        peak_w_x10: if max_mw > 0 { (max_mw + 50) / 100 } else { 0 },
+    }
+}
+
+fn load_csv_meta_cache(cache_path: &Path) -> (HashMap<String, CsvMetaSummary>, usize) {
+    let mut cache = HashMap::new();
+    let mut lines = 0usize;
+    if let Some(c_text) = read_full(cache_path) {
+        let mut it = c_text.lines();
+        if it.next().map(str::trim) != Some(CSV_META_CACHE_HEADER) {
+            let _ = fs::remove_file(cache_path);
+            return (cache, 0);
+        }
+        for line in it {
+            if line.trim().is_empty() {
+                continue;
+            }
+            lines += 1;
+            let p: Vec<&str> = line.split('|').collect();
+            if p.len() >= 7 {
+                if let (Ok(sz), Ok(mt), Ok(proto), Ok(soc0), Ok(soc1), Ok(pw)) = (
+                    p[1].parse::<u64>(),
+                    p[2].parse::<i64>(),
+                    p[3].parse::<i64>(),
+                    p[4].parse::<i64>(),
+                    p[5].parse::<i64>(),
+                    p[6].parse::<i64>(),
+                ) {
+                    cache.insert(
+                        p[0].to_string(),
+                        CsvMetaSummary {
+                            size: sz,
+                            mtime: mt,
+                            proto_code: proto,
+                            soc0,
+                            soc1,
+                            peak_w_x10: pw,
+                        },
+                    );
+                }
+            }
+        }
+    }
+    (cache, lines)
+}
+
+fn format_meta_cache_entry(bn: &str, m: &CsvMetaSummary) -> String {
+    format!(
+        "{}|{}|{}|{}|{}|{}|{}\n",
+        bn, m.size, m.mtime, m.proto_code, m.soc0, m.soc1, m.peak_w_x10
+    )
+}
+
+fn save_csv_meta_cache(cache_path: &Path, body: &str) {
+    if body.is_empty() {
+        let _ = fs::remove_file(cache_path);
+    } else {
+        let _ = write_atomic(
+            cache_path,
+            &format!("{}\n{}", CSV_META_CACHE_HEADER, body),
+            0o644,
+            false,
+        );
+    }
+}
+
+pub(super) fn emit_csv_diag_body(env: &SysEnv) -> String {
     let files = list_csv_files_sorted(&env.log_dir, false);
     let cache_path = env.csv_cache_file();
+    let meta_cache_path = env.csv_meta_cache_file();
     if files.is_empty() {
         let _ = fs::remove_file(&cache_path);
+        let _ = fs::remove_file(&meta_cache_path);
         return String::new();
     }
 
@@ -476,24 +649,61 @@ pub(super) fn emit_csv_list_body(env: &SysEnv) -> String {
     let default_series = policy.cell_series;
     let ref_cap = probe_ref_cap_mah(env);
     let (cache, cache_lines) = load_csv_summary_cache(&cache_path);
+    let (meta_cache, meta_cache_lines) = load_csv_meta_cache(&meta_cache_path);
+    let notes_map = load_session_notes_map(env);
 
-    let mut out = String::new();
+    let mut csv_out = String::new();
+    let mut meta_out = String::new();
     let mut new_cache = String::new();
+    let mut new_meta_cache = String::new();
     let mut hit_count = 0usize;
+    let mut meta_hit_count = 0usize;
     let mut dirty = false;
+    let mut meta_dirty = false;
 
     for (bn, path, sz, mt) in &files {
-        let sum = if let Some(&c) = cache.get(bn).filter(|c| c.size == *sz && c.mtime == *mt) {
+        let cached_sum = cache
+            .get(bn)
+            .copied()
+            .filter(|c| c.size == *sz && c.mtime == *mt);
+        let cached_meta = meta_cache
+            .get(bn)
+            .copied()
+            .filter(|m| m.size == *sz && m.mtime == *mt);
+
+        // 两缓存均命中时 0 次读盘 / 0 次 gzip -dc；任一未命中最多解压一次同时填满两缓存。
+        let raw_text = if cached_sum.is_none() || cached_meta.is_none() {
+            read_csv_text(path)
+        } else {
+            None
+        };
+
+        let sum = if let Some(c) = cached_sum {
             hit_count += 1;
             new_cache.push_str(&format_cache_entry(bn, &c));
             Some(c)
-        } else if let Some(text) = read_csv_text(path) {
-            let mut s = summarize_csv_text(&text);
+        } else if let Some(ref text) = raw_text {
+            let mut s = summarize_csv_text(text);
             s.size = *sz;
             s.mtime = *mt;
             dirty = true;
             new_cache.push_str(&format_cache_entry(bn, &s));
             Some(s)
+        } else {
+            None
+        };
+
+        let meta = if let Some(m) = cached_meta {
+            meta_hit_count += 1;
+            new_meta_cache.push_str(&format_meta_cache_entry(bn, &m));
+            Some(m)
+        } else if let Some(ref text) = raw_text {
+            let mut m = extract_csv_meta(text, default_series);
+            m.size = *sz;
+            m.mtime = *mt;
+            meta_dirty = true;
+            new_meta_cache.push_str(&format_meta_cache_entry(bn, &m));
+            Some(m)
         } else {
             None
         };
@@ -528,9 +738,24 @@ pub(super) fn emit_csv_list_body(env: &SysEnv) -> String {
             None => (0, 0, "0".to_string(), "0".to_string()),
         };
 
-        out.push_str(&format!(
+        csv_out.push_str(&format!(
             "CSV={}|{}|{}|{}|{}\n",
             bn, rows, est_cap_mah, peak_temp_s, peak_vbat_s
+        ));
+
+        let m = meta.unwrap_or_default();
+        let peak_w_s = if m.peak_w_x10 > 0 {
+            format!("{:.1}", m.peak_w_x10 as f64 / 10.0)
+        } else {
+            "0.0".to_string()
+        };
+        let note_s = notes_map
+            .get(bn)
+            .map(|n| sanitize_tl_field(n))
+            .unwrap_or_default();
+        meta_out.push_str(&format!(
+            "CSVMETA={}|{}|{}|{}|{}|{}\n",
+            bn, m.proto_code, m.soc0, m.soc1, peak_w_s, note_s
         ));
     }
 
@@ -540,7 +765,14 @@ pub(super) fn emit_csv_list_body(env: &SysEnv) -> String {
     if dirty {
         save_csv_row_cache(&cache_path, &new_cache);
     }
-    out
+    if meta_cache_lines != meta_hit_count {
+        meta_dirty = true;
+    }
+    if meta_dirty {
+        save_csv_meta_cache(&meta_cache_path, &new_meta_cache);
+    }
+    csv_out.push_str(&meta_out);
+    csv_out
 }
 
 

@@ -1652,6 +1652,9 @@ pub fn run_service(mut env: SysEnv) -> i32 {
         &dev.kmi_key,
         &dtbo_caps,
     );
+    // V3.5.3 W4 F10：开机采集 12 维兼容快照并与 .last_good_compat / .prev_good_compat 双阶段轮转。
+    let compat_cur = crate::webui::compat_diff::collect_compat_snapshot(&env);
+    let _ = crate::webui::compat_diff::sync_boot_compat(&env, &compat_cur);
     // 阶段 D1：系统增强子系统（失败只记日志，不影响充电服务）。
     let zram_rc = zram::apply_guarded(
         &env,
@@ -1804,6 +1807,25 @@ pub fn run_service(mut env: SysEnv) -> i32 {
     let mut ko_was_active = cvchg_loaded(&env);
     // V3.3.0 4D-2：统一零周期唤醒等待器（Linux）；不可用时回落 legacy 子进程路径。
     let mut plug_waiter = PlugWaiter::new();
+    // V3.5.3 W4 F07：service 运行期轻量内存计数器（仅真实唤醒/启动/退出事件顺路落盘，epoll 待机 0 写盘）。
+    let svc_boot_id = crate::zram::boot_id(&env);
+    let mut svc_epoll_wakes: u64 = 0;
+    let mut svc_ctl_spawns: u64 = 0;
+    let mut svc_conf_reloads: u64 = 0;
+    let svc_skips: u64 = 0;
+    let flush_svc_stats = |wakes: u64, skips: u64, spawns: u64, reloads: u64| {
+        let _ = crate::webui::runtime_stats::write_boot_kv_stats(
+            &env.svc_stats_file(),
+            &svc_boot_id,
+            &[
+                ("epoll_wakes", wakes),
+                ("skips", skips),
+                ("ctl_spawns", spawns),
+                ("conf_reloads", reloads),
+            ],
+            &[],
+        );
+    };
 
     loop {
         if SVC_STOP.load(Ordering::Relaxed) {
@@ -1842,7 +1864,15 @@ pub fn run_service(mut env: SysEnv) -> i32 {
             match plug_waiter.wait(&env, &conf_fp, false, &log_path) {
                 WaitStep::Stopped => break,
                 WaitStep::Failed(_) => sleep_stop_aware(3000),
-                WaitStep::ConfigChanged | WaitStep::Plugged => {}
+                WaitStep::ConfigChanged => {
+                    svc_epoll_wakes = svc_epoll_wakes.saturating_add(1);
+                    svc_conf_reloads = svc_conf_reloads.saturating_add(1);
+                    flush_svc_stats(svc_epoll_wakes, svc_skips, svc_ctl_spawns, svc_conf_reloads);
+                }
+                WaitStep::Plugged => {
+                    svc_epoll_wakes = svc_epoll_wakes.saturating_add(1);
+                    flush_svc_stats(svc_epoll_wakes, svc_skips, svc_ctl_spawns, svc_conf_reloads);
+                }
             }
             continue;
         }
@@ -1905,8 +1935,16 @@ pub fn run_service(mut env: SysEnv) -> i32 {
             let _ = fs::remove_file(env.wait_pid_file());
             match step {
                 WaitStep::Stopped => break,
-                WaitStep::ConfigChanged => continue,
-                WaitStep::Plugged => {}
+                WaitStep::ConfigChanged => {
+                    svc_epoll_wakes = svc_epoll_wakes.saturating_add(1);
+                    svc_conf_reloads = svc_conf_reloads.saturating_add(1);
+                    flush_svc_stats(svc_epoll_wakes, svc_skips, svc_ctl_spawns, svc_conf_reloads);
+                    continue;
+                }
+                WaitStep::Plugged => {
+                    svc_epoll_wakes = svc_epoll_wakes.saturating_add(1);
+                    flush_svc_stats(svc_epoll_wakes, svc_skips, svc_ctl_spawns, svc_conf_reloads);
+                }
                 WaitStep::Failed(event_rc) => {
                     // 事件等待器不可用/出错：本次回落 legacy 子进程路径（旧行为，200ms 轮询）。
                     let rc = legacy_wait_for_plug(&env, &self_exe, &log_path);
@@ -1993,6 +2031,8 @@ pub fn run_service(mut env: SysEnv) -> i32 {
         }
 
         append_log(&log_path, "charger online -> start cvchg run");
+        svc_ctl_spawns = svc_ctl_spawns.saturating_add(1);
+        flush_svc_stats(svc_epoll_wakes, svc_skips, svc_ctl_spawns, svc_conf_reloads);
         notify_charging_service(&env, true);
         let log_out = OpenOptions::new().create(true).append(true).open(&log_path);
         let rc = match log_out {

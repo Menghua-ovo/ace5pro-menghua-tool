@@ -7,10 +7,10 @@ import { afterSlide, bindBackTop, bindBottomSafePadWatchers, bindEdgeBackSwipe, 
 import { applyConfPairs, closePresetSheet, closeShareSheet, confirmShareImport, copyShareCode, fmtZramSize, invalidateShareParse, isFormDirty, loadAppChargeRules, openPresetSheet, openShareSheet, parseShareInput, readNumInput, readShareFromClipboard, renderBrightCap, renderDisplayOc, renderPresets, renderVolumeControls, renderZramControls, requestApplyPreset, restoreAllFieldsFromBaseline, restoreHvFieldsFromBaseline, setDirty, syncFormDraftHints, syncFsRecoverMax } from "./tuning.js";
 import { closeSubpage, closeSubpageDom, confirmLeaveIfDirty, exitSubpageQuiet, initSubpages, isSubpageOpen, openSubpage, renderSubpageSummaries, requestSubpageBack } from "./subpages.js";
 import { RULE_EDIT, clearTouchRuleDeleteError, closeAppPicker, closeRuleEdit, doAppSearch, loadAppNames, loadTouchRules, openAppPicker, renderTouchAuto, renderTouchRate, setTouchRuleDeleteError, updateTouchSelectedPreview } from "./touch.js";
-import { closeCsvModal, closeCsvSheet, loadCsvData, openCsvModal, openCsvSheet, renderCsvChart, renderCsvDetailChart, requestDeleteCsv, saveCsvNote, scrubCsvAtClientX, syncSeriesChipsUi, updateCsvScrubVisual } from "./sessions.js";
+import { bindCsvFilterBar, closeCsvModal, closeCsvSheet, loadCsvData, openCsvModal, openCsvSheet, renderCsvChart, renderCsvDetailChart, requestDeleteCsv, saveCsvNote, scrubCsvAtClientX, syncSeriesChipsUi, updateCsvScrubVisual } from "./sessions.js";
 import { bindCsvCompare, closeCompareModal, closeCompareSheet } from "./csv-compare.js";
 import { bindStorage } from "./storage.js";
-import { bindGovernance, closeConfDiffSheet, refreshConfTxn, refreshOwnership, requestConfSave, runPreflightAudit } from "./governance.js";
+import { bindGovernance, closeConfDiffSheet, refreshCompatDiff, refreshConfTxn, refreshOwnership, refreshRuntimeStats, requestConfSave, runPreflightAudit } from "./governance.js";
 import { bindAppWorkbench, closeWorkbenchSheet, refreshAppWorkbench, renderAppWorkbench } from "./app-workbench.js";
 import { bindBundlePreview } from "./bundle-preview.js";
 import { ackOta, closeHealthSheet, loadStatus, openDtboToolbox, openHealthSheet, renderStatus } from "./overview.js";
@@ -2187,6 +2187,7 @@ hooks.onSubpageOpen = function (key) {
   } else if (key === "diag:hooks") {
     loadNodes().catch(function () {});
     refreshOwnership();
+    refreshRuntimeStats();
   } else if (key === "diag:conflicts") {
     runConflictScan(false).catch(function () {});
   } else if (key === "diag:logs") {
@@ -2194,6 +2195,7 @@ hooks.onSubpageOpen = function (key) {
     refreshConfTxn();
   } else if (key === "settings:update") {
     runPreflightAudit();
+    refreshCompatDiff();
   } else if (key === "features:app_workbench") {
     refreshAppWorkbench().catch(function () {});
   } else if (key === "settings:shell") {
@@ -2201,6 +2203,7 @@ hooks.onSubpageOpen = function (key) {
   }
 };
 hooks.refreshConfTxn = refreshConfTxn;
+hooks.jumpToCard = jumpToCard;
 
 // 桌面长按快捷方式 / 拔线快充小战报通知 / 桌面 2×2 小组件点击直达深层路由
 window.__menghuaNavigateTarget = function (target) {
@@ -2243,6 +2246,7 @@ initSubpages();
 initPersonalize();
 bindBatteryDetail();
 bindCsvCompare();
+bindCsvFilterBar();
 bindStorage();
 bindGovernance({ jumpToCard: jumpToCard });
 bindAppWorkbench();

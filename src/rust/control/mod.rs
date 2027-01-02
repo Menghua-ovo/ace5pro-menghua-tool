@@ -283,23 +283,28 @@ fn vot_force_active_is_on(env: &SysEnv, node: &str) -> bool {
     read_trimmed(&env.vot_dir.join(node).join("force_active")).as_deref() == Some("1")
 }
 
-fn sync_bool_hook(env: &SysEnv, name: &str, want: bool, cached: &mut bool, tag: &str) {
+fn sync_bool_hook(env: &SysEnv, name: &str, want: bool, cached: &mut bool, tag: &str) -> bool {
     let path = env.cvchg_param_dir.join(name);
     if !path.exists() {
         *cached = false;
-        return;
+        return false;
     }
     let cur = parse_kernel_bool(&read_trimmed(&path).unwrap_or_default());
     if want {
-        if (!*cached || !cur) && cv_set(env, name, "1") {
-            *cached = true;
-            log_line(&format!("{} on", tag));
+        if !*cached || !cur {
+            if cv_set(env, name, "1") {
+                *cached = true;
+                log_line(&format!("{} on", tag));
+            }
+            return true;
         }
     } else if *cached || cur {
         let _ = cv_set(env, name, "0");
         *cached = false;
         log_line(&format!("{} off", tag));
+        return true;
     }
+    false
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -348,6 +353,10 @@ struct HwReconciler {
     last_pd_fcc: i64,
     /// V3.3.0 4G（A02）：写失败后双节点未确认释放，后续拍只重试回收、不重新下发新目标。
     pd_cleanup_pending: bool,
+    /// V3.5.3 W4 F07：运行期硬件节点写与幂等跳过计数（纯内存累加，顺路随 `.state` 落盘）。
+    vot_writes: u64,
+    idempotent_skips: u64,
+    hook_syncs: u64,
 }
 
 impl HwReconciler {
@@ -392,7 +401,10 @@ impl HwReconciler {
             // V3.3.0 4F（B02）：仅在底层同步全部成功时才更新缓存，失败保留待重试。
             let ok = sync_protocol_disables(env, want.0, want.1, want.2);
             let ok_plc = sync_plc_force_buck(env, want.3 == 1);
+            self.vot_writes = self.vot_writes.saturating_add(1);
             self.last_proto_switches = merge_proto_cache(want, ok && ok_plc);
+        } else {
+            self.idempotent_skips = self.idempotent_skips.saturating_add(1);
         }
     }
 
@@ -411,12 +423,15 @@ impl HwReconciler {
             && (env.dry_run || vot_force_active_is_on(env, node));
         if !skip && (force_write || bus_ma != self.last_hw_ma) {
             let val = bus_ma / engine.cfg.votable_div.max(1);
+            self.vot_writes = self.vot_writes.saturating_add(1);
             if !set_vot_pair(env, node, &val.to_string(), "1") {
                 log_line(&format!("WRITE_FAIL {} val={}", node, val));
                 engine.mark_write_fail();
                 return false;
             }
             self.last_hw_ma = bus_ma;
+        } else {
+            self.idempotent_skips = self.idempotent_skips.saturating_add(1);
         }
         true
     }
@@ -441,21 +456,25 @@ impl HwReconciler {
     }
 
     fn sync_hooks(&mut self, env: &SysEnv, h: DesiredHooks, engine: &mut ControlEngine) {
-        sync_bool_hook(env, "full_hook", h.full, &mut self.full_on, "FULL_HOOK");
+        if sync_bool_hook(env, "full_hook", h.full, &mut self.full_on, "FULL_HOOK") {
+            self.hook_syncs = self.hook_syncs.saturating_add(1);
+        }
 
         let lh_path = env.cvchg_param_dir.join("ladder_hook");
         if lh_path.exists() {
             let cur_lh = parse_kernel_bool(&read_trimmed(&lh_path).unwrap_or_default());
             if h.ladder {
-                if h.ladder_mv != self.ladder_mv_last
-                    && cv_set(env, "ladder_vbat", &h.ladder_mv.to_string())
-                {
-                    self.ladder_mv_last = h.ladder_mv;
-                    if self.ladder_on {
-                        log_line(&format!("LADDER_MV={} hot-applied", h.ladder_mv));
+                if h.ladder_mv != self.ladder_mv_last {
+                    self.hook_syncs = self.hook_syncs.saturating_add(1);
+                    if cv_set(env, "ladder_vbat", &h.ladder_mv.to_string()) {
+                        self.ladder_mv_last = h.ladder_mv;
+                        if self.ladder_on {
+                            log_line(&format!("LADDER_MV={} hot-applied", h.ladder_mv));
+                        }
                     }
                 }
                 if !self.ladder_on || !cur_lh {
+                    self.hook_syncs = self.hook_syncs.saturating_add(1);
                     if cv_set(env, "ladder_vbat", &h.ladder_mv.to_string())
                         && cv_set(env, "ladder_hook", "1")
                     {
@@ -481,6 +500,7 @@ impl HwReconciler {
                 }
             } else if self.ladder_on || cur_lh {
                 let _ = cv_set(env, "ladder_hook", "0");
+                self.hook_syncs = self.hook_syncs.saturating_add(1);
                 self.ladder_on = false;
                 log_line("LADDER_HOOK off");
             }
@@ -488,8 +508,12 @@ impl HwReconciler {
             self.ladder_on = false;
         }
 
-        sync_bool_hook(env, "warm_hook", h.warm, &mut self.warm_on, "WARM_HOOK");
-        sync_bool_hook(env, "pdo_hook", h.pdo, &mut self.pdo_on, "PDO_HOOK");
+        if sync_bool_hook(env, "warm_hook", h.warm, &mut self.warm_on, "WARM_HOOK") {
+            self.hook_syncs = self.hook_syncs.saturating_add(1);
+        }
+        if sync_bool_hook(env, "pdo_hook", h.pdo, &mut self.pdo_on, "PDO_HOOK") {
+            self.hook_syncs = self.hook_syncs.saturating_add(1);
+        }
         let pps_u_path = env.cvchg_param_dir.join("pps_unlock_55w");
         let pps_t_path = env.cvchg_param_dir.join("pps_ibat_target_ma");
         if pps_u_path.exists() && pps_t_path.exists() {
@@ -505,21 +529,26 @@ impl HwReconciler {
                 {
                     true
                 } else {
+                    self.hook_syncs = self.hook_syncs.saturating_add(1);
                     cv_set(env, "pps_ibat_target_ma", &h.pps_ibat_target_ma.to_string())
                 };
                 if tgt_ok {
                     self.pps_ibat_target_ma = h.pps_ibat_target_ma;
-                    if (!self.pps_unlock_on || !cur_u) && cv_set(env, "pps_unlock_55w", "1") {
-                        self.pps_unlock_on = true;
-                        log_line(&format!(
-                            "PPS_UNLOCK_55W on ibat_target={}mA",
-                            h.pps_ibat_target_ma
-                        ));
+                    if !self.pps_unlock_on || !cur_u {
+                        self.hook_syncs = self.hook_syncs.saturating_add(1);
+                        if cv_set(env, "pps_unlock_55w", "1") {
+                            self.pps_unlock_on = true;
+                            log_line(&format!(
+                                "PPS_UNLOCK_55W on ibat_target={}mA",
+                                h.pps_ibat_target_ma
+                            ));
+                        }
                     }
                 }
             } else if self.pps_unlock_on || cur_u || self.pps_ibat_target_ma != 0 || cur_t != 0 {
                 let _ = cv_set(env, "pps_unlock_55w", "0");
                 let _ = cv_set(env, "pps_ibat_target_ma", "0");
+                self.hook_syncs = self.hook_syncs.saturating_add(1);
                 if (self.pps_unlock_on || cur_u) && !h.pps_unlock_canary {
                     log_line("PPS_UNLOCK_55W off");
                 }
@@ -530,20 +559,24 @@ impl HwReconciler {
             self.pps_unlock_on = false;
             self.pps_ibat_target_ma = 0;
         }
-        sync_bool_hook(
+        if sync_bool_hook(
             env,
             "svooc_full_hook",
             h.svooc_full,
             &mut self.svooc_full_on,
             "SVOOC_FULL_HOOK",
-        );
-        sync_bool_hook(
+        ) {
+            self.hook_syncs = self.hook_syncs.saturating_add(1);
+        }
+        if sync_bool_hook(
             env,
             "svooc_warm_hook",
             h.svooc_warm,
             &mut self.svooc_warm_on,
             "SVOOC_WARM_HOOK",
-        );
+        ) {
+            self.hook_syncs = self.hook_syncs.saturating_add(1);
+        }
 
         let sv_init_path = env.cvchg_param_dir.join("svooc_init_cap_ma");
         if sv_init_path.exists() {
@@ -555,15 +588,17 @@ impl HwReconciler {
                 }
                 if cur_init != 0 {
                     let _ = cv_set(env, "svooc_init_cap_ma", "0");
+                    self.hook_syncs = self.hook_syncs.saturating_add(1);
                 }
                 self.svooc_init_cap_ma = 0;
             } else if cur_init == h.svooc_init_cap_ma {
                 self.svooc_init_cap_ma = h.svooc_init_cap_ma;
-            } else if (!env.dry_run || h.svooc_init_cap_ma != self.svooc_init_cap_ma)
-                && cv_set(env, "svooc_init_cap_ma", &h.svooc_init_cap_ma.to_string())
-            {
-                self.svooc_init_cap_ma = h.svooc_init_cap_ma;
-                log_line(&format!("SVOOC_INIT_CAP {}", h.svooc_init_cap_ma));
+            } else if !env.dry_run || h.svooc_init_cap_ma != self.svooc_init_cap_ma {
+                self.hook_syncs = self.hook_syncs.saturating_add(1);
+                if cv_set(env, "svooc_init_cap_ma", &h.svooc_init_cap_ma.to_string()) {
+                    self.svooc_init_cap_ma = h.svooc_init_cap_ma;
+                    log_line(&format!("SVOOC_INIT_CAP {}", h.svooc_init_cap_ma));
+                }
             }
         } else {
             self.svooc_init_cap_ma = 0;
@@ -830,14 +865,18 @@ impl HwReconciler {
                 let icl_val = (icl_ma / div).max(1);
                 let fcc_val = (fcc_ma / div).max(1);
                 if !(self.last_pd_icl == icl_val && vot_force_active_is_on(env, "WIRED_ICL")) {
+                    self.vot_writes = self.vot_writes.saturating_add(1);
                     if !set_vot_pair(env, "WIRED_ICL", &icl_val.to_string(), "1") {
                         log_line(&format!("WRITE_FAIL WIRED_ICL val={}", icl_val));
                         self.abort_pd_boost(env, engine);
                         return;
                     }
                     self.last_pd_icl = icl_val;
+                } else {
+                    self.idempotent_skips = self.idempotent_skips.saturating_add(1);
                 }
                 if !(self.last_pd_fcc == fcc_val && vot_force_active_is_on(env, "WIRED_FCC")) {
+                    self.vot_writes = self.vot_writes.saturating_add(1);
                     if !set_vot_pair(env, "WIRED_FCC", &fcc_val.to_string(), "1") {
                         log_line(&format!(
                             "WRITE_FAIL WIRED_FCC val={} -> rollback WIRED_ICL+WIRED_FCC",
@@ -847,6 +886,8 @@ impl HwReconciler {
                         return;
                     }
                     self.last_pd_fcc = fcc_val;
+                } else {
+                    self.idempotent_skips = self.idempotent_skips.saturating_add(1);
                 }
             }
             ControlOut::Active { proto, bus_ma, mut force_write } => {
@@ -927,9 +968,11 @@ impl HwReconciler {
                 // Apply or hot-update COOL_DOWN / FV_MAX / GAUGE_UPDATE / protocol switches
                 let entering = !self.forces_applied;
                 if entering {
+                    self.vot_writes = self.vot_writes.saturating_add(2);
                     let mut ok = set_vot_pair(env, "COOL_DOWN", "0", "1")
                         && set_vot_pair(env, "FV_MAX", &hw.fv_target.to_string(), "1");
                     if engine.caps.has_gauge_update {
+                        self.vot_writes = self.vot_writes.saturating_add(1);
                         ok &= set_vot_pair(env, "GAUGE_UPDATE", &hw.gauge_rate.to_string(), "1");
                     }
                     self.sync_proto_switches(env, want_switches, true);
@@ -943,14 +986,18 @@ impl HwReconciler {
                     self.last_force_check_ms = now_t;
                 } else {
                     if hw.fv_target != self.last_fv {
+                        self.vot_writes = self.vot_writes.saturating_add(1);
                         if set_vot_pair(env, "FV_MAX", &hw.fv_target.to_string(), "1") {
                             self.last_fv = hw.fv_target;
                             log_line(&format!("FV_TARGET={} hot-applied", hw.fv_target));
                         } else {
                             engine.mark_write_fail();
                         }
+                    } else {
+                        self.idempotent_skips = self.idempotent_skips.saturating_add(1);
                     }
                     if engine.caps.has_gauge_update && hw.gauge_rate != self.last_gauge {
+                        self.vot_writes = self.vot_writes.saturating_add(1);
                         if set_vot_pair(env, "GAUGE_UPDATE", &hw.gauge_rate.to_string(), "1") {
                             self.last_gauge = hw.gauge_rate;
                             log_line(&format!("GAUGE_RATE={} hot-applied", hw.gauge_rate));
@@ -972,8 +1019,10 @@ impl HwReconciler {
                             self.last_hw_ma = -1;
                         } else if bus_ma < proto.min_active_bus_ma() {
                             let _ = cv_set(env, param, "0");
+                            self.hook_syncs = self.hook_syncs.saturating_add(1);
                             self.last_hw_ma = -1;
                         } else if force_write || bus_ma != self.last_hw_ma {
+                            self.hook_syncs = self.hook_syncs.saturating_add(1);
                             if !cv_set(env, param, &bus_ma.to_string()) {
                                 log_line(&format!(
                                     "WRITE_FAIL chgtype={} {}={}",
@@ -985,6 +1034,8 @@ impl HwReconciler {
                                 return;
                             }
                             self.last_hw_ma = bus_ma;
+                        } else {
+                            self.idempotent_skips = self.idempotent_skips.saturating_add(1);
                         }
                     }
                     CurrentActuator::Votable(node) => {
@@ -1007,18 +1058,24 @@ impl HwReconciler {
         // 4. Charge-limit MMI suspend（必须位于所有 clear_*_forces（含 mmi_restore）之后）
         if hw.mmi_suspend {
             if !self.mmi_suspended {
+                self.vot_writes = self.vot_writes.saturating_add(1);
                 if !mmi_set_enable(env, false) {
                     engine.mark_write_fail();
                     return;
                 }
                 self.mmi_suspended = true;
-            } else if read_trimmed(&env.mmi_file).as_deref() != Some("0") && !mmi_set_enable(env, false)
-            {
-                engine.mark_write_fail();
-                return;
+            } else if read_trimmed(&env.mmi_file).as_deref() != Some("0") {
+                self.vot_writes = self.vot_writes.saturating_add(1);
+                if !mmi_set_enable(env, false) {
+                    engine.mark_write_fail();
+                    return;
+                }
+            } else {
+                self.idempotent_skips = self.idempotent_skips.saturating_add(1);
             }
         } else if self.mmi_suspended {
             let _ = mmi_set_enable(env, true);
+            self.vot_writes = self.vot_writes.saturating_add(1);
             self.mmi_suspended = false;
         }
 
@@ -1053,6 +1110,11 @@ pub(crate) struct Controller {
     cleanup_done: bool,
     /// V3.3.0 4G（A03）：控制器入口发现 `CHARGE_ENABLE=0` 时退出且零触碰任何节点。
     skip_cleanup: bool,
+    /// V3.5.3 W4 F07：控制器会话级轻量内存计数（零额外磁盘文件写，随 `.state` 与 `cleanup` 顺路落盘）。
+    stat_ticks: u64,
+    stat_skip_ticks: u64,
+    zero_fork_screen_hits: u64,
+    last_state_flush_ms: u64,
 }
 
 impl Controller {
@@ -1105,6 +1167,10 @@ impl Controller {
             app_rules: crate::app_charge::AppChargeRulesCache::default(),
             cleanup_done: false,
             skip_cleanup: false,
+            stat_ticks: 0,
+            stat_skip_ticks: 0,
+            zero_fork_screen_hits: 0,
+            last_state_flush_ms: 0,
         }
     }
 
@@ -1217,7 +1283,7 @@ impl Controller {
         } else {
             ""
         };
-        let body = format!(
+        let base_body = format!(
             "PHASE={}\nCHARGE_LIMIT_MODE={}\nNIGHT_ACTIVE={}\nAPP_CHARGE_ACTIVE={}\nAPP_CHARGE_FG_PKG={}\nAPP_CHARGE_PROFILE={}\nENGAGED={}\nCV_ONLY={}\nTARGET_MA={}\nCEILING_MA={}\nTHERMAL_PRED={}\nTIMER_COUNT={}\nDROP_COUNT={}\nPROTO_REPLUG_MASK={}\nCSV_FILE={}\nLIMIT_CODE={}\nLIMIT_LEVEL={}\nLIMIT_TEXT={}\nLIMIT_VOTER={}\nLIMIT_VAL_MA={}\nPD_WIRED_BOOST_ACTIVE={}\nPD_WIRED_BOOST_STATE={}\nPD_WIRED_EFF_ICL_MA={}\nPD_WIRED_EFF_FCC_MA={}\nTFG_FRESH={}\nTFG_DERATING={}\nSESSION_ID={}\n",
             st.phase, st.charge_limit_mode, u8::from(st.night_active), u8::from(st.app_charge_active), st.app_charge_fg_pkg, st.app_charge_profile, u8::from(st.engaged), u8::from(st.cv_only), st.target_ma,
             st.ceiling_ma, st.thermal_pred, st.timer_count, st.drop_count, st.proto_replug_mask, csv_base,
@@ -1225,11 +1291,22 @@ impl Controller {
             u8::from(st.pd_boost_active), st.pd_boost_state, st.pd_eff_icl_ma, st.pd_eff_fcc_ma,
             u8::from(st.tfg_fresh), u8::from(st.tfg_derating), self.session_id
         );
+        let now_t = now_ms();
         let path = self.env.state_file();
-        if (body != self.last_state_line || !path.is_file())
-            && write_atomic(&path, &body, 0o644, false).is_ok()
-        {
-            self.last_state_line = body;
+        let need_write = base_body != self.last_state_line
+            || !path.is_file()
+            || (self.stat_ticks > 0 && now_t.saturating_sub(self.last_state_flush_ms) >= 5000);
+        if need_write {
+            let skips = self.stat_skip_ticks.min(self.stat_ticks);
+            let writes = self.rec.vot_writes.saturating_add(self.rec.hook_syncs);
+            let full_body = format!(
+                "{}STAT_TICKS={}\nSTAT_SKIPS={}\nSTAT_WRITES={}\n",
+                base_body, self.stat_ticks, skips, writes
+            );
+            if write_atomic(&path, &full_body, 0o644, false).is_ok() {
+                self.last_state_line = base_body;
+                self.last_state_flush_ms = now_t;
+            }
         }
     }
 
@@ -1251,11 +1328,13 @@ impl Controller {
         if let Some(n) = read_backlight_brightness() {
             if n <= 0 {
                 self.screen_cache = Some((now_ms, false));
+                self.zero_fork_screen_hits = self.zero_fork_screen_hits.saturating_add(1);
                 return false;
             }
         }
         if let Some((last_ms, cached)) = self.screen_cache {
             if now_ms >= last_ms && now_ms.saturating_sub(last_ms) < 2000 {
+                self.zero_fork_screen_hits = self.zero_fork_screen_hits.saturating_add(1);
                 return cached;
             }
         }
@@ -1819,7 +1898,14 @@ impl Controller {
 
     pub(crate) fn apply_tick_output(&mut self, out: TickOutput) {
         let now_t = now_ms();
+        self.stat_ticks = self.stat_ticks.saturating_add(1);
+        let writes_before = self.rec.vot_writes.saturating_add(self.rec.hook_syncs);
         self.rec.reconcile(&self.env, &mut self.engine, out.hw, now_t);
+        let writes_after = self.rec.vot_writes.saturating_add(self.rec.hook_syncs);
+        let _sub_skips = self.zero_fork_screen_hits.saturating_add(self.rec.idempotent_skips);
+        if writes_after == writes_before {
+            self.stat_skip_ticks = self.stat_skip_ticks.saturating_add(1);
+        }
         self.handle_events(out.events);
         if self.engine.is_engaged() || self.engine.is_adsp_assist() || self.engine.is_pd_boost() {
             self.write_thermal_file();
@@ -1850,6 +1936,21 @@ impl Controller {
         } else {
             clear_all_forces(&self.env, false);
         }
+        // V3.5.3 W4 F07：删 `.state` 前顺路写入本次会话终值至 `.ctl_last_stats`（带 boot_id），供拔线后展示。
+        let boot_id = crate::zram::boot_id(&self.env);
+        let skips = self.stat_skip_ticks.min(self.stat_ticks);
+        let writes = self.rec.vot_writes.saturating_add(self.rec.hook_syncs);
+        let sess_s = self.session_id.to_string();
+        let _ = crate::webui::runtime_stats::write_boot_kv_stats(
+            &self.env.ctl_last_stats_file(),
+            &boot_id,
+            &[
+                ("ticks", self.stat_ticks),
+                ("skips", skips),
+                ("writes", writes),
+            ],
+            &[("last_session_id", &sess_s)],
+        );
         let _ = fs::remove_file(self.env.thermal_file());
         let _ = fs::remove_file(self.env.state_file());
         let unplugged = self.engine.clean_unplug_exit

@@ -21,7 +21,7 @@ use crate::sys::{
 };
 use crate::units::{CellMa, CellMv};
 
-use super::csv::{emit_csv_list_body, list_csv_files_sorted, read_csv_text};
+use super::csv::{emit_csv_diag_body, list_csv_files_sorted, read_csv_text};
 use super::{err_out, getprop_value, ht_hold_status, read_log_phase_flags, tail_lines, uname_r};
 
 fn read_module_version(env: &SysEnv) -> String {
@@ -1748,7 +1748,7 @@ pub fn cmd_diag(env: &SysEnv) -> String {
     format!(
         "RESULT=ok\n{}{}---BEGIN---\n{}",
         emit_nodes_body(env),
-        emit_csv_list_body(env),
+        emit_csv_diag_body(env),
         tail_lines(&env.log_file(), 120)
     )
 }

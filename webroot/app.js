@@ -1432,7 +1432,7 @@
       title: "进程、内核钩子与控制节点",
       techName: "cvchg.ko / Votable",
       shortHint: "自检守护进程、内核钩子健康态、KMI 核验与实时控制选票节点。",
-      keywords: ["进程", "钩子", "节点", "KMI", "cvchg", "votable", "选票", "hook"],
+      keywords: ["进程", "钩子", "节点", "KMI", "cvchg", "votable", "选票", "hook", "计数器", "唤醒", "跑电", "耗电", "零fork", "runtime"],
       applyTiming: "instant",
       density: "expert",
       deviceScope: "universal",
@@ -1497,7 +1497,7 @@
       title: "检查更新",
       techName: "update.json / SHA-256",
       shortHint: "分别核对梦华萤律模块与「萤律」App 最新版本并安全校验安装。",
-      keywords: ["更新", "版本", "升级", "下载", "update", "sha256"],
+      keywords: ["更新", "版本", "升级", "下载", "update", "sha256", "OTA差异", "兼容报告", "节点变化", "last_good_compat"],
       applyTiming: "reboot",
       density: "both",
       deviceScope: "universal",
@@ -1752,6 +1752,500 @@
       bar.hidden = !on;
   }
 
+  // webroot-src/js/v353-w4-pure.js
+  function toFiniteNum(v) {
+    var n = Number(v);
+    return isFinite(n) ? n : 0;
+  }
+  function clampNum(v, lo, hi) {
+    var n = toFiniteNum(v);
+    if (n < lo)
+      return lo;
+    if (n > hi)
+      return hi;
+    return n;
+  }
+  function pad2(n) {
+    return n < 10 ? "0" + n : String(n);
+  }
+  function parseNameTs(name) {
+    var m = /-([0-9]{9,13})\.csv/.exec(String(name || ""));
+    if (!m)
+      return 0;
+    var n = Number(m[1]);
+    if (!isFinite(n) || n <= 0)
+      return 0;
+    return n < 1000000000000 ? n * 1000 : n;
+  }
+  var RUNTIME_SUBSYSTEMS = ["service", "charging", "touch", "display_oc", "low_batt"];
+  var RUNTIME_SUBSYSTEM_META = {
+    service: { label: "主守护（epoll）", hint: "主守护 epoll 事件循环" },
+    charging: { label: "控充引擎", hint: "控充引擎与 Votable 写节点" },
+    touch: { label: "触控与前台感知循环", hint: "触控采样率与前台感知循环" },
+    display_oc: { label: "高刷恢复守护", hint: "亮屏/解锁后恢复高刷新率" },
+    low_batt: { label: "低电防省电守护", hint: "低电量防超级省电策略" }
+  };
+  function runtimeRow(line) {
+    var seg = String(line == null ? "" : line).split("|");
+    if (seg.length < 2)
+      return null;
+    var id = String(seg[0] || "").trim();
+    if (!id)
+      return null;
+    var meta = Object.prototype.hasOwnProperty.call(RUNTIME_SUBSYSTEM_META, id) ? RUNTIME_SUBSYSTEM_META[id] : { label: id, hint: "" };
+    return {
+      id,
+      label: meta.label,
+      hint: meta.hint,
+      running: String(seg[1] || "").trim() === "1",
+      pid: Math.max(0, Math.round(toFiniteNum(seg[2]))),
+      metricA: Math.max(0, toFiniteNum(seg[3])),
+      metricB: Math.max(0, toFiniteNum(seg[4])),
+      metricC: Math.max(0, toFiniteNum(seg[5])),
+      note: seg.length > 6 ? seg.slice(6).join("|").trim() : ""
+    };
+  }
+  function parseRuntimeStatsKv(kv) {
+    var k = kv || {};
+    var uptimeSec = Math.max(0, Math.floor(toFiniteNum(k.UPTIME_SEC)));
+    var count = Math.max(0, Math.floor(toFiniteNum(k.RT_COUNT)));
+    var lines = [];
+    var i;
+    if (count > 0) {
+      for (i = 1;i <= count && i <= 64; i++) {
+        if (k["RT_" + i] !== undefined)
+          lines.push(k["RT_" + i]);
+      }
+    } else {
+      for (i = 1;i <= 64; i++) {
+        if (k["RT_" + i] !== undefined)
+          lines.push(k["RT_" + i]);
+      }
+    }
+    var parsed = [];
+    var seen = {};
+    for (var li = 0;li < lines.length; li++) {
+      var row = runtimeRow(lines[li]);
+      if (!row || seen[row.id])
+        continue;
+      seen[row.id] = true;
+      parsed.push(row);
+    }
+    var ordered = [];
+    for (var oi = 0;oi < RUNTIME_SUBSYSTEMS.length; oi++) {
+      for (var pi = 0;pi < parsed.length; pi++) {
+        if (parsed[pi].id === RUNTIME_SUBSYSTEMS[oi]) {
+          ordered.push(parsed[pi]);
+          break;
+        }
+      }
+    }
+    for (var ui = 0;ui < parsed.length; ui++) {
+      if (RUNTIME_SUBSYSTEMS.indexOf(parsed[ui].id) < 0)
+        ordered.push(parsed[ui]);
+    }
+    return {
+      bootId: String(k.BOOT_ID == null ? "" : k.BOOT_ID).trim(),
+      uptimeSec,
+      rows: ordered,
+      count: ordered.length
+    };
+  }
+  function computeZeroForkPct(rows) {
+    var list = Array.isArray(rows) ? rows : rows && Array.isArray(rows.rows) ? rows.rows : [];
+    var total = 0;
+    var skipped = 0;
+    for (var i = 0;i < list.length; i++) {
+      var r = list[i] || {};
+      total += Math.max(0, toFiniteNum(r.metricA));
+      skipped += Math.max(0, toFiniteNum(r.metricB));
+    }
+    if (total <= 0)
+      return 0;
+    var pct = Math.round(skipped * 100 / total);
+    if (pct < 0)
+      return 0;
+    if (pct > 100)
+      return 100;
+    return pct;
+  }
+  function formatUptimeCompact(uptimeSec) {
+    var s = Math.max(0, Math.floor(toFiniteNum(uptimeSec)));
+    var h = Math.floor(s / 3600);
+    var m = Math.floor(s % 3600 / 60);
+    if (h > 0)
+      return h + "h " + m + "m";
+    if (m > 0)
+      return m + "m";
+    if (s > 0)
+      return s + "s";
+    return "0m";
+  }
+  function runtimeBadgeText(data) {
+    var d = data || {};
+    return "开机 " + formatUptimeCompact(d.uptimeSec) + " · 省开销 " + computeZeroForkPct(d.rows) + "%";
+  }
+  var COMPAT_DIMENSIONS = [
+    { id: "rom_build", label: "系统固件版本" },
+    { id: "kernel_kmi", label: "内核版本与 KMI" },
+    { id: "cvchg_ko", label: "充电内核钩子 (cvchg.ko)" },
+    { id: "pps_55w", label: "免 DTBO 55W PPS 能力" },
+    { id: "votables_core", label: "核心充电 Votable 选票节点" },
+    { id: "mmi_plc", label: "停充与系统 PLC 旁路节点" },
+    { id: "shell_tzs", label: "三路壳温 emul_temp 温区" },
+    { id: "dtbo_caps", label: "DTBO 硬件破限状态" },
+    { id: "batt_health_dt", label: "硅碳电池真健康设备树表" },
+    { id: "zram_lz4kds", label: "ZRAM 与内置 LZ4KDS 驱动" },
+    { id: "touch_chan", label: "触控 HIDL 与 24811 配置" },
+    { id: "super_ps_xml", label: "1% 防超级省电策略备份" }
+  ];
+  var COMPAT_LABELS = {};
+  for (_di = 0;_di < COMPAT_DIMENSIONS.length; _di++) {
+    COMPAT_LABELS[COMPAT_DIMENSIONS[_di].id] = COMPAT_DIMENSIONS[_di].label;
+  }
+  var _di;
+  var COMPAT_STATUS_LABELS = {
+    regressed: "退化",
+    improved: "改善",
+    changed: "变化",
+    unchanged: "一致"
+  };
+  function normalizeCompatStatus(status) {
+    var v = String(status == null ? "" : status).trim().toLowerCase();
+    return Object.prototype.hasOwnProperty.call(COMPAT_STATUS_LABELS, v) ? v : "changed";
+  }
+  function compatPriority(status) {
+    var s = normalizeCompatStatus(status);
+    if (s === "regressed")
+      return 0;
+    if (s === "improved")
+      return 1;
+    if (s === "changed")
+      return 2;
+    return 3;
+  }
+  function sortCompatDiffItems(items) {
+    var arr = Array.isArray(items) ? items : [];
+    var wrapped = [];
+    for (var i = 0;i < arr.length; i++)
+      wrapped.push({ it: arr[i], idx: i });
+    wrapped.sort(function(a, b) {
+      var pa = compatPriority(a.it && a.it.status);
+      var pb = compatPriority(b.it && b.it.status);
+      if (pa !== pb)
+        return pa - pb;
+      return a.idx - b.idx;
+    });
+    var out = [];
+    for (var j = 0;j < wrapped.length; j++)
+      out.push(wrapped[j].it);
+    return out;
+  }
+  function parseCompatDiffKv(kv) {
+    var k = kv || {};
+    var hasBaseline = String(k.HAS_BASELINE == null ? "0" : k.HAS_BASELINE) === "1";
+    var hasDiff = String(k.HAS_DIFF == null ? "0" : k.HAS_DIFF) === "1";
+    var otaPendingAck = String(k.OTA_PENDING_ACK == null ? "0" : k.OTA_PENDING_ACK) === "1";
+    var prevBuild = String(k.PREV_BUILD == null ? "" : k.PREV_BUILD).trim();
+    var curBuild = String(k.CUR_BUILD == null ? "" : k.CUR_BUILD).trim();
+    var prevKernel = String(k.PREV_KERNEL == null ? "" : k.PREV_KERNEL).trim();
+    var curKernel = String(k.CUR_KERNEL == null ? "" : k.CUR_KERNEL).trim();
+    var count = Math.max(0, Math.floor(toFiniteNum(k.DIFF_COUNT)));
+    var lines = [];
+    var i;
+    if (count > 0) {
+      for (i = 1;i <= count && i <= 64; i++) {
+        if (k["DIFF_" + i] !== undefined)
+          lines.push(k["DIFF_" + i]);
+      }
+    } else {
+      for (i = 1;i <= 64; i++) {
+        if (k["DIFF_" + i] !== undefined)
+          lines.push(k["DIFF_" + i]);
+      }
+    }
+    var items = [];
+    var counted = { regressed: 0, improved: 0, changed: 0, unchanged: 0 };
+    var seen = {};
+    for (var li = 0;li < lines.length; li++) {
+      var seg = String(lines[li] == null ? "" : lines[li]).split("|");
+      if (seg.length < 4)
+        continue;
+      var id = String(seg[0] || "").trim();
+      if (!id || seen[id])
+        continue;
+      seen[id] = true;
+      var status = normalizeCompatStatus(seg[1]);
+      counted[status]++;
+      items.push({
+        id,
+        label: Object.prototype.hasOwnProperty.call(COMPAT_LABELS, id) ? COMPAT_LABELS[id] : id,
+        status,
+        prevVal: String(seg[2] == null ? "" : seg[2]).trim(),
+        curVal: String(seg[3] == null ? "" : seg[3]).trim(),
+        note: seg.length > 4 ? seg.slice(4).join("|").trim() : ""
+      });
+    }
+    var regressedCount = k.REGRESSED_COUNT !== undefined && k.REGRESSED_COUNT !== "" ? Math.max(0, Math.floor(toFiniteNum(k.REGRESSED_COUNT))) : counted.regressed;
+    var improvedCount = k.IMPROVED_COUNT !== undefined && k.IMPROVED_COUNT !== "" ? Math.max(0, Math.floor(toFiniteNum(k.IMPROVED_COUNT))) : counted.improved;
+    var changedCount = k.CHANGED_COUNT !== undefined && k.CHANGED_COUNT !== "" ? Math.max(0, Math.floor(toFiniteNum(k.CHANGED_COUNT))) : counted.changed;
+    var unchangedCount = k.UNCHANGED_COUNT !== undefined && k.UNCHANGED_COUNT !== "" ? Math.max(0, Math.floor(toFiniteNum(k.UNCHANGED_COUNT))) : counted.unchanged;
+    return {
+      hasBaseline,
+      hasDiff,
+      otaPendingAck,
+      prevBuild,
+      curBuild,
+      prevKernel,
+      curKernel,
+      regressedCount,
+      improvedCount,
+      changedCount,
+      unchangedCount,
+      items: sortCompatDiffItems(items)
+    };
+  }
+  function compatDiffShouldExpand(data) {
+    var d = data || {};
+    return d.hasDiff === true || d.otaPendingAck === true || Math.max(0, toFiniteNum(d.regressedCount)) > 0;
+  }
+  function compatDiffBadge(data) {
+    var d = data || {};
+    var reg = Math.max(0, Math.floor(toFiniteNum(d.regressedCount)));
+    if (reg > 0)
+      return { tone: "danger", text: "发现 " + reg + " 项退化需留意" };
+    if (d.hasBaseline === false)
+      return { tone: "info", text: "已记录当前兼容基线（12 项）" };
+    if (d.hasDiff) {
+      var total = Math.max(0, Math.floor(toFiniteNum(d.improvedCount))) + Math.max(0, Math.floor(toFiniteNum(d.changedCount)));
+      return { tone: "ok", text: "OTA 升级兼容无退化（变更 " + total + " 项）" };
+    }
+    return { tone: "info", text: "基线一致（12 项正常）" };
+  }
+  function compatStatusLabel(status) {
+    return COMPAT_STATUS_LABELS[normalizeCompatStatus(status)] || "变化";
+  }
+  function shortKernelLabel(raw) {
+    var s = String(raw == null ? "" : raw).trim();
+    if (!s)
+      return "未知";
+    var m = /\(([^()]+)\)\s*$/.exec(s);
+    var v = m && m[1].trim() ? m[1].trim() : s.replace(/\s+/g, " ");
+    return v.length > 28 ? v.slice(0, 27) + "…" : v;
+  }
+  function compatVersionLine(data) {
+    var d = data || {};
+    var prevBuild = String(d.prevBuild == null ? "" : d.prevBuild).trim();
+    var curBuild = String(d.curBuild == null ? "" : d.curBuild).trim();
+    var curText = (curBuild || "未知") + "（" + shortKernelLabel(d.curKernel) + "）";
+    if (!d.hasBaseline || !prevBuild)
+      return "当前基线：" + curText;
+    var prevText = prevBuild + "（" + shortKernelLabel(d.prevKernel) + "）";
+    return "旧基线：" + prevText + " → 当前：" + curText;
+  }
+  var CSV_RANGE_PRESETS = [
+    { value: "all", label: "全部" },
+    { value: "7d", label: "近7天" },
+    { value: "30d", label: "近30天" }
+  ];
+  var CSV_PROTO_PRESETS = [
+    { value: "all", label: "全部协议" },
+    { value: "ufcs", label: "UFCS" },
+    { value: "pps", label: "PPS" },
+    { value: "svooc", label: "SVOOC" },
+    { value: "pd", label: "PD" }
+  ];
+  var CSV_PROTO_CODES = {
+    ufcs: [15],
+    pps: [8],
+    svooc: [14, 13],
+    pd: [6, 7]
+  };
+  function defaultCsvFilter() {
+    return { range: "all", proto: "all", query: "" };
+  }
+  function resetCsvFilter(filter) {
+    var f = filter || {};
+    f.range = "all";
+    f.proto = "all";
+    f.query = "";
+    return f;
+  }
+  function parseCsvMetaLines(lines) {
+    var arr = Array.isArray(lines) ? lines : String(lines == null ? "" : lines).split(/\r?\n/);
+    var map = {};
+    for (var i = 0;i < arr.length; i++) {
+      var line = String(arr[i] == null ? "" : arr[i]).trim();
+      if (line.indexOf("CSVMETA=") !== 0)
+        continue;
+      var seg = line.slice(8).split("|");
+      var name = String(seg[0] || "").trim();
+      if (!name)
+        continue;
+      var code = Math.max(0, Math.floor(toFiniteNum(seg[1])));
+      var note = seg.length > 5 ? seg.slice(5).join("|").trim() : "";
+      map[name] = {
+        name,
+        protoCode: code,
+        protoLabel: PROTO_MAP[String(code)] || "",
+        startSoc: clampNum(seg[2], 0, 100),
+        endSoc: clampNum(seg[3], 0, 100),
+        peakW: Math.max(0, toFiniteNum(seg[4])),
+        userNote: note
+      };
+    }
+    return map;
+  }
+  function mergeCsvMetaLines(list, lines) {
+    var src = Array.isArray(list) ? list : [];
+    var meta = parseCsvMetaLines(lines);
+    var out = [];
+    for (var i = 0;i < src.length; i++) {
+      var item = src[i];
+      if (!item)
+        continue;
+      var copy = {};
+      for (var k in item) {
+        if (Object.prototype.hasOwnProperty.call(item, k))
+          copy[k] = item[k];
+      }
+      var m = meta[item.name];
+      copy.hasMeta = !!m;
+      if (m) {
+        copy.protoCode = m.protoCode;
+        copy.protoLabel = m.protoLabel;
+        copy.startSoc = m.startSoc;
+        copy.endSoc = m.endSoc;
+        copy.peakW = m.peakW;
+        copy.userNote = m.userNote;
+      } else {
+        copy.protoCode = 0;
+        copy.protoLabel = "";
+        copy.startSoc = 0;
+        copy.endSoc = 0;
+        copy.peakW = 0;
+        copy.userNote = item.userNote !== undefined ? String(item.userNote || "") : "";
+      }
+      out.push(copy);
+    }
+    return out;
+  }
+  function sessionDateKey(item) {
+    if (!item)
+      return "";
+    var ts = toFiniteNum(item.tsMs) || parseNameTs(item.name);
+    if (ts <= 0)
+      return "";
+    var d = new Date(ts);
+    if (isNaN(d.getTime()))
+      return "";
+    return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
+  }
+  function extractSessionMonths(list, maxMonths) {
+    var limit = Math.floor(toFiniteNum(maxMonths));
+    if (!(limit > 0))
+      limit = 6;
+    var arr = Array.isArray(list) ? list : [];
+    var counts = {};
+    var keys = [];
+    for (var i = 0;i < arr.length; i++) {
+      var dk = sessionDateKey(arr[i]);
+      if (!dk)
+        continue;
+      var month = dk.slice(0, 7);
+      if (!Object.prototype.hasOwnProperty.call(counts, month)) {
+        counts[month] = 0;
+        keys.push(month);
+      }
+      counts[month]++;
+    }
+    keys.sort(function(a, b) {
+      if (a === b)
+        return 0;
+      return a < b ? 1 : -1;
+    });
+    var out = [];
+    for (var j = 0;j < keys.length && j < limit; j++) {
+      var m = keys[j];
+      out.push({ value: "month:" + m, month: m, label: m, count: counts[m] });
+    }
+    return out;
+  }
+  function filterCsvSessions(list, filter, nowMs) {
+    var arr = Array.isArray(list) ? list : [];
+    var f = filter || {};
+    var range = String(f.range == null ? "all" : f.range).trim() || "all";
+    var proto = String(f.proto == null ? "all" : f.proto).trim().toLowerCase();
+    var q = String(f.query == null ? "" : f.query).trim().toLowerCase();
+    var now = toFiniteNum(nowMs);
+    if (now <= 0 && (range === "7d" || range === "30d"))
+      now = Date.now();
+    var cutoff = 0;
+    if (range === "7d")
+      cutoff = now - 7 * 86400000;
+    else if (range === "30d")
+      cutoff = now - 30 * 86400000;
+    var monthMatch = /^month:(\d{4}-\d{2})$/.exec(range);
+    var monthKey = monthMatch ? monthMatch[1] : "";
+    var codes = null;
+    if (proto && proto !== "all")
+      codes = CSV_PROTO_CODES[proto] || [];
+    var out = [];
+    for (var i = 0;i < arr.length; i++) {
+      var it = arr[i];
+      if (!it)
+        continue;
+      var ts = toFiniteNum(it.tsMs) || parseNameTs(it.name);
+      if (cutoff > 0 && (ts <= 0 || ts < cutoff))
+        continue;
+      if (monthKey) {
+        var dk = sessionDateKey(it);
+        if (dk.slice(0, 7) !== monthKey)
+          continue;
+      }
+      if (codes) {
+        if (!it.hasMeta)
+          continue;
+        var pc = Math.floor(toFiniteNum(it.protoCode));
+        if (codes.indexOf(pc) < 0)
+          continue;
+      }
+      if (q) {
+        var hay = [
+          String(it.name == null ? "" : it.name),
+          sessionDateKey(it),
+          String(it.protoLabel == null ? "" : it.protoLabel),
+          String(it.userNote == null ? "" : it.userNote)
+        ].join(`
+`).toLowerCase();
+        if (hay.indexOf(q) < 0)
+          continue;
+      }
+      out.push(it);
+    }
+    return out;
+  }
+  function csvSessionSummary(item) {
+    var it = item || {};
+    var rows = Math.max(0, Math.floor(toFiniteNum(it.rows)));
+    if (it.hasMeta && rows > 0) {
+      var bits = [];
+      bits.push(Math.round(toFiniteNum(it.startSoc)) + "% → " + Math.round(toFiniteNum(it.endSoc)) + "%");
+      bits.push("峰值 " + toFiniteNum(it.peakW).toFixed(1) + "W");
+      bits.push(toFiniteNum(it.peakTempC).toFixed(1) + "°C");
+      var pl = String(it.protoLabel == null ? "" : it.protoLabel).trim();
+      if (pl)
+        bits.push(pl);
+      return bits.join(" · ");
+    }
+    return rows + " 条采样";
+  }
+  function csvFilterCountText(matched, total) {
+    var m = Math.max(0, Math.floor(toFiniteNum(matched)));
+    var t = Math.max(0, Math.floor(toFiniteNum(total)));
+    return "匹配 " + m + " / 共 " + t + " 份";
+  }
+
   // webroot-src/js/strategy.js
   var PROTO_PRESET_LABELS = {
     auto: "自动",
@@ -1846,7 +2340,7 @@
         peakVbatV: seg.length > 4 ? Number(seg[4]) || 0 : 0
       });
     }
-    return list;
+    return mergeCsvMetaLines(list, arr);
   }
   function chargeOffTileStates(d) {
     if (!d || d.CFG_CHARGE_ENABLE !== "0")
@@ -9457,6 +9951,8 @@
   var csvSheetTimer = null;
   var csvLoadGen = 0;
   var lastCsvListKey = null;
+  var csvFilter = defaultCsvFilter();
+  var csvFilterBound = false;
   var SVG_NS = "http://www.w3.org/2000/svg";
   function svgNode(name, attrs, text) {
     var el = document.createElementNS(SVG_NS, name);
@@ -9590,70 +10086,200 @@
     resetCsvUiEmpty();
     return "";
   }
-  function syncCsvSheet(csvLines, current) {
-    var list = parseCsvSessionLines(csvLines);
-    var i;
-    state.csvSessionsCache = list;
+  function fillCsvFilterChipGroup(host, presets, activeValue, attr) {
+    if (!host)
+      return;
+    host.textContent = "";
+    for (var i = 0;i < presets.length; i++) {
+      var p = presets[i];
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chip-btn" + (p.value === activeValue ? " active" : "");
+      btn.textContent = p.label;
+      btn.setAttribute(attr, p.value);
+      btn.setAttribute("aria-pressed", p.value === activeValue ? "true" : "false");
+      host.appendChild(btn);
+    }
+  }
+  function renderCsvFilterControls(prefix, baseList, filter, matchedCount) {
+    var base = Array.isArray(baseList) ? baseList : [];
+    var f = filter || defaultCsvFilter();
+    var months = extractSessionMonths(base, 6);
+    var monthSet = {};
+    for (var mi = 0;mi < months.length; mi++)
+      monthSet[months[mi].value] = true;
+    if (String(f.range || "").indexOf("month:") === 0 && !monthSet[f.range])
+      f.range = "all";
+    var rangePresets = CSV_RANGE_PRESETS.slice();
+    for (var mj = 0;mj < months.length; mj++) {
+      rangePresets.push({ value: months[mj].value, label: months[mj].label });
+    }
+    fillCsvFilterChipGroup($(prefix + "FilterRange"), rangePresets, f.range, "data-csv-range");
+    fillCsvFilterChipGroup($(prefix + "FilterProto"), CSV_PROTO_PRESETS, f.proto, "data-csv-proto");
+    var countEl = $(prefix + "FilterCount");
+    if (countEl)
+      countEl.textContent = csvFilterCountText(matchedCount, base.length);
+  }
+  function syncCsvFilterInput(prefix, filter) {
+    var input = $(prefix + "FilterSearch");
+    if (input)
+      input.value = String(filter && filter.query != null ? filter.query : "");
+  }
+  function bindCsvFilterEvents(prefix, filter, onChange) {
+    var search = $(prefix + "FilterSearch");
+    if (search && search.getAttribute("data-csv-filter-bound") !== "1") {
+      search.setAttribute("data-csv-filter-bound", "1");
+      search.addEventListener("input", function() {
+        filter.query = String(this.value || "");
+        if (typeof onChange === "function")
+          onChange();
+      });
+    }
+    var rangeHost = $(prefix + "FilterRange");
+    if (rangeHost && rangeHost.getAttribute("data-csv-filter-bound") !== "1") {
+      rangeHost.setAttribute("data-csv-filter-bound", "1");
+      rangeHost.addEventListener("click", function(e) {
+        var btn = e.target && e.target.closest ? e.target.closest("[data-csv-range]") : null;
+        if (!btn || !rangeHost.contains(btn))
+          return;
+        filter.range = btn.getAttribute("data-csv-range") || "all";
+        if (typeof onChange === "function")
+          onChange();
+      });
+    }
+    var protoHost = $(prefix + "FilterProto");
+    if (protoHost && protoHost.getAttribute("data-csv-filter-bound") !== "1") {
+      protoHost.setAttribute("data-csv-filter-bound", "1");
+      protoHost.addEventListener("click", function(e) {
+        var btn = e.target && e.target.closest ? e.target.closest("[data-csv-proto]") : null;
+        if (!btn || !protoHost.contains(btn))
+          return;
+        filter.proto = btn.getAttribute("data-csv-proto") || "all";
+        if (typeof onChange === "function")
+          onChange();
+      });
+    }
+  }
+  function createCsvFilterEmptyButton(onClear) {
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "csv-filter-empty";
+    btn.textContent = "无匹配的充电会话，点此清空筛选";
+    btn.addEventListener("click", function() {
+      if (typeof onClear === "function")
+        onClear();
+    });
+    return btn;
+  }
+  function appendCsvOptionContent(btn, it) {
+    var optText = document.createElement("span");
+    optText.className = "mx-opt__text";
+    var optTitle = document.createElement("span");
+    optTitle.className = "mx-opt__title";
+    optTitle.textContent = it && it.name != null ? String(it.name) : "";
+    var optSummary = document.createElement("span");
+    optSummary.className = "mx-opt__summary";
+    optSummary.textContent = csvSessionSummary(it);
+    optText.appendChild(optTitle);
+    optText.appendChild(optSummary);
+    var note = it && it.userNote != null ? String(it.userNote).trim() : "";
+    if (note) {
+      var chip = document.createElement("span");
+      chip.className = "csv-note-chip";
+      chip.textContent = "\uD83D\uDCDD " + note;
+      optText.appendChild(chip);
+    }
+    btn.appendChild(optText);
+  }
+  function renderCsvOptions() {
     var box = $("csvOptions");
-    if (box) {
-      box.textContent = "";
-      var groups = groupCsvSessionsByDate(list);
-      for (var gi = 0;gi < groups.length; gi++) {
-        var grp = groups[gi];
-        var gHead = document.createElement("div");
-        gHead.className = "csv-date-group-head";
-        gHead.textContent = grp.label + "（" + grp.items.length + " 份）";
-        box.appendChild(gHead);
-        for (i = 0;i < grp.items.length; i++) {
-          var it = grp.items[i];
-          var nm = it.name, rows = it.rows || 0;
-          var rowWrap = document.createElement("div");
-          rowWrap.className = "mx-opt-row";
-          var btn = document.createElement("button");
-          btn.type = "button";
-          btn.className = "mx-opt";
-          btn.setAttribute("role", "option");
-          btn.setAttribute("data-v", nm);
-          btn.setAttribute("aria-selected", nm === current ? "true" : "false");
-          btn.appendChild(svgCheckIcon());
-          var optText = document.createElement("span");
-          optText.className = "mx-opt__text";
-          var optTitle = document.createElement("span");
-          optTitle.className = "mx-opt__title";
-          optTitle.textContent = nm;
-          var optSummary = document.createElement("span");
-          optSummary.className = "mx-opt__summary";
-          optSummary.textContent = rows + " 条采样";
-          optText.appendChild(optTitle);
-          optText.appendChild(optSummary);
-          btn.appendChild(optText);
-          btn.addEventListener("click", function() {
-            var v = this.getAttribute("data-v");
-            var sel = $("csvSelect");
-            if (sel)
-              sel.value = v;
-            markCsvSelected();
-            closeCsvSheet();
-            loadCsvData(v);
-          });
-          var delBtn = document.createElement("button");
-          delBtn.type = "button";
-          delBtn.className = "mx-opt__del";
-          delBtn.setAttribute("data-del", nm);
-          delBtn.setAttribute("aria-label", "删除 " + nm);
-          delBtn.setAttribute("title", "删除此记录");
-          delBtn.appendChild(svgTrashIcon());
-          delBtn.addEventListener("click", function(ev) {
-            ev.stopPropagation();
-            var targetFile = this.getAttribute("data-del");
-            requestDeleteCsv(targetFile);
-          });
-          rowWrap.appendChild(btn);
-          rowWrap.appendChild(delBtn);
-          box.appendChild(rowWrap);
-        }
+    if (!box)
+      return;
+    box.textContent = "";
+    var all = Array.isArray(state.csvSessionsCache) ? state.csvSessionsCache : [];
+    var matched = filterCsvSessions(all, csvFilter, Date.now());
+    renderCsvFilterControls("csv", all, csvFilter, matched.length);
+    if (!all.length)
+      return;
+    if (!matched.length) {
+      box.appendChild(createCsvFilterEmptyButton(function() {
+        resetCsvFilter(csvFilter);
+        syncCsvFilterInput("csv", csvFilter);
+        renderCsvOptions();
+      }));
+      return;
+    }
+    var sel = $("csvSelect");
+    var current = sel ? sel.value : "";
+    var groups = groupCsvSessionsByDate(matched);
+    for (var gi = 0;gi < groups.length; gi++) {
+      var grp = groups[gi];
+      var gHead = document.createElement("div");
+      gHead.className = "csv-date-group-head";
+      gHead.textContent = grp.label + "（" + grp.items.length + " 份）";
+      box.appendChild(gHead);
+      for (var i = 0;i < grp.items.length; i++) {
+        var it = grp.items[i];
+        var nm = it.name;
+        var rowWrap = document.createElement("div");
+        rowWrap.className = "mx-opt-row";
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "mx-opt";
+        btn.setAttribute("role", "option");
+        btn.setAttribute("data-v", nm);
+        btn.setAttribute("aria-selected", nm === current ? "true" : "false");
+        btn.appendChild(svgCheckIcon());
+        appendCsvOptionContent(btn, it);
+        btn.addEventListener("click", function() {
+          var v = this.getAttribute("data-v");
+          var s = $("csvSelect");
+          if (s)
+            s.value = v;
+          markCsvSelected();
+          closeCsvSheet();
+          loadCsvData(v);
+        });
+        var delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "mx-opt__del";
+        delBtn.setAttribute("data-del", nm);
+        delBtn.setAttribute("aria-label", "删除 " + nm);
+        delBtn.setAttribute("title", "删除此记录");
+        delBtn.appendChild(svgTrashIcon());
+        delBtn.addEventListener("click", function(ev) {
+          ev.stopPropagation();
+          var targetFile = this.getAttribute("data-del");
+          requestDeleteCsv(targetFile);
+        });
+        rowWrap.appendChild(btn);
+        rowWrap.appendChild(delBtn);
+        box.appendChild(rowWrap);
       }
     }
+  }
+  function updateCsvSessionNote(name, note) {
+    var list = Array.isArray(state.csvSessionsCache) ? state.csvSessionsCache : [];
+    for (var i = 0;i < list.length; i++) {
+      if (list[i] && list[i].name === name) {
+        list[i].userNote = String(note == null ? "" : note);
+        break;
+      }
+    }
+  }
+  function bindCsvFilterBar() {
+    if (csvFilterBound)
+      return;
+    bindCsvFilterEvents("csv", csvFilter, function() {
+      renderCsvOptions();
+    });
+    csvFilterBound = true;
+  }
+  function syncCsvSheet(csvLines, metaLines, current) {
+    var list = parseCsvSessionLines(csvLines.concat(metaLines || []));
+    var i;
+    state.csvSessionsCache = list;
+    renderCsvOptions();
     var lbl = $("csvSelectValue");
     if (lbl)
       lbl.textContent = current || "暂无会话";
@@ -9684,10 +10310,14 @@
     if (csvSheetBusy)
       return;
     var layer = $("csvSheet");
-    if (!layer || !$("csvOptions").children.length) {
+    var all = Array.isArray(state.csvSessionsCache) ? state.csvSessionsCache : [];
+    if (!layer || !$("csvOptions") || !all.length) {
       toast("暂无充电会话记录");
       return;
     }
+    resetCsvFilter(csvFilter);
+    syncCsvFilterInput("csv", csvFilter);
+    renderCsvOptions();
     var sheet = layer.querySelector(".mx-sheet");
     var wasHidden = layer.hidden;
     if (csvSheetTimer) {
@@ -9746,23 +10376,29 @@
   }
   function renderCsvSelectFromLines(lines) {
     var csvLines = [];
+    var metaLines = [];
     for (var i = 0;i < lines.length; i++) {
       if (lines[i].indexOf("CSV=") === 0)
         csvLines.push(lines[i]);
+      else if (lines[i].indexOf("CSVMETA=") === 0)
+        metaLines.push(lines[i]);
     }
     var key = csvLines.join(`
+`) + `
+--
+` + metaLines.join(`
 `);
     var sel = $("csvSelect");
     var unchanged = key === lastCsvListKey && sel && sel.options.length > 0;
     var v = renderCsvSelectFromLinesRaw(csvLines, key);
     if (!unchanged) {
-      syncCsvSheet(csvLines, v);
+      syncCsvSheet(csvLines, metaLines, v);
     } else {
       markCsvSelected();
     }
     return v;
   }
-  function pad2(n) {
+  function pad22(n) {
     return n < 10 ? "0" + n : String(n);
   }
   function fmtClock(tsSec, withDate) {
@@ -9774,8 +10410,8 @@
     var d = new Date(t * 1000);
     if (isNaN(d.getTime()))
       return "—";
-    var hm = pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + ":" + pad2(d.getSeconds());
-    return withDate ? pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) + " " + hm : hm;
+    var hm = pad22(d.getHours()) + ":" + pad22(d.getMinutes()) + ":" + pad22(d.getSeconds());
+    return withDate ? pad22(d.getMonth() + 1) + "-" + pad22(d.getDate()) + " " + hm : hm;
   }
   function fmtDuration(sec) {
     var s = Math.max(0, Math.round(Number(sec) || 0));
@@ -9783,9 +10419,9 @@
     var m = Math.floor(s % 3600 / 60);
     var r = s % 60;
     if (h > 0)
-      return h + "h " + pad2(m) + "m";
+      return h + "h " + pad22(m) + "m";
     if (m > 0)
-      return m + "m " + pad2(r) + "s";
+      return m + "m " + pad22(r) + "s";
     return r + "s";
   }
   function resolveCsvSeries(kv) {
@@ -9890,6 +10526,8 @@
         detail.userNote = kv.NOTE !== undefined ? String(kv.NOTE || "") : note;
         if (input)
           input.value = detail.userNote;
+        updateCsvSessionNote(detail.file, detail.userNote);
+        renderCsvOptions();
         toast(detail.userNote ? "备注已保存" : "备注已清空");
       } finally {
         setBusy(false);
@@ -10613,6 +11251,7 @@
   var cmpMetric = "power";
   var cmpSessions = [];
   var cmpBusy = false;
+  var cmpFilter = defaultCsvFilter();
   function svgNode2(name, attrs, text) {
     var el = document.createElementNS(SVG_NS2, name);
     if (attrs) {
@@ -10650,18 +11289,27 @@
       return;
     box.textContent = "";
     var all = Array.isArray(state.csvSessionsCache) ? state.csvSessionsCache : [];
-    var list = [];
-    for (var i = 0;i < all.length && list.length < 30; i++) {
-      if (isComparableSession(all[i]))
-        list.push(all[i]);
-    }
-    if (!list.length) {
+    var comparable = all.filter(isComparableSession);
+    var filtered = filterCsvSessions(comparable, cmpFilter, Date.now());
+    renderCsvFilterControls("csvCompare", comparable, cmpFilter, filtered.length);
+    if (!comparable.length) {
       var empty = document.createElement("div");
       empty.className = "empty-tip";
       empty.textContent = "暂无可对比的会话（需采样 ≥" + COMPARE_MIN_ROWS2 + " 条）";
       box.appendChild(empty);
       return;
     }
+    if (!filtered.length) {
+      box.appendChild(createCsvFilterEmptyButton(function() {
+        resetCsvFilter(cmpFilter);
+        syncCsvFilterInput("csvCompare", cmpFilter);
+        renderCompareOptions();
+      }));
+      return;
+    }
+    var list = [];
+    for (var i = 0;i < filtered.length && list.length < 30; i++)
+      list.push(filtered[i]);
     for (var j = 0;j < list.length; j++) {
       var it = list[j];
       var picked = cmpSelected.indexOf(it.name) >= 0;
@@ -10674,20 +11322,7 @@
       btn.setAttribute("aria-checked", picked ? "true" : "false");
       btn.setAttribute("data-cmp-file", it.name);
       btn.appendChild(svgCheckIcon2());
-      var text = document.createElement("span");
-      text.className = "mx-opt__text";
-      var title = document.createElement("span");
-      title.className = "mx-opt__title";
-      title.textContent = it.name;
-      text.appendChild(title);
-      var summary = document.createElement("span");
-      summary.className = "mx-opt__summary";
-      var bits = [it.rows + " 条采样"];
-      if (Number(it.estCapMah) > 0)
-        bits.push("估算容量 " + Math.round(Number(it.estCapMah)) + " mAh");
-      summary.textContent = bits.join(" · ");
-      text.appendChild(summary);
-      btn.appendChild(text);
+      appendCsvOptionContent(btn, it);
       btn.addEventListener("click", function() {
         var nm = this.getAttribute("data-cmp-file");
         if (!nm)
@@ -10724,6 +11359,8 @@
           return true;
       return false;
     });
+    resetCsvFilter(cmpFilter);
+    syncCsvFilterInput("csvCompare", cmpFilter);
     renderCompareOptions();
     var sheet = layer.querySelector(".mx-sheet");
     layer.hidden = false;
@@ -10985,6 +11622,9 @@
     }
   }
   function bindCsvCompare() {
+    bindCsvFilterEvents("csvCompare", cmpFilter, function() {
+      renderCompareOptions();
+    });
     var openBtn = $("csvCompareOpenBtn");
     if (openBtn)
       openBtn.addEventListener("click", openCompareSheet);
@@ -11694,6 +12334,10 @@
   var ownershipBusy = false;
   var preflightBusy = false;
   var preflightLoaded = false;
+  var runtimeStatsBusy = false;
+  var compatDiffBusy = false;
+  var compatAckBusy = false;
+  var compatDiffLoaded = false;
   function el(tag, cls, text) {
     var node = document.createElement(tag);
     if (cls)
@@ -12085,6 +12729,199 @@
         btn.disabled = false;
     }
   }
+  function hideRuntimeStatsCard() {
+    var card = $("runtimeStatsCard");
+    if (card)
+      card.hidden = true;
+  }
+  function rtMetric(label, value) {
+    var sp = el("span", "rt-metric");
+    sp.appendChild(document.createTextNode(label + " "));
+    sp.appendChild(el("b", "", String(value == null ? 0 : value)));
+    return sp;
+  }
+  function renderRuntimeStats(data) {
+    var card = $("runtimeStatsCard");
+    var host = $("runtimeStatsList");
+    if (!card || !host)
+      return;
+    var rows = data && Array.isArray(data.rows) ? data.rows : [];
+    if (!rows.length) {
+      hideRuntimeStatsCard();
+      return;
+    }
+    var badge = $("runtimeStatsBadge");
+    if (badge) {
+      badge.className = "badge rt-badge";
+      badge.textContent = runtimeBadgeText(data);
+    }
+    host.textContent = "";
+    for (var i = 0;i < rows.length; i++) {
+      var rec = rows[i];
+      var row = el("div", "rt-row");
+      var head = el("div", "rt-head");
+      head.appendChild(el("span", "rt-name", rec.label || rec.id));
+      head.appendChild(el("span", "rt-pill " + (rec.running ? "is-run" : "is-idle"), rec.running ? "运行中 PID " + (rec.pid || "—") : "待机零进程"));
+      row.appendChild(head);
+      var metrics = el("div", "rt-metrics");
+      metrics.appendChild(rtMetric("唤醒/巡检", rec.metricA));
+      metrics.appendChild(rtMetric("零 fork/幂等跳过", rec.metricB));
+      metrics.appendChild(rtMetric("写节点/动作", rec.metricC));
+      row.appendChild(metrics);
+      if (rec.note)
+        row.appendChild(el("div", "rt-note", rec.note));
+      host.appendChild(row);
+    }
+    card.hidden = false;
+  }
+  async function refreshRuntimeStats() {
+    if (runtimeStatsBusy)
+      return false;
+    runtimeStatsBusy = true;
+    var btn = $("runtimeStatsRefreshBtn");
+    if (btn)
+      btn.disabled = true;
+    try {
+      var res = await execAsync(sh("runtime_stats"), 1e4);
+      var kv = parseKV(res.out);
+      if (!isCmdOk(res, kv)) {
+        hideRuntimeStatsCard();
+        return false;
+      }
+      var data = parseRuntimeStatsKv(kv);
+      if (!data.rows.length) {
+        hideRuntimeStatsCard();
+        return false;
+      }
+      renderRuntimeStats(data);
+      return true;
+    } catch (e) {
+      hideRuntimeStatsCard();
+      return false;
+    } finally {
+      runtimeStatsBusy = false;
+      if (btn)
+        btn.disabled = false;
+    }
+  }
+  function hideCompatDiffCard() {
+    var card = $("compatDiffCard");
+    if (card)
+      card.hidden = true;
+  }
+  function renderCompatBadge(badge) {
+    var node = $("compatDiffBadge");
+    if (!node)
+      return;
+    node.className = "badge compat-badge" + (badge && badge.tone ? " " + badge.tone : "");
+    node.textContent = badge && badge.text ? badge.text : "待比对";
+  }
+  function createCompatRow(it) {
+    var status = it && it.status ? it.status : "changed";
+    var row = el("div", "compat-row is-" + status);
+    var head = el("div", "compat-row-head");
+    head.appendChild(el("span", "compat-name", it.label || it.id));
+    if (status !== "unchanged") {
+      head.appendChild(el("span", "compat-pill is-" + status, compatStatusLabel(status)));
+    }
+    row.appendChild(head);
+    if (status === "unchanged") {
+      row.appendChild(el("div", "compat-same", "✓ 与基线一致（" + (it.curVal || "—") + "）"));
+      return row;
+    }
+    var vals = el("div", "compat-vals");
+    vals.appendChild(el("span", "compat-vals-old", it.prevVal || "—"));
+    vals.appendChild(document.createTextNode(" → "));
+    vals.appendChild(el("span", "compat-vals-cur", it.curVal || "—"));
+    row.appendChild(vals);
+    if (it.note)
+      row.appendChild(el("div", "compat-note", "恢复建议：" + it.note));
+    return row;
+  }
+  function renderCompatDiff(data) {
+    var card = $("compatDiffCard");
+    var host = $("compatDiffList");
+    if (!card || !host)
+      return;
+    card.hidden = false;
+    renderCompatBadge(compatDiffBadge(data));
+    var ver = $("compatVersionBar");
+    if (ver)
+      ver.textContent = compatVersionLine(data);
+    var ack = $("compatDiffAckBtn");
+    if (ack)
+      ack.hidden = !(data && data.otaPendingAck === true);
+    card.classList.toggle("is-regressed", !!(data && data.regressedCount > 0));
+    host.textContent = "";
+    var items = data && Array.isArray(data.items) ? data.items : [];
+    if (!items.length) {
+      host.appendChild(el("div", "empty-tip", "当前后端尚未提供兼容差异明细"));
+    } else {
+      for (var i = 0;i < items.length; i++)
+        host.appendChild(createCompatRow(items[i]));
+    }
+    card.open = compatDiffShouldExpand(data);
+  }
+  async function refreshCompatDiff() {
+    if (compatDiffBusy)
+      return false;
+    compatDiffBusy = true;
+    var btn = $("compatDiffRefreshBtn");
+    if (btn)
+      btn.disabled = true;
+    try {
+      var res = await execAsync(sh("compat_diff"), 12000);
+      var kv = parseKV(res.out);
+      if (!isCmdOk(res, kv)) {
+        hideCompatDiffCard();
+        return false;
+      }
+      if (kv.DIFF_COUNT === undefined && kv.HAS_BASELINE === undefined) {
+        hideCompatDiffCard();
+        return false;
+      }
+      var data = parseCompatDiffKv(kv);
+      compatDiffLoaded = true;
+      renderCompatDiff(data);
+      return true;
+    } catch (e) {
+      hideCompatDiffCard();
+      return false;
+    } finally {
+      compatDiffBusy = false;
+      if (btn)
+        btn.disabled = false;
+    }
+  }
+  async function ackCompatBaseline() {
+    if (compatAckBusy)
+      return;
+    compatAckBusy = true;
+    var btn = $("compatDiffAckBtn");
+    if (btn)
+      btn.disabled = true;
+    try {
+      var res = await execAsync(sh("ota_ack"), 15000);
+      var kv = parseKV(res.out);
+      if (!isCmdOk(res, kv)) {
+        toast(formatCmdError(res, kv, "确认新系统基线失败"));
+        return;
+      }
+      toast("已确认新系统基线");
+      await refreshCompatDiff();
+      if (typeof hooks.loadStatus === "function") {
+        try {
+          await hooks.loadStatus(true);
+        } catch (e2) {}
+      }
+    } catch (e) {
+      toast("确认新系统基线失败，请稍后重试");
+    } finally {
+      compatAckBusy = false;
+      if (btn)
+        btn.disabled = false;
+    }
+  }
   function bindGovernance(opts) {
     opts = opts || {};
     govNav = typeof opts.jumpToCard === "function" ? opts.jumpToCard : null;
@@ -12131,6 +12968,28 @@
       pfCard.addEventListener("toggle", function() {
         if (pfCard.open && !preflightLoaded)
           runPreflightAudit();
+      });
+    }
+    var rtRefresh = $("runtimeStatsRefreshBtn");
+    if (rtRefresh)
+      rtRefresh.addEventListener("click", function() {
+        refreshRuntimeStats();
+      });
+    var cdRefresh = $("compatDiffRefreshBtn");
+    if (cdRefresh)
+      cdRefresh.addEventListener("click", function() {
+        refreshCompatDiff();
+      });
+    var cdAck = $("compatDiffAckBtn");
+    if (cdAck)
+      cdAck.addEventListener("click", function() {
+        ackCompatBaseline();
+      });
+    var cdCard = $("compatDiffCard");
+    if (cdCard) {
+      cdCard.addEventListener("toggle", function() {
+        if (cdCard.open && !compatDiffLoaded)
+          refreshCompatDiff();
       });
     }
   }
@@ -12642,7 +13501,7 @@
     svg.appendChild(path);
     return svg;
   }
-  function pad22(n) {
+  function pad23(n) {
     return n < 10 ? "0" + n : String(n);
   }
   function fmtHm(tsSec) {
@@ -12652,7 +13511,7 @@
     var d = new Date(t * 1000);
     if (isNaN(d.getTime()))
       return "—";
-    return pad22(d.getHours()) + ":" + pad22(d.getMinutes());
+    return pad23(d.getHours()) + ":" + pad23(d.getMinutes());
   }
   function timelineLatestSummary(it) {
     if (!it)
@@ -13764,6 +14623,19 @@
     card.hidden = !on;
     if (!on)
       return;
+    var compatLink = $("otaCompatLink");
+    if (compatLink && compatLink.getAttribute("data-bound") !== "1") {
+      compatLink.setAttribute("data-bound", "1");
+      compatLink.addEventListener("click", function() {
+        if (typeof hooks.jumpToCard === "function") {
+          try {
+            hooks.jumpToCard("settings", "settings:update", "compatDiffCard");
+            return;
+          } catch (e) {}
+        }
+        openSubpage("settings:update", { noAnim: true });
+      });
+    }
     var lines = $("otaLines");
     if (lines) {
       lines.textContent = "";
@@ -14440,12 +15312,12 @@
   var shareBase64 = "";
   var shareBuilt = false;
   var latestHealthData = {};
-  function pad23(n) {
+  function pad24(n) {
     return n < 10 ? "0" + n : String(n);
   }
   function fmtDateCn(d) {
     d = d || new Date;
-    return d.getFullYear() + "-" + pad23(d.getMonth() + 1) + "-" + pad23(d.getDate()) + " " + pad23(d.getHours()) + ":" + pad23(d.getMinutes());
+    return d.getFullYear() + "-" + pad24(d.getMonth() + 1) + "-" + pad24(d.getDate()) + " " + pad24(d.getHours()) + ":" + pad24(d.getMinutes());
   }
   function renderHealthBasis(d, failed) {
     var slot = document.querySelector('[data-slot="health-model-basis"]');
@@ -21901,6 +22773,7 @@
     } else if (key === "diag:hooks") {
       loadNodes().catch(function() {});
       refreshOwnership();
+      refreshRuntimeStats();
     } else if (key === "diag:conflicts") {
       runConflictScan(false).catch(function() {});
     } else if (key === "diag:logs") {
@@ -21908,6 +22781,7 @@
       refreshConfTxn();
     } else if (key === "settings:update") {
       runPreflightAudit();
+      refreshCompatDiff();
     } else if (key === "features:app_workbench") {
       refreshAppWorkbench().catch(function() {});
     } else if (key === "settings:shell") {
@@ -21915,6 +22789,7 @@
     }
   };
   hooks.refreshConfTxn = refreshConfTxn;
+  hooks.jumpToCard = jumpToCard;
   window.__menghuaNavigateTarget = function(target) {
     try {
       if (target === "battery_detail") {
@@ -21961,6 +22836,7 @@
   initPersonalize();
   bindBatteryDetail();
   bindCsvCompare();
+  bindCsvFilterBar();
   bindStorage();
   bindGovernance({ jumpToCard });
   bindAppWorkbench();

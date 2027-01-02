@@ -4,9 +4,18 @@
  * 约束：零 HTML 字符串注入、零可见原生下拉、<svg> 显隐一律 setAttribute/removeAttribute("hidden")。
  */
 import { $, execAsync, formatCmdError, isCmdOk, parseKV, sh, shQuote } from "./bridge.js";
-import { parseCsvPoints, resolveCsvSeries } from "./sessions.js";
+import {
+  appendCsvOptionContent,
+  bindCsvFilterEvents,
+  createCsvFilterEmptyButton,
+  parseCsvPoints,
+  renderCsvFilterControls,
+  resolveCsvSeries,
+  syncCsvFilterInput
+} from "./sessions.js";
 import { state } from "./state.js";
 import { layerBackDropQuiet, layerBackPush, layerBackRequestClose, popModalFocus, pushModalFocus, syncScrollLock, toast } from "./ui-core.js";
+import { defaultCsvFilter, filterCsvSessions, resetCsvFilter } from "./v353-w4-pure.js";
 import {
   COMPARE_MAX_PICK,
   clipPointsToSoc,
@@ -31,6 +40,7 @@ var cmpSelected = [];
 var cmpMetric = "power";
 var cmpSessions = [];
 var cmpBusy = false;
+var cmpFilter = defaultCsvFilter();
 
 function svgNode(name, attrs, text) {
   var el = document.createElementNS(SVG_NS, name);
@@ -69,17 +79,26 @@ function renderCompareOptions() {
   if (!box) return;
   box.textContent = "";
   var all = Array.isArray(state.csvSessionsCache) ? state.csvSessionsCache : [];
-  var list = [];
-  for (var i = 0; i < all.length && list.length < 30; i++) {
-    if (isComparableSession(all[i])) list.push(all[i]);
-  }
-  if (!list.length) {
+  var comparable = all.filter(isComparableSession);
+  var filtered = filterCsvSessions(comparable, cmpFilter, Date.now());
+  renderCsvFilterControls("csvCompare", comparable, cmpFilter, filtered.length);
+  if (!comparable.length) {
     var empty = document.createElement("div");
     empty.className = "empty-tip";
     empty.textContent = "暂无可对比的会话（需采样 ≥" + COMPARE_MIN_ROWS + " 条）";
     box.appendChild(empty);
     return;
   }
+  if (!filtered.length) {
+    box.appendChild(createCsvFilterEmptyButton(function () {
+      resetCsvFilter(cmpFilter);
+      syncCsvFilterInput("csvCompare", cmpFilter);
+      renderCompareOptions();
+    }));
+    return;
+  }
+  var list = [];
+  for (var i = 0; i < filtered.length && list.length < 30; i++) list.push(filtered[i]);
   for (var j = 0; j < list.length; j++) {
     var it = list[j];
     var picked = cmpSelected.indexOf(it.name) >= 0;
@@ -93,20 +112,7 @@ function renderCompareOptions() {
     btn.setAttribute("data-cmp-file", it.name);
 
     btn.appendChild(svgCheckIcon());
-
-    var text = document.createElement("span");
-    text.className = "mx-opt__text";
-    var title = document.createElement("span");
-    title.className = "mx-opt__title";
-    title.textContent = it.name;
-    text.appendChild(title);
-    var summary = document.createElement("span");
-    summary.className = "mx-opt__summary";
-    var bits = [it.rows + " 条采样"];
-    if (Number(it.estCapMah) > 0) bits.push("估算容量 " + Math.round(Number(it.estCapMah)) + " mAh");
-    summary.textContent = bits.join(" · ");
-    text.appendChild(summary);
-    btn.appendChild(text);
+    appendCsvOptionContent(btn, it);
 
     btn.addEventListener("click", function () {
       var nm = this.getAttribute("data-cmp-file");
@@ -142,6 +148,8 @@ export function openCompareSheet() {
     for (var i = 0; i < valid.length; i++) if (valid[i].name === nm) return true;
     return false;
   });
+  resetCsvFilter(cmpFilter);
+  syncCsvFilterInput("csvCompare", cmpFilter);
   renderCompareOptions();
   var sheet = layer.querySelector(".mx-sheet");
   layer.hidden = false;
@@ -382,6 +390,7 @@ export async function runCompare() {
 }
 
 export function bindCsvCompare() {
+  bindCsvFilterEvents("csvCompare", cmpFilter, function () { renderCompareOptions(); });
   var openBtn = $("csvCompareOpenBtn");
   if (openBtn) openBtn.addEventListener("click", openCompareSheet);
   var runBtn = $("csvCompareRunBtn");

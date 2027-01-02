@@ -142,6 +142,33 @@ import {
   utf8ByteLength,
   validateTouchRate
 } from "./v360-w2-pure.js";
+import {
+  COMPAT_DIMENSIONS,
+  CSV_PROTO_PRESETS,
+  CSV_RANGE_PRESETS,
+  RUNTIME_SUBSYSTEMS,
+  RUNTIME_SUBSYSTEM_META,
+  compatDiffBadge,
+  compatDiffShouldExpand,
+  compatStatusLabel,
+  compatVersionLine,
+  computeZeroForkPct,
+  csvFilterCountText,
+  csvSessionSummary,
+  defaultCsvFilter,
+  extractSessionMonths,
+  filterCsvSessions,
+  formatUptimeCompact,
+  mergeCsvMetaLines,
+  parseCompatDiffKv,
+  parseCsvMetaLines,
+  parseRuntimeStatsKv,
+  resetCsvFilter,
+  runtimeBadgeText,
+  sessionDateKey,
+  shortKernelLabel,
+  sortCompatDiffItems
+} from "./v353-w4-pure.js";
 
 var passed = 0;
 var failed = 0;
@@ -2589,6 +2616,293 @@ check("V360 W3B preserves uncommitted FAQ copy and 3 cache-busting queries",
   htmlText.indexOf('href="material.css?v=30503"') >= 0 &&
   htmlText.indexOf('src="app.js?v=30503"') >= 0 &&
   htmlText.split("?v=30503").length - 1 === 3);
+
+/* ================= V3.5.3 Wave 4（W4-B：F07 / F10 / F05+） ================= */
+var w4PurePath = join(jsDir, "v353-w4-pure.js");
+var w4PureText = existsSync(w4PurePath) ? readFileSync(w4PurePath, "utf8") : "";
+check("V353 W4B v353-w4-pure.js exists and has zero DOM/unsafe APIs",
+  existsSync(w4PurePath) &&
+  w4PureText.indexOf("inner" + "HTML") < 0 &&
+  w4PureText.indexOf("outer" + "HTML") < 0 &&
+  w4PureText.indexOf("insertAdjacent" + "HTML") < 0 &&
+  w4PureText.indexOf("document.") < 0 &&
+  w4PureText.indexOf("window.") < 0);
+
+/* F07：runtime_stats 解析、零 fork 占比与挂载 */
+var w4Rt = parseRuntimeStatsKv({
+  BOOT_ID: "boot-abc",
+  UPTIME_SEC: "3660",
+  RT_COUNT: "5",
+  RT_1: "service|1|101|40|0|2|主循环",
+  RT_2: "charging|1|202|100|80|5|控充运行",
+  RT_3: "touch|0|0|200|150|3|息屏待机",
+  RT_4: "display_oc|1|303|50|40|7|高刷恢复",
+  RT_5: "low_batt|0|0|30|25|0|native 静态策略已生效（零常驻进程）"
+});
+check("V353 W4B F07 parseRuntimeStatsKv five subsystems fixed order",
+  w4Rt.rows.length === 5 && w4Rt.count === 5 && w4Rt.bootId === "boot-abc" && w4Rt.uptimeSec === 3660 &&
+  w4Rt.rows.map(function (r) { return r.id; }).join(",") === RUNTIME_SUBSYSTEMS.join(",") &&
+  w4Rt.rows[0].label === "主守护（epoll）" && w4Rt.rows[2].label === "触控与前台感知循环" &&
+  w4Rt.rows[4].label === "低电防省电守护" &&
+  !!RUNTIME_SUBSYSTEM_META.display_oc);
+check("V353 W4B F07 parseRuntimeStatsKv row fields",
+  w4Rt.rows[0].running === true && w4Rt.rows[0].pid === 101 &&
+  w4Rt.rows[0].metricA === 40 && w4Rt.rows[0].metricB === 0 && w4Rt.rows[0].metricC === 2 &&
+  w4Rt.rows[0].note === "主循环" &&
+  w4Rt.rows[3].metricA === 50 && w4Rt.rows[3].metricB === 40 && w4Rt.rows[3].metricC === 7 &&
+  w4Rt.rows[4].note === "native 静态策略已生效（零常驻进程）");
+checkEq("V353 W4B F07 computeZeroForkPct aggregates rows", computeZeroForkPct(w4Rt.rows), 70);
+checkEq("V353 W4B F07 computeZeroForkPct clamp high", computeZeroForkPct([{ metricA: 10, metricB: 20 }]), 100);
+checkEq("V353 W4B F07 computeZeroForkPct zero total", computeZeroForkPct([{ metricA: 0, metricB: 5 }]), 0);
+checkEq("V353 W4B F07 formatUptimeCompact 3660", formatUptimeCompact(3660), "1h 1m");
+check("V353 W4B F07 formatUptimeCompact variants",
+  formatUptimeCompact(0) === "0m" && formatUptimeCompact(15) === "15s" &&
+  formatUptimeCompact(90000) === "25h 0m" && formatUptimeCompact("bad") === "0m");
+checkEq("V353 W4B F07 runtimeBadgeText", runtimeBadgeText(w4Rt), "开机 1h 1m · 省开销 70%");
+var w4RtShort = parseRuntimeStatsKv({ RT_COUNT: "2", RT_1: "charging|0", RT_2: "mystery|1|9|1|2|3|n" });
+check("V353 W4B F07 parseRuntimeStatsKv short row & unknown id degrade",
+  w4RtShort.rows.length === 2 && w4RtShort.rows[0].id === "charging" &&
+  w4RtShort.rows[0].running === false && w4RtShort.rows[0].pid === 0 &&
+  w4RtShort.rows[0].metricC === 0 && w4RtShort.rows[0].note === "" &&
+  w4RtShort.rows[1].label === "mystery");
+check("V353 W4B F07 parseRuntimeStatsKv empty kv",
+  parseRuntimeStatsKv({}).rows.length === 0 && parseRuntimeStatsKv(null).uptimeSec === 0);
+
+/* F10：compat_diff 解析、退化置顶、徽章与版本条 */
+var w4DiffKv = {
+  HAS_BASELINE: "1", HAS_DIFF: "1", OTA_PENDING_ACK: "1",
+  PREV_BUILD: "ColorOS 15.0.0", CUR_BUILD: "ColorOS 16.0.0",
+  PREV_KERNEL: "6.6.0-android15-8-g111 (6.6-android15-8)",
+  CUR_KERNEL: "6.12.0-android16-6-g222 (6.12-android16-6)",
+  REGRESSED_COUNT: "2", IMPROVED_COUNT: "1", CHANGED_COUNT: "2", UNCHANGED_COUNT: "7", DIFF_COUNT: "12",
+  DIFF_1: "rom_build|regressed|ColorOS 15.0.0|ColorOS 16.0.0|OTA 后建议重新应用防超级省电策略",
+  DIFF_2: "kernel_kmi|changed|6.6.0|6.12.0|",
+  DIFF_3: "cvchg_ko|improved|kmi_mismatch|ok:abi10|",
+  DIFF_4: "pps_55w|unchanged|hook_g_ready|hook_g_ready|",
+  DIFF_5: "votables_core|unchanged|9/9:ok|9/9:ok|",
+  DIFF_6: "mmi_plc|changed|mmi=1,plc=1|mmi=1,plc=0|",
+  DIFF_7: "shell_tzs|unchanged|3:shell_back,shell_front,shell_frame|3:shell_back,shell_front,shell_frame|",
+  DIFF_8: "dtbo_caps|regressed|pps5a=1,ufcs7a=1,oc=120|pps5a=0,ufcs7a=0,oc=120|建议补刷修改版 DTBO",
+  DIFF_9: "batt_health_dt|unchanged|exact_model|exact_model|",
+  DIFF_10: "zram_lz4kds|unchanged|lz4kds_active|lz4kds_active|",
+  DIFF_11: "touch_chan|unchanged|hidl=1,xml24811=1|hidl=1,xml24811=1|",
+  DIFF_12: "super_ps_xml|unchanged|policy_xml=1,backup=1|policy_xml=1,backup=1|"
+};
+var w4Diff = parseCompatDiffKv(w4DiffKv);
+check("V353 W4B F10 parseCompatDiffKv 12 dimensions & counts",
+  w4Diff.hasBaseline === true && w4Diff.hasDiff === true && w4Diff.otaPendingAck === true &&
+  w4Diff.prevBuild === "ColorOS 15.0.0" && w4Diff.curBuild === "ColorOS 16.0.0" &&
+  w4Diff.regressedCount === 2 && w4Diff.improvedCount === 1 &&
+  w4Diff.changedCount === 2 && w4Diff.unchangedCount === 7 &&
+  w4Diff.items.length === 12 &&
+  COMPAT_DIMENSIONS.length === 12 &&
+  w4Diff.items[0].label === "系统固件版本" && w4Diff.items[0].note.length > 0 &&
+  COMPAT_DIMENSIONS[11].id === "super_ps_xml" && COMPAT_DIMENSIONS[11].label === "1% 防超级省电策略备份");
+check("V353 W4B F10 parseCompatDiffKv regressed first, unchanged last",
+  w4Diff.items[0].id === "rom_build" && w4Diff.items[0].status === "regressed" &&
+  w4Diff.items[1].id === "dtbo_caps" && w4Diff.items[1].status === "regressed" &&
+  w4Diff.items[2].id === "cvchg_ko" && w4Diff.items[2].status === "improved" &&
+  w4Diff.items[3].status === "changed" && w4Diff.items[4].status === "changed" &&
+  w4Diff.items[11].status === "unchanged");
+check("V353 W4B F10 sortCompatDiffItems stable priority",
+  sortCompatDiffItems([
+    { id: "u", status: "unchanged" }, { id: "r", status: "regressed" },
+    { id: "c", status: "changed" }, { id: "i", status: "improved" }
+  ]).map(function (x) { return x.id; }).join("") === "ricu");
+var w4DiffBadge = compatDiffBadge(w4Diff);
+check("V353 W4B F10 compatDiffBadge regressed",
+  w4DiffBadge.tone === "danger" && w4DiffBadge.text === "发现 2 项退化需留意" &&
+  compatDiffShouldExpand(w4Diff) === true &&
+  compatStatusLabel("regressed") === "退化" && compatStatusLabel("improved") === "改善" &&
+  compatStatusLabel("changed") === "变化" && compatStatusLabel("unchanged") === "一致");
+var w4DiffOk = compatDiffBadge({ hasBaseline: true, hasDiff: true, regressedCount: 0, improvedCount: 1, changedCount: 1 });
+check("V353 W4B F10 compatDiffBadge ok no regression",
+  w4DiffOk.tone === "ok" && w4DiffOk.text === "OTA 升级兼容无退化（变更 2 项）");
+var w4DiffInfo = compatDiffBadge({ hasBaseline: true, hasDiff: false, regressedCount: 0 });
+check("V353 W4B F10 compatDiffBadge baseline same",
+  w4DiffInfo.tone === "info" && w4DiffInfo.text === "基线一致（12 项正常）");
+var w4NoBase = parseCompatDiffKv({
+  HAS_BASELINE: "0", HAS_DIFF: "0", DIFF_COUNT: "0",
+  CUR_BUILD: "ColorOS 16.0.0", CUR_KERNEL: "6.12.0-android16-6-g222 (6.12-android16-6)"
+});
+check("V353 W4B F10 no-baseline single-sided version line",
+  w4NoBase.items.length === 0 &&
+  compatDiffBadge(w4NoBase).tone === "info" &&
+  compatDiffBadge(w4NoBase).text === "已记录当前兼容基线（12 项）" &&
+  compatVersionLine(w4NoBase) === "当前基线：ColorOS 16.0.0（6.12-android16-6）" &&
+  compatVersionLine(w4NoBase).indexOf("旧基线") < 0 &&
+  compatDiffShouldExpand(w4NoBase) === false);
+check("V353 W4B F10 expand triggers",
+  compatDiffShouldExpand({ hasDiff: false, otaPendingAck: true, regressedCount: 0 }) === true &&
+  compatDiffShouldExpand({ hasDiff: false, otaPendingAck: false, regressedCount: 1 }) === true &&
+  compatDiffShouldExpand({ hasDiff: false, otaPendingAck: false, regressedCount: 0 }) === false &&
+  compatDiffShouldExpand({}) === false);
+var w4VerLine = compatVersionLine(w4Diff);
+check("V353 W4B F10 compatVersionLine old->cur with short kernel",
+  w4VerLine.indexOf("旧基线：ColorOS 15.0.0（6.6-android15-8）") === 0 &&
+  w4VerLine.indexOf(" → 当前：ColorOS 16.0.0（6.12-android16-6）") > 0);
+check("V353 W4B F10 shortKernelLabel",
+  shortKernelLabel("6.6.0-android15-8-g123 (6.6-android15-8)") === "6.6-android15-8" &&
+  shortKernelLabel("") === "未知" &&
+  shortKernelLabel(new Array(41).join("x")).length === 28 &&
+  shortKernelLabel(new Array(41).join("x")).charAt(27) === "…");
+check("V353 W4B F10 parseCompatDiffKv empty degrades",
+  parseCompatDiffKv({}).items.length === 0 && parseCompatDiffKv(null).hasDiff === false);
+
+/* F05+：CSVMETA 合并、月份提取、组合筛选与摘要 */
+var w4D = function (y, mo, day) { return new Date(y, mo - 1, day, 12, 0, 0).getTime(); };
+var w4Now = w4D(2026, 2, 15);
+var w4Sessions = mergeCsvMetaLines([
+  { name: "menghua_tempo-run-1.csv", rows: 50, tsMs: w4D(2026, 2, 14), peakTempC: 43.8 },
+  { name: "menghua_tempo-run-2.csv", rows: 40, tsMs: w4D(2026, 2, 1), peakTempC: 40.1 },
+  { name: "menghua_tempo-run-3.csv", rows: 30, tsMs: w4D(2026, 1, 20), peakTempC: 38.0 },
+  { name: "menghua_tempo-run-4.csv", rows: 20, tsMs: w4D(2025, 12, 10), peakTempC: 36.5 },
+  { name: "menghua_tempo-run-5.csv", rows: 10, tsMs: w4D(2025, 11, 10), peakTempC: 35.0 },
+  { name: "menghua_tempo-run-legacy.csv", rows: 10, tsMs: 0, peakTempC: 0 }
+], [
+  "CSVMETA=menghua_tempo-run-1.csv|15|18|100|84.2|充电宝 室温测试",
+  "CSVMETA=menghua_tempo-run-2.csv|8|20|90|55.5|PPS 实测",
+  "CSVMETA=menghua_tempo-run-3.csv|14|5|80|120.0|",
+  "CSVMETA=menghua_tempo-run-4.csv|13|10|70|100.0|VOOC 老线",
+  "CSVMETA=menghua_tempo-run-5.csv|6|15|60|18.0|PD 充电"
+]);
+check("V353 W4B F05+ mergeCsvMetaLines attaches metadata",
+  w4Sessions.length === 6 && w4Sessions[0].hasMeta === true &&
+  w4Sessions[0].protoCode === 15 && w4Sessions[0].protoLabel === "UFCS" &&
+  w4Sessions[0].startSoc === 18 && w4Sessions[0].endSoc === 100 &&
+  w4Sessions[0].peakW === 84.2 && w4Sessions[0].userNote === "充电宝 室温测试" &&
+  w4Sessions[1].protoLabel === "PPS" && w4Sessions[2].userNote === "" &&
+  w4Sessions[5].hasMeta === false && w4Sessions[5].rows === 10 && w4Sessions[5].userNote === "");
+check("V353 W4B F05+ parseCsvSessionLines backward compatible 5-column CSV",
+  (function () {
+    var leg = parseCsvSessionLines(["CSV=a.csv|10|4500|41.5|4.32", "CSV=b.csv|5"]);
+    return leg.length === 2 && leg[0].rows === 10 && leg[0].estCapMah === 4500 &&
+      leg[0].peakTempC === 41.5 && leg[0].peakVbatV === 4.32 &&
+      leg[1].rows === 5 && leg[1].estCapMah === 0 && leg[0].hasMeta === false;
+  })());
+check("V353 W4B F05+ parseCsvSessionLines merges CSVMETA lines",
+  (function () {
+    var m = parseCsvSessionLines([
+      "CSV=menghua_tempo-run-1700000000.csv|50|4500|43.8|4.4",
+      "CSV=menghua_tempo-run-1700000001.csv|20",
+      "CSVMETA=menghua_tempo-run-1700000000.csv|15|18|100|84.2|充电宝"
+    ]);
+    return m.length === 2 && m[0].hasMeta === true && m[0].protoCode === 15 &&
+      m[0].protoLabel === "UFCS" && m[0].startSoc === 18 && m[0].endSoc === 100 &&
+      m[0].peakW === 84.2 && m[0].userNote === "充电宝" &&
+      m[1].hasMeta === false && m[1].rows === 20;
+  })());
+check("V353 W4B F05+ mergeCsvMetaLines defensive pipe note",
+  (function () {
+    var mm = mergeCsvMetaLines([{ name: "x.csv", rows: 1 }], ["CSVMETA=x.csv|8|10|90|50.0|a|b"]);
+    return mm.length === 1 && mm[0].protoCode === 8 && mm[0].protoLabel === "PPS" &&
+      mm[0].userNote === "a|b" && parseCsvMetaLines(["CSVMETA=x.csv|8|10|90|50.0|a|b"])["x.csv"].peakW === 50;
+  })());
+checkEq("V353 W4B F05+ sessionDateKey", sessionDateKey(w4Sessions[0]), "2026-02-14");
+var w4Months = extractSessionMonths(w4Sessions, 6);
+check("V353 W4B F05+ extractSessionMonths desc & count",
+  w4Months.length === 4 &&
+  w4Months[0].value === "month:2026-02" && w4Months[0].month === "2026-02" && w4Months[0].count === 2 &&
+  w4Months[1].month === "2026-01" && w4Months[2].month === "2025-12" && w4Months[3].month === "2025-11");
+checkEq("V353 W4B F05+ extractSessionMonths max limit", extractSessionMonths(w4Sessions, 2).length, 2);
+var w4All = filterCsvSessions(w4Sessions, { range: "all", proto: "all", query: "" }, w4Now);
+checkEq("V353 W4B F05+ filter all", w4All.length, 6);
+var w4Range7 = filterCsvSessions(w4Sessions, { range: "7d", proto: "all", query: "" }, w4Now);
+var w4Range30 = filterCsvSessions(w4Sessions, { range: "30d", proto: "all", query: "" }, w4Now);
+check("V353 W4B F05+ filter 7d/30d windows",
+  w4Range7.length === 1 && w4Range7[0].name === w4Sessions[0].name &&
+  w4Range30.length === 3 && w4Range30[2].name === w4Sessions[2].name);
+check("V353 W4B F05+ filter month",
+  filterCsvSessions(w4Sessions, { range: "month:2026-01", proto: "all", query: "" }, w4Now).length === 1 &&
+  filterCsvSessions(w4Sessions, { range: "month:2025-12", proto: "all", query: "" }, w4Now)[0].name === w4Sessions[3].name);
+check("V353 W4B F05+ filter proto mappings",
+  filterCsvSessions(w4Sessions, { range: "all", proto: "ufcs", query: "" }, w4Now).length === 1 &&
+  filterCsvSessions(w4Sessions, { range: "all", proto: "pps", query: "" }, w4Now).length === 1 &&
+  filterCsvSessions(w4Sessions, { range: "all", proto: "svooc", query: "" }, w4Now).length === 2 &&
+  filterCsvSessions(w4Sessions, { range: "all", proto: "pd", query: "" }, w4Now).length === 1 &&
+  filterCsvSessions(w4Sessions, { range: "all", proto: "qc", query: "" }, w4Now).length === 0);
+check("V353 W4B F05+ filter query name/date/proto/note case-insensitive",
+  filterCsvSessions(w4Sessions, { range: "all", proto: "all", query: "充电宝" }, w4Now).length === 1 &&
+  filterCsvSessions(w4Sessions, { range: "all", proto: "all", query: "ppS" }, w4Now).length === 1 &&
+  filterCsvSessions(w4Sessions, { range: "all", proto: "all", query: "01-20" }, w4Now)[0].name === w4Sessions[2].name &&
+  filterCsvSessions(w4Sessions, { range: "all", proto: "all", query: "LEGACY" }, w4Now)[0].name === w4Sessions[5].name);
+check("V353 W4B F05+ filter combined range+proto+query",
+  filterCsvSessions(w4Sessions, { range: "30d", proto: "pps", query: "PPS" }, w4Now).length === 1 &&
+  filterCsvSessions(w4Sessions, { range: "30d", proto: "ufcs", query: "PPS" }, w4Now).length === 0 &&
+  filterCsvSessions(w4Sessions, { range: "7d", proto: "all", query: "" }, w4Now)[0].name === w4Sessions[0].name);
+checkEq("V353 W4B F05+ csvSessionSummary meta",
+  csvSessionSummary(w4Sessions[0]),
+  "18% → 100% · 峰值 84.2W · 43.8°C · UFCS");
+checkEq("V353 W4B F05+ csvSessionSummary fallback", csvSessionSummary(w4Sessions[5]), "10 条采样");
+checkEq("V353 W4B F05+ csvFilterCountText", csvFilterCountText(3, 6), "匹配 3 / 共 6 份");
+check("V353 W4B F05+ filter presets & reset",
+  CSV_RANGE_PRESETS.length === 3 && CSV_PROTO_PRESETS.length === 5 &&
+  (function () {
+    var f = defaultCsvFilter();
+    f.range = "7d"; f.proto = "ufcs"; f.query = "x";
+    resetCsvFilter(f);
+    return f.range === "all" && f.proto === "all" && f.query === "";
+  })());
+
+/* W4-B 静态挂载、接线与红线断言 */
+var w4HtmlIds = [
+  "runtimeStatsCard", "runtimeStatsBadge", "runtimeStatsRefreshBtn", "runtimeStatsList",
+  "compatDiffCard", "compatDiffBadge", "compatDiffRefreshBtn", "compatDiffAckBtn",
+  "compatDiffList", "compatVersionBar", "otaCompatLink",
+  "csvFilterBar", "csvFilterSearch", "csvFilterRange", "csvFilterProto", "csvFilterCount",
+  "csvCompareFilterBar", "csvCompareFilterSearch", "csvCompareFilterRange",
+  "csvCompareFilterProto", "csvCompareFilterCount"
+];
+for (var w4i = 0; w4i < w4HtmlIds.length; w4i++) {
+  check("V353 W4B index.html has id " + w4HtmlIds[w4i], htmlText.indexOf('id="' + w4HtmlIds[w4i] + '"') >= 0);
+}
+check("V353 W4B index.html mount order & no native date input",
+  htmlText.indexOf('id="ownershipCard"') < htmlText.indexOf('id="runtimeStatsCard"') &&
+  htmlText.indexOf('id="runtimeStatsCard"') < htmlText.indexOf('id="diagHookCard"') &&
+  htmlText.indexOf('id="preflightCard"') < htmlText.indexOf('id="compatDiffCard"') &&
+  htmlText.indexOf('id="compatDiffCard"') < htmlText.indexOf('id="updateCard"') &&
+  htmlText.indexOf('id="csvFilterBar"') < htmlText.indexOf('id="csvOptions"') &&
+  htmlText.indexOf('id="csvCompareFilterBar"') < htmlText.indexOf('id="csvCompareOptions"') &&
+  htmlText.indexOf('id="otaCard"') < htmlText.indexOf('id="otaCompatLink"') &&
+  htmlText.indexOf('type="date"') < 0);
+var w4HooksMeta = getPageMeta("diag:hooks");
+var w4UpdateMeta = getPageMeta("settings:update");
+check("V353 W4B registry keywords & search",
+  !!w4HooksMeta && !!w4UpdateMeta &&
+  ["计数器", "唤醒", "跑电", "耗电", "零fork", "runtime"].every(function (k) { return w4HooksMeta.keywords.indexOf(k) >= 0; }) &&
+  ["OTA差异", "兼容报告", "节点变化", "last_good_compat"].every(function (k) { return w4UpdateMeta.keywords.indexOf(k) >= 0; }) &&
+  searchRegistry("零fork").some(function (x) { return x.id === "diag:hooks"; }) &&
+  searchRegistry("OTA差异").some(function (x) { return x.id === "settings:update"; }));
+var w4GovText = readFileSync(join(jsDir, "governance.js"), "utf8");
+var w4MainText = readFileSync(join(jsDir, "main.js"), "utf8");
+var w4OvText = readFileSync(join(jsDir, "overview.js"), "utf8");
+var w4SessionsText = readFileSync(join(jsDir, "sessions.js"), "utf8");
+var w4CompareText = readFileSync(join(jsDir, "csv-compare.js"), "utf8");
+var w4StrategyText = readFileSync(join(jsDir, "strategy.js"), "utf8");
+check("V353 W4B governance runtime_stats/compat_diff/ota_ack wiring",
+  w4GovText.indexOf('sh("runtime_stats")') >= 0 &&
+  w4GovText.indexOf('sh("compat_diff")') >= 0 &&
+  w4GovText.indexOf('sh("ota_ack")') >= 0);
+check("V353 W4B main/overview wiring",
+  w4MainText.indexOf("refreshRuntimeStats();") >= 0 &&
+  w4MainText.indexOf("refreshCompatDiff();") >= 0 &&
+  w4MainText.indexOf("hooks.jumpToCard = jumpToCard;") >= 0 &&
+  w4MainText.indexOf("bindCsvFilterBar();") >= 0 &&
+  w4OvText.indexOf("otaCompatLink") >= 0 &&
+  w4OvText.indexOf("hooks.jumpToCard") >= 0);
+check("V353 W4B sessions/csv-compare/strategy wiring",
+  w4SessionsText.indexOf("updateCsvSessionNote(detail.file, detail.userNote)") >= 0 &&
+  w4SessionsText.indexOf("filterCsvSessions") >= 0 &&
+  w4SessionsText.indexOf("renderCsvFilterControls") >= 0 &&
+  w4CompareText.indexOf("filterCsvSessions") >= 0 &&
+  w4CompareText.indexOf("bindCsvFilterEvents") >= 0 &&
+  w4StrategyText.indexOf("mergeCsvMetaLines(list, arr)") >= 0);
+check("V353 W4B style classes & badge wrap",
+  [".rt-row", ".rt-metric", ".compat-row", ".compat-pill", ".csv-filter-bar", ".csv-filter-chips", ".csv-note-chip"].every(function (c) {
+    return styleCss.indexOf(c) >= 0;
+  }) &&
+  styleCss.indexOf(".rt-badge") >= 0 && styleCss.indexOf(".compat-badge") >= 0 &&
+  styleCss.indexOf("white-space: normal") >= 0);
 
 if (failed > 0) {
   console.error("selftest: " + passed + " passed, " + failed + " failed");

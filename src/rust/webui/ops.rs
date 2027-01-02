@@ -599,6 +599,7 @@ pub fn cmd_ota_ack(env: &SysEnv) -> (i32, String) {
     let kernel = uname_r();
     let kmi = crate::device::parse_kmi_key(&kernel).unwrap_or_default();
     if crate::dtbo::ack_ota_baseline(env, &build, &kernel, &kmi) {
+        let _ = super::compat_diff::ack_compat_baseline(env);
         (
             0,
             format!(

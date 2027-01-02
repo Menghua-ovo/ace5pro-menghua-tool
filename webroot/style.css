@@ -7362,3 +7362,241 @@ html.has-hero-bg[data-ui-style] .miuix-card.hero-card .status-pill.offline {
 .bp-size { flex: 0 0 auto; color: var(--mx-text-sec); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .bp-repro { display: flex; flex-direction: column; gap: 8px; }
 .touch-tip.is-over { color: var(--mx-danger-text); font-weight: 600; }
+
+/* ================= V3.5.3 Wave 4：F07 计数器 / F10 兼容差异 / F05+ 会话筛选 ================= */
+.rt-badge,
+.compat-badge {
+  white-space: normal;
+  max-width: 100%;
+  line-height: 1.35;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+/* F07 后台运行与零跑电计数器 */
+.rt-list { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.rt-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 10px;
+  border: 1px solid var(--mx-border);
+  border-radius: 12px;
+  background: var(--mx-surface-2);
+  min-width: 0;
+}
+.rt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.rt-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--mx-text);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.rt-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.rt-pill.is-run { background: var(--mx-green-tint); color: var(--mx-green-text); }
+.rt-pill.is-idle { background: var(--mx-surface-3); color: var(--mx-text-muted); }
+.rt-metrics { display: flex; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
+.rt-metric {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--mx-text-sec);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.rt-metric b { color: var(--mx-text); font-weight: 700; }
+.rt-note {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--mx-text-muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* F10 OTA 前后兼容差异 */
+#compatDiffCard.is-regressed { border-color: var(--mx-red); }
+.compat-ver {
+  margin: 2px 0 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--mx-surface-2);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--mx-text-sec);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.compat-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: 0 0 8px;
+  min-width: 0;
+}
+.compat-toolbar [hidden] { display: none !important; }
+.compat-list { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.compat-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border: 1px solid var(--mx-border);
+  border-radius: 10px;
+  background: var(--mx-surface-2);
+  min-width: 0;
+}
+.compat-row.is-regressed { border-color: var(--mx-red); background: var(--mx-red-tint); }
+.compat-row.is-improved { border-color: var(--mx-green); }
+.compat-row.is-changed { border-color: var(--mx-amber); }
+.compat-row.is-unchanged { padding: 6px 10px; background: transparent; }
+.compat-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.compat-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--mx-text);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.compat-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.6;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.compat-pill.is-regressed { background: var(--mx-red-tint); color: var(--mx-danger-text); }
+.compat-pill.is-improved { background: var(--mx-green-tint); color: var(--mx-green-text); }
+.compat-pill.is-changed { background: var(--mx-amber-tint); color: var(--mx-warn-text); }
+.compat-vals {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--mx-text-sec);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.compat-vals-old { color: var(--mx-text-muted); }
+.compat-vals-cur { color: var(--mx-text); font-weight: 600; }
+.compat-note {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--mx-text-muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.compat-same {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--mx-text-sec);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* F05+ 历史充电会话多维筛选（双弹层共用） */
+.csv-filter-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: none;
+  min-width: 0;
+  box-sizing: border-box;
+  margin: 0 0 8px;
+}
+.csv-filter-search {
+  width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+  border: 1px solid var(--mx-border);
+  border-radius: 10px;
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 13px;
+  background: var(--mx-surface-2);
+  color: var(--mx-text);
+}
+.csv-filter-search::placeholder { color: var(--mx-text-muted); }
+.csv-filter-chips {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  max-width: 100%;
+  min-width: 0;
+  padding: 1px 0;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+.csv-filter-chips::-webkit-scrollbar { display: none; }
+.csv-filter-chips .chip-btn { flex: 0 0 auto; white-space: nowrap; }
+.csv-filter-count {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--mx-text-muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.csv-filter-empty {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px dashed var(--mx-border);
+  border-radius: 12px;
+  background: var(--mx-surface-2);
+  color: var(--mx-text-sec);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 14px 10px;
+  text-align: center;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.csv-filter-empty:active { background: var(--mx-surface-3); }
+.mx-opt__summary { overflow-wrap: anywhere; }
+.csv-note-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  max-width: 100%;
+  min-width: 0;
+  margin-top: 3px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--mx-primary-tint);
+  color: var(--mx-primary-text);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

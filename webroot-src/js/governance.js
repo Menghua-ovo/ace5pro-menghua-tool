@@ -23,6 +23,15 @@ import {
   preflightStatusTone,
   preflightSummary
 } from "./v360-w2-pure.js";
+import {
+  compatDiffBadge,
+  compatDiffShouldExpand,
+  compatStatusLabel,
+  compatVersionLine,
+  parseCompatDiffKv,
+  parseRuntimeStatsKv,
+  runtimeBadgeText
+} from "./v353-w4-pure.js";
 
 var govNav = null;
 var confDiffPending = null;
@@ -33,6 +42,10 @@ var txnSupported = null;
 var ownershipBusy = false;
 var preflightBusy = false;
 var preflightLoaded = false;
+var runtimeStatsBusy = false;
+var compatDiffBusy = false;
+var compatAckBusy = false;
+var compatDiffLoaded = false;
 
 function el(tag, cls, text) {
   var node = document.createElement(tag);
@@ -411,6 +424,190 @@ export function isPreflightLoaded() {
   return preflightLoaded;
 }
 
+/* ================= F07 后台运行与零跑电计数器 ================= */
+
+function hideRuntimeStatsCard() {
+  var card = $("runtimeStatsCard");
+  if (card) card.hidden = true;
+}
+
+function rtMetric(label, value) {
+  var sp = el("span", "rt-metric");
+  sp.appendChild(document.createTextNode(label + " "));
+  sp.appendChild(el("b", "", String(value == null ? 0 : value)));
+  return sp;
+}
+
+function renderRuntimeStats(data) {
+  var card = $("runtimeStatsCard");
+  var host = $("runtimeStatsList");
+  if (!card || !host) return;
+  var rows = data && Array.isArray(data.rows) ? data.rows : [];
+  if (!rows.length) { hideRuntimeStatsCard(); return; }
+  var badge = $("runtimeStatsBadge");
+  if (badge) {
+    badge.className = "badge rt-badge";
+    badge.textContent = runtimeBadgeText(data);
+  }
+  host.textContent = "";
+  for (var i = 0; i < rows.length; i++) {
+    var rec = rows[i];
+    var row = el("div", "rt-row");
+    var head = el("div", "rt-head");
+    head.appendChild(el("span", "rt-name", rec.label || rec.id));
+    head.appendChild(el("span", "rt-pill " + (rec.running ? "is-run" : "is-idle"),
+      rec.running ? ("运行中 PID " + (rec.pid || "—")) : "待机零进程"));
+    row.appendChild(head);
+    var metrics = el("div", "rt-metrics");
+    metrics.appendChild(rtMetric("唤醒/巡检", rec.metricA));
+    metrics.appendChild(rtMetric("零 fork/幂等跳过", rec.metricB));
+    metrics.appendChild(rtMetric("写节点/动作", rec.metricC));
+    row.appendChild(metrics);
+    if (rec.note) row.appendChild(el("div", "rt-note", rec.note));
+    host.appendChild(row);
+  }
+  card.hidden = false;
+}
+
+export async function refreshRuntimeStats() {
+  if (runtimeStatsBusy) return false;
+  runtimeStatsBusy = true;
+  var btn = $("runtimeStatsRefreshBtn");
+  if (btn) btn.disabled = true;
+  try {
+    var res = await execAsync(sh("runtime_stats"), 10000);
+    var kv = parseKV(res.out);
+    if (!isCmdOk(res, kv)) {
+      hideRuntimeStatsCard();
+      return false;
+    }
+    var data = parseRuntimeStatsKv(kv);
+    if (!data.rows.length) {
+      hideRuntimeStatsCard();
+      return false;
+    }
+    renderRuntimeStats(data);
+    return true;
+  } catch (e) {
+    hideRuntimeStatsCard();
+    return false;
+  } finally {
+    runtimeStatsBusy = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
+/* ================= F10 OTA 前后底层兼容差异 ================= */
+
+function hideCompatDiffCard() {
+  var card = $("compatDiffCard");
+  if (card) card.hidden = true;
+}
+
+function renderCompatBadge(badge) {
+  var node = $("compatDiffBadge");
+  if (!node) return;
+  node.className = "badge compat-badge" + (badge && badge.tone ? (" " + badge.tone) : "");
+  node.textContent = badge && badge.text ? badge.text : "待比对";
+}
+
+function createCompatRow(it) {
+  var status = it && it.status ? it.status : "changed";
+  var row = el("div", "compat-row is-" + status);
+  var head = el("div", "compat-row-head");
+  head.appendChild(el("span", "compat-name", it.label || it.id));
+  if (status !== "unchanged") {
+    head.appendChild(el("span", "compat-pill is-" + status, compatStatusLabel(status)));
+  }
+  row.appendChild(head);
+  if (status === "unchanged") {
+    row.appendChild(el("div", "compat-same", "✓ 与基线一致（" + (it.curVal || "—") + "）"));
+    return row;
+  }
+  var vals = el("div", "compat-vals");
+  vals.appendChild(el("span", "compat-vals-old", it.prevVal || "—"));
+  vals.appendChild(document.createTextNode(" → "));
+  vals.appendChild(el("span", "compat-vals-cur", it.curVal || "—"));
+  row.appendChild(vals);
+  if (it.note) row.appendChild(el("div", "compat-note", "恢复建议：" + it.note));
+  return row;
+}
+
+function renderCompatDiff(data) {
+  var card = $("compatDiffCard");
+  var host = $("compatDiffList");
+  if (!card || !host) return;
+  card.hidden = false;
+  renderCompatBadge(compatDiffBadge(data));
+  var ver = $("compatVersionBar");
+  if (ver) ver.textContent = compatVersionLine(data);
+  var ack = $("compatDiffAckBtn");
+  if (ack) ack.hidden = !(data && data.otaPendingAck === true);
+  card.classList.toggle("is-regressed", !!(data && data.regressedCount > 0));
+  host.textContent = "";
+  var items = data && Array.isArray(data.items) ? data.items : [];
+  if (!items.length) {
+    host.appendChild(el("div", "empty-tip", "当前后端尚未提供兼容差异明细"));
+  } else {
+    for (var i = 0; i < items.length; i++) host.appendChild(createCompatRow(items[i]));
+  }
+  card.open = compatDiffShouldExpand(data);
+}
+
+export async function refreshCompatDiff() {
+  if (compatDiffBusy) return false;
+  compatDiffBusy = true;
+  var btn = $("compatDiffRefreshBtn");
+  if (btn) btn.disabled = true;
+  try {
+    var res = await execAsync(sh("compat_diff"), 12000);
+    var kv = parseKV(res.out);
+    if (!isCmdOk(res, kv)) {
+      hideCompatDiffCard();
+      return false;
+    }
+    if (kv.DIFF_COUNT === undefined && kv.HAS_BASELINE === undefined) {
+      hideCompatDiffCard();
+      return false;
+    }
+    var data = parseCompatDiffKv(kv);
+    compatDiffLoaded = true;
+    renderCompatDiff(data);
+    return true;
+  } catch (e) {
+    hideCompatDiffCard();
+    return false;
+  } finally {
+    compatDiffBusy = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
+export async function ackCompatBaseline() {
+  if (compatAckBusy) return;
+  compatAckBusy = true;
+  var btn = $("compatDiffAckBtn");
+  if (btn) btn.disabled = true;
+  try {
+    var res = await execAsync(sh("ota_ack"), 15000);
+    var kv = parseKV(res.out);
+    if (!isCmdOk(res, kv)) {
+      toast(formatCmdError(res, kv, "确认新系统基线失败"));
+      return;
+    }
+    toast("已确认新系统基线");
+    await refreshCompatDiff();
+    if (typeof hooks.loadStatus === "function") {
+      try { await hooks.loadStatus(true); } catch (e2) {}
+    }
+  } catch (e) {
+    toast("确认新系统基线失败，请稍后重试");
+  } finally {
+    compatAckBusy = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
 /* ================= 绑定 ================= */
 
 export function bindGovernance(opts) {
@@ -449,6 +646,19 @@ export function bindGovernance(opts) {
   if (pfCard) {
     pfCard.addEventListener("toggle", function () {
       if (pfCard.open && !preflightLoaded) runPreflightAudit();
+    });
+  }
+
+  var rtRefresh = $("runtimeStatsRefreshBtn");
+  if (rtRefresh) rtRefresh.addEventListener("click", function () { refreshRuntimeStats(); });
+  var cdRefresh = $("compatDiffRefreshBtn");
+  if (cdRefresh) cdRefresh.addEventListener("click", function () { refreshCompatDiff(); });
+  var cdAck = $("compatDiffAckBtn");
+  if (cdAck) cdAck.addEventListener("click", function () { ackCompatBaseline(); });
+  var cdCard = $("compatDiffCard");
+  if (cdCard) {
+    cdCard.addEventListener("toggle", function () {
+      if (cdCard.open && !compatDiffLoaded) refreshCompatDiff();
     });
   }
 }

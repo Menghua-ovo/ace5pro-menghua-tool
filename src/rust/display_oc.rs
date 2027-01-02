@@ -1319,6 +1319,22 @@ pub fn run_loop(env: &SysEnv, parent_pid: u32) -> i32 {
     let mut steady = DisplayOcSteadyTracker::new();
     let (mut cfg, _) = crate::config::load_config_and_policy(env);
     let mut last_reload = Instant::now();
+    // V3.5.3 W4 F07：高刷守护纯内存计数（启动、切频、真亮屏 >=60s 落盘；息屏 0 写盘）。
+    let boot_id = crate::zram::boot_id(env);
+    let mut stat_polls: u64 = 0;
+    let mut stat_zero_fork: u64 = 0;
+    let mut stat_kicks: u64 = 0;
+    let mut last_stats_flush = Instant::now();
+    let mut last_flushed: (u64, u64, u64) = (0, 0, 0);
+    let flush_stats = |polls: u64, zf: u64, kicks: u64| {
+        let _ = crate::webui::runtime_stats::write_boot_kv_stats(
+            &env.display_oc_stats_file(),
+            &boot_id,
+            &[("polls", polls), ("zero_fork_polls", zf), ("kicks", kicks)],
+            &[],
+        );
+    };
+    flush_stats(0, 0, 0);
     loop {
         if parent_pid > 1 && !pid_alive(parent_pid) {
             log_line(env, &format!("display_oc loop exit (parent {} gone)", parent_pid));
@@ -1333,11 +1349,18 @@ pub fn run_loop(env: &SysEnv, parent_pid: u32) -> i32 {
                 break;
             }
         }
+        stat_polls = stat_polls.saturating_add(1);
         let trigger = Trigger::from_cfg(&cfg.display_oc_trigger);
         let brightness = read_backlight_brightness();
         let (screen_on, keyguard) = match steady.plan_poll(&state, trigger, brightness) {
-            DisplayOcPollMode::OffZeroFork => (false, true),
-            DisplayOcPollMode::SteadyZeroFork => (true, false),
+            DisplayOcPollMode::OffZeroFork => {
+                stat_zero_fork = stat_zero_fork.saturating_add(1);
+                (false, true)
+            }
+            DisplayOcPollMode::SteadyZeroFork => {
+                stat_zero_fork = stat_zero_fork.saturating_add(1);
+                (true, false)
+            }
             DisplayOcPollMode::ProbeWithProp { steady: true } => {
                 // 稳态第 5 拍/背光骤降复核：仍为真亮屏("2")时跳过 read_keyguard()，压至 0.2 fork/s。
                 let on = read_screen_on();
@@ -1359,6 +1382,7 @@ pub fn run_loop(env: &SysEnv, parent_pid: u32) -> i32 {
         let delay_ms = cfg.display_oc_delay_ms.clamp(0, 60_000) as u64;
         let action = state.on_sample(screen_on, keyguard, now_ms, trigger, delay_ms);
         if action == EdgeAction::Fire {
+            stat_kicks = stat_kicks.saturating_add(1);
             let out = kick_once(env, &cfg);
             log_line(
                 env,
@@ -1373,6 +1397,17 @@ pub fn run_loop(env: &SysEnv, parent_pid: u32) -> i32 {
                     clean_detail(&out.detail)
                 ),
             );
+            flush_stats(stat_polls, stat_zero_fork, stat_kicks);
+            last_stats_flush = Instant::now();
+            last_flushed = (stat_polls, stat_zero_fork, stat_kicks);
+        } else {
+            let cur = (stat_polls, stat_zero_fork, stat_kicks);
+            if screen_on && cur != last_flushed && last_stats_flush.elapsed() >= Duration::from_secs(60)
+            {
+                flush_stats(stat_polls, stat_zero_fork, stat_kicks);
+                last_stats_flush = Instant::now();
+                last_flushed = cur;
+            }
         }
         let sleep_ms = DisplayOcSteadyTracker::next_sleep_ms(&state, trigger, screen_on);
         thread::sleep(Duration::from_millis(sleep_ms));

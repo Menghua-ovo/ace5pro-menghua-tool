@@ -3,6 +3,16 @@ import { CSV_SERIES_META, NOTE_EVENT_MAP, PROTO_MAP } from "./constants.js";
 import { $, enqueueMutation, execAsync, formatCmdError, isCmdOk, isValidCsvName, num, parseKV, sh, shArgs, shQuote, valOr } from "./bridge.js";
 import { hooks, runtime, setBusy, state } from "./state.js";
 import { groupCsvSessionsByDate, parseCsvSessionLines } from "./strategy.js";
+import {
+  CSV_PROTO_PRESETS,
+  CSV_RANGE_PRESETS,
+  csvFilterCountText,
+  csvSessionSummary,
+  defaultCsvFilter,
+  extractSessionMonths,
+  filterCsvSessions,
+  resetCsvFilter
+} from "./v353-w4-pure.js";
 import { dSvgRect, layerBackPush, layerBackRequestClose, openModal, popModalFocus, pushModalFocus, syncScrollLock, toast } from "./ui-core.js";
 import { bookmarkKindLabel, parseBookmarks } from "./v360-pure.js";
 
@@ -14,6 +24,8 @@ var csvSheetTimer = null;
 var csvLoadGen = 0;
 
 var lastCsvListKey = null;
+var csvFilter = defaultCsvFilter();
+var csvFilterBound = false;
 
 /* V3.0 阶段 E2：SVG 节点统一用 DOM API 构建，禁止 HTML 字符串注入。 */
 var SVG_NS = "http://www.w3.org/2000/svg";
@@ -147,69 +159,192 @@ function renderCsvSelectFromLinesRaw(csvLines, key) {
   return "";
 }
 
-function syncCsvSheet(csvLines, current) {
-  var list = parseCsvSessionLines(csvLines);
-  var i;
-  state.csvSessionsCache = list;
+function fillCsvFilterChipGroup(host, presets, activeValue, attr) {
+  if (!host) return;
+  host.textContent = "";
+  for (var i = 0; i < presets.length; i++) {
+    var p = presets[i];
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "chip-btn" + (p.value === activeValue ? " active" : "");
+    btn.textContent = p.label;
+    btn.setAttribute(attr, p.value);
+    btn.setAttribute("aria-pressed", p.value === activeValue ? "true" : "false");
+    host.appendChild(btn);
+  }
+}
+
+export function renderCsvFilterControls(prefix, baseList, filter, matchedCount) {
+  var base = Array.isArray(baseList) ? baseList : [];
+  var f = filter || defaultCsvFilter();
+  var months = extractSessionMonths(base, 6);
+  var monthSet = {};
+  for (var mi = 0; mi < months.length; mi++) monthSet[months[mi].value] = true;
+  if (String(f.range || "").indexOf("month:") === 0 && !monthSet[f.range]) f.range = "all";
+  var rangePresets = CSV_RANGE_PRESETS.slice();
+  for (var mj = 0; mj < months.length; mj++) {
+    rangePresets.push({ value: months[mj].value, label: months[mj].label });
+  }
+  fillCsvFilterChipGroup($(prefix + "FilterRange"), rangePresets, f.range, "data-csv-range");
+  fillCsvFilterChipGroup($(prefix + "FilterProto"), CSV_PROTO_PRESETS, f.proto, "data-csv-proto");
+  var countEl = $(prefix + "FilterCount");
+  if (countEl) countEl.textContent = csvFilterCountText(matchedCount, base.length);
+}
+
+export function syncCsvFilterInput(prefix, filter) {
+  var input = $(prefix + "FilterSearch");
+  if (input) input.value = String(filter && filter.query != null ? filter.query : "");
+}
+
+export function bindCsvFilterEvents(prefix, filter, onChange) {
+  var search = $(prefix + "FilterSearch");
+  if (search && search.getAttribute("data-csv-filter-bound") !== "1") {
+    search.setAttribute("data-csv-filter-bound", "1");
+    search.addEventListener("input", function () {
+      filter.query = String(this.value || "");
+      if (typeof onChange === "function") onChange();
+    });
+  }
+  var rangeHost = $(prefix + "FilterRange");
+  if (rangeHost && rangeHost.getAttribute("data-csv-filter-bound") !== "1") {
+    rangeHost.setAttribute("data-csv-filter-bound", "1");
+    rangeHost.addEventListener("click", function (e) {
+      var btn = e.target && e.target.closest ? e.target.closest("[data-csv-range]") : null;
+      if (!btn || !rangeHost.contains(btn)) return;
+      filter.range = btn.getAttribute("data-csv-range") || "all";
+      if (typeof onChange === "function") onChange();
+    });
+  }
+  var protoHost = $(prefix + "FilterProto");
+  if (protoHost && protoHost.getAttribute("data-csv-filter-bound") !== "1") {
+    protoHost.setAttribute("data-csv-filter-bound", "1");
+    protoHost.addEventListener("click", function (e) {
+      var btn = e.target && e.target.closest ? e.target.closest("[data-csv-proto]") : null;
+      if (!btn || !protoHost.contains(btn)) return;
+      filter.proto = btn.getAttribute("data-csv-proto") || "all";
+      if (typeof onChange === "function") onChange();
+    });
+  }
+}
+
+export function createCsvFilterEmptyButton(onClear) {
+  var btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "csv-filter-empty";
+  btn.textContent = "无匹配的充电会话，点此清空筛选";
+  btn.addEventListener("click", function () {
+    if (typeof onClear === "function") onClear();
+  });
+  return btn;
+}
+
+export function appendCsvOptionContent(btn, it) {
+  var optText = document.createElement("span");
+  optText.className = "mx-opt__text";
+  var optTitle = document.createElement("span");
+  optTitle.className = "mx-opt__title";
+  optTitle.textContent = it && it.name != null ? String(it.name) : "";
+  var optSummary = document.createElement("span");
+  optSummary.className = "mx-opt__summary";
+  optSummary.textContent = csvSessionSummary(it);
+  optText.appendChild(optTitle);
+  optText.appendChild(optSummary);
+  var note = it && it.userNote != null ? String(it.userNote).trim() : "";
+  if (note) {
+    var chip = document.createElement("span");
+    chip.className = "csv-note-chip";
+    chip.textContent = "📝 " + note;
+    optText.appendChild(chip);
+  }
+  btn.appendChild(optText);
+}
+
+function renderCsvOptions() {
   var box = $("csvOptions");
-  if (box) {
-    box.textContent = "";
-    var groups = groupCsvSessionsByDate(list);
-    for (var gi = 0; gi < groups.length; gi++) {
-      var grp = groups[gi];
-      var gHead = document.createElement("div");
-      gHead.className = "csv-date-group-head";
-      gHead.textContent = grp.label + "（" + grp.items.length + " 份）";
-      box.appendChild(gHead);
-      for (i = 0; i < grp.items.length; i++) {
-        var it = grp.items[i];
-        var nm = it.name, rows = it.rows || 0;
-        var rowWrap = document.createElement("div");
-        rowWrap.className = "mx-opt-row";
-        var btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "mx-opt";
-        btn.setAttribute("role", "option");
-        btn.setAttribute("data-v", nm);
-        btn.setAttribute("aria-selected", nm === current ? "true" : "false");
-        btn.appendChild(svgCheckIcon());
-        var optText = document.createElement("span");
-        optText.className = "mx-opt__text";
-        var optTitle = document.createElement("span");
-        optTitle.className = "mx-opt__title";
-        optTitle.textContent = nm;
-        var optSummary = document.createElement("span");
-        optSummary.className = "mx-opt__summary";
-        optSummary.textContent = rows + " 条采样";
-        optText.appendChild(optTitle);
-        optText.appendChild(optSummary);
-        btn.appendChild(optText);
-        btn.addEventListener("click", function () {
-          var v = this.getAttribute("data-v");
-          var sel = $("csvSelect");
-          if (sel) sel.value = v;
-          markCsvSelected();
-          closeCsvSheet();
-          loadCsvData(v);
-        });
-        var delBtn = document.createElement("button");
-        delBtn.type = "button";
-        delBtn.className = "mx-opt__del";
-        delBtn.setAttribute("data-del", nm);
-        delBtn.setAttribute("aria-label", "删除 " + nm);
-        delBtn.setAttribute("title", "删除此记录");
-        delBtn.appendChild(svgTrashIcon());
-        delBtn.addEventListener("click", function (ev) {
-          ev.stopPropagation();
-          var targetFile = this.getAttribute("data-del");
-          requestDeleteCsv(targetFile);
-        });
-        rowWrap.appendChild(btn);
-        rowWrap.appendChild(delBtn);
-        box.appendChild(rowWrap);
-      }
+  if (!box) return;
+  box.textContent = "";
+  var all = Array.isArray(state.csvSessionsCache) ? state.csvSessionsCache : [];
+  var matched = filterCsvSessions(all, csvFilter, Date.now());
+  renderCsvFilterControls("csv", all, csvFilter, matched.length);
+  if (!all.length) return;
+  if (!matched.length) {
+    box.appendChild(createCsvFilterEmptyButton(function () {
+      resetCsvFilter(csvFilter);
+      syncCsvFilterInput("csv", csvFilter);
+      renderCsvOptions();
+    }));
+    return;
+  }
+  var sel = $("csvSelect");
+  var current = sel ? sel.value : "";
+  var groups = groupCsvSessionsByDate(matched);
+  for (var gi = 0; gi < groups.length; gi++) {
+    var grp = groups[gi];
+    var gHead = document.createElement("div");
+    gHead.className = "csv-date-group-head";
+    gHead.textContent = grp.label + "（" + grp.items.length + " 份）";
+    box.appendChild(gHead);
+    for (var i = 0; i < grp.items.length; i++) {
+      var it = grp.items[i];
+      var nm = it.name;
+      var rowWrap = document.createElement("div");
+      rowWrap.className = "mx-opt-row";
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "mx-opt";
+      btn.setAttribute("role", "option");
+      btn.setAttribute("data-v", nm);
+      btn.setAttribute("aria-selected", nm === current ? "true" : "false");
+      btn.appendChild(svgCheckIcon());
+      appendCsvOptionContent(btn, it);
+      btn.addEventListener("click", function () {
+        var v = this.getAttribute("data-v");
+        var s = $("csvSelect");
+        if (s) s.value = v;
+        markCsvSelected();
+        closeCsvSheet();
+        loadCsvData(v);
+      });
+      var delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "mx-opt__del";
+      delBtn.setAttribute("data-del", nm);
+      delBtn.setAttribute("aria-label", "删除 " + nm);
+      delBtn.setAttribute("title", "删除此记录");
+      delBtn.appendChild(svgTrashIcon());
+      delBtn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        var targetFile = this.getAttribute("data-del");
+        requestDeleteCsv(targetFile);
+      });
+      rowWrap.appendChild(btn);
+      rowWrap.appendChild(delBtn);
+      box.appendChild(rowWrap);
     }
   }
+}
+
+function updateCsvSessionNote(name, note) {
+  var list = Array.isArray(state.csvSessionsCache) ? state.csvSessionsCache : [];
+  for (var i = 0; i < list.length; i++) {
+    if (list[i] && list[i].name === name) {
+      list[i].userNote = String(note == null ? "" : note);
+      break;
+    }
+  }
+}
+
+export function bindCsvFilterBar() {
+  if (csvFilterBound) return;
+  bindCsvFilterEvents("csv", csvFilter, function () { renderCsvOptions(); });
+  csvFilterBound = true;
+}
+
+function syncCsvSheet(csvLines, metaLines, current) {
+  var list = parseCsvSessionLines(csvLines.concat(metaLines || []));
+  var i;
+  state.csvSessionsCache = list;
+  renderCsvOptions();
   var lbl = $("csvSelectValue");
   if (lbl) lbl.textContent = current || "暂无会话";
   var sm = $("csvSelectSummary");
@@ -238,7 +373,11 @@ function markCsvSelected() {
 export function openCsvSheet() {
   if (csvSheetBusy) return;
   var layer = $("csvSheet");
-  if (!layer || !$("csvOptions").children.length) { toast("暂无充电会话记录"); return; }
+  var all = Array.isArray(state.csvSessionsCache) ? state.csvSessionsCache : [];
+  if (!layer || !$("csvOptions") || !all.length) { toast("暂无充电会话记录"); return; }
+  resetCsvFilter(csvFilter);
+  syncCsvFilterInput("csv", csvFilter);
+  renderCsvOptions();
   var sheet = layer.querySelector(".mx-sheet");
   var wasHidden = layer.hidden;
   if (csvSheetTimer) { clearTimeout(csvSheetTimer); csvSheetTimer = null; }
@@ -285,15 +424,17 @@ export function closeCsvSheet() {
 
 export function renderCsvSelectFromLines(lines) {
   var csvLines = [];
+  var metaLines = [];
   for (var i = 0; i < lines.length; i++) {
     if (lines[i].indexOf("CSV=") === 0) csvLines.push(lines[i]);
+    else if (lines[i].indexOf("CSVMETA=") === 0) metaLines.push(lines[i]);
   }
-  var key = csvLines.join("\n");
+  var key = csvLines.join("\n") + "\n--\n" + metaLines.join("\n");
   var sel = $("csvSelect");
   var unchanged = (key === lastCsvListKey && sel && sel.options.length > 0);
   var v = renderCsvSelectFromLinesRaw(csvLines, key);
   if (!unchanged) {
-    syncCsvSheet(csvLines, v);
+    syncCsvSheet(csvLines, metaLines, v);
   } else {
     markCsvSelected();
   }
@@ -424,6 +565,8 @@ export function saveCsvNote() {
       }
       detail.userNote = kv.NOTE !== undefined ? String(kv.NOTE || "") : note;
       if (input) input.value = detail.userNote;
+      updateCsvSessionNote(detail.file, detail.userNote);
+      renderCsvOptions();
       toast(detail.userNote ? "备注已保存" : "备注已清空");
     } finally {
       setBusy(false);

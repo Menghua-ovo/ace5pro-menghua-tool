@@ -622,6 +622,41 @@ impl SysEnv {
         self.log_dir.join(".csv_rows.cache")
     }
 
+    /// V3.5.3 W4 F05+：历史充电会话轻量元数据缓存（`#m1`，与 `#v3` `.csv_rows.cache` 物理隔离）。
+    pub fn csv_meta_cache_file(&self) -> PathBuf {
+        self.log_dir.join(".csv_meta.cache")
+    }
+
+    /// V3.5.3 W4 F07：主守护进程 `service` 运行期事件计数器（带 `boot_id`）。
+    pub fn svc_stats_file(&self) -> PathBuf {
+        self.log_dir.join(".svc_stats")
+    }
+
+    /// V3.5.3 W4 F07：充电控制器上次会话终值快照（拔线 `cleanup` 顺路落盘，带 `boot_id`）。
+    pub fn ctl_last_stats_file(&self) -> PathBuf {
+        self.log_dir.join(".ctl_last_stats")
+    }
+
+    /// V3.5.3 W4 F07：高刷恢复守护运行期计数器（亮屏惰性/切频顺路落盘，带 `boot_id`）。
+    pub fn display_oc_stats_file(&self) -> PathBuf {
+        self.log_dir.join(".display_oc_stats")
+    }
+
+    /// V3.5.3 W4 F07：防超级省电守护运行期计数器（跳变/120s 变化落盘，带 `boot_id`）。
+    pub fn low_batt_stats_file(&self) -> PathBuf {
+        self.log_dir.join(".low_batt_stats")
+    }
+
+    /// V3.5.3 W4 F10：最近一次已确认健康兼容基线（12 维）。
+    pub fn last_good_compat_file(&self) -> PathBuf {
+        self.log_dir.join(".last_good_compat")
+    }
+
+    /// V3.5.3 W4 F10：跨版本 OTA 前的旧基线归档（12 维）。
+    pub fn prev_good_compat_file(&self) -> PathBuf {
+        self.log_dir.join(".prev_good_compat")
+    }
+
     pub fn prop_file(&self) -> PathBuf {
         self.mod_dir.join("module.prop")
     }

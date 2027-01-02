@@ -1,5 +1,7 @@
 /* 梦华萤律（Menghua Tempo）WebUI — strategy 模块：纯函数（无顶层 DOM 访问，供 overview/tuning/diag/battery-detail/personalize/selftest 复用） */
 
+import { mergeCsvMetaLines } from "./v353-w4-pure.js";
+
 export var PROTO_PRESET_LABELS = {
   auto: "自动",
   ufcs: "仅 UFCS",
@@ -105,7 +107,7 @@ export function parseCsvSessionLines(lines) {
       peakVbatV: seg.length > 4 ? (Number(seg[4]) || 0) : 0
     });
   }
-  return list;
+  return mergeCsvMetaLines(list, arr);
 }
 
 /* 关闭充控时首页 4 张充电磁贴统一 offline 静默态（独立功能磁贴不在内） */

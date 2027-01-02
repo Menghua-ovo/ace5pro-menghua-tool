@@ -4,11 +4,13 @@
 // 按域拆分：status（只读状态/探测）、csv（充电会话 CSV）、conf（配置事务与策略裁决）、
 // ops（服务运维/日志/诊断包/规则/壁纸/壳安装）。
 
+pub(crate) mod compat_diff;
 mod conf;
 mod csv;
 mod ops;
 pub(crate) mod ownership;
 pub(crate) mod preflight;
+pub(crate) mod runtime_stats;
 mod status;
 pub(crate) mod storage;
 pub(crate) mod timeline;
@@ -55,6 +57,8 @@ pub(crate) use status::read_tail_text;
 // 仅测试引用的 crate 内符号（tests.rs 经 crate::webui:: 访问）。
 #[cfg(test)]
 pub(crate) use conf::read_ht_active_fast;
+#[cfg(test)]
+pub(crate) use csv::extract_csv_meta;
 #[cfg(test)]
 pub(crate) use ops::pkg_matches_keyword;
 #[cfg(test)]
@@ -253,6 +257,8 @@ pub fn dispatch_webui(env: &SysEnv, args: &[String]) -> (i32, String) {
         "conf_undo" => cmd_conf_undo(env),
         "ownership" => ownership::cmd_ownership(env),
         "preflight_audit" => preflight::cmd_preflight_audit(env),
+        "runtime_stats" => runtime_stats::cmd_runtime_stats(env),
+        "compat_diff" => compat_diff::cmd_compat_diff(env),
         "diag_bundle_preview" => cmd_diag_bundle_preview(env, rest),
         _ => (1, err_out("unknown_cmd", Some(sub))),
     }

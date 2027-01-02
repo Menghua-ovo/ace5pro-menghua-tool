@@ -563,10 +563,24 @@ fn log_lb(env: &SysEnv, msg: &str) {
     }
 }
 
-/// V3.3.0 4G（N22）：低电守护运行态（进程内 `faked` + 落盘 `.low_batt_faked`）。
+/// V3.3.0 4G（N22）：低电守护运行态（进程内 `faked` + 落盘 `.low_batt_faked` + W4 F07 轻量计数）。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HoldRuntime {
     pub faked: bool,
+    pub checks: u64,
+    pub skips: u64,
+    pub ops: u64,
+    pub last_soc: Option<i64>,
+    pub last_flush_s: i64,
+}
+
+fn flush_low_batt_stats(env: &SysEnv, boot_id: &str, rt: &HoldRuntime) {
+    let _ = crate::webui::runtime_stats::write_boot_kv_stats(
+        &env.low_batt_stats_file(),
+        boot_id,
+        &[("checks", rt.checks), ("skips", rt.skips), ("ops", rt.ops)],
+        &[],
+    );
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -613,8 +627,12 @@ pub(crate) fn step_hold_once(
     let charging = read_charging(env);
     let native = applied(env);
     let d = decide(cfg.low_batt_hold_enable, mode, soc, charging, rt.faked, native);
+    rt.checks = rt.checks.saturating_add(1);
+    let mut did_op = false;
     if d.reset_fake {
         if reset_fake(env, dumpsys, rt) {
+            rt.ops = rt.ops.saturating_add(1);
+            did_op = true;
             log_lb(
                 env,
                 &format!(
@@ -629,21 +647,39 @@ pub(crate) fn step_hold_once(
     }
     if d.restore_native {
         if native_restore(env, xml) {
+            rt.ops = rt.ops.saturating_add(1);
+            did_op = true;
             log_lb(env, "super_ps native restored");
         } else {
             log_lb(env, "super_ps native restore FAILED (state kept)");
         }
     }
     if d.apply_native && native_apply(env, xml) {
+        rt.ops = rt.ops.saturating_add(1);
+        did_op = true;
         log_lb(env, "super_ps native applied");
     }
     if d.fake2 && battery_cmd_with(env, dumpsys, &["set", "level", "2"]) {
         rt.faked = true;
+        rt.ops = rt.ops.saturating_add(1);
+        did_op = true;
         let _ = write_atomic(&faked_marker(env), "1\n", 0o644, false);
         log_lb(
             env,
             &format!("low_batt_hold fake=2 (soc={})", soc.unwrap_or(-1)),
         );
+    }
+    if !did_op {
+        rt.skips = rt.skips.saturating_add(1);
+    }
+    let now_s = crate::sys::mono_secs();
+    let soc_changed = soc != rt.last_soc;
+    if did_op || (soc_changed && (rt.last_flush_s <= 0 || now_s.saturating_sub(rt.last_flush_s) >= 120))
+    {
+        let bid = crate::zram::boot_id(env);
+        flush_low_batt_stats(env, &bid, rt);
+        rt.last_flush_s = now_s;
+        rt.last_soc = soc;
     }
     HoldStep::Continue(d.sleep_secs)
 }
@@ -669,6 +705,9 @@ pub(crate) fn handle_parent_gone(
 pub fn hold_loop(env: &SysEnv, parent_pid: u32, xml: &Path) -> i32 {
     let mut rt = HoldRuntime::default();
     let dumpsys = dumpsys_bin();
+    let bid = crate::zram::boot_id(env);
+    flush_low_batt_stats(env, &bid, &rt);
+    rt.last_flush_s = crate::sys::mono_secs();
     log_lb(
         env,
         &format!("low_batt_hold loop start (parent={})", parent_pid),
