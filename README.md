@@ -9,36 +9,29 @@
 
 <p><b>English · <a href="README_CN.md">简体中文</a></b></p>
 
-<p>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/wing-inline-dark.svg" />
-    <img src="docs/images/wing-inline-light.svg" width="18" height="14" alt="" />
-  </picture>
-  <b>Charging Management &amp; System Tuning Module for OPLUS (OnePlus / OPPO / Realme) | Deeply Tuned for OnePlus Ace 5 Pro (PKR110)</b>
-</p>
 
 <p>See at a glance why your phone is throttling charge current, customize charge stop limits and overnight slow charging, and manage 5-KMI kernel CV fast charging, DTBO-free 55W PPS, true silicon-carbon battery health, real-time Votable attribution, touch sampling rate, refresh-rate restoration, and ZRAM compression in one place.<br />For daily use, simply install the <b>Menghua Tempo</b> module. If you also want a zero-polling <code>2×2</code> home-screen widget, app-icon long-press shortcuts, a Quick Settings tile, dual-action charging progress notifications, and unplug summaries, you can one-click install or uninstall the companion <b>Tempo</b> app directly from WebUI Settings.</p>
 
 <!-- Row 1: Dynamic Release & Repository Badges -->
 <p>
-  <a href="https://github.com/Menghua-ovo/menghua-tempo/releases/latest"><img src="https://img.shields.io/github/v/release/Menghua-ovo/menghua-tempo?style=flat-square&logo=github&label=Release&color=0f9d8a&cacheSeconds=300" alt="Latest Release" /></a>
-  <a href="https://github.com/Menghua-ovo/menghua-tempo/releases"><img src="https://img.shields.io/github/downloads/Menghua-ovo/menghua-tempo/total?style=flat-square&logo=github&label=Downloads&color=2ea44f&cacheSeconds=300" alt="Total Downloads" /></a>
-  <a href="https://github.com/Menghua-ovo/menghua-tempo/stargazers"><img src="https://img.shields.io/github/stars/Menghua-ovo/menghua-tempo?style=flat-square&logo=github&label=Stars&color=e3b341&cacheSeconds=300" alt="GitHub Stars" /></a>
-  <a href="https://github.com/Menghua-ovo/menghua-tempo/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/Menghua-ovo/menghua-tempo/release.yml?style=flat-square&logo=githubactions&logoColor=white&label=CI&cacheSeconds=300" alt="Workflow Status" /></a>
-  <a href="https://github.com/Menghua-ovo/menghua-tempo/blob/main/LICENSE"><img src="https://img.shields.io/github/license/Menghua-ovo/menghua-tempo?style=flat-square&label=License&color=6e7681&cacheSeconds=300" alt="License" /></a>
+  <a href="https://github.com/Menghua-ovo/menghua-tempo/releases/latest"><img height="20" src="https://img.shields.io/github/v/release/Menghua-ovo/menghua-tempo?style=flat-square&logo=github&label=Release&color=0f9d8a&cacheSeconds=300" alt="Latest Release" /></a>
+  <a href="https://github.com/Menghua-ovo/menghua-tempo/releases"><img height="20" src="https://img.shields.io/github/downloads/Menghua-ovo/menghua-tempo/total?style=flat-square&logo=github&label=Downloads&color=2ea44f&cacheSeconds=300" alt="Total Downloads" /></a>
+  <a href="https://github.com/Menghua-ovo/menghua-tempo/stargazers"><img height="20" src="https://img.shields.io/github/stars/Menghua-ovo/menghua-tempo?style=flat-square&logo=github&label=Stars&color=e3b341&cacheSeconds=300" alt="GitHub Stars" /></a>
+  <a href="https://github.com/Menghua-ovo/menghua-tempo/actions/workflows/release.yml"><img height="20" src="https://img.shields.io/github/actions/workflow/status/Menghua-ovo/menghua-tempo/release.yml?style=flat-square&logo=githubactions&logoColor=white&label=CI&cacheSeconds=300" alt="Workflow Status" /></a>
+  <a href="https://github.com/Menghua-ovo/menghua-tempo/blob/main/LICENSE"><img height="20" src="https://img.shields.io/github/license/Menghua-ovo/menghua-tempo?style=flat-square&label=License&color=6e7681&cacheSeconds=300" alt="License" /></a>
 </p>
 
 <!-- Row 2: Compatibility Badges -->
 <p>
-  <img src="https://img.shields.io/badge/OPLUS-OnePlus%20%2F%20OPPO%20%2F%20Realme-0f9d8a?style=flat-square&logo=oneplus&logoColor=white" alt="OPLUS Devices" />
-  <img src="https://img.shields.io/badge/Deep%20Tuned-Ace%205%20Pro%20(PKR110)-eb0028?style=flat-square" alt="Ace 5 Pro Deep Tuned" />
-  <img src="https://img.shields.io/badge/Kernel-GKI%206.1%E2%80%936.18%20(5--KMI)-FCC624?style=flat-square&logo=linux&logoColor=black" alt="GKI 6.1-6.18" />
-  <img src="https://img.shields.io/badge/Root-KernelSU%20%2F%20APatch%20%2F%20Magisk-4c8bf5?style=flat-square" alt="Root" />
+  <img height="20" src="https://img.shields.io/badge/OPLUS-OnePlus%20%2F%20OPPO%20%2F%20Realme-0f9d8a?style=flat-square&logo=oneplus&logoColor=white" alt="OPLUS Devices" />
+  <img height="20" src="https://img.shields.io/badge/Deep%20Tuned-Ace%205%20Pro%20(PKR110)-eb0028?style=flat-square" alt="Ace 5 Pro Deep Tuned" />
+  <img height="20" src="https://img.shields.io/badge/Kernel-GKI%206.1%E2%80%936.18%20(5--KMI)-FCC624?style=flat-square&logo=linux&logoColor=black" alt="GKI 6.1-6.18" />
+  <img height="20" src="https://img.shields.io/badge/Root-KernelSU%20%2F%20APatch%20%2F%20Magisk-4c8bf5?style=flat-square" alt="Root" />
 </p>
 
 <!-- Row 3: Community -->
 <p>
-  <a href="https://qm.qq.com/q/8QIkbbEARG"><img src="https://img.shields.io/badge/Project%20MHT%20QQ%20Group-1139289736-12B7F5?style=flat-square&logo=qq&logoColor=white" alt="QQ Group: Project MHT (1139289736)" /></a>
+  <a href="https://qm.qq.com/q/8QIkbbEARG"><img height="20" src="https://img.shields.io/badge/Project%20MHT%20QQ%20Group-1139289736-12B7F5?style=flat-square&logo=qq&logoColor=white" alt="QQ Group: Project MHT (1139289736)" /></a>
 </p>
 
 <!-- In-page Quick Navigation -->
