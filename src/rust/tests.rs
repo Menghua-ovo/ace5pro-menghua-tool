@@ -24840,7 +24840,12 @@ fn test_v353_w4a_f10_compat_diff_ota_rotation_regressed_dtbo_and_ota_ack() {
     assert!(d0.contains("DIFF_COUNT=12\n"), "{}", d0);
     assert!(d0.contains("UNCHANGED_COUNT=12\n"), "{}", d0);
 
-    // 2. 模拟 ColorOS 月度 OTA：系统升版 + DTBO 被覆盖回原厂 3A/120Hz + 缺失 1 路壳温温区 + 写 .ota_alert
+    // 2. 模拟 ColorOS 月度 OTA：系统升版 + DTBO 被覆盖回原厂 3A/120Hz（但 Hook G scan_ok=1 未插 PPS captured=0 应识别为 hook_g_ready） + 缺失 1 路壳温温区 + 写 .ota_alert
+    fs::write(
+        env.cvchg_param_dir.join("pps_unlock_stat"),
+        "1 0 0 0 0 0 0 0 0\n",
+    )
+    .unwrap();
     fs::write(
         env.log_dir.join(".mock_compat_env"),
         "ROM_BUILD=PKR110_16.0.10.500\nKERNEL_RELEASE=6.6.118-android15-8-g2222\n",
@@ -24877,6 +24882,11 @@ fn test_v353_w4a_f10_compat_diff_ota_rotation_regressed_dtbo_and_ota_ack() {
     assert!(d1.contains("CUR_BUILD=PKR110_16.0.10.500\n"), "{}", d1);
     assert!(
         d1.contains("DIFF_1=rom_build|changed|PKR110_16.0.3.200|PKR110_16.0.10.500|"),
+        "{}",
+        d1
+    );
+    assert!(
+        d1.contains("DIFF_4=pps_55w|regressed|dtbo_5a_native|hook_g_ready|"),
         "{}",
         d1
     );

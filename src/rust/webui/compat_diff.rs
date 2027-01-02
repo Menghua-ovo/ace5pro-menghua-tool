@@ -171,10 +171,11 @@ pub(crate) fn collect_compat_snapshot(env: &SysEnv) -> CompatSnapshot {
     let pps_55w = if dtbo.pps_5a == Some(true) {
         "dtbo_5a_native".to_string()
     } else if let Some(raw) = read_trimmed(&env.cvchg_param_dir.join("pps_unlock_stat")) {
+        let restore_unconf = super::ownership::parse_pps_restore_unconfirmed(&raw) != 0;
         if let Some(st) = parse_pps_unlock_stat(&raw) {
-            if st.canary {
+            if st.canary || restore_unconf {
                 "canary".to_string()
-            } else if st.scan_ok && st.captured {
+            } else if st.scan_ok {
                 "hook_g_ready".to_string()
             } else {
                 "unsupported".to_string()
@@ -248,12 +249,10 @@ pub(crate) fn collect_compat_snapshot(env: &SysEnv) -> CompatSnapshot {
     // 10. zram_lz4kds
     let lz = crate::zram::detect_lz4kds(env);
     let zram_lz4kds = if lz.module_active {
-        if crate::zram::lz4kds_defer_source(&lz) == "external" {
-            "ext_module".to_string()
-        } else {
-            "lz4kds_active".to_string()
-        }
-    } else if env.mod_dir.join("preinit/preinit.conf").is_file() {
+        "ext_module".to_string()
+    } else if lz.algo_present || lz.sddc_present {
+        "lz4kds_active".to_string()
+    } else if lz.builtin_preinit_enabled || env.mod_dir.join("preinit/preinit.conf").is_file() {
         "preinit_ready".to_string()
     } else {
         "stock_zram".to_string()
