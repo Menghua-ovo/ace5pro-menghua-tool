@@ -12,25 +12,12 @@
 
 <p>See at a glance why your phone is throttling charge current, customize charge stop limits and overnight slow charging, and manage 5-KMI kernel CV fast charging, DTBO-free 55W PPS, true silicon-carbon battery health, real-time Votable attribution, touch sampling rate, refresh-rate restoration, and ZRAM compression in one place.<br />For daily use, simply install the <b>Menghua Tempo</b> module. If you also want a zero-polling <code>2×2</code> home-screen widget, app-icon long-press shortcuts, a Quick Settings tile, dual-action charging progress notifications, and unplug summaries, you can one-click install or uninstall the companion <b>Tempo</b> app directly from WebUI Settings.</p>
 
-<!-- Row 1: Dynamic Release & Repository Badges -->
+<!-- Row 1: Essential Release & Community Badges -->
 <p>
   <a href="https://github.com/Menghua-ovo/menghua-tempo/releases/latest"><img height="20" src="https://img.shields.io/github/v/release/Menghua-ovo/menghua-tempo?style=flat-square&logo=github&label=Release&color=0f9d8a&cacheSeconds=300" alt="Latest Release" /></a>
   <a href="https://github.com/Menghua-ovo/menghua-tempo/releases"><img height="20" src="https://img.shields.io/github/downloads/Menghua-ovo/menghua-tempo/total?style=flat-square&logo=github&label=Downloads&color=2ea44f&cacheSeconds=300" alt="Total Downloads" /></a>
   <a href="https://github.com/Menghua-ovo/menghua-tempo/stargazers"><img height="20" src="https://img.shields.io/github/stars/Menghua-ovo/menghua-tempo?style=flat-square&logo=github&label=Stars&color=e3b341&cacheSeconds=300" alt="GitHub Stars" /></a>
-  <a href="https://github.com/Menghua-ovo/menghua-tempo/actions/workflows/release.yml"><img height="20" src="https://img.shields.io/github/actions/workflow/status/Menghua-ovo/menghua-tempo/release.yml?style=flat-square&logo=githubactions&logoColor=white&label=CI&cacheSeconds=300" alt="Workflow Status" /></a>
-  <a href="https://github.com/Menghua-ovo/menghua-tempo/blob/main/LICENSE"><img height="20" src="https://img.shields.io/github/license/Menghua-ovo/menghua-tempo?style=flat-square&label=License&color=6e7681&cacheSeconds=300" alt="License" /></a>
-</p>
-
-<!-- Row 2: Compatibility Badges -->
-<p>
   <img height="20" src="https://img.shields.io/badge/OPLUS-OnePlus%20%2F%20OPPO%20%2F%20Realme-0f9d8a?style=flat-square&logo=oneplus&logoColor=white" alt="OPLUS Devices" />
-  <img height="20" src="https://img.shields.io/badge/Deep%20Tuned-Ace%205%20Pro%20(PKR110)-eb0028?style=flat-square" alt="Ace 5 Pro Deep Tuned" />
-  <img height="20" src="https://img.shields.io/badge/Kernel-GKI%206.1%E2%80%936.18%20(5--KMI)-FCC624?style=flat-square&logo=linux&logoColor=black" alt="GKI 6.1-6.18" />
-  <img height="20" src="https://img.shields.io/badge/Root-KernelSU%20%2F%20APatch%20%2F%20Magisk-4c8bf5?style=flat-square" alt="Root" />
-</p>
-
-<!-- Row 3: Community -->
-<p>
   <a href="https://qm.qq.com/q/8QIkbbEARG"><img height="20" src="https://img.shields.io/badge/Project%20MHT%20QQ%20Community-1139289736-12B7F5?style=flat-square&logo=qq&logoColor=white" alt="QQ Community: Project MHT (1139289736)" /></a>
 </p>
 
@@ -55,9 +42,6 @@
 </p>
 
 </div>
-
-> [!NOTE]
-> **Rebrand & Seamless Migration**: Formerly known as *Menghua Ace 5 Pro Toolbox* (`id=menghua_ace5pro`), the project has been upgraded to **Menghua Tempo · 梦华萤律** (`id=menghua_tempo`) starting from **`V3.5.0`**, alongside the companion app **Tempo** (`com.menghua.tempo`, `V2.5.5`). Existing users do **not** need to uninstall the old module first—simply flash `menghua-tempo-<version>.zip` and reboot to **automatically and losslessly migrate all configs, per-app rules, charging history, and custom wallpapers while cleaning up the legacy module directory and old companion APK**.
 
 ## Which File Should I Download?
 
@@ -88,6 +72,9 @@
   </tbody>
 </table>
 
+> [!NOTE]
+> **Upgrading from Legacy *Menghua Ace 5 Pro Toolbox* (`id=menghua_ace5pro`)**: Starting from `V3.5.0`, the project was renamed to **Menghua Tempo · 梦华萤律** (`id=menghua_tempo`) with companion app **Tempo** (`com.menghua.tempo`). Simply flash `menghua-tempo-<version>.zip` and reboot—all existing configs, per-app rules, charging history, and wallpapers migrate automatically.
+
 > [!WARNING]
 > **Conflict & Bootloader Safety Rules**:
 > 1. **One charging controller only**: Do not run simultaneously with upstream `op13-cvchg` (shares internal kernel module name `cvchg`), byby's battery/charging controllers, or the archived `ace5pro-pps5a-ko` PoC module.
@@ -100,7 +87,12 @@
   <img src="docs/images/webui-charging.jpg" width="31%" alt="Charging Tab: master charging toggle, 4 scenario presets, and quick controls" />
   <img src="docs/images/webui-features.jpg" width="31%" alt="Features Tab: built-in LZ4KDS, refresh-rate restore, touch sampling rate, and capacity unlock" />
 </p>
-<p align="center"><sub><b>Status Home</b> · <b>Charging Tab</b> · <b>Features Tab</b> (Ships with the dual-mode "Tempo Mint" gradient theme by default; supports pearl/immersive subcards, simple/expert density, instant global search, and 75%–125% UI zoom)</sub></p>
+<p align="center"><sub><b>Status Home</b> · <b>Charging Tab</b> · <b>Features Tab</b> (Dual-mode "Tempo Mint" theme, simple/expert density, instant search, and 75%–125% UI zoom)</sub></p>
+
+<details>
+<summary><b>📸 View 9 More Screenshots (True Battery Health · Built-in LZ4KDS · Live Votable Drawer · Themes &amp; Companion App)</b></summary>
+
+<br />
 
 <p align="center">
   <img src="docs/images/webui-diag.jpg" width="31%" alt="Diagnostics Tab: charging session curves, protocol handshake impedance, and kernel hooks" />
@@ -122,6 +114,8 @@
   <img src="docs/images/webui-shell.jpg" width="31%" alt="Tempo companion App integration: one-click install/uninstall, 2x2 widget, tile binding, and live notifications" />
 </p>
 <p align="center"><sub><b>Live Votable Voter Inspector (5A PPS)</b> · <b>Conflict Scan &amp; Resolution</b> · <b>Tempo Companion App Integration</b></sub></p>
+
+</details>
 
 ## Device Tiers and Kernel Matrix
 

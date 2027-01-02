@@ -12,25 +12,12 @@
 
 <p>一眼看清手机为什么限流，按需设定停充电量与夜间慢充，一站式管理 5-KMI 内核恒压快充、免改 DTBO 55W PPS、硅碳电池真健康透视、实时选票归因、触控采样率、高刷恢复与内存压缩。<br />日常使用只需安装「<b>梦华萤律</b>」模块；若想要桌面 <code>2×2</code> 零耗电小组件、长按图标快捷切档、「萤律充电」下拉磁贴、插电进度通知与拔线小结，可在 WebUI「设置」中一键安装或卸载配套「<b>萤律</b>」App。</p>
 
-<!-- 第一排：动态实时徽章 -->
+<!-- 核心徽章与交流群 -->
 <p>
   <a href="https://github.com/Menghua-ovo/menghua-tempo/releases/latest"><img height="20" src="https://img.shields.io/github/v/release/Menghua-ovo/menghua-tempo?style=flat-square&logo=github&label=Release&color=0f9d8a&cacheSeconds=300" alt="Latest Release" /></a>
   <a href="https://github.com/Menghua-ovo/menghua-tempo/releases"><img height="20" src="https://img.shields.io/github/downloads/Menghua-ovo/menghua-tempo/total?style=flat-square&logo=github&label=Downloads&color=2ea44f&cacheSeconds=300" alt="Total Downloads" /></a>
   <a href="https://github.com/Menghua-ovo/menghua-tempo/stargazers"><img height="20" src="https://img.shields.io/github/stars/Menghua-ovo/menghua-tempo?style=flat-square&logo=github&label=Stars&color=e3b341&cacheSeconds=300" alt="GitHub Stars" /></a>
-  <a href="https://github.com/Menghua-ovo/menghua-tempo/actions/workflows/release.yml"><img height="20" src="https://img.shields.io/github/actions/workflow/status/Menghua-ovo/menghua-tempo/release.yml?style=flat-square&logo=githubactions&logoColor=white&label=CI&cacheSeconds=300" alt="Workflow Status" /></a>
-  <a href="https://github.com/Menghua-ovo/menghua-tempo/blob/main/LICENSE"><img height="20" src="https://img.shields.io/github/license/Menghua-ovo/menghua-tempo?style=flat-square&label=License&color=6e7681&cacheSeconds=300" alt="License" /></a>
-</p>
-
-<!-- 第二排：适配环境静态徽章 -->
-<p>
   <img height="20" src="https://img.shields.io/badge/OPLUS-OnePlus%20%2F%20OPPO%20%2F%20Realme-0f9d8a?style=flat-square&logo=oneplus&logoColor=white" alt="OPLUS Devices" />
-  <img height="20" src="https://img.shields.io/badge/Deep%20Tuned-Ace%205%20Pro%20(PKR110)-eb0028?style=flat-square" alt="Ace 5 Pro Deep Tuned" />
-  <img height="20" src="https://img.shields.io/badge/Kernel-GKI%206.1%E2%80%936.18%20(5--KMI)-FCC624?style=flat-square&logo=linux&logoColor=black" alt="GKI 6.1-6.18" />
-  <img height="20" src="https://img.shields.io/badge/Root-KernelSU%20%2F%20APatch%20%2F%20Magisk-4c8bf5?style=flat-square" alt="Root" />
-</p>
-
-<!-- 第三排：社区交流 -->
-<p>
   <a href="https://qm.qq.com/q/8QIkbbEARG"><img height="20" src="https://img.shields.io/badge/%E6%A2%A6%E5%8D%8E%E8%90%A4%E5%BE%8B%C2%B7%E7%8E%A9%E6%9C%BA%E4%BA%A4%E6%B5%81%E7%BE%A4-1139289736-12B7F5?style=flat-square&logo=qq&logoColor=white" alt="QQ 群：梦华萤律 · 玩机开源交流群（1139289736）" /></a>
 </p>
 
@@ -55,9 +42,6 @@
 </p>
 
 </div>
-
-> [!NOTE]
-> **品牌升级与无损搬家说明**：原「梦华 Ace 5 Pro 工具箱」（`id=menghua_ace5pro`）自 **`V3.5.0`** 起正式全面升级为 **「梦华萤律 · Menghua Tempo」**（`id=menghua_tempo`），配套桌面应用升级为 **「萤律」**（`com.menghua.tempo`，`V2.5.5`）。老用户无需手动卸载旧版，直接刷入新版 `menghua-tempo-<版本>.zip` 重启即可**自动无损继承原有配置、应用规则、历史充电记录与自定义壁纸，并自动清理旧模块目录与旧桌面壳**。
 
 ## 第一次使用，下载哪个？
 
@@ -88,6 +72,9 @@
   </tbody>
 </table>
 
+> [!NOTE]
+> **旧版「梦华 Ace 5 Pro 工具箱」（`id=menghua_ace5pro`）无损升级说明**：自 `V3.5.0` 起已全面升级为 **「梦华萤律 · Menghua Tempo」**（`id=menghua_tempo`）与配套桌面应用 **「萤律」**（`com.menghua.tempo`）。老用户无需手动卸载旧版，直接刷入新版 `.zip` 重启即可自动继承原有配置、应用规则、历史充电记录与自定义壁纸。
+
 > [!WARNING]
 > **互斥与刷机安全红线**：
 > 1. **充电模块二选一**：请勿与上游 `op13-cvchg`（内核模块内部名同为 `cvchg`）、byby 等电池/充电接管模块或早期 `ace5pro-pps5a-ko` 研究模块同时启用。
@@ -100,7 +87,12 @@
   <img src="docs/images/webui-charging.jpg" width="31%" alt="充电主页：充电接管总开关、四档场景预设与快捷操作" />
   <img src="docs/images/webui-features.jpg" width="31%" alt="功能主页：内置 LZ4KDS、高刷恢复、触控采样率与解容" />
 </p>
-<p align="center"><sub><b>状态首页</b> · <b>充电主页</b> · <b>功能主页</b>（出厂默认启用「萤律青」双态渐变主题，支持白底描边 / 沉浸融合小卡、简洁 / 专家双密度、全站秒搜与 75%–125% 界面缩放）</sub></p>
+<p align="center"><sub><b>状态首页</b> · <b>充电主页</b> · <b>功能主页</b>（出厂默认启用「萤律青」双态主题，支持简洁 / 专家双密度、全站秒搜与 75%–125% 界面缩放）</sub></p>
+
+<details>
+<summary><b>📸 展开查看其余 9 张功能截图（电池真健康体检 · 内置 LZ4KDS · 实时选票抽屉 · 主题壁纸 · 「萤律」桌面集成）</b></summary>
+
+<br />
 
 <p align="center">
   <img src="docs/images/webui-diag.jpg" width="31%" alt="诊断页：充电会话曲线、多协议握手阻抗与内核钩子" />
@@ -122,6 +114,8 @@
   <img src="docs/images/webui-shell.jpg" width="31%" alt="「萤律」App 桌面入口与集成：一键装卸、2×2 小组件、磁贴绑定与插电/拔线通知" />
 </p>
 <p align="center"><sub><b>实时 Votable 选票透视（5A PPS 接管）</b> · <b>冲突模块一键体检与裁决</b> · <b>「萤律」桌面入口与通知集成</b></sub></p>
+
+</details>
 
 ## 机型支持分级与内核矩阵
 
